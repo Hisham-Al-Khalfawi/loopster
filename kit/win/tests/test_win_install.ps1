@@ -171,7 +171,7 @@ Test-Case 'watchdog.ps1: stop flag, no work, boot hook once per boot, starts the
     Wait-Until { -not (Test-LockHeld $root) -and (@(Get-LogMessages $root | Select-Object -Skip $before) -contains '=== loop end ===') } 60 'the second runner'
     $m2 = @(Get-LogMessages $root | Select-Object -Skip $before)
     Assert-True (-not ($m2 -match 'on_boot')) "no second hook run: $($m2 -join ' | ')"
-    Assert-True ($m2 -contains 'watchdog: started runner') 'started again'
+    Assert-True ($m2 -contains 'watchdog: started runner') "started again in: $($m2 -join ' | ')"
     # held watchdog lock: a second watchdog exits at once
     $h = Lock-LoopFile (Join-Path $root 'loop/.state/watchdog.lock') 0
     try { Assert-Equal 0 (Invoke-LoopScript $root 'watchdog.ps1' @('-Boot')).Code } finally { $h.Dispose() }

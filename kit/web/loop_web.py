@@ -44,6 +44,7 @@ import re
 import secrets
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -1964,6 +1965,12 @@ POST_NO_TOKEN = frozenset({"/api/whatif"})
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    def server_bind(self):
+        # http.server's version calls socket.getfqdn(host), a reverse DNS lookup that can stall the start
+        # for over 30 s (macOS CI runners); the name is not used, the host is always 127.0.0.1
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[0], self.server_address[1]
 
     def server_close(self):
         hub = getattr(self, "hub", None)

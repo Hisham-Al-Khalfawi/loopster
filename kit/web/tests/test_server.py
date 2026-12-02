@@ -257,5 +257,18 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.files(self.root), self.listing)
 
 
+
+class BindTest(unittest.TestCase):
+    def test_bind_does_no_reverse_dns(self):
+        # http.server's server_bind calls socket.getfqdn: a reverse DNS lookup that stalled the
+        # server's start for over 30 s on macOS CI runners
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("getfqdn called")):
+            httpd = loop_web.make_server(0, roots=[])
+        try:
+            self.assertEqual(httpd.server_name, loop_web.HOST)
+            self.assertGreater(httpd.server_port, 0)
+        finally:
+            httpd.server_close()
+
 if __name__ == "__main__":
     unittest.main()

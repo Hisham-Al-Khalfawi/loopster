@@ -67,7 +67,8 @@ function Test-LockHeld {
 Test-Case 'start.ps1: start -> status -> stop on a fixture' {
     $root = New-RunFixture 'start one'
     Add-WinScripts $root
-    $scen = Set-StubScenario $root @(@{ sleep = 6; tick = $true; marker = 'STEP_DONE {step}' })
+    # S001 must still run when -Stop lands: Windows runners spend seconds on the status call before it
+    $scen = Set-StubScenario $root @(@{ sleep = 15; tick = $true; marker = 'STEP_DONE {step}' })
     $r = Invoke-LoopScript $root 'start.ps1' -Scenario $scen
     try {
         Assert-Equal 0 $r.Code "start exit (stderr: $($r.Err))"
