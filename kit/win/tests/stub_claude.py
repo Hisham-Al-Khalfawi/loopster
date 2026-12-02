@@ -2,7 +2,8 @@
 """Stand-in for `claude -p` in the PowerShell tests (WINDOWS.md 6.1).
 
 Python, so it behaves the same under pwsh on Linux and on Windows CI. It never
-calls the network. Driven by a JSON scenario file named in STUB_CLAUDE_SCENARIO:
+calls the network. Driven by a JSON scenario file named in STUB_CLAUDE_SCENARIO (unset: the
+scen.json beside the repository, for runners started through CIM on Windows):
 
   {"attempts": [ {<attempt>}, ... ]}   or a single {<attempt>} object.
 
@@ -84,8 +85,16 @@ def emit(obj):
     sys.stdout.flush()
 
 
+def _scenario_beside_repo():
+    """A runner that start.ps1 creates through CIM on Windows does not inherit the test's environment (only
+    loop/.state/start-env, which carries loop settings, not STUB_*): then use the scen.json that
+    Set-StubScenario writes beside the fixture repository (the worker runs in the repository root)."""
+    cand = os.path.join(os.path.dirname(os.path.abspath(os.getcwd())), "scen.json")
+    return cand if os.path.isfile(cand) else ""
+
+
 def main():
-    scen_path = os.environ.get("STUB_CLAUDE_SCENARIO", "")
+    scen_path = os.environ.get("STUB_CLAUDE_SCENARIO", "") or _scenario_beside_repo()
     if sys.argv[1:2] == ["--version"]:      # sandbox.py check (S027)
         sys.stdout.write(os.environ.get("STUB_CLAUDE_VERSION", "2.1.400 (Claude Code)") + "\n")
         return 0

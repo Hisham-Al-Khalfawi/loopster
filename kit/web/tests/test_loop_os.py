@@ -309,9 +309,8 @@ class StatusFactsFixture(unittest.TestCase):
         (self.loop / ".state").mkdir(parents=True)
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
         self.git_dir = self.repo / ".git"
-        (self.loop / "TASKS.md").write_text(
-            "<!-- program: demo-prog -->\n# Tasks\n\n## T1\n\n- [x] **S001** done\n- [ ] **S002** next\n",
-            encoding="utf-8")
+        with open(self.loop / "TASKS.md", "w", encoding="utf-8", newline="\n") as f:  # LF on Windows too
+            f.write("<!-- program: demo-prog -->\n# Tasks\n\n## T1\n\n- [x] **S001** done\n- [ ] **S002** next\n")
         a = self.loop / "autostart.sh"
         a.write_text("#!/usr/bin/env bash\necho 'autostart: off (no crontab line)'\necho second\n", encoding="utf-8")
         a.chmod(0o755)
@@ -322,7 +321,8 @@ class StatusFactsFixture(unittest.TestCase):
     def write(self, rel, text):
         p = self.repo / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text, encoding="utf-8")
+        with open(p, "w", encoding="utf-8", newline="\n") as f:  # LF on Windows (Path.write_text(newline=) is 3.10+)
+            f.write(text)
 
     def bash(self, func="status_facts"):
         r = subprocess.run(["bash", "-c", '. "$1/lib.sh"; ' + func, "_", str(KIT)],

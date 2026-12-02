@@ -170,6 +170,10 @@ touch "$LOG_FILE"
 HAVE_PY=0
 if command -v python3 >/dev/null 2>&1 && [ -f "$LOOP_DIR/loop_metrics.py" ]; then HAVE_PY=1; fi
 
+# The signal trap comes before the lock: a TERM sent as soon as the runner shows active (it holds the lock)
+# must already be a graceful stop, never the default kill (macOS CI hit that window).
+stop_signal=0
+trap 'stop_signal=1; loop_log "stop requested by signal: finishing the current step first"' INT TERM
 loop_lock_acquire || { echo "another loop/run_loop.sh is already running in $REPO_ROOT" >&2; exit 5; }
 
 # ---- push guard --------------------------------------------------------------------------
@@ -198,8 +202,6 @@ block_push() {
 }
 block_push
 trap 'restore_push; loop_lock_release' EXIT   # loop/.state/current stays: a leftover one means "interrupted"
-stop_signal=0
-trap 'stop_signal=1; loop_log "stop requested by signal: finishing the current step first"' INT TERM
 
 # ---- timeout implementation ----------------------------------------------------------------
 TIMEOUT_BIN=""

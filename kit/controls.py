@@ -1014,10 +1014,15 @@ def requests_dir(loop_dir):
     return state_dir(loop_dir) / "requests"
 
 
-def _repo_root(loop_dir):
+def _repo_root_text(loop_dir):
+    """The repository root as git prints it (`/` on every OS), the form lib.sh and lib.ps1 hash and store."""
     r = subprocess.run(["git", "-C", str(loop_dir), "rev-parse", "--show-toplevel"], capture_output=True,
                        text=True, encoding="utf-8", stdin=subprocess.DEVNULL)
-    return Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else Path(loop_dir).resolve().parent
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else str(Path(loop_dir).resolve().parent)
+
+
+def _repo_root(loop_dir):
+    return Path(_repo_root_text(loop_dir))
 
 
 def _rel(loop_dir, path):
@@ -2889,8 +2894,9 @@ def _num(v):
 
 
 def _autostart_enabled(loop_dir):
-    """Autostart fact: the crontab line (POSIX) or the Task Scheduler task (Windows; LOOP_SCHTASKS_FAKE)."""
-    root = str(_repo_root(loop_dir))
+    """Autostart fact: the crontab line (POSIX) or the Task Scheduler task (Windows; LOOP_SCHTASKS_FAKE).
+    The root keeps git's `/` form: str(Path) gives backslashes on Windows, so the task never matched."""
+    root = _repo_root_text(loop_dir)
     if loop_os.IS_WINDOWS:
         return loop_os.autostart_task_enabled(root)
     try:

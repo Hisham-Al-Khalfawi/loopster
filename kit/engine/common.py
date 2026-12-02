@@ -134,8 +134,23 @@ def first_open(steps):
 
 # ---------------------------------------------------------------------------------------------- output
 
+def utf8_stdio(streams=None):
+    """Windows: stdout/stderr that are pipes write UTF-8 (errors replaced), as loop_os.utf8_stdio: a cp1252
+    pipe cannot encode the `→` and `—` of reasons, so the JSON was lost. POSIX and consoles: no-op."""
+    if os.name != "nt":
+        return
+    for s in streams if streams is not None else (sys.stdout, sys.stderr):
+        try:
+            if s is not None and not s.isatty() and hasattr(s, "reconfigure"):
+                s.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
+
 def emit(obj, as_json, text=None, out=None):
     """One JSON object on stdout with AS_JSON, else TEXT (or the JSON when TEXT is None)."""
+    if out is None:
+        utf8_stdio()
     out = out or sys.stdout
     if as_json or text is None:
         out.write(json.dumps(obj, ensure_ascii=False, sort_keys=False) + "\n")

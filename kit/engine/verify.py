@@ -829,6 +829,7 @@ def main(argv=None):
     res["mode"] = mode
     text = f"verify {a.step}: {res['result']}" + (f" — {res['reason']}" if res["reason"] else "")
     if a.tsv:
+        common.utf8_stdio()
         print(tsv(res))
     else:
         common.emit(res, a.json, text=text)

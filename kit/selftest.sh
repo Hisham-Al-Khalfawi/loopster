@@ -176,6 +176,8 @@ fails=0
 pass() { echo "PASS  $*"; }
 fail() { echo "FAIL  $*"; fails=$((fails + 1)); }
 check() { local name="$1"; shift; if "$@" >/dev/null 2>&1; then pass "$name"; else fail "$name"; fi; }
+# show <file>...: the last 25 lines of each file, indented (a diagnostic after a failed check; CI has no other view)
+show() { local f; for f in "$@"; do echo "    --- $f (last 25 lines)"; tail -n 25 "$f" 2>&1 | sed 's/^/    /'; done; }
 cleanup() { pkill -f "$T/" >/dev/null 2>&1 || true; rm -rf "$T"; }
 trap cleanup EXIT
 
@@ -430,7 +432,9 @@ FAKE_SLEEP=3 "$PWD/loop/detach.sh" runner "$PWD/loop/run_loop.sh" >/dev/null
 for _ in 1 2 3 4 5 6 7 8 9 10; do bash -c '. loop/lib.sh; loop_runner_active' && break; sleep 1; done
 kill -TERM "$(cat loop/runner.pid)"
 loop/waitpid.sh runner 60 >/dev/null
+f0=$fails
 check "SIGTERM stops after the current step and sets no flag" bash -c "tail -n +$((n0 + 1)) loop/loop.log | grep -q 'stop requested by signal: stopping after the finished step' && [ \"\$(grep -c '^- \\[x\\]' loop/TASKS.md)\" -eq 2 ] && [ ! -e '$SF' ]"
+[ "$fails" -gt "$f0" ] && show loop/loop.log loop/runner.log
 check "start.sh --stop sets the flag with no runner active" bash -c "loop/start.sh --stop | grep -q 'stop flag set: no runner active' && [ -f '$SF' ]"
 check "start.sh from the watchdog keeps the flag and starts nothing" bash -c "LOOP_FROM_WATCHDOG=1 PATH='$T/tmuxbin':\$PATH loop/start.sh | grep -q 'stop flag set' && [ -f '$SF' ] && ! bash -c '. loop/lib.sh; loop_runner_active'"
 check "start.sh clears the flag and starts a runner" bash -c "FAKE_SLEEP=2 PATH='$T/tmuxbin':\$PATH loop/start.sh | grep -q 'loop started' && [ ! -e '$SF' ]"
@@ -442,7 +446,8 @@ loop/run_loop.sh >/dev/null 2>&1
 loop/detach.sh probe sleep 6 >/dev/null
 ppid_="$(cat loop/probe.pid)"
 check "detach.sh pid file names the running job itself" bash -c "ps -o args= -p '$ppid_' | grep -q 'sleep 6'"
-check "detached job runs in its own session" bash -c "[ \"\$(ps -o sid= -p '$ppid_' | tr -d ' ')\" != \"\$(ps -o sid= -p \$\$ | tr -d ' ')\" ]"
+# os.getsid, not `ps -o sid=`: macOS ps has no sid keyword (both sides printed nothing)
+check "detached job runs in its own session" python3 -c "import os, sys; a, b = os.getsid(int(sys.argv[1])), os.getsid(0); sys.exit(a == b)" "$ppid_"
 check "waitpid reports a still-running job with 124" bash -c "loop/waitpid.sh probe 1 >/dev/null; [ \$? -eq 124 ]"
 printf '# Loop tasks — notes\n\n## Context loading\n- none\n- Note from S000: applies to all steps\n\n## T1\n\n- [ ] **S001** one. Verify: true\n  - Note from S000: do it differently\n- [ ] **S002** two. Verify: true\n' >"$T/notes.md"
 check "new_program accepts steps carrying Note lines" loop/new_program.sh notes "$T/notes.md" --no-start
@@ -2073,6 +2078,7 @@ PY
   timeout 120 python3 -B "$T/web/probe.py" "$KIT" "$WR" "$T/web/state" >"$T/web/probe.out" 2>"$T/web/probe.err"
   webok() { grep -qx "ok $1" "$T/web/probe.out"; }
   check "web: /api/platforms lists the fixture platform" webok platforms
+  webok platforms || show "$T/web/probe.out" "$T/web/probe.err"
   check "web: a bad Host header gets 403" webok host
   check "web: POST gets 405" webok post
   check "web: /charts.js is served with the CSP header" webok charts
@@ -2564,6 +2570,7 @@ wtok="$(sed -n 's/.*#token=\([A-Za-z0-9_-]*\).*/\1/p' "$T/web.$wp1.out" | head -
 wurl="http://127.0.0.1:$wp1"; worg="$wurl"
 wset() { python3 -I "$T/webpost.py" "$wurl/api/control" "$1" "$2" "{\"p\": \"$3\", \"op\": \"set\", \"key\": \"LOOP_DEFAULT_RUNG\", \"value\": \"haiku-low\"}"; }
 check "web: the server prints a token URL on a free port" test -n "$wtok"
+[ -n "$wtok" ] || show "$T/web.$wp1.out"
 wr1="$(wset "$worg" '' "$wnew")"; wr2="$(wset http://evil.example "$wtok" "$wnew")"; wr3="$(wset '' "$wtok" "$wnew")"
 check "web: a POST without a token gets 403 and changes nothing ($wr1)" bash -c "[ '$wr1' = 403 ] && [ ! -e '$T/w/new/loop/.state/controls.json' ]"
 check "web: a POST with a foreign or missing Origin gets 403 ($wr2 $wr3)" bash -c "[ '$wr2' = 403 ] && [ '$wr3' = 403 ] && [ ! -e '$T/w/new/loop/.state/controls.json' ]"

@@ -6,6 +6,7 @@ import io
 import json
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -109,6 +110,15 @@ class OutputTests(unittest.TestCase):
         out = io.StringIO()
         common.emit({"ok": False, "reason": "x"}, False, text="unavailable: x", out=out)
         self.assertEqual(out.getvalue(), "unavailable: x\n")
+
+    def test_emit_survives_a_cp1252_pipe_on_windows(self):
+        # S041b: on Windows a pipe defaults to cp1252, which cannot encode `→`; the JSON was lost (exit 4)
+        pipe = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        pipe.isatty = lambda: False
+        with mock.patch.object(common.os, "name", "nt"), mock.patch.object(common.sys, "stdout", pipe):
+            common.emit({"reason": "`false` → exit 1"}, True)
+        pipe.flush()
+        self.assertEqual(json.loads(pipe.buffer.getvalue().decode("utf-8"))["reason"], "`false` → exit 1")
 
     def test_platform_flag(self):
         self.assertIn(common.platform(), ("linux", "darwin", "windows", "other"))
