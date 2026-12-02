@@ -149,8 +149,13 @@ def _builtin(key):
 
 def _expand(v):
     if isinstance(v, str) and (v == "~" or v.startswith("~/") or v.startswith("~" + os.sep)):
-        return os.path.expanduser(v)
+        return _native(os.path.expanduser(v))
     return v
+
+
+def _native(p):
+    """'~/x' expands to '<home>/x'; on Windows give it native separators ('<home>\\x')."""
+    return p.replace("/", os.sep) if os.sep != "/" else p
 
 
 def raw_get(key, default=None, flag=None, warn=True):
@@ -238,7 +243,7 @@ def display_tz(ts=None, warn=True):
 def web_roots():
     """Folders scanned for platforms: LOOP_WEB_ROOTS split on os.pathsep, '~' expanded, empties dropped."""
     raw = raw_get("LOOP_WEB_ROOTS") or ""
-    return [os.path.expanduser(p) for p in raw.split(os.pathsep) if p]
+    return [_native(os.path.expanduser(p)) if p.startswith("~") else p for p in raw.split(os.pathsep) if p]
 
 
 if __name__ == "__main__":

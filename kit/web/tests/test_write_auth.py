@@ -217,7 +217,7 @@ class ReadOnlyTest(ServerBase):
 class TokenFileTest(unittest.TestCase):
     def setUp(self):
         self.state = tempfile.mkdtemp(prefix="loop-web-auth-")
-        self.addCleanup(shutil.rmtree, self.state)
+        self.addCleanup(shutil.rmtree, self.state, ignore_errors=os.name == "nt")  # server may still hold a handle on Windows
         for p in (mock.patch.dict(os.environ, {"LOOP_WEB_STATE": self.state}),
                   mock.patch.object(loop_web, "session_exists", return_value=False),
                   mock.patch.object(loop_web, "port_free", return_value=True)):
