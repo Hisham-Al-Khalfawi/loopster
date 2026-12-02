@@ -234,6 +234,9 @@ function BaseRepo { # the working repository of a section: installed, cwd inside
 function Ticked { (@(Get-Content -LiteralPath 'loop/TASKS.md') -match '^- \[x\]').Count }
 function IsClean { -not (git status --short) }
 function WaitActive { param([bool]$Want) for ($i = 0; $i -lt 60; $i++) { if (((Lib (Join-Path $PWD 'loop') 'loop_runner_active') -eq 'True') -eq $Want) { return $true }; Start-Sleep -Milliseconds 500 }; return $false }
+# the runner has started a step: a stop flag or a second runner that lands before the first step tests nothing (CI race)
+function LogLines { if (Test-Path -LiteralPath loop/loop.log) { @(Get-Content -LiteralPath loop/loop.log).Count } else { 0 } }
+function WaitIteration { param([int]$From) for ($i = 0; $i -lt 80; $i++) { if (@(Get-Content -LiteralPath loop/loop.log -ErrorAction SilentlyContinue | Select-Object -Skip $From | Where-Object { $_ -match '--- iteration ' }).Count) { return $true }; Start-Sleep -Milliseconds 250 }; return $false }
 
 $App = Join-Path $T 'a/app'
 try {
@@ -298,8 +301,9 @@ try {
     BaseRepo -Ready
     # 3. one runner per repo (exit 5), waitpid, escalation, safety cap, soft limit, graceful stop
     Program gamma; [void](Invoke-KitScript loop/new_program.ps1 gamma (Join-Path $T 'gamma.md') -NoStart)
+    $n0 = LogLines
     $env:FAKE_SLEEP = '4'; [void](Invoke-KitScript loop/detach.ps1 runner $Pwsh -NoProfile -NonInteractive -File (Join-Path $PWD 'loop/run_loop.ps1')); $env:FAKE_SLEEP = $null
-    [void](WaitActive $true)
+    [void](WaitActive $true); [void](WaitIteration $n0)
     Check '3 a second runner in the same repo is refused (exit 5)' { (Invoke-KitScript loop/run_loop.ps1).Code -eq 5 }
     Check '3 waitpid.ps1 sees the runner finish' { (Invoke-KitScript loop/waitpid.ps1 runner 90).Code -eq 0 }
     Program esc; [void](Invoke-KitScript loop/new_program.ps1 esc (Join-Path $T 'esc.md') -NoStart)
@@ -332,8 +336,9 @@ try {
     BaseRepo -Ready
     # 3. graceful stop
     Program halt; [void](Invoke-KitScript loop/new_program.ps1 halt (Join-Path $T 'halt.md') -NoStart)
+    $n0 = LogLines
     $env:FAKE_SLEEP = '3'; [void](Invoke-KitScript loop/detach.ps1 runner $Pwsh -NoProfile -NonInteractive -File (Join-Path $PWD 'loop/run_loop.ps1')); $env:FAKE_SLEEP = $null
-    [void](WaitActive $true)
+    [void](WaitActive $true); [void](WaitIteration $n0)
     [void](Invoke-KitScript loop/start.ps1 -Stop)
     [void](Invoke-KitScript loop/waitpid.ps1 runner 90)
     Check '3 graceful stop finishes the current step, then stops' { ((Get-Content -Raw loop/loop.log) -match 'stop requested by stop flag: stopping after the finished step') -and ((Ticked) -eq 1) -and (IsClean) }
