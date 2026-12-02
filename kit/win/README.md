@@ -1,12 +1,12 @@
 # kit/win — native Windows port (PowerShell 7)
 
-PowerShell 7 scripts that sit beside the bash kit (`docs/release/WINDOWS.md`). The
+PowerShell 7 scripts that sit beside the bash kit (user guide: `docs/install.md`, `docs/cli.md`). The
 scripts are ASCII-only and start with `#Requires -Version 7.2`.
 
 ## Test bed on Linux (no sudo)
 
 The logic tests run under PowerShell 7 on a Linux machine; real Windows behaviour is
-tested by GitHub Actions `windows-latest` (WINDOWS.md § 6.2). Install the latest
+tested by GitHub Actions `windows-latest`. Install the latest
 stable PowerShell in user space:
 
 ```bash
@@ -62,7 +62,7 @@ On Windows: `pwsh -NoProfile -ExecutionPolicy Bypass -File kit\win\tests\run.ps1
 
 ## `lib.ps1`
 
-Dot-sourced by the PowerShell scripts; the counterpart of `kit/lib.sh` (WINDOWS.md § 2.2):
+Dot-sourced by the PowerShell scripts; the counterpart of `kit/lib.sh`:
 the same globals as `$script:` variables (`Initialize-LoopLib -LoopDir <loop>` re-points
 them) and the same function names. Covered so far (S016): `Invoke-Native` (argument
 array, UTF-8 output), `Get-LoopPython`, paths, the machine config loader
@@ -78,7 +78,7 @@ against `lib.sh`, `loop_os.py`, `loop_metrics.py` and `status.py` where bash exi
 
 ## `run_loop.ps1`
 
-The PowerShell runner (WINDOWS.md § 2.3), installed flat into `loop/` beside `lib.ps1`:
+The PowerShell runner, installed flat into `loop/` beside `lib.ps1`:
 `pwsh -NoProfile -File loop/run_loop.ps1`. Part 1 (S017): the main loop (stop flag,
 program advance and archive, `controls.py env`, `MAX_ITERATIONS`), step selection and
 the rung (`controls.py rung`, else the 3.6 rules), the worker launch (`claude` resolved
@@ -130,7 +130,7 @@ bash exists (the upgrade test runs ps1 only: `run_loop.sh` hands over to
 ## `start.ps1`, `new_program.ps1`, `detach.ps1`, `waitpid.ps1`, `turn_budget.ps1`
 
 The counterparts of `start.sh`, `new_program.sh`, `detach.sh`, `waitpid.sh` and
-`turn_budget.sh` (WINDOWS.md § 2.1, S020), installed flat into `loop/`:
+`turn_budget.sh`, installed flat into `loop/`:
 
 - `loop/start.ps1` starts the runner hidden and detached: on Windows through CIM
   `Win32_Process.Create` (`pwsh -WindowStyle Hidden -EncodedCommand`, output in

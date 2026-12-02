@@ -35,7 +35,7 @@ jobs:
       - uses: ./.github/actions/ci-setup
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.13"
+          python-version: "3.14"  # the generated docs/cli.md is argparse 3.14 layout
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
@@ -59,9 +59,8 @@ jobs:
         run: |
           shopt -s nullglob
           for f in .claude-plugin/*.json; do python -m json.tool "$f" >/dev/null; done
-      - name: Docs check
-        run: |
-          if [ -f tools/check_docs.py ]; then python tools/check_docs.py; else echo "tools/check_docs.py not present, skipped"; fi
+      - name: Docs check (links, anchors, images, both OS forms, generated references)
+        run: python tools/check_docs.py --strict
 
   python:
     strategy:

@@ -1,5 +1,5 @@
 #Requires -Version 7.2
-# Install (or upgrade) the autonomous loop kit into a git repository's loop/ directory (kit 4.0, WINDOWS.md 2.1):
+# Install (or upgrade) the autonomous loop kit into a git repository's loop/ directory (kit 4.0):
 # the counterpart of install.sh.
 #
 #   pwsh -NoProfile -File <kit home>\install.ps1 [dir]     dir defaults to the current directory

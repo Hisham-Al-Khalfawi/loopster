@@ -1,4 +1,4 @@
-/* Loop dashboard chart module (docs/web/CHARTS.md §§ 6–7). Plain script, no library, no build step.
+/* Loop dashboard chart module (CHARTS §§ 6–7). Plain script, no library, no build step.
    Browser: defines window.LoopCharts. Node tests: module.exports (pure functions only need no DOM).
    CSP rules: SVG through createElementNS, textContent only, colours through CSS classes, positions through
    SVG presentation attributes or the CSSOM (element.style), never a style attribute or innerHTML. */

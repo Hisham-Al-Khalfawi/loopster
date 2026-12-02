@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Loop web dashboard server (docs/web/PLAN.md §§ 4-7, 10).
+"""Loop web dashboard server (PLAN §§ 4-7, 10).
 
 A read-only HTTP server on 127.0.0.1 (port 8765 or --port) for every platform loop on this machine. Fixed
 routes only: "/", "/charts.js", "/drawer.js", "/app.js", "/app.css" (static whitelist), "/api/platforms", "/api/snapshot?p=<id>",
 "/api/tree?p=<id>" (ETag / 304), "/api/log?p=<id>&n=<lines>", "/api/step?p=<id>&program=<key>&step=<id>",
-"/api/series", "/api/series/projects", "/api/timeline" (docs/web/CHARTS.md § 5: chart series, ETag / 304),
+"/api/series", "/api/series/projects", "/api/timeline" (CHARTS § 5: chart series, ETag / 304),
 "/api/undo-plan?p=<id>&step=<id>" (FEATURES § 4.5: the undo dry run),
 "/events?p=<id>" (Server-Sent Events: snapshot, log, tree, platforms, heartbeat comment every 15 s).
 Platforms are discovered from tmux runner sessions, autostart crontab lines and a scan of $LOOP_WEB_ROOTS.
@@ -17,7 +17,7 @@ Read-only: writes no platform file (no __pycache__ either), runs git with read c
 GIT_OPTIONAL_LOCKS=0, never flocks a platform's lock (runner state from /proc/locks), never imports a
 platform's own code (figures come from the kit's status.py / model.py next to this folder).
 
-Write path (docs/web/CONTROLS.md § 6): `--start` creates a fresh token (secrets.token_urlsafe(32)) in
+Write path (CONTROLS § 6): `--start` creates a fresh token (secrets.token_urlsafe(32)) in
 $LOOP_WEB_STATE/token (mode 0600) and prints http://127.0.0.1:<port>/#token=<t>; the detached server reads it
 from that file (never argv or the environment). Every POST passes, in order: route list (405), Host guard (403),
 Origin = http://127.0.0.1:<port> or http://localhost:<port> (403; missing = 403), Content-Type

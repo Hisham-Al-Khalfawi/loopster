@@ -1,0 +1,62 @@
+name: Bug report
+description: Something does not work as the documentation says
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. Do not report security problems here: use the Security tab (see SECURITY.md).
+        Remove tokens, paths with your user name and other personal data from everything you paste.
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Linux, macOS, Windows (native), Windows (WSL2)]
+    validations:
+      required: true
+  - type: input
+    id: os_version
+    attributes:
+      label: OS version and shell
+      description: For example "Ubuntu 24.04, bash 5.2" or "Windows 11, PowerShell 7.5"
+    validations:
+      required: true
+  - type: input
+    id: loopster_version
+    attributes:
+      label: Loopster version
+      description: Output of `loop-kit version` (Windows `loop-kit.ps1 version`), or the content of `<kit home>/VERSION`
+    validations:
+      required: true
+  - type: input
+    id: claude_version
+    attributes:
+      label: Claude Code version
+      description: Output of `claude --version`
+    validations:
+      required: true
+  - type: textarea
+    id: did
+    attributes:
+      label: What you did
+      description: The commands you ran, in order
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log excerpt
+      description: The last lines of `loop/loop.log` and the status output (`loop/start.sh --status`). Remove tokens and personal paths first.
+      render: text

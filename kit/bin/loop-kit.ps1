@@ -1,5 +1,5 @@
-# Loopster command for PowerShell 7 (kit 4.0: the `demo` subcommand; 4.1 adds doctor, init, new, templates and
-# the rest of FEATURES § 8.1). Installed by setup into <kit home>\bin\; works from the source tree (kit\bin\) too.
+# Loopster command for PowerShell 7 (kit 4.0: the `demo` subcommand; 4.1 adds doctor, init, new and templates).
+# Installed by setup into <kit home>\bin\; works from the source tree (kit\bin\) too.
 #
 #   loop-kit.ps1 demo [--port 8799] [--interval 5] [--out DIR]   try the dashboards without Claude: builds the
 #                                                               fictional demo platforms, runs a stand-in runner

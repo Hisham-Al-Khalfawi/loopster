@@ -1,5 +1,5 @@
 #Requires -Version 7.2
-# Wait for a job started with loop/detach.ps1 (kit 4.0, WINDOWS.md 2.1): the counterpart of loop/waitpid.sh.
+# Wait for a job started with loop/detach.ps1 (kit 4.0): the counterpart of loop/waitpid.sh.
 #
 #   loop/waitpid.ps1 <name> [max seconds, default 600]
 #

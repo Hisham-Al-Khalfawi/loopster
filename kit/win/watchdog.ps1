@@ -1,5 +1,5 @@
 #Requires -Version 7.2
-# Restart this repository's loop runner when it should be running (kit 4.0, WINDOWS.md 2.1): the counterpart of
+# Restart this repository's loop runner when it should be running (kit 4.0): the counterpart of
 # watchdog.sh. Run by Task Scheduler (loop/autostart.ps1 enable: at logon and every 5 minutes) or by hand.
 #
 #   loop/watchdog.ps1          start loop/start.ps1 when no stop flag is set, no runner is active, no kit upgrade

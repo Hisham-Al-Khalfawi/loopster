@@ -282,7 +282,7 @@ def _epoch(v):
 
 
 def controls_facts(loop_dir, program=None, waiting=None):
-    """Owner controls of kit 3.7 (docs/web/CONTROLS.md § 1.5), read from loop/.state without a lock: the
+    """Owner controls of kit 3.7 (CONTROLS § 1.5), read from loop/.state without a lock: the
     active wait (`.state/wait`, only while `waiting` says the runner waits), the owner hold, stop after the
     program, the overlay (values and this program's overrides), pending requests and the last audit entry.
     Empty on a loop that never used a control, so the 3.6 figures stay as they were."""

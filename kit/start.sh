@@ -20,6 +20,7 @@
 #   loop/start.sh --stop     set the stop flag: the runner finishes the current step, then exits (code 7);
 #                            the flag stays set (the watchdog and new_program.sh start nothing) until a
 #                            plain loop/start.sh clears it
+#   loop/start.sh --help     this text (any other option is refused with exit 64)
 # LOOP_FROM_WATCHDOG=1 loop/start.sh: never clears the flag; starts nothing while it is set, nor while a kit
 # upgrade is in progress (loop/.state/upgrade-pending younger than 15 min; loop/upgrade_helper.sh restarts).
 set -uo pipefail
@@ -94,6 +95,12 @@ status() {
   return 0
 }
 
+case "${1:-}" in
+  -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  # An unknown option must never fall through to a start (a start kills and recreates the runner's session).
+  ''|--status|--table|--steps|--controls|--undo|--stop) ;;
+  *) echo "loop/start.sh: unknown option '$1' (see loop/start.sh --help)" >&2; exit 64 ;;
+esac
 if [ "${1:-}" = "--status" ]; then status; exit 0; fi
 if [ "${1:-}" = "--table" ]; then exec python3 "$LOOP_DIR/status.py" "${@:2}"; fi
 if [ "${1:-}" = "--steps" ]; then exec python3 "$LOOP_DIR/status.py" --steps "${@:2}"; fi

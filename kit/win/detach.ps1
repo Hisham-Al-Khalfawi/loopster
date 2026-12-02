@@ -1,5 +1,5 @@
 #Requires -Version 7.2
-# Run a command fully detached, so it survives the worker session being killed (kit 4.0, WINDOWS.md 2.1, 3.3):
+# Run a command fully detached, so it survives the worker session being killed (kit 4.0):
 # the counterpart of loop/detach.sh.
 #
 #   loop/detach.ps1 <name> <command> [args...]

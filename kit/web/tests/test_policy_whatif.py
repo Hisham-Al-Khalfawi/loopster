@@ -1,4 +1,4 @@
-"""Policy, what-if and live controls events (S020, docs/web/CONTROLS.md §§ 9.4, 9.5, 9.7) on fixture platforms
+"""Policy, what-if and live controls events (S020, CONTROLS §§ 9.4, 9.5, 9.7) on fixture platforms
 only (a 3.7 fixture and an old-kit fixture, built as in test_controls_api). LOOP_POLICY points into the temp
 folder, so the real machine policy is never read or written.
 """

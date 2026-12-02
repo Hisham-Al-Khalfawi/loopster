@@ -1,5 +1,5 @@
 "use strict";
-// Loop dashboard page (docs/web/PLAN.md § 8). Read-only: the only setting is the display
+// Loop dashboard page (PLAN § 8). Read-only: the only setting is the display
 // time zone, kept in localStorage. All text goes in through textContent; no inline code or style.
 (function () {
   var LS_TZ = "loopweb.tz", LS_PLATFORM = "loopweb.platform";
@@ -2280,7 +2280,7 @@
   document.addEventListener("loopweb:log", function (ev) { addEvents(ev.detail.events); });
   document.addEventListener("loopweb:tree", function () { renderLogSide(); loadStep(); });
 
-  // ---------- unlock and controls (docs/web/CONTROLS.md § 10.1, § 10.2) ----------
+  // ---------- unlock and controls (CONTROLS § 10.1, § 10.2) ----------
   // The write token lives only in memory and sessionStorage (never localStorage, a URL or a log).
   var SS_TOKEN = "loopWebToken";
   var C = { data: null, pid: null, error: null, fetching: false, again: false, timer: null, mem: "", msg: "", form: false, treeKey: null };
@@ -4045,7 +4045,7 @@
     renderAlertList();
   }
 
-  // ---------- Controls drawer (3.9, docs/web/DRAWER.md §§ 2–4) ----------
+  // ---------- Controls drawer (3.9, DRAWER §§ 2–4) ----------
   // Open state and width per viewer in localStorage "loopweb.drawer"; #controls[=panel] deep link; open once
   // after an unlock; docked (non-modal) ≥ 1200 px, overlay (page inert, focus trapped) below.
   var LS_DRAWER = "loopweb.drawer";

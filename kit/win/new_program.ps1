@@ -1,6 +1,6 @@
 #Requires -Version 7.2
-# Hand a new program (a steps file) to the autonomous loop, then make sure the runner is going (kit 4.0,
-# WINDOWS.md 2.1): the counterpart of loop/new_program.sh, with the same messages and exit codes.
+# Hand a new program (a steps file) to the autonomous loop, then make sure the runner is going (kit 4.0):
+# the counterpart of loop/new_program.sh, with the same messages and exit codes.
 #
 #   loop/new_program.ps1 <slug> <steps-file> [-NoStart]
 #   loop/new_program.ps1 -Check <steps-file>      (validate only; installs and queues nothing)

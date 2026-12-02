@@ -1,5 +1,5 @@
 #Requires -Version 7.2
-# Autonomous loop, PowerShell runner (kit 4.0, WINDOWS.md 2.3): one fresh `claude -p` worker session per step of
+# Autonomous loop, PowerShell runner (kit 4.0): one fresh `claude -p` worker session per step of
 # loop/TASKS.md. The counterpart of loop/run_loop.sh: same iteration order, same log lines (WINDOWS.md 4.2), same
 # loop/.state files (4.5), the same loop_metrics.py and controls.py calls, same exit codes (1 error, 3
 # MAX_ITERATIONS, 5 lock held, 7 stop).

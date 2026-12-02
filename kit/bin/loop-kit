@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Loopster command (kit 4.0: the `demo` subcommand; 4.1 adds doctor, init, new, templates and the rest of
-# FEATURES § 8.1). Installed by setup into <kit home>/bin/; works from the source tree (kit/bin/) too.
+# Loopster command (kit 4.0: the `demo` subcommand; 4.1 adds doctor, init, new and templates).
+# Installed by setup into <kit home>/bin/; works from the source tree (kit/bin/) too.
 #
 #   loop-kit demo [--port 8799] [--interval 5] [--out DIR]   try the dashboards without Claude: builds the
 #                                                           fictional demo platforms, runs a stand-in runner and
@@ -21,7 +21,7 @@ case "${1:-}" in
     v="$kit/VERSION"; [ -f "$v" ] || v="$(dirname "$kit")/VERSION"
     echo "Loopster $(cat "$v" 2>/dev/null || echo unknown) (Hisham Al-Khalfawi)" ;;
   ''|-h|--help|help)
-    sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+    sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
   *)
     echo "loop-kit: unknown subcommand '$1' (this version has: demo, version; see loop-kit --help)" >&2
     exit 2 ;;

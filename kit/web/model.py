@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Loop web dashboard: the tree model of one platform loop (docs/web/PLAN.md § 3).
+"""Loop web dashboard: the tree model of one platform loop (PLAN § 3).
 
 build_tree(loop_dir) -> {"prefix", "programs": [program…]}; programs in run order: archived (archive/ dir names
 sorted), the active one (TASKS.md), queued (queue/*.md sorted). Each program: key (unique within the platform:
@@ -694,7 +694,7 @@ def aggregates(tree, loop_dir, now=None, projected_finish=None, prefix=None, rec
     with metrics, "series": chart series}. `projected_finish` = status.py build.projected_finish (else
     estimated here from the build's expected time left and pace); `records` = every metrics record of the
     platform (default: loaded from loop_dir); `status` = the status.py payload (quality and trial bars, else
-    None). Seconds throughout. Read-only. The five 3.6 keys keep their shapes; S005 adds the CHARTS § 3 keys."""
+    None). Seconds throughout. Read-only. The five 3.6 keys keep their shapes; the chart series add the CHARTS § 3 keys."""
     now = int(time.time()) if now is None else int(now)
     run = running_program(tree)
     build = build_programs(tree, prefix)

@@ -1,5 +1,5 @@
 #Requires -Version 7.2
-# Shared helpers for the PowerShell runner and scripts (kit 4.0, WINDOWS.md 2.2). Dot-source, do not run.
+# Shared helpers for the PowerShell runner and scripts (kit 4.0). Dot-source, do not run.
 # The PowerShell counterpart of kit/lib.sh: same globals (as $script: variables), same function names, same
 # file formats and log lines (WINDOWS.md 4). ASCII only. Values read from loop files are data, never code.
 # Dot-sourcing initialises the globals from $env:LOOP_DIR or this file's folder; Initialize-LoopLib -LoopDir

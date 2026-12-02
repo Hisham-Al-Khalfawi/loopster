@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or idea
+    url: https://github.com/halkhalfawi-cpu/loopster/discussions
+    about: Ask in Discussions (Q&A, Ideas), where others can find the answer.
+  - name: Security problem
+    url: https://github.com/halkhalfawi-cpu/loopster/security/advisories/new
+    about: Report a vulnerability privately. Do not open a public issue.

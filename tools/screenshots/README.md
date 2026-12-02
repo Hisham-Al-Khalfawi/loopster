@@ -27,3 +27,8 @@ done
 - Terminal images are the commands' real output, run in a pseudo-terminal so the colours stay, rendered by
   `ansi2html.py` (dark theme; `--theme campbell` for Windows) and captioned "rendered".
 - Every new or changed image must be opened and checked before it is exported (privacy review list).
+- Windows images (`docs/images/windows/`) come from the `workflow_dispatch` workflow `.github/workflows/screenshots.yml`
+  on `windows-latest`: `gh workflow run screenshots.yml`, then `gh run download <run id> -n windows-screenshots`, and
+  compress them as above. It copies `kit/win/*.ps1` into the demo loops, runs the stand-in runner in the same step as
+  the captures (Windows ends a step's background processes), and renders `start.ps1 -Status`, `-Table` and
+  `dashboard.py --once` with `ansi2html.py --theme campbell`.

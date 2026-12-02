@@ -2616,6 +2616,8 @@ if [ -f "$KIT/../setup.sh" ] && [ -f "$KIT/../claude-md/loop-kit-block.md" ]; th
   mkdir -p "$T/cfg-fresh"
   (unset LOOP_CONFIG LOOP_KIT_HOME; CLAUDE_CONFIG_DIR="$T/cfg-fresh" "$KIT/../setup.sh" --no-test) >"$T/cfg-setup3.out" 2>&1
   check "config: a fresh install gets no config.env, only the example" bash -c "[ -f '$T/cfg-fresh/loop-kit/VERSION' ] && [ ! -e '$T/cfg-fresh/loop-kit/config.env' ] && [ -f '$T/cfg-fresh/loop-kit/config.env.example' ]"
+  (unset LOOP_CONFIG LOOP_KIT_HOME; CLAUDE_CONFIG_DIR="$T/cfg-fresh" "$KIT/../setup.sh" --no-test --from-plugin) >"$T/cfg-setup4.out" 2>&1
+  check "setup --from-plugin: kit and block installed, script-installed skills removed (the plugin provides them)" bash -c "grep -q 'skills: from the plugin' '$T/cfg-setup4.out' && [ ! -e '$T/cfg-fresh/skills/loop-program' ] && [ ! -e '$T/cfg-fresh/skills/loop-status' ] && grep -qF 'loopster:loop-program' '$T/cfg-fresh/CLAUDE.md'"
 fi
 
 }

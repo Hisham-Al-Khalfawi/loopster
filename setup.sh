@@ -5,6 +5,7 @@
 #   ./setup.sh --no-test     skip the self-test
 #   ./setup.sh --repo DIR    also install/upgrade the kit in a project repository (repeatable; refused while its runner runs)
 #   ./setup.sh --dry-run     write nothing: print the config.env it would write and the CLAUDE.md block diff
+#   ./setup.sh --from-plugin everything except the skills, which the Claude Code plugin provides (run by /loopster:setup)
 #
 # Writes: <claude home>/loop-kit/ (kit, the Windows .ps1 set, uninstall.sh/.ps1, web/ dashboard with its chart module charts.js + VERSION), <claude home>/skills/loop-program/ and skills/loop-status/, and the
 # block between <!-- loop-kit:begin --> and <!-- loop-kit:end --> in <claude home>/CLAUDE.md (everything else in that
@@ -16,11 +17,12 @@ set -euo pipefail
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLAUDE_HOME="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 KIT="$CLAUDE_HOME/loop-kit"
-run_test=1; repos=(); dry_run=0
+run_test=1; repos=(); dry_run=0; from_plugin=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-test) run_test=0 ;;
     --dry-run) dry_run=1 ;;
+    --from-plugin) from_plugin=1 ;;
     --repo) [ $# -ge 2 ] || { echo "--repo needs a directory" >&2; exit 64; }; repos+=("$2"); shift ;;
     -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 64 ;;
@@ -78,11 +80,21 @@ if [ -d "$SRC/kit/win" ]; then for f in "$SRC"/kit/win/*.ps1; do if [ -f "$f" ];
 for f in uninstall.sh uninstall.ps1; do if [ -f "$SRC/$f" ]; then cp "$SRC/$f" "$KIT/$f"; fi; done
 cp "$SRC/VERSION" "$KIT/VERSION"
 chmod +x "$KIT"/*.sh "$KIT"/*.py
+skills_note="skills: $(ls "$SRC/skills" | tr '\n' ' ')"
 for d in "$SRC"/skills/*/; do
   name="$(basename "$d")"
+  if [ "$from_plugin" -eq 1 ]; then
+    # the plugin provides the skills (loopster:<name>); a copy left by an earlier script install would trigger twice
+    if [ -f "$CLAUDE_HOME/skills/$name/SKILL.md" ]; then
+      rm -f "$CLAUDE_HOME/skills/$name/SKILL.md"; rmdir "$CLAUDE_HOME/skills/$name" 2>/dev/null || true
+      echo "removed the script-installed skill $CLAUDE_HOME/skills/$name (the plugin provides loopster:$name)"
+    fi
+    continue
+  fi
   mkdir -p "$CLAUDE_HOME/skills/$name"
   cp "$d/SKILL.md" "$CLAUDE_HOME/skills/$name/SKILL.md"
 done
+[ "$from_plugin" -eq 1 ] && skills_note="skills: from the plugin"
 
 if [ -n "$cfg_text" ]; then
   (umask 077; printf '%s\n' "$cfg_text" >"$cfg")
@@ -103,8 +115,9 @@ fi
 # keep at most 3 backups
 { ls -1t "$md".bak-loopkit-* 2>/dev/null || true; } | tail -n +4 | while IFS= read -r f; do rm -f "$f"; done
 
-"$KIT/make_bootstrap.sh" >/dev/null
-echo "Loopster $version installed in $KIT (was: $old); skills: $(ls "$SRC/skills" | tr '\n' ' '); CLAUDE.md block updated."
+# bootstrap.sh embeds the script-installed skills; a plugin install has none, so it gets no bootstrap
+[ "$from_plugin" -eq 1 ] || "$KIT/make_bootstrap.sh" >/dev/null
+echo "Loopster $version installed in $KIT (was: $old); $skills_note; CLAUDE.md block updated."
 
 if [ "$run_test" -eq 1 ]; then
   "$KIT/selftest.sh" 2>/dev/null | tail -n 1

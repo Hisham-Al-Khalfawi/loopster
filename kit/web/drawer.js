@@ -1,4 +1,4 @@
-/* Loop dashboard Controls drawer helpers (docs/web/DRAWER.md § 2.3). Plain script, no library, no build step.
+/* Loop dashboard Controls drawer helpers (DRAWER § 2.3). Plain script, no library, no build step.
    Browser: defines window.LoopDrawer. Node tests: module.exports. Pure functions only (no DOM).
    Tests: tests/drawer.test.mjs. */
 (function (root, factory) {

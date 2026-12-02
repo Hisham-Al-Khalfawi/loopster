@@ -6,6 +6,7 @@ from this repository or an unpacked bundle. Linux/macOS users normally run setup
   pwsh -NoProfile -File setup.ps1 -NoTest       skip the self-test
   pwsh -NoProfile -File setup.ps1 -Repo DIR     also install/upgrade the kit in a project repository (repeatable: -Repo A,B)
   pwsh -NoProfile -File setup.ps1 -DryRun       write nothing: print the config.env it would write and the CLAUDE.md block diff
+  pwsh -NoProfile -File setup.ps1 -FromPlugin   everything except the skills, which the Claude Code plugin provides (/loopster:setup)
 
 Writes: <claude home>\loop-kit\ (the bash/Python kit, the .ps1 set flat beside it, uninstall.sh/.ps1, web\ dashboard,
 VERSION), <claude home>\skills\loop-program\ and skills\loop-status\, and the block between <!-- loop-kit:begin --> and
@@ -17,13 +18,14 @@ Machine config: <claude home>\loop-kit\config.env is never overwritten. When it 
 param(
     [switch]$NoTest,
     [switch]$DryRun,
+    [switch]$FromPlugin,
     [string[]]$Repo = @(),
     [Alias('h')][switch]$Help
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-if ($Help) { Get-Content -LiteralPath $PSCommandPath -TotalCount 17 | Select-Object -Skip 1; exit 0 }
+if ($Help) { Get-Content -LiteralPath $PSCommandPath -TotalCount 18 | Select-Object -Skip 1; exit 0 }
 
 $SRC = $PSScriptRoot
 $userHome = if ($IsWindows -and $env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
@@ -142,6 +144,16 @@ if (-not $IsWindows) {
 $skillNames = @()
 foreach ($d in @(Get-ChildItem -LiteralPath (Join-Path $SRC 'skills') -Directory)) {
     $dst = Join-Path (Join-Path $CLAUDE_HOME 'skills') $d.Name
+    if ($FromPlugin) {
+        # the plugin provides the skills (loopster:<name>); a copy left by an earlier script install would trigger twice
+        $old_skill = Join-Path $dst 'SKILL.md'
+        if (Test-Path -LiteralPath $old_skill) {
+            Remove-Item -LiteralPath $old_skill -Force
+            if (-not @(Get-ChildItem -LiteralPath $dst -Force).Count) { Remove-Item -LiteralPath $dst -Force }
+            "removed the script-installed skill $dst (the plugin provides loopster:$($d.Name))"
+        }
+        continue
+    }
     [void][System.IO.Directory]::CreateDirectory($dst)
     Copy-Item -LiteralPath (Join-Path $d.FullName 'SKILL.md') -Destination (Join-Path $dst 'SKILL.md') -Force
     $skillNames += $d.Name
@@ -176,10 +188,10 @@ Get-ChildItem -LiteralPath $CLAUDE_HOME -File -Filter 'CLAUDE.md.bak-loopkit-*' 
     Select-Object -Skip 3 | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
 
 # bootstrap.sh / LOOP_SETUP_PROMPT.md are Linux/macOS installers (make_bootstrap.sh is not ported, WINDOWS.md 2.1)
-if (-not $IsWindows -and (Find-App 'bash')) {
+if (-not $IsWindows -and -not $FromPlugin -and (Find-App 'bash')) {
     & bash (Join-Path $KIT 'make_bootstrap.sh') *> $null
 }
-"Loopster $version installed in $KIT (was: $old); skills: $($skillNames -join ' '); CLAUDE.md block updated."
+"Loopster $version installed in $KIT (was: $old); $(if ($FromPlugin) { 'skills: from the plugin' } else { "skills: $($skillNames -join ' ')" }); CLAUDE.md block updated."
 
 if (-not $NoTest) {
     $st = Join-Path $KIT 'selftest.ps1'

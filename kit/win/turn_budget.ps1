@@ -1,5 +1,5 @@
 #Requires -Version 7.2
-# Loop worker turn budget (kit 4.0, WINDOWS.md 2.1): the counterpart of loop/turn_budget.sh. A PostToolUse hook,
+# Loop worker turn budget (kit 4.0): the counterpart of loop/turn_budget.sh. A PostToolUse hook,
 # registered only in loop workers by the runner's worker settings file. Counts the session's turns = distinct
 # assistant message ids in the transcript; at LOOP_TURN_BUDGET it tells the worker ONCE to hand off (STEP_CONTINUE).
 #

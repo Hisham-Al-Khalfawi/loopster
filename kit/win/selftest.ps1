@@ -1,6 +1,6 @@
 #Requires -Version 7.2
 # Self-test of the PowerShell loop kit with a stand-in for `claude` (no model calls, nothing outside a temp dir).
-# The counterpart of selftest.sh (kit 4.0, WINDOWS.md 6). ASCII only.
+# The counterpart of selftest.sh (kit 4.0). ASCII only.
 #
 #   pwsh -NoProfile -File <kit home>/selftest.ps1      (or kit/win/selftest.ps1 in the kit source)
 #     -List                 print the sections and what each covers

@@ -1,0 +1,12 @@
+{
+  "name": "loopster",
+  "owner": { "name": "halkhalfawi-cpu" },
+  "metadata": { "description": "Loopster: the autonomous loop kit for Claude Code." },
+  "plugins": [
+    {
+      "name": "loopster",
+      "source": "./",
+      "description": "Autonomous loop for Claude Code: skills loop-program and loop-status, and /loopster:setup to install the runtime."
+    }
+  ]
+}

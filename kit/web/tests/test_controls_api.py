@@ -1,4 +1,4 @@
-"""Control routes (S019, docs/web/CONTROLS.md §§ 8, 9): GET /api/controls, POST /api/control, POST /api/action
+"""Control routes (S019, CONTROLS §§ 8, 9): GET /api/controls, POST /api/control, POST /api/action
 on fixture platforms only: a 3.7 fixture and an old-kit fixture (no loop/KIT_VERSION, no loop/controls.py).
 
 Every child gets HOME, LOOP_WEB_STATE, LOOP_PRESETS, LOOP_POLICY and LOOP_CRONTAB_BIN inside the temp folder.
@@ -65,7 +65,7 @@ def make_platform(tmp, name, kit):
                    capture_output=True, cwd=repo)
     loop = repo / "loop"
     if kit == "3.7":
-        (loop / "KIT_VERSION").write_text("3.7.0\n", encoding="utf-8")  # VERSION is 3.6.0 until the release step (S007 note)
+        (loop / "KIT_VERSION").write_text("3.7.0\n", encoding="utf-8")  # a 3.7 platform: the page reads its installed KIT_VERSION
         git(repo, "add", "loop/KIT_VERSION")
     else:
         for f in ("KIT_VERSION", "controls.py"):

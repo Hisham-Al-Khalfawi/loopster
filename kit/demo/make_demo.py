@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Loopster demo: fictional platforms for trying the dashboards without Claude (FEATURES § 8.1, PUBLISH § 4).
+"""Loopster demo: fictional platforms for trying the dashboards without Claude.
 
   python3 make_demo.py [--out DIR] [--state mid] [--now T]       build the demo platforms, print where they are
   python3 make_demo.py run --loop DIR/acme-shop/loop [--interval S] [--steps N]

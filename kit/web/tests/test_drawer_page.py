@@ -1,4 +1,4 @@
-"""Controls drawer page skeleton (docs/web/DRAWER.md §§ 2.7, 3.1, 3.5; S002).
+"""Controls drawer page skeleton (DRAWER §§ 2.7, 3.1, 3.5; S002).
 
 The page served at "/" (loop_web.STATIC) holds the drawer, its top-bar button and the drawer.js route, and still
 has no inline script or style (CSP: default-src 'self'; style-src 'self')."""

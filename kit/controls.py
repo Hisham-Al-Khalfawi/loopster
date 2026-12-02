@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Loop controls (kit 3.7): the catalogue of owner settings, their validators, the overlay and the CLI.
 
-Design: docs/web/CONTROLS.md §§ 1, 7. Precedence, lowest to highest:
+Design: CONTROLS §§ 1, 7. Precedence, lowest to highest:
 kit default < environment < loop/models.conf < overlay loop/.state/controls.json.
 The machine policy (§ 5, <kit home>/policy.json) is read by every 3.7 runner (`policy runner`).
 
@@ -3064,7 +3064,7 @@ def main(argv=None):
     p.add_argument("--windows", default=None, help="windows to read instead of the effective LOOP_RUN_WINDOWS")
     p.add_argument("--tz", default=None, help="zone to read instead of the effective LOOP_RUN_TZ")
     p.add_argument("--now", type=int, default=None, help="epoch to evaluate (default: now)")
-    p = sub.add_parser("rung", help="the model policy for one attempt (CONTROLS § 2.3): base=, planned=, rung=, "
+    p = sub.add_parser("rung", help="the model policy for one attempt: base=, planned=, rung=, "
                                     "top=, fallback=, up= and log= lines for run_loop.sh choose_rung")
     p.add_argument("--program", default="")
     p.add_argument("--step", default="")

@@ -1,5 +1,5 @@
 #Requires -Version 7.2
-# Kit upgrade at a boundary (kit 4.0, WINDOWS.md 2.1): the counterpart of upgrade_helper.sh.
+# Kit upgrade at a boundary (kit 4.0): the counterpart of upgrade_helper.sh.
 #
 #   pwsh -NoProfile -NonInteractive -File loop/.state/upgrade_helper.run.ps1 <repo root> <runner pid>
 #

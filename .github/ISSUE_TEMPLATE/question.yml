@@ -1,0 +1,23 @@
+name: Question
+description: Ask how to do something
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Questions are answered best in Discussions, where others can find the answer. Use this form only if you cannot use Discussions.
+        Read the documentation index (docs/README.md) and the troubleshooting page (docs/troubleshooting.md) first.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: What you want to do, what you tried, and what you saw. Remove tokens and personal paths.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Linux, macOS, Windows (native), Windows (WSL2)]
+    validations:
+      required: true

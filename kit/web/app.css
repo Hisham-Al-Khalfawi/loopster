@@ -1,9 +1,9 @@
-/* Loop dashboard styles. Colour tokens: docs/web/PLAN.md § 8. No inline styles anywhere (CSP). */
+/* Loop dashboard styles. Colour tokens: PLAN § 8. No inline styles anywhere (CSP). */
 :root {
   --bg: #ffffff; --surface: #f5f6f8; --text: #1a1d21; --muted: #5b6470; --border: #d9dde3;
   --accent: #2563eb; --ok: #15803d; --warn: #b45309; --bad: #b91c1c; --run: #7c3aed;
   --radius: 8px; --gap: 12px;
-  /* Chart tokens: docs/web/CHARTS.md § 7 (validated palette). */
+  /* Chart tokens: CHARTS § 7 (validated palette). */
   --chart-1: #257de0; --chart-2: #f47230; --chart-3: #00b894; --chart-4: #f2a600;
   --chart-5: #ee7fac; --chart-6: #008a17; --chart-7: #6a4ce2; --chart-8: #ec4647; --chart-other: #8a929c;
   --seq-1: #6aabf1; --seq-2: #338ced; --seq-3: #2370cd; --seq-4: #1757ac; --seq-5: #0e3d7e;
@@ -431,7 +431,7 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 .tl-bar select { max-width: 100%; min-width: 0; }
 #timeline .lc-card, #activity .lc-card { overflow-x: auto; }
 
-/* Controls drawer (3.9, docs/web/DRAWER.md §§ 2.1–2.2, 3.4): docked ≥ 1200 px, overlay below, full width ≤ 480 px.
+/* Controls drawer (3.9, DRAWER §§ 2.1–2.2, 3.4): docked ≥ 1200 px, overlay below, full width ≤ 480 px.
    Width through the --drawer-w / --drawer-w-eff custom properties set by CSSOM; colours from the tokens only. */
 .ctl-open { margin-left: auto; white-space: nowrap; }
 .ctl-badge { margin-left: 6px; color: var(--accent); border-color: var(--accent); font-variant-numeric: tabular-nums; }

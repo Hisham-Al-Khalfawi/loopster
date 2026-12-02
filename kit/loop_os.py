@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OS seams shared by the kit's Python tools (docs/release/WINDOWS.md § 5). Stdlib only.
+"""OS seams shared by the kit's Python tools (WINDOWS § 5). Stdlib only.
 
 Every Windows branch is chosen by IS_WINDOWS, which tests may override, and every Windows API call sits
 behind a small function (_msvcrt, _win_pid_alive, _win_process_created) that tests replace. The POSIX

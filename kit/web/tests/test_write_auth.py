@@ -1,4 +1,4 @@
-"""Write-path security (S018, docs/web/CONTROLS.md § 6): token file, POST checks in order, rate limit, rotate,
+"""Write-path security (S018, CONTROLS § 6): token file, POST checks in order, rate limit, rotate,
 --read-only, --start / --token / --stop token handling."""
 import contextlib
 import http.client

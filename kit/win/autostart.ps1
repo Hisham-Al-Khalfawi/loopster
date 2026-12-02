@@ -1,5 +1,5 @@
 #Requires -Version 7.2
-# Start this repository's loop at logon and keep it running (kit 4.0, WINDOWS.md 3.7): the counterpart of
+# Start this repository's loop at logon and keep it running (kit 4.0): the counterpart of
 # autostart.sh, with Task Scheduler instead of crontab. A platform opts in; install.ps1 never enables it.
 #
 #   loop/autostart.ps1 enable    write (or refresh) our task \loop-kit\<runner name> and loop/.state/start-env:

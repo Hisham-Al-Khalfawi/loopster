@@ -1,5 +1,5 @@
 #Requires -Version 7.2
-# Start loop/run_loop.ps1 detached and hidden (kit 4.0, WINDOWS.md 2.1, 3.1): the counterpart of loop/start.sh.
+# Start loop/run_loop.ps1 detached and hidden (kit 4.0): the counterpart of loop/start.sh.
 # Safe to call any time: does nothing when a runner is already active (it picks up queued programs by itself).
 #
 #   loop/start.ps1             clear the stop flag, then start if not running
@@ -15,6 +15,7 @@
 #                              commit and queue it again; loop/controls.py undo-plan --step ID shows the dry run
 #   loop/start.ps1 -Stop       set the stop flag: the runner finishes the current step, then exits (code 7); the
 #                              flag stays set until a plain loop/start.ps1 clears it
+#   loop/start.ps1 -Help       this text (an unknown argument without a mode is refused with exit 64)
 # $env:LOOP_FROM_WATCHDOG = '1': never clears the flag; starts nothing while it is set, nor while a kit upgrade
 # is in progress (loop/.state/upgrade-pending younger than 15 min).
 #
@@ -33,6 +34,16 @@ $env:LOOP_DIR = $PSScriptRoot
 . ([System.IO.Path]::Combine($PSScriptRoot, 'lib.ps1'))
 $script:LOOP_LOG_QUIET = $true
 $Rest = @($Rest | Where-Object { $null -ne $_ })
+# -Help / --help / -h print the usage above. Without a mode, any leftover argument is refused (exit 64): an unknown
+# option must never fall through to a start (a start replaces the runner).
+if (@($Rest | Where-Object { $_ -in @('-h', '--help', '-Help', '/?') }).Count -gt 0) {
+    Get-Content -LiteralPath $PSCommandPath -TotalCount 20 | Select-Object -Skip 1 | ForEach-Object { $_ -replace '^# ?', '' }
+    exit 0
+}
+if ($Rest.Count -gt 0 -and -not ($Status -or $Table -or $Steps -or $Controls -or $Undo -or $Stop)) {
+    [Console]::Error.WriteLine("loop/start.ps1: unknown argument '$($Rest[0])' (see loop/start.ps1 -Help)")
+    exit 64
+}
 $script:SESSION = runner_name
 $script:Pwsh = (Get-Process -Id $PID).Path
 
