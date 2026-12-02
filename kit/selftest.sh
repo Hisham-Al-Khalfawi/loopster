@@ -414,8 +414,12 @@ FAKE_SLEEP=3 SOFT_LIMIT=1s ITERATION_TIMEOUT=60s loop/run_loop.sh >/dev/null 2>&
 check "a session past the soft limit is not killed and finishes (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'still running after 1s; letting it finish' loop/loop.log && ! grep -q 'hit the 60s limit' loop/loop.log"
 check "every finished step logs progress with a percentage" grep -qE 'step done: S00[12] \[soft\] — [0-9]+/[0-9]+ steps \([0-9]+%\)' loop/loop.log
 program halt; loop/new_program.sh halt "$T/halt.md" --no-start >/dev/null
+# stop only once the worker runs: a flag or signal that lands before the first step stops with none done
+# (a runner that merely holds the lock has not started a step yet; CI on ubuntu and macOS hit that race)
+iterwait() { waitfor 20 bash -c "tail -n +$(($1 + 1)) loop/loop.log | grep -q -- '--- iteration '"; }
+n0="$(wc -l <loop/loop.log)"
 FAKE_SLEEP=3 "$PWD/loop/detach.sh" runner "$PWD/loop/run_loop.sh" >/dev/null
-for _ in 1 2 3 4 5 6 7 8 9 10; do bash -c '. loop/lib.sh; loop_runner_active' && break; sleep 1; done
+iterwait "$n0"
 loop/start.sh --stop >/dev/null
 loop/waitpid.sh runner 60 >/dev/null
 check "graceful stop finishes the current step, then stops" bash -c "grep -q 'stop requested by stop flag: stopping after the finished step' loop/loop.log && [ \"\$(grep -c '^- \\[x\\]' loop/TASKS.md)\" -eq 1 ] && [ -z \"\$(git status --short)\" ]"
@@ -429,7 +433,7 @@ program sig
 check "new_program with the flag set queues but starts nothing" bash -c "PATH='$T/tmuxbin':\$PATH loop/new_program.sh sig '$T/sig.md' | grep -q 'stop flag set: run loop/start.sh to resume' && [ -f '$SF' ] && ! bash -c '. loop/lib.sh; loop_runner_active'"
 rm -f "$SF"; n0="$(wc -l <loop/loop.log)"
 FAKE_SLEEP=3 "$PWD/loop/detach.sh" runner "$PWD/loop/run_loop.sh" >/dev/null
-for _ in 1 2 3 4 5 6 7 8 9 10; do bash -c '. loop/lib.sh; loop_runner_active' && break; sleep 1; done
+iterwait "$n0"
 kill -TERM "$(cat loop/runner.pid)"
 loop/waitpid.sh runner 60 >/dev/null
 f0=$fails

@@ -200,7 +200,8 @@ out("did it\n" + ("STEP_DONE" if re.search(r"(?m)^- \[ \]", s) else "ALL_TASKS_C
 import time; time.sleep(30)
 '@ | Set-Content -LiteralPath (Join-Path $T 'bin/slow_claude.py') -Encoding utf8NoBOM
 
-function Ps { # <script> <args...>: runs a kit script in a fresh pwsh; returns @{ Code; Out }
+function Invoke-KitScript { # <script> <args...>: runs a kit script in a fresh pwsh; returns @{ Code; Out }
+    # (not `Ps`: on Windows `ps` is a built-in alias of Get-Process, and an alias wins over a function)
     $s = $args[0]; $rest = @($args | Select-Object -Skip 1)
     $o = & $Pwsh -NoProfile -NonInteractive -File $s @rest 2>&1 | Out-String
     return [pscustomobject]@{ Code = $LASTEXITCODE; Out = $o }
@@ -224,7 +225,7 @@ function Program { param([string]$Name, [string]$Header = '- none')
 }
 function BaseRepo { # the working repository of a section: installed, cwd inside. -Ready: project specifics filled in (no S000)
     param([switch]$Ready)
-    NewRepo $App; [void](Ps (Join-Path $Here 'install.ps1') $App); Set-Location $App
+    NewRepo $App; [void](Invoke-KitScript (Join-Path $Here 'install.ps1') $App); Set-Location $App
     if ($Ready) {
         $rules = [System.IO.File]::ReadAllText((Join-Path $App 'loop/RULES.md')) -replace '(?m)^.*PROJECT-SPECIFICS-PENDING.*\r?\n', ''
         [System.IO.File]::WriteAllText((Join-Path $App 'loop/RULES.md'), $rules); git commit -qm rules -- loop/RULES.md
@@ -241,9 +242,9 @@ try {
     # 1. install refuses a non-repo, installs into a repo, is idempotent
     New-Item -ItemType Directory -Path (Join-Path $T 'nogit') | Out-Null
     NewRepo $App
-    Check '1 install.ps1 refuses a directory that is not a git repo' { (Ps (Join-Path $Here 'install.ps1') (Join-Path $T 'nogit')).Code -ne 0 }
-    Check '1 install.ps1 into a repo' { (Ps (Join-Path $Here 'install.ps1') $App).Code -eq 0 }
-    Check '1 install.ps1 is idempotent' { (Ps (Join-Path $Here 'install.ps1') $App).Out -match 'already up to date' }
+    Check '1 install.ps1 refuses a directory that is not a git repo' { (Invoke-KitScript (Join-Path $Here 'install.ps1') (Join-Path $T 'nogit')).Code -ne 0 }
+    Check '1 install.ps1 into a repo' { (Invoke-KitScript (Join-Path $Here 'install.ps1') $App).Code -eq 0 }
+    Check '1 install.ps1 is idempotent' { (Invoke-KitScript (Join-Path $Here 'install.ps1') $App).Out -match 'already up to date' }
     Check '1 rules start with project specifics pending' { (Get-Content -Raw (Join-Path $App 'loop/RULES.md')) -match 'PROJECT-SPECIFICS-PENDING' }
 
     # 1b. controls.py, KIT_VERSION and the ps1 set installed and committed; overlay and queue folders ignored;
@@ -258,11 +259,11 @@ try {
     Check '1b install ignores the overlay and the queue folders' {
         git check-ignore -q loop/.state/controls.json; $a = $LASTEXITCODE; git check-ignore -q loop/queue/held/x.md; ($a -eq 0) -and ($LASTEXITCODE -eq 0)
     }
-    $env:PAUSE_SECONDS = $null; $c = (Ps loop/start.ps1 -Controls).Out; $env:PAUSE_SECONDS = '0'
+    $env:PAUSE_SECONDS = $null; $c = (Invoke-KitScript loop/start.ps1 -Controls).Out; $env:PAUSE_SECONDS = '0'
     Check '1b start.ps1 -Controls lists the keys with source default' { ($c -match '(?m)^MAX_ITERATIONS +default ') -and ($c -match '(?m)^PAUSE_SECONDS +default ') }
 
     # 4. platform segregation: same folder name, different paths -> different runners
-    $B = Join-Path $T 'b/app'; NewRepo $B; [void](Ps (Join-Path $Here 'install.ps1') $B)
+    $B = Join-Path $T 'b/app'; NewRepo $B; [void](Invoke-KitScript (Join-Path $Here 'install.ps1') $B)
     $na = Lib (Join-Path $App 'loop') 'runner_name'; $nb = Lib (Join-Path $B 'loop') 'runner_name'
     Check "4 same folder name, different paths: different runner names ($na / $nb)" { $na -and $nb -and ($na -ne $nb) -and ($na -match '^loop-app-[0-9a-f]{6}$') }
 
@@ -279,12 +280,12 @@ try {
     BaseRepo
     # 2. validation, S000 insertion, queueing, running, archive, push guard
     [System.IO.File]::WriteAllText((Join-Path $T 'bad.md'), "## Context loading`n- [ ] **S001** no verify clause`n")
-    Check '2 new_program.ps1 rejects a step without Verify' { (Ps loop/new_program.ps1 bad (Join-Path $T 'bad.md') -NoStart).Code -ne 0 }
+    Check '2 new_program.ps1 rejects a step without Verify' { (Invoke-KitScript loop/new_program.ps1 bad (Join-Path $T 'bad.md') -NoStart).Code -ne 0 }
     Program alpha '- format: `- [ ] **S000** {rung:opus-medium} What to do. Verify: true`'; Program beta
-    Check '2 new_program.ps1 installs the first program' { (Ps loop/new_program.ps1 alpha (Join-Path $T 'alpha.md') -NoStart).Code -eq 0 }
+    Check '2 new_program.ps1 installs the first program' { (Invoke-KitScript loop/new_program.ps1 alpha (Join-Path $T 'alpha.md') -NoStart).Code -eq 0 }
     Check '2 first program gets S000, even with a step-format example in its header' { (Get-Content loop/TASKS.md) -match '^- \[ \] \*\*S000\*\*' }
-    Check '2 second program is queued' { (Ps loop/new_program.ps1 beta (Join-Path $T 'beta.md') -NoStart).Out -match 'queued' }
-    $r = Ps loop/run_loop.ps1
+    Check '2 second program is queued' { (Invoke-KitScript loop/new_program.ps1 beta (Join-Path $T 'beta.md') -NoStart).Out -match 'queued' }
+    $r = Invoke-KitScript loop/run_loop.ps1
     Check "2 runner exits 0 when everything is done (rc=$($r.Code))" { $r.Code -eq 0 }
     Check '2 both programs archived' { @(Get-ChildItem loop/archive -Directory).Count -eq 2 }
     Check '2 queued program started automatically' { (Get-Content -Raw loop/loop.log) -match 'started program beta' }
@@ -296,14 +297,14 @@ try {
   'runner' {
     BaseRepo -Ready
     # 3. one runner per repo (exit 5), waitpid, escalation, safety cap, soft limit, graceful stop
-    Program gamma; [void](Ps loop/new_program.ps1 gamma (Join-Path $T 'gamma.md') -NoStart)
-    $env:FAKE_SLEEP = '4'; [void](Ps loop/detach.ps1 runner $Pwsh -NoProfile -NonInteractive -File (Join-Path $PWD 'loop/run_loop.ps1')); $env:FAKE_SLEEP = $null
+    Program gamma; [void](Invoke-KitScript loop/new_program.ps1 gamma (Join-Path $T 'gamma.md') -NoStart)
+    $env:FAKE_SLEEP = '4'; [void](Invoke-KitScript loop/detach.ps1 runner $Pwsh -NoProfile -NonInteractive -File (Join-Path $PWD 'loop/run_loop.ps1')); $env:FAKE_SLEEP = $null
     [void](WaitActive $true)
-    Check '3 a second runner in the same repo is refused (exit 5)' { (Ps loop/run_loop.ps1).Code -eq 5 }
-    Check '3 waitpid.ps1 sees the runner finish' { (Ps loop/waitpid.ps1 runner 90).Code -eq 0 }
-    Program esc; [void](Ps loop/new_program.ps1 esc (Join-Path $T 'esc.md') -NoStart)
+    Check '3 a second runner in the same repo is refused (exit 5)' { (Invoke-KitScript loop/run_loop.ps1).Code -eq 5 }
+    Check '3 waitpid.ps1 sees the runner finish' { (Invoke-KitScript loop/waitpid.ps1 runner 90).Code -eq 0 }
+    Program esc; [void](Invoke-KitScript loop/new_program.ps1 esc (Join-Path $T 'esc.md') -NoStart)
     Set-Content -LiteralPath $env:FAKE_LOG -Value $null
-    $env:FAKE_ONCE = Join-Path $T 'esc-once'; $r = Ps loop/run_loop.ps1; $env:FAKE_ONCE = $null
+    $env:FAKE_ONCE = Join-Path $T 'esc-once'; $r = Invoke-KitScript loop/run_loop.ps1; $env:FAKE_ONCE = $null
     Check "3 a handoff escalates the next attempt one rung, the program finishes (rc=$($r.Code))" {
         $m = @(Get-Content $env:FAKE_LOG | Where-Object { $_ })
         ($r.Code -eq 0) -and ((Get-Content -Raw loop/loop.log) -match 'not finished on \S+; next attempt escalates to') -and ($m.Count -ge 2) -and (($m[0] -replace 'push_rc=\d+ ') -ne ($m[1] -replace 'push_rc=\d+ '))
@@ -312,16 +313,16 @@ try {
   'limits' {
     BaseRepo -Ready
     # 3. safety cap, soft limit
-    Program slow; [void](Ps loop/new_program.ps1 slow (Join-Path $T 'slow.md') -NoStart)
+    Program slow; [void](Invoke-KitScript loop/new_program.ps1 slow (Join-Path $T 'slow.md') -NoStart)
     $env:LOOP_CLAUDE_BIN = Join-Path $T 'bin/slow_claude.py'; $env:ITERATION_TIMEOUT = '2s'; $env:STALL_LIMIT = '1'; $env:MAX_ITERATIONS = '2'
-    [void](Ps loop/run_loop.ps1)
+    [void](Invoke-KitScript loop/run_loop.ps1)
     $env:LOOP_CLAUDE_BIN = $fixed.LOOP_CLAUDE_BIN; $env:ITERATION_TIMEOUT = $null; $env:STALL_LIMIT = $null; $env:MAX_ITERATIONS = $null
     Check '3 a session over the safety cap is killed' { (Get-Content -Raw loop/loop.log) -match 'hit the 2s limit' }
     # leave the slow program behind: archive it by finishing its steps with the normal stand-in
-    [void](Ps loop/run_loop.ps1)
-    Program soft; [void](Ps loop/new_program.ps1 soft (Join-Path $T 'soft.md') -NoStart)
+    [void](Invoke-KitScript loop/run_loop.ps1)
+    Program soft; [void](Invoke-KitScript loop/new_program.ps1 soft (Join-Path $T 'soft.md') -NoStart)
     $env:FAKE_SLEEP = '3'; $env:SOFT_LIMIT = '1s'; $env:ITERATION_TIMEOUT = '60s'
-    $r = Ps loop/run_loop.ps1
+    $r = Invoke-KitScript loop/run_loop.ps1
     $env:FAKE_SLEEP = $null; $env:SOFT_LIMIT = $null; $env:ITERATION_TIMEOUT = $null
     $log = Get-Content -Raw loop/loop.log
     Check "3 a session past the soft limit is not killed and finishes (rc=$($r.Code))" { ($r.Code -eq 0) -and ($log -match 'still running after 1s; letting it finish') -and ($log -notmatch 'hit the 60s limit') }
@@ -330,23 +331,23 @@ try {
   'stop' {
     BaseRepo -Ready
     # 3. graceful stop
-    Program halt; [void](Ps loop/new_program.ps1 halt (Join-Path $T 'halt.md') -NoStart)
-    $env:FAKE_SLEEP = '3'; [void](Ps loop/detach.ps1 runner $Pwsh -NoProfile -NonInteractive -File (Join-Path $PWD 'loop/run_loop.ps1')); $env:FAKE_SLEEP = $null
+    Program halt; [void](Invoke-KitScript loop/new_program.ps1 halt (Join-Path $T 'halt.md') -NoStart)
+    $env:FAKE_SLEEP = '3'; [void](Invoke-KitScript loop/detach.ps1 runner $Pwsh -NoProfile -NonInteractive -File (Join-Path $PWD 'loop/run_loop.ps1')); $env:FAKE_SLEEP = $null
     [void](WaitActive $true)
-    [void](Ps loop/start.ps1 -Stop)
-    [void](Ps loop/waitpid.ps1 runner 90)
+    [void](Invoke-KitScript loop/start.ps1 -Stop)
+    [void](Invoke-KitScript loop/waitpid.ps1 runner 90)
     Check '3 graceful stop finishes the current step, then stops' { ((Get-Content -Raw loop/loop.log) -match 'stop requested by stop flag: stopping after the finished step') -and ((Ticked) -eq 1) -and (IsClean) }
 
     # 3a. the stop flag persists until a hand-run start.ps1 clears it
     $SF = Join-Path (git rev-parse --absolute-git-dir) 'loop-stop'
     Check '3a the runner leaves the stop flag set' { Test-Path -LiteralPath $SF }
-    $r = Ps loop/run_loop.ps1
+    $r = Invoke-KitScript loop/run_loop.ps1
     Check "3a a runner started with the flag set exits 7 before any worker runs (rc=$($r.Code))" { ($r.Code -eq 7) -and ((Ticked) -eq 1) -and (Test-Path -LiteralPath $SF) }
-    Check '3a start.ps1 -Status prints stop flag: set' { (Ps loop/start.ps1 -Status).Out -match '(?m)^stop flag: set\r?$' }
-    Check '3a start.ps1 -Stop with no runner active says so' { ((Ps loop/start.ps1 -Stop).Out -match 'stop flag set: no runner active') -and (Test-Path -LiteralPath $SF) }
-    $env:LOOP_FROM_WATCHDOG = '1'; $o = (Ps loop/start.ps1).Out; $env:LOOP_FROM_WATCHDOG = $null
+    Check '3a start.ps1 -Status prints stop flag: set' { (Invoke-KitScript loop/start.ps1 -Status).Out -match '(?m)^stop flag: set\r?$' }
+    Check '3a start.ps1 -Stop with no runner active says so' { ((Invoke-KitScript loop/start.ps1 -Stop).Out -match 'stop flag set: no runner active') -and (Test-Path -LiteralPath $SF) }
+    $env:LOOP_FROM_WATCHDOG = '1'; $o = (Invoke-KitScript loop/start.ps1).Out; $env:LOOP_FROM_WATCHDOG = $null
     Check '3a start.ps1 from the watchdog keeps the flag and starts nothing' { ($o -match 'stop flag set') -and (Test-Path -LiteralPath $SF) -and ((Lib (Join-Path $PWD 'loop') 'loop_runner_active') -ne 'True') }
-    $env:FAKE_SLEEP = '1'; $o = (Ps loop/start.ps1).Out; $env:FAKE_SLEEP = $null
+    $env:FAKE_SLEEP = '1'; $o = (Invoke-KitScript loop/start.ps1).Out; $env:FAKE_SLEEP = $null
     Check '3a start.ps1 clears the flag and starts a runner' { ($o -match 'loop started') -and -not (Test-Path -LiteralPath $SF) }
     [void](WaitActive $false)
     # start.ps1 hands its environment to the runner through loop/.state/start-env, which run_loop.ps1 reads first:
@@ -358,13 +359,13 @@ try {
   'detach' {
     BaseRepo -Ready
     # 3b. detach.ps1 records the real job; waitpid.ps1 124 while it runs; Note lines do not disturb the runner
-    [void](Ps loop/detach.ps1 probe $Python -c 'import time; time.sleep(6)')
+    [void](Invoke-KitScript loop/detach.ps1 probe $Python -c 'import time; time.sleep(6)')
     $ppid_ = [int]((Get-Content -Raw loop/probe.pid).Trim() -split '\s+')[0]
     Check '3b detach.ps1 pid file names a running job' { $null -ne (Get-Process -Id $ppid_ -ErrorAction SilentlyContinue) }
-    Check '3b waitpid.ps1 reports a still-running job with 124' { (Ps loop/waitpid.ps1 probe 1).Code -eq 124 }
+    Check '3b waitpid.ps1 reports a still-running job with 124' { (Invoke-KitScript loop/waitpid.ps1 probe 1).Code -eq 124 }
     [System.IO.File]::WriteAllText((Join-Path $T 'notes.md'), "# Loop tasks - notes`n`n## Context loading`n- none`n- Note from S000: applies to all steps`n`n## T1`n`n- [ ] **S001** one. Verify: true`n  - Note from S000: do it differently`n- [ ] **S002** two. Verify: true`n")
-    Check '3b new_program.ps1 accepts steps carrying Note lines' { (Ps loop/new_program.ps1 notes (Join-Path $T 'notes.md') -NoStart).Code -eq 0 }
-    $r = Ps loop/run_loop.ps1
+    Check '3b new_program.ps1 accepts steps carrying Note lines' { (Invoke-KitScript loop/new_program.ps1 notes (Join-Path $T 'notes.md') -NoStart).Code -eq 0 }
+    $r = Invoke-KitScript loop/run_loop.ps1
     Check "3b runner completes a program whose steps carry Note lines (rc=$($r.Code))" { $r.Code -eq 0 }
     Check '3b Note lines are kept in the archived program' { @(Get-ChildItem loop/archive -Directory -Filter '*-notes' | ForEach-Object { Get-Content -Raw (Join-Path $_.FullName 'TASKS.md') }) -match '  - Note from S000: do it differently' }
 
@@ -382,8 +383,8 @@ try {
     BaseRepo -Ready
     # 3g. claude missing: the runner refuses to start with a clear message
     $env:LOOP_CLAUDE_BIN = Join-Path $T 'bin/no-such-claude'
-    Program miss; [void](Ps loop/new_program.ps1 miss (Join-Path $T 'miss.md') -NoStart)
-    $r = Ps loop/run_loop.ps1
+    Program miss; [void](Invoke-KitScript loop/new_program.ps1 miss (Join-Path $T 'miss.md') -NoStart)
+    $r = Invoke-KitScript loop/run_loop.ps1
     $env:LOOP_CLAUDE_BIN = $fixed.LOOP_CLAUDE_BIN
     Check "3g a missing claude stops the runner with a message (rc=$($r.Code))" { ($r.Code -ne 0) -and ((Get-Content -Raw loop/loop.log) -match 'no-such-claude not found on PATH') }
 
