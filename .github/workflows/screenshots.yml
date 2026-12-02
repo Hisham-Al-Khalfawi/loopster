@@ -30,6 +30,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+      - name: Time zone data for Python (Windows has no tz database; LOOP_TZ=UTC needs it)
+        run: python -m pip install --disable-pip-version-check -q tzdata
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
@@ -52,14 +54,14 @@ jobs:
               Copy-Item -Destination (Join-Path $demo "$p/loop")
           }
           "DEMO=$demo" >> $env:GITHUB_ENV
-      - name: Stand-in runner holds S014
+      - name: Capture the terminal output and the screenshots (stand-in runner holds S014)
+        # One step: the runner ends a step's background processes when the step ends.
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'standin.log'
-          Start-Process python -ArgumentList '-B', 'kit/demo/make_demo.py', 'run', '--loop', "$env:DEMO/acme-shop/loop", '--interval', '3600' `
-            -RedirectStandardOutput $log -RedirectStandardError "$log.err" -WindowStyle Hidden
+          $standin = Start-Process python -ArgumentList '-B', 'kit/demo/make_demo.py', 'run', '--loop', "$env:DEMO/acme-shop/loop", '--interval', '3600' `
+            -RedirectStandardOutput $log -RedirectStandardError "$log.err" -WindowStyle Hidden -PassThru
           Start-Sleep -Seconds 5
-      - name: Capture the terminal output on Windows
-        run: |
+          if ($standin.HasExited) { Get-Content $log, "$log.err"; throw "stand-in runner exited ($($standin.ExitCode))" }
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $OutputEncoding = [Text.Encoding]::UTF8
           $work = Join-Path $env:RUNNER_TEMP 'work'
@@ -70,6 +72,9 @@ jobs:
           pwsh -NoProfile -File loop/start.ps1 -Table > "$work/table.ans" 2>&1
           python -B loop/dashboard.py --once --tz UTC > "$work/dash.ans" 2>&1
           Pop-Location
+          if (Select-String -Quiet -Pattern 'runner: not running' "$work/status.ans") {
+            Get-Content "$work/status.ans", $log, "$log.err"; throw 'the stand-in runner is not seen as running'
+          }
           $fwd = $env:DEMO -replace '\\', '/'
           foreach ($n in 'status', 'table', 'dash') {
             Get-Content -Raw -Encoding utf8 "$work/$n.ans" |
@@ -77,17 +82,16 @@ jobs:
                 --replace "$($env:DEMO)=C:\Users\demo" --replace "$fwd=C:/Users/demo" > "$work/$n.html"
             Write-Host "--- $n"; Get-Content "$work/$n.ans" | Select-Object -First 40
           }
-          "WORK=$work" >> $env:GITHUB_ENV
-      - name: Screenshots
-        run: |
-          $out = Join-Path $env:WORK 'out'
-          node tools/screenshots/shots.mjs --demo $env:DEMO --out $out --term $env:WORK --python python `
+          $out = Join-Path $work 'out'
+          node tools/screenshots/shots.mjs --demo $env:DEMO --out $out --term $work --python python `
             --only 'web-overview-light,win-start-status,win-start-table,win-dashboard' `
             --termmap 'status:win-start-status,table:win-start-table,dash:win-dashboard'
           Move-Item (Join-Path $out 'web-overview-light.png') (Join-Path $out 'win-web-overview.png') -Force
           $names = 'win-web-overview', 'win-start-status', 'win-start-table', 'win-dashboard'
           foreach ($n in $names) { if (-not (Test-Path (Join-Path $out "$n.png"))) { throw "missing $n.png" } }
           Get-ChildItem $out | Format-Table Name, Length
+          Stop-Process -Id $standin.Id -ErrorAction SilentlyContinue
+          "WORK=$work" >> $env:GITHUB_ENV
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-screenshots
