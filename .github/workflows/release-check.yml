@@ -92,16 +92,21 @@ jobs:
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'demo'
           Push-Location (Join-Path $out 'acme-shop')
-          python loop\status.py | Select-Object -First 25
-          if ($LASTEXITCODE -ne 0) { throw "status.py exit $LASTEXITCODE" }
+          # Capture first: `| Select-Object -First` stops a native command early and spoils its exit code.
+          $t = python loop\status.py
+          $rc = $LASTEXITCODE
+          $t | Select-Object -First 25
+          if ($rc -ne 0) { throw "status.py exit $rc" }
           Pop-Location
           $app = Join-Path $env:RUNNER_TEMP 'my-app'
           New-Item -ItemType Directory $app | Out-Null
           git -C $app init -q; git -C $app commit -q --allow-empty -m init
           & "$HOME\.claude\loop-kit\install.ps1" $app | Select-Object -Last 3
           Set-Location $app
-          & .\loop\start.ps1 -Table | Select-Object -First 15
-          if (-not $?) { throw 'start.ps1 -Table failed' }
+          $t = & .\loop\start.ps1 -Table
+          $rc = $LASTEXITCODE
+          $t | Select-Object -First 15
+          if ($rc -ne 0) { throw "start.ps1 -Table exit $rc" }
 
       - name: Uninstall
         run: |
