@@ -63,8 +63,10 @@ kit/win/selftest.ps1        -   all   -
 kit/win/selftest_map.ps1    -
 kit/win/*                   -   all   all
 
-# Not tested by any of the three
+# Not tested by any of the three (kit/demo and kit/bin: python3 -B -m unittest kit/web/tests/test_demo.py)
 kit/README.md               -
+kit/demo/*                  -
+kit/bin/*                   -
 kit/make_bootstrap.sh       -
 make_bundle.sh              -
 uninstall.sh                -

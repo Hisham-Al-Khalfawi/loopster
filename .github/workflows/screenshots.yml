@@ -1,0 +1,95 @@
+# Windows screenshots for the docs (docs/images/windows/), run by hand:
+#   gh workflow run screenshots.yml -R <owner>/<repo>; gh run download <run id> -n windows-screenshots
+# Builds the demo (fictional platforms only), lets the demo's stand-in runner hold step S014, captures the
+# real PowerShell / Python output on Windows and renders it (Campbell theme) to PNG, and shoots the web page
+# in Chromium on Windows. No secrets; the fake `claude` from ci-setup stays first on PATH.
+name: Screenshots (Windows)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+      LOOP_TZ: UTC
+      COLUMNS: "110"
+      LINES: "45"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/ci-setup
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Playwright with Chromium
+        run: |
+          $pw = Join-Path $env:RUNNER_TEMP 'pw'
+          New-Item -ItemType Directory -Force $pw | Out-Null
+          Push-Location $pw
+          npm init -y | Out-Null
+          npm i --no-audit --no-fund playwright | Out-Null
+          npx playwright install chromium
+          Pop-Location
+          "NODE_PATH=$pw\node_modules" >> $env:GITHUB_ENV
+      - name: Demo with the PowerShell scripts in its loops
+        run: |
+          $demo = Join-Path $env:RUNNER_TEMP 'demo'
+          python -B tools/demo/make_demo.py --out $demo
+          foreach ($p in 'acme-shop', 'acme-api') {
+            Get-ChildItem kit/win/*.ps1 | Where-Object { $_.Name -notin 'selftest.ps1', 'selftest_map.ps1', 'install.ps1' } |
+              Copy-Item -Destination (Join-Path $demo "$p/loop")
+          }
+          "DEMO=$demo" >> $env:GITHUB_ENV
+      - name: Stand-in runner holds S014
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'standin.log'
+          Start-Process python -ArgumentList '-B', 'kit/demo/make_demo.py', 'run', '--loop', "$env:DEMO/acme-shop/loop", '--interval', '3600' `
+            -RedirectStandardOutput $log -RedirectStandardError "$log.err" -WindowStyle Hidden
+          Start-Sleep -Seconds 5
+      - name: Capture the terminal output on Windows
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $OutputEncoding = [Text.Encoding]::UTF8
+          $work = Join-Path $env:RUNNER_TEMP 'work'
+          New-Item -ItemType Directory -Force $work | Out-Null
+          Remove-Item Env:LOOP_TURN_BUDGET, Env:LOOP_STEP_ID, Env:LOOP_TURN_STATE -ErrorAction SilentlyContinue
+          Push-Location (Join-Path $env:DEMO 'acme-shop')
+          pwsh -NoProfile -File loop/start.ps1 -Status > "$work/status.ans" 2>&1
+          pwsh -NoProfile -File loop/start.ps1 -Table > "$work/table.ans" 2>&1
+          python -B loop/dashboard.py --once --tz UTC > "$work/dash.ans" 2>&1
+          Pop-Location
+          $fwd = $env:DEMO -replace '\\', '/'
+          foreach ($n in 'status', 'table', 'dash') {
+            Get-Content -Raw -Encoding utf8 "$work/$n.ans" |
+              python -B tools/screenshots/ansi2html.py --theme campbell --title 'Output on Windows, rendered (demo data)' `
+                --replace "$($env:DEMO)=C:\Users\demo" --replace "$fwd=C:/Users/demo" > "$work/$n.html"
+            Write-Host "--- $n"; Get-Content "$work/$n.ans" | Select-Object -First 40
+          }
+          "WORK=$work" >> $env:GITHUB_ENV
+      - name: Screenshots
+        run: |
+          $out = Join-Path $env:WORK 'out'
+          node tools/screenshots/shots.mjs --demo $env:DEMO --out $out --term $env:WORK --python python `
+            --only 'web-overview-light,win-start-status,win-start-table,win-dashboard' `
+            --termmap 'status:win-start-status,table:win-start-table,dash:win-dashboard'
+          Move-Item (Join-Path $out 'web-overview-light.png') (Join-Path $out 'win-web-overview.png') -Force
+          $names = 'win-web-overview', 'win-start-status', 'win-start-table', 'win-dashboard'
+          foreach ($n in $names) { if (-not (Test-Path (Join-Path $out "$n.png"))) { throw "missing $n.png" } }
+          Get-ChildItem $out | Format-Table Name, Length
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-screenshots
+          path: ${{ env.WORK }}/out/*.png
+          if-no-files-found: error

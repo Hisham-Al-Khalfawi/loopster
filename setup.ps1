@@ -118,6 +118,14 @@ foreach ($d in @($KIT, (Join-Path $KIT 'web'), (Join-Path $CLAUDE_HOME 'skills')
 Get-ChildItem -LiteralPath (Join-Path $SRC 'kit') -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $KIT -Force }
 [void][System.IO.Directory]::CreateDirectory((Join-Path $KIT 'engine'))
 Get-ChildItem -LiteralPath (Join-Path (Join-Path $SRC 'kit') 'engine') -File -Filter '*.py' | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $KIT 'engine') -Force }
+# the demo generator and the loop-kit command (kit 4.0: `loop-kit demo`)
+foreach ($sub in 'demo', 'bin') {
+    $from = Join-Path (Join-Path $SRC 'kit') $sub
+    if (Test-Path -LiteralPath $from) {
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $KIT $sub))
+        Get-ChildItem -LiteralPath $from -File | Where-Object { $_.Extension -ne '.pyc' } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $KIT $sub) -Force }
+    }
+}
 Get-ChildItem -LiteralPath (Join-Path (Join-Path $SRC 'kit') 'web') -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $KIT 'web') -Force }
 $winDir = Join-Path (Join-Path $SRC 'kit') 'win'
 if (Test-Path -LiteralPath $winDir) {

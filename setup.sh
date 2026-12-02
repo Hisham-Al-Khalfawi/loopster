@@ -67,6 +67,11 @@ for f in "$SRC"/kit/web/*; do if [ -f "$f" ]; then cp "$f" "$KIT/web/"; fi; done
 # shared engine modules (kit 4.0): files only, kit/engine/tests and __pycache__ stay out
 mkdir -p "$KIT/engine"
 for f in "$SRC"/kit/engine/*.py; do if [ -f "$f" ]; then cp "$f" "$KIT/engine/"; fi; done
+# the demo generator and the loop-kit command (kit 4.0: `loop-kit demo`), files only
+for d in demo bin; do
+  if [ -d "$SRC/kit/$d" ]; then mkdir -p "$KIT/$d"; for f in "$SRC/kit/$d"/*; do if [ -f "$f" ]; then cp "$f" "$KIT/$d/"; fi; done; fi
+done
+[ -f "$KIT/bin/loop-kit" ] && chmod +x "$KIT/bin/loop-kit" "$KIT/demo/make_demo.py"
 # Windows (PowerShell 7) set, flat beside the bash set, so one bundle serves every OS: install.sh copies it into
 # each project's loop/, and upgrade_helper.ps1 calls <kit home>/install.ps1
 if [ -d "$SRC/kit/win" ]; then for f in "$SRC"/kit/win/*.ps1; do if [ -f "$f" ]; then cp "$f" "$KIT/"; fi; done; fi
