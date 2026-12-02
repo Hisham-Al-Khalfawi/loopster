@@ -1,0 +1,3362 @@
+#!/usr/bin/env python3
+"""Loop controls (kit 3.7): the catalogue of owner settings, their validators, the overlay and the CLI.
+
+Design: docs/web/CONTROLS.md §§ 1, 7. Precedence, lowest to highest:
+kit default < environment < loop/models.conf < overlay loop/.state/controls.json.
+The machine policy (§ 5, <kit home>/policy.json) is read by every 3.7 runner (`policy runner`).
+
+Usage: python3 -B loop/controls.py [--loop-dir DIR] get|set|unset|reset|undo|log|preset|show|env|window-next|request|apply|undo-plan|request-cancel|policy ...
+Requests (one-off actions that change committed loop files) are queued in loop/.state/requests/ and
+applied by a single writer (CONTROLS § 1.4).
+Stdlib only.
+"""
+import sys
+
+sys.dont_write_bytecode = True
+
+import argparse  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+import time  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import loop_os  # noqa: E402  (OS seams: locks, pids, atomic replace; WINDOWS § 5)
+
+DEFAULT_LADDER = "haiku-low sonnet-medium sonnet-high sonnet-xhigh opus-medium opus-high opus-xhigh fable-high"
+TRIAL_PIN_RE_DEFAULT = ("(^|[^a-z])(recon|plan|design|expand|review|audit|verif|record|release|migrat|secur|"
+                        "secret|credential|auth|permission|crypt|diagnos)")
+OVERLAY_VERSION = 1
+SOURCES = ("default", "config", "env", "models.conf", "overlay", "policy")
+LOG_MAX = 1024 * 1024           # controls.log rotates past 1 MB (one generation kept)
+LOG_TEXT_MAX = 200
+OVERLAY_KINDS = ("set", "unset", "reset", "preset", "undo")
+UNDOABLE = ("set", "unset", "reset", "preset")
+PRESET_NAME_RE = re.compile(r"^[A-Za-z0-9 _-]{1,40}\Z")
+# CONTROLS § 7.5; None = clear every overlay value (Balanced), a None value = remove that key
+BUILTIN_PRESETS = {
+    "Balanced": None,
+    "Economy": {"LOOP_CEILING_RUNG": "opus-high", "LOOP_FABLE_FALLBACK": "opus-high", "LOOP_DOWNGRADE_AT": "60",
+                "LOOP_STEP_TOKEN_CAP": "3", "LOOP_ESCALATE_BY": "1"},
+    "Quality": {"LOOP_FLOOR_RUNG": "opus-medium", "LOOP_CEILING_RUNG": None, "LOOP_DOWNGRADE_AT": "0",
+                "LOOP_ESCALATE_BY": "2", "LOOP_RUNG_TRIAL": "off"},
+    "Night only": {"LOOP_RUN_WINDOWS": "daily 22:00-07:00", "LOOP_RUN_TZ": None},
+    "Protect interactive": {"LOOP_GUARD_WEEKLY": "85", "LOOP_GUARD_5H": "80", "LOOP_DOWNGRADE_AT": "70",
+                            "LOOP_CEILING_RUNG": "opus-high"},
+}
+
+
+class ControlError(ValueError):
+    """A value, key or change the catalogue refuses. The message is shown to the owner."""
+
+
+class ConflictError(ControlError):
+    """A valid request the current state refuses (no step running, kit is current, nothing to undo …): exit 3,
+    HTTP 409 on the web server (CONTROLS § 9)."""
+
+
+def _k(group, typ, default, since, applies, read_by, **spec):
+    return dict(group=group, type=typ, default=default, since=since, applies=applies, read_by=read_by, **spec)
+
+
+H = 3600
+# CONTROLS § 7.2, one entry per row. Ranges: lo/hi (seconds for durations), zero_ok = 0 allowed outside it.
+CATALOGUE = {
+    "SOFT_LIMIT": _k("Time", "duration", "15m", "≤3.0", "attempt start", "run_worker", lo=60, hi=24 * H),
+    "ITERATION_TIMEOUT": _k("Time", "duration", "60m", "≤3.0", "attempt start", "run_worker", lo=300, hi=24 * H),
+    "LOOP_RELATIVE_CAP": _k("Time", "ratio", "0", "3.7", "attempt start", "attempt watchdog", lo=1.0, hi=20.0),
+    "LOOP_RELATIVE_CAP_FLOOR": _k("Time", "duration", "20m", "3.7", "attempt start", "attempt watchdog",
+                                  lo=60, hi=24 * H),
+    "PAUSE_SECONDS": _k("Time", "int", "2", "≤3.0", "next", "end of iteration", lo=0, hi=3600),
+    "LOOP_RUN_WINDOWS": _k("Time", "windows", "", "3.7", "wait", "pre_attempt_gate #3"),
+    "LOOP_RUN_TZ": _k("Time", "tz", "", "3.7", "wait", "pre_attempt_gate #3"),
+    "MAX_ITERATIONS": _k("Runner", "int", "0", "≤3.0", "next", "pre_attempt_gate #1", lo=0, hi=100000),
+    "LOOP_LADDER": _k("Models", "ladder", DEFAULT_LADDER, "≤3.0", "next", "choose_rung, top_rung"),
+    "LOOP_DEFAULT_RUNG": _k("Models", "rung", "opus-medium", "≤3.0", "next", "choose_rung 1"),
+    "LOOP_FLOOR_RUNG": _k("Models", "rung", "", "≤3.0", "next", "choose_rung 5", empty_ok=True),
+    "LOOP_CEILING_RUNG": _k("Models", "rung", "", "3.7", "next", "choose_rung 6, 8, 9, 10", empty_ok=True),
+    "LOOP_ALLOWED_RUNGS": _k("Models", "rungs", "", "3.7", "next", "choose_rung 4, 8"),
+    "LOOP_ESCALATE": _k("Models", "bool", "1", "≤3.0", "next", "choose_rung 8"),
+    "LOOP_ESCALATE_BY": _k("Models", "int", "1", "3.7", "next", "choose_rung 8", lo=1, hi=2),
+    "LOOP_FABLE_FALLBACK": _k("Models", "rung", "opus-xhigh", "≤3.0", "next", "choose_rung 10, FORCE_RUNG"),
+    "LOOP_MODEL_SELECTION": _k("Models", "bool", "1", "≤3.0", "next", "run_worker"),
+    "LOOP_RUNG_TRIAL": _k("Models", "enum", "off", "3.1", "next", "trial_arm, choose_rung 7",
+                          choices=("off", "alternate", "all")),
+    "LOOP_RUNG_TRIAL_FLOOR": _k("Models", "rung", "sonnet-medium", "3.1", "next", "choose_rung 7"),
+    "LOOP_RUNG_TRIAL_PIN_RE": _k("Models", "ere", TRIAL_PIN_RE_DEFAULT, "3.1", "next", "trial_arm"),
+    "LOOP_DOWNGRADE_AT": _k("Models", "percent", "0", "3.7", "next", "choose_rung 3"),
+    "STALL_LIMIT": _k("Retries", "int", "3", "≤3.0", "next", "stuck_reason", lo=1, hi=20),
+    "LOOP_DIAGNOSE": _k("Retries", "bool", "1", "3.7", "next", "step_stuck"),
+    "LOOP_TURN_BUDGET": _k("Budget", "int", "50", "3.1", "next", "worker_launch_prep", lo=10, hi=1000,
+                           zero_ok=True),
+    "LOOP_MAX_CONTINUES": _k("Budget", "int", "4", "3.1", "next", "continue path", lo=0, hi=50),
+    "LOOP_STEP_TOKEN_CAP": _k("Budget", "ratio", "0", "3.7", "attempt start", "attempt watchdog", lo=1.0, hi=50.0),
+    "LOOP_PROGRAM_TOKEN_BUDGET": _k("Budget", "count", "0", "3.7", "wait", "pre_attempt_gate #4", hi=10 ** 10),
+    "LOOP_PROGRAM_COST_BUDGET": _k("Budget", "money", "0", "3.7", "wait", "pre_attempt_gate #4", hi=1000000),
+    "LOOP_DAY_TOKEN_CAP": _k("Budget", "count", "0", "3.7", "wait", "pre_attempt_gate #5", hi=10 ** 10),
+    "LOOP_DAY_COST_CAP": _k("Budget", "money", "0", "3.7", "wait", "pre_attempt_gate #5", hi=1000000),
+    "LOOP_GUARD_WEEKLY": _k("Budget", "percent", "0", "3.7", "wait", "pre_attempt_gate #6"),
+    "LOOP_GUARD_5H": _k("Budget", "percent", "0", "3.7", "wait", "pre_attempt_gate #6"),
+    "LOOP_GUARD_MAX_AGE": _k("Budget", "duration", "30m", "3.7", "wait", "pre_attempt_gate #6, choose_rung 3",
+                             lo=60, hi=24 * H),
+    "LIMIT_FALLBACK_WAIT": _k("Budget", "duration", "30m", "≤3.0", "next", "limit_wait_seconds",
+                              lo=60, hi=12 * H),
+    "LIMIT_MAX_WAITS": _k("Budget", "int", "0", "≤3.0", "next", "usage-limit path", lo=0, hi=1000),
+    "FABLE_FALLBACK_WAIT": _k("Budget", "duration", "5h", "≤3.0", "next", "Fable path", lo=0, hi=48 * H),
+    "ENV_BACKOFF_MAX": _k("Budget", "duration", "30m", "≤3.0", "next", "env_fault_wait", lo=60, hi=24 * H),
+    "LOOP_MIN_FREE_MB": _k("Budget", "int", "2048", "≤3.0", "next", "env_precheck", lo=0, hi=1048576),
+    "LOOP_WORKER_LEAN": _k("Worker", "bool", "0", "3.1", "next", "worker_launch_prep"),
+    "LOOP_WORKER_MCP": _k("Worker", "names", "", "3.1", "next", "worker_launch_prep"),
+    "LOOP_WORKER_CLAUDEAI": _k("Worker", "bool", "1", "3.1", "next", "worker_launch_prep"),
+    "LOOP_WORKER_MEMORY": _k("Worker", "bool", "1", "3.1", "next", "worker_launch_prep"),
+    "LOOP_WORKER_HOOKS": _k("Worker", "bool", "1", "3.1", "next", "worker_launch_prep"),
+    "LOOP_WORKER_PLUGINS_DROP": _k("Worker", "names", "", "3.1", "next", "worker_launch_prep"),
+    # FEATURES § 1.7 (S026): worker sandbox, read by engine/sandbox.py at attempt start; `off` = 3.x argv
+    "LOOP_SANDBOX": _k("Safety", "enum", "off", "4.0", "attempt start", "worker_launch_prep",
+                       choices=("off", "repo", "strict", "process", "container")),
+    "LOOP_SANDBOX_NET": _k("Safety", "domains", "", "4.0", "attempt start", "worker_launch_prep"),
+    "LOOP_SANDBOX_READ": _k("Safety", "paths", "", "4.0", "attempt start", "worker_launch_prep"),
+    "LOOP_SANDBOX_WRITE": _k("Safety", "paths", "", "4.0", "attempt start", "worker_launch_prep"),
+    "LOOP_SANDBOX_DENY": _k("Safety", "paths", "", "4.0", "attempt start", "worker_launch_prep"),
+    "LOOP_SANDBOX_IMAGE": _k("Safety", "image", "loop-kit-worker:4", "4.0", "attempt start", "worker_launch_prep"),
+    "LOOP_SANDBOX_ENGINE": _k("Safety", "enum", "auto", "4.0", "attempt start", "worker_launch_prep",
+                              choices=("auto", "docker", "podman")),
+    "LOOP_SANDBOX_FIREWALL": _k("Safety", "bool", "0", "4.0", "attempt start", "worker_launch_prep"),
+    # FEATURES § 2.6 (S030): runner verification, read after each attempt by the outcome path; `off` = 3.x
+    "LOOP_VERIFY": _k("Safety", "enum", "off", "4.0", "next", "verify_after_done",
+                      choices=("off", "commands", "full")),
+    "LOOP_VERIFY_RUNG": _k("Safety", "rung", "sonnet-medium", "4.0", "next", "verify_after_done"),
+    "LOOP_VERIFY_TIMEOUT": _k("Safety", "duration", "20m", "4.0", "next", "verify_after_done", lo=60, hi=4 * H),
+    "LOOP_VERIFY_SKIP_RE": _k("Safety", "ere", "", "4.0", "next", "verify_after_done"),
+    # FEATURES § 3.6 (S032): plan review step S000r inserted by new_program into programs installed or queued later
+    "LOOP_PLAN_REVIEW": _k("Safety", "enum", "off", "4.0", "next program", "new_program", choices=("off", "on")),
+    "LOOP_PLAN_REVIEW_RUNG": _k("Safety", "rung", "opus-high", "4.0", "next program", "new_program"),
+}
+RUNG_KEYS = ("LOOP_DEFAULT_RUNG", "LOOP_FLOOR_RUNG", "LOOP_CEILING_RUNG", "LOOP_FABLE_FALLBACK",
+             "LOOP_RUNG_TRIAL_FLOOR")
+
+# ---------------------------------------------------------------------------------------------- validators
+
+FORBIDDEN = re.compile(r'[\n\r\x00"`$\\]')
+FORBIDDEN_ERE = re.compile(r"[\n\r\x00']")
+DURATION_RE = re.compile(r"^([0-9]{1,6})([smhd]?)$")
+INT_RE = re.compile(r"^[0-9]{1,9}$")
+RATIO_RE = re.compile(r"^[0-9]{1,2}(\.[0-9])?$")
+COUNT_RE = re.compile(r"^([0-9]{1,9})([kMG]?)$")
+MONEY_RE = re.compile(r"^[0-9]{1,7}(\.[0-9]{1,2})?$")
+RUNG_RE = re.compile(r"^[a-z]+-(low|medium|high|xhigh)\Z")
+NAME_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,64}\Z")
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+DOMAIN_RE = re.compile(rf"^(?:\*\.)?{LABEL}(?:\.{LABEL})*(?::([0-9]{{1,5}}))?\Z")
+PATH_RE = re.compile(r"^(?:~|~/.*|/.*|[A-Za-z]:/.*)\Z")
+IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,199}\Z")
+WINDOW_RE = re.compile(r"^(\S+) ([0-9]{2}):([0-9]{2})-([0-9]{2}):([0-9]{2})$")
+UNIT = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def duration_secs(value):
+    m = DURATION_RE.match(value)
+    if not m:
+        raise ControlError(f"not a duration (e.g. 15m, 2h, 90): {value!r}")
+    return int(m.group(1)) * UNIT[m.group(2)]
+
+
+def _fmt_secs(s):
+    for u, n in (("h", 3600), ("m", 60)):
+        if s and s % n == 0:
+            return f"{s // n}{u}"
+    return f"{s}s"
+
+
+def _range_check(num, spec, shown):
+    lo, hi = spec.get("lo"), spec.get("hi")
+    if num == 0 and spec.get("zero_ok"):
+        return
+    if (lo is not None and num < lo) or (hi is not None and num > hi):
+        raise ControlError(f"out of range ({shown}): allowed {_range_text(spec)}")
+
+
+def _range_text(spec):
+    t = spec["type"]
+    lo, hi = spec.get("lo"), spec.get("hi")
+    if t == "duration":
+        r = f"{_fmt_secs(lo) if lo else '0'}–{_fmt_secs(hi)}"
+    else:
+        r = f"{lo if lo is not None else 0}–{hi}"
+    return ("0, " + r) if spec.get("zero_ok") or t == "ratio" else r
+
+
+def _days(spec):
+    if spec == "daily":
+        return set(range(7))
+    out = set()
+    for part in spec.split(","):
+        if "-" in part:
+            a, _, b = part.partition("-")
+            if a not in DAYS or b not in DAYS:
+                raise ControlError(f"bad day range {part!r}")
+            i, j = DAYS.index(a), DAYS.index(b)
+            out.update(range(i, j + 1) if i <= j else list(range(i, 7)) + list(range(0, j + 1)))
+        elif part in DAYS:
+            out.add(DAYS.index(part))
+        else:
+            raise ControlError(f"bad day {part!r} (daily, mon…sun, mon-fri, sat,sun)")
+    return out
+
+
+def parse_windows(value):
+    """'mon-fri 09:00-17:00;daily 22:00-07:00' -> [(days set, start min, end min)]."""
+    if value == "":
+        return []
+    entries = value.split(";")
+    if len(entries) > 14:
+        raise ControlError("at most 14 windows")
+    out = []
+    for e in entries:
+        m = WINDOW_RE.match(e)
+        if not m:
+            raise ControlError(f"bad window {e!r} (format: <days> HH:MM-HH:MM)")
+        days = _days(m.group(1))
+        sh, sm, eh, em = (int(m.group(i)) for i in range(2, 6))
+        if sh > 23 or sm > 59 or em > 59 or eh > 24 or (eh == 24 and em):
+            raise ControlError(f"bad time in window {e!r}")
+        start, end = sh * 60 + sm, eh * 60 + em
+        if start == end:
+            raise ControlError(f"empty window {e!r}")
+        out.append((days, start, end))
+    return out
+
+
+def window_next(windows, tz="", now=None):
+    """0 when NOW (epoch, default the current time) lies inside a run window, or no window is set; else the
+    epoch of the next window start. Days and times are read in TZ (an IANA name or UTC; empty = local time).
+    A window whose end is before its start runs across midnight and belongs to its start day."""
+    import datetime as dt
+    entries = parse_windows(windows)
+    if not entries:
+        return 0
+    _check_tz(tz)
+    now = int(time.time() if now is None else now)
+    zone = None
+    if tz:
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo(tz)
+    today = dt.datetime.fromtimestamp(now, zone).date()
+    best = None
+    for off in range(-1, 9):
+        d = today + dt.timedelta(days=off)
+        midnight = dt.datetime(d.year, d.month, d.day, tzinfo=zone)
+        for days, start, end in entries:
+            if d.weekday() not in days:
+                continue
+            s = int((midnight + dt.timedelta(minutes=start)).timestamp())
+            e = int((midnight + dt.timedelta(minutes=end if end > start else end + 1440)).timestamp())
+            if s <= now < e:
+                return 0
+            if s > now and (best is None or s < best):
+                best = s
+    return best
+
+
+def _check_tz(value):
+    if value in ("", "UTC"):
+        return
+    if not re.match(r"^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$", value):
+        raise ControlError(f"not a time zone: {value!r}")
+    try:
+        from zoneinfo import ZoneInfo
+        ZoneInfo(value)
+    except Exception:
+        raise ControlError(f"unknown time zone: {value!r}") from None
+
+
+_ERE_WARNED = False
+POSIX_CLASSES = {"alpha": "a-zA-Z", "digit": "0-9", "alnum": "a-zA-Z0-9", "upper": "A-Z", "lower": "a-z",
+                 "space": r" \t\n\r\f\v", "blank": r" \t", "punct": r"!-/:-@\[-`{-~", "xdigit": "0-9A-Fa-f",
+                 "cntrl": r"\x00-\x1f\x7f", "print": r" -~", "graph": r"!-~", "word": r"\w"}
+
+
+def _git_exec_path():
+    """`git --exec-path` ('' when git cannot say). Tests replace it."""
+    try:
+        r = subprocess.run(["git", "--exec-path"], capture_output=True, text=True, encoding="utf-8", timeout=10,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _git_grep_exe():
+    """Git for Windows' own grep.exe (<git root>/usr/bin/grep.exe; exec path <git root>/<mingw64>/libexec/git-core)."""
+    ep = _git_exec_path()
+    if not ep:
+        return None
+    for up in Path(ep).parents[:4]:
+        g = up / "usr" / "bin" / "grep.exe"
+        if g.is_file():
+            return str(g)
+    return None
+
+
+def _check_ere_python(value):
+    """No grep on this machine: Python re on the pattern with the POSIX bracket classes translated."""
+    global _ERE_WARNED
+    if not _ERE_WARNED:
+        _ERE_WARNED = True
+        print("controls: warning: Git's grep.exe not found; extended regexes are checked with Python re "
+              "(close to, not exactly, grep -E)", file=sys.stderr)
+
+    def cls(m):
+        if m.group(1) not in POSIX_CLASSES:
+            raise ControlError(f"invalid extended regex: unknown character class [:{m.group(1)}:]")
+        return POSIX_CLASSES[m.group(1)]
+    try:
+        re.compile(re.sub(r"\[:([A-Za-z]*):\]", cls, value))
+    except re.error as e:
+        raise ControlError(f"invalid extended regex: {e}") from None
+
+
+def _check_ere(value):
+    if len(value) > 400:
+        raise ControlError("pattern longer than 400 characters")
+    grep = "grep"
+    if loop_os.IS_WINDOWS:
+        grep = _git_grep_exe()
+        if not grep:
+            return _check_ere_python(value)
+    try:
+        r = subprocess.run([grep, "-E", "-e", value], input="", capture_output=True, text=True, encoding="utf-8", timeout=10)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ControlError(f"cannot check the pattern: {e}") from None
+    if r.returncode == 2:
+        raise ControlError(f"invalid extended regex: {r.stderr.strip()[:200]}")
+
+
+def validate_value(key, value, ladder=None):
+    """Return the normalised value of KEY or raise ControlError. LADDER is the platform's effective ladder."""
+    spec = CATALOGUE.get(key)
+    if spec is None:
+        raise ControlError(f"unknown key {key!r} (not in the controls catalogue)")
+    if not isinstance(value, str):
+        raise ControlError(f"{key}: value must be a string")
+    t = spec["type"]
+    bad = FORBIDDEN_ERE if t == "ere" else FORBIDDEN
+    if bad.search(value) or (t == "ere" and re.search(r"[\n\r\x00$`]", value)):
+        raise ControlError(f"{key}: value holds a forbidden character")
+    ladder = list(ladder) if ladder is not None else DEFAULT_LADDER.split()
+    try:
+        return _validate(spec, value, ladder)
+    except ControlError as e:
+        raise ControlError(f"{key}: {e}") from None
+
+
+def _validate(spec, value, ladder):
+    t = spec["type"]
+    if t == "duration":
+        _range_check(duration_secs(value), spec, value)
+        # normalised to what run_loop.sh `to_seconds` reads: no `d` suffix, no leading zero (bash octal)
+        n, unit = DURATION_RE.match(value).groups()
+        return f"{int(n) * 24}h" if unit == "d" else f"{int(n)}{unit}"
+    elif t in ("int", "percent"):
+        if not INT_RE.match(value):
+            raise ControlError(f"not a whole number: {value!r}")
+        if t == "percent":
+            spec = dict(spec, lo=0, hi=100)
+        _range_check(int(value), spec, value)
+        return str(int(value))
+    elif t == "ratio":
+        if not (value == "0" or RATIO_RE.match(value)):
+            raise ControlError(f"not a ratio (0, or e.g. 2.5): {value!r}")
+        if float(value) != 0:
+            _range_check(float(value), spec, value)
+    elif t == "count":
+        m = COUNT_RE.match(value)
+        if not m:
+            raise ControlError(f"not a token count (e.g. 200M): {value!r}")
+        n = int(m.group(1)) * {"": 1, "k": 10 ** 3, "M": 10 ** 6, "G": 10 ** 9}[m.group(2)]
+        if n > spec["hi"]:
+            raise ControlError(f"above the maximum {spec['hi'] // 10 ** 9}G")
+        return f"{int(m.group(1))}{m.group(2)}"
+    elif t == "money":
+        if not MONEY_RE.match(value):
+            raise ControlError(f"not an amount in dollars (e.g. 12.50): {value!r}")
+        if float(value) > spec["hi"]:
+            raise ControlError(f"above the maximum {spec['hi']}")
+    elif t == "bool":
+        if value not in ("0", "1"):
+            raise ControlError("must be 0 or 1")
+    elif t == "enum":
+        if value not in spec["choices"]:
+            raise ControlError(f"must be one of {', '.join(spec['choices'])}")
+    elif t == "rung":
+        if value == "" and spec.get("empty_ok"):
+            return value
+        if value not in ladder:
+            raise ControlError(f"rung {value!r} is not in the ladder ({' '.join(ladder)})")
+    elif t == "rungs":
+        rungs = value.split()
+        if value != "" and not rungs:
+            raise ControlError("empty rung list")
+        if len(set(rungs)) != len(rungs):
+            raise ControlError("duplicate rung")
+        for r in rungs:
+            if r not in ladder:
+                raise ControlError(f"rung {r!r} is not in the ladder")
+        return " ".join(r for r in ladder if r in rungs)
+    elif t == "ladder":
+        rungs = value.split(" ")
+        if not 1 <= len(rungs) <= 12 or any(not RUNG_RE.match(r) for r in rungs):
+            raise ControlError("1–12 rungs like opus-high, separated by one space")
+        if len(set(rungs)) != len(rungs):
+            raise ControlError("duplicate rung")
+    elif t == "windows":
+        parse_windows(value)
+    elif t == "tz":
+        _check_tz(value)
+    elif t == "names":
+        names = [n for n in re.split(r"[ ,]+", value) if n]
+        if len(names) > 32:
+            raise ControlError("at most 32 names")
+        for n in names:
+            if not NAME_RE.match(n):
+                raise ControlError(f"bad name {n!r}")
+        return " ".join(names)
+    elif t == "ere":
+        _check_ere(value)
+    elif t == "domains":
+        return check_domains(value)
+    elif t == "paths":
+        return check_paths(value)
+    elif t == "image":
+        if not IMAGE_RE.match(value):
+            raise ControlError(f"not a container image name (e.g. loop-kit-worker:4): {value!r}")
+    else:  # pragma: no cover - catalogue bug
+        raise ControlError(f"unknown type {t}")
+    return value
+
+
+def check_domains(value):
+    """FEATURES § 0.3 `domains`: host names, `*.example.com`, `host:port`, or the single value `*`."""
+    items = [d for d in re.split(r"[ ,]+", value) if d]
+    if items == ["*"]:
+        return "*"
+    if len(items) > 64:
+        raise ControlError("at most 64 hosts")
+    for d in items:
+        m = DOMAIN_RE.match(d)
+        if not m:
+            raise ControlError(f"not a host name (e.g. github.com, *.github.com, host:8080; * alone = any): {d!r}")
+        if m.group(1) is not None and not 1 <= int(m.group(1)) <= 65535:
+            raise ControlError(f"port out of range: {d!r}")
+    return " ".join(items)
+
+
+def check_paths(value):
+    """FEATURES § 0.3 `paths`: absolute paths (`/…`, `C:/…`) or `~/…`, space-separated; no `.` or `..` part."""
+    items = value.split()
+    if len(items) > 64:
+        raise ControlError("at most 64 paths")
+    for p in items:
+        if not PATH_RE.match(p):
+            raise ControlError(f"not an absolute path or ~/…: {p!r}")
+        if any(part in (".", "..") for part in p.split("/")):
+            raise ControlError(f"no . or .. parts allowed: {p!r}")
+    return " ".join(items)
+
+
+def rule_violations(values):
+    """Cross-key rules (§ 7.1) on a dict of effective values; returns a list of messages."""
+    out = []
+    ladder = values.get("LOOP_LADDER", DEFAULT_LADDER).split()
+    pos = {r: i for i, r in enumerate(ladder)}
+    for k in RUNG_KEYS:
+        v = values.get(k, "")
+        if v and v not in pos:
+            out.append(f"{k}={v} is not in the ladder")
+    for r in values.get("LOOP_ALLOWED_RUNGS", "").split():
+        if r not in pos:
+            out.append(f"LOOP_ALLOWED_RUNGS names {r}, which is not in the ladder")
+    floor, ceil = values.get("LOOP_FLOOR_RUNG", ""), values.get("LOOP_CEILING_RUNG", "")
+    if floor in pos and ceil in pos and pos[ceil] < pos[floor]:
+        out.append("ceiling below floor (LOOP_CEILING_RUNG < LOOP_FLOOR_RUNG)")
+    allowed = [r for r in values.get("LOOP_ALLOWED_RUNGS", "").split() if r in pos]
+    if allowed:
+        lo = pos.get(floor, 0)
+        hi = pos.get(ceil, len(ladder) - 1)
+        if not any(lo <= pos[r] <= hi for r in allowed):
+            out.append("LOOP_ALLOWED_RUNGS holds no rung between the floor and the ceiling")
+
+    def secs(k):
+        try:
+            return duration_secs(values.get(k, CATALOGUE[k]["default"]))
+        except ControlError:
+            return None
+    soft, cap, floor_s = secs("SOFT_LIMIT"), secs("ITERATION_TIMEOUT"), secs("LOOP_RELATIVE_CAP_FLOOR")
+    if soft is not None and cap is not None and soft >= cap:
+        out.append("SOFT_LIMIT must be below ITERATION_TIMEOUT")
+    if floor_s is not None and cap is not None and floor_s > cap:
+        out.append("LOOP_RELATIVE_CAP_FLOOR must not exceed ITERATION_TIMEOUT")
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- layers
+
+def state_dir(loop_dir):
+    return Path(loop_dir) / ".state"
+
+
+def overlay_path(loop_dir):
+    return state_dir(loop_dir) / "controls.json"
+
+
+def runner_active(loop_dir):
+    """True when a runner holds the loop lock (lib.sh `loop_lock_acquire`; on Windows `lib.ps1`, a lock on
+    byte 0 of loop/.lock). The .lock.d pid-directory fallback is POSIX only."""
+    loop_dir = Path(loop_dir)
+    lock = loop_dir / ".lock"
+    if lock.exists() and loop_os.lock_probe(lock):
+        return True
+    if loop_os.IS_WINDOWS:
+        return False
+    pidf = loop_dir / ".lock.d" / "pid"
+    try:
+        return loop_os.pid_alive(int(pidf.read_text(encoding="utf-8").split()[0]))
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def _env_layer(loop_dir, environ):
+    if environ is None:
+        f = state_dir(loop_dir) / "env-defaults"
+        if runner_active(loop_dir) and f.is_file():
+            out = {}
+            for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+                k, sep, v = line.partition("=")
+                if sep and k in CATALOGUE:
+                    out[k] = v
+            return out
+        environ = os.environ
+    return {k: environ[k] for k in CATALOGUE if k in environ}
+
+
+MODELS_CONF_SCRIPT = (
+    '. "$1" >/dev/null 2>&1\n'
+    'for k in ' + " ".join(CATALOGUE) + '; do\n'
+    '  if [ -n "${!k+x}" ]; then v="${!k}"; printf "%s=%s\\n" "$k" "${v//$\'\\n\'/ }"; fi\n'
+    'done\n'
+)
+
+
+def _use_bash():
+    """POSIX sources models.conf in bash (3.x behaviour); Windows (or no bash) parses the subset (WINDOWS § 5.5)."""
+    return not loop_os.IS_WINDOWS and shutil.which("bash") is not None
+
+
+def _conf_warn(msg):
+    print("controls: " + msg, file=sys.stderr)
+
+
+def _models_conf_layer(loop_dir):
+    conf = Path(loop_dir) / "models.conf"
+    if not conf.is_file():
+        return {}
+    if not _use_bash():
+        return loop_os.read_models_conf(conf, keys=CATALOGUE, warn=_conf_warn)
+    env = {k: v for k, v in os.environ.items() if k not in CATALOGUE}
+    r = subprocess.run(["bash", "-c", MODELS_CONF_SCRIPT, "controls-models-conf", str(conf)],
+                       capture_output=True, text=True, encoding="utf-8", env=env, timeout=30, stdin=subprocess.DEVNULL)
+    out = {}
+    for line in r.stdout.splitlines():
+        k, sep, v = line.partition("=")
+        if sep and k in CATALOGUE:
+            out[k] = v.replace("\r", " ")
+    return out
+
+
+def read_overlay(loop_dir):
+    """Return (overlay dict, error or None). An invalid overlay is returned empty with the error."""
+    p = overlay_path(loop_dir)
+    empty = {"version": OVERLAY_VERSION, "updated": 0, "values": {}, "overrides": {}}
+    if not p.exists():
+        return empty, None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("version") != OVERLAY_VERSION:
+            raise ValueError("unknown overlay version")
+        values = data.get("values", {})
+        overrides = data.get("overrides", {})
+        if not isinstance(values, dict) or not all(isinstance(v, str) for v in values.values()):
+            raise ValueError("values must map keys to strings")
+        if not isinstance(overrides, dict):
+            raise ValueError("overrides must be an object")
+    except (OSError, ValueError) as e:
+        return empty, f"overlay {p} ignored: {e}"
+    return {"version": OVERLAY_VERSION, "updated": data.get("updated", 0), "values": values,
+            "overrides": overrides}, None
+
+
+def kit_home():
+    """<kit home> (GENERALIZE § 2.1): LOOP_KIT_HOME, else ${CLAUDE_CONFIG_DIR:-~/.claude}/loop-kit."""
+    try:
+        import loop_config
+        return Path(loop_config.kit_home())
+    except ImportError:
+        if os.environ.get("LOOP_KIT_HOME"):
+            return Path(os.path.expanduser(os.environ["LOOP_KIT_HOME"]))
+        return Path(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")) / "loop-kit"
+
+
+def machine_value(key, fallback):
+    """A machine key (GENERALIZE § 2.3) through loop_config (env > config.env > built-in); FALLBACK without it."""
+    try:
+        import loop_config
+    except ImportError:
+        return os.environ.get(key) or fallback
+    v = loop_config.get(key, warn=False)
+    return v if v else fallback
+
+
+def _config_layer():
+    """Runner keys set in the machine config <kit home>/config.env (kit 4.0, GENERALIZE § 2.4): a machine-wide
+    default just above the kit default. Without loop_config.py (an older install) the layer is empty."""
+    try:
+        import loop_config
+    except ImportError:
+        return {}
+    return {k: v for k, v in loop_config.load(warn=False).items() if k in CATALOGUE}
+
+
+def _layers(loop_dir, environ):
+    defaults = {k: s["default"] for k, s in CATALOGUE.items()}
+    return [("default", defaults), ("config", _config_layer()), ("env", _env_layer(loop_dir, environ)),
+            ("models.conf", _models_conf_layer(loop_dir))]
+
+
+def _merge(layers, overlay_values):
+    """Merge the base layers, then the overlay values (validated against the would-be ladder)."""
+    eff, errors = {}, []
+    for src, vals in layers:
+        for k, v in vals.items():
+            eff[k] = (v, src)
+    ladder_val = overlay_values.get("LOOP_LADDER")
+    if ladder_val is not None:
+        try:
+            eff["LOOP_LADDER"] = (validate_value("LOOP_LADDER", ladder_val), "overlay")
+        except ControlError as e:
+            errors.append(f"overlay key dropped: {e}")
+    ladder = eff["LOOP_LADDER"][0].split()
+    for k, v in overlay_values.items():
+        if k == "LOOP_LADDER":
+            continue
+        try:
+            eff[k] = (validate_value(k, v, ladder), "overlay")
+        except ControlError as e:
+            errors.append(f"overlay key dropped: {e}")
+    return eff, errors
+
+
+def effective(loop_dir, environ=None, with_errors=False):
+    """{key: (value, source)} for every catalogue key. ENVIRON=None: env-defaults of an active runner, else
+    os.environ. With WITH_ERRORS, return (values, error messages)."""
+    overlay, err = read_overlay(loop_dir)
+    eff, errors = _merge(_layers(loop_dir, environ), overlay["values"])
+    if err:
+        errors.insert(0, err)
+    return (eff, errors) if with_errors else eff
+
+
+def get_value(loop_dir, key, environ=None):
+    if key not in CATALOGUE:
+        raise ControlError(f"unknown key {key!r} (not in the controls catalogue)")
+    return effective(loop_dir, environ)[key][0]
+
+
+# ---------------------------------------------------------------------------------------------- overlay write
+
+def _atomic_write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".controls.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            loop_os.private_file(f.fileno())
+            json.dump(data, f, indent=1, sort_keys=True)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        loop_os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+class _Locked:
+    """flock on loop/.state/controls.lock for a read-modify-write of the overlay."""
+
+    def __init__(self, loop_dir, name="controls.lock"):
+        self.path = state_dir(loop_dir) / name
+
+    def __enter__(self):
+        self.lk = loop_os.lock(self.path).__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        self.lk.__exit__(*exc)
+
+
+def _actor():
+    a = os.environ.get("LOOP_CONTROLS_ACTOR")
+    if a and NAME_RE.match(a):
+        return a
+    return loop_os.user_name()
+
+
+def _cut(v):
+    if isinstance(v, str) and len(v) > LOG_TEXT_MAX:
+        return v[:LOG_TEXT_MAX] + "…"
+    return v
+
+
+def log_path(loop_dir):
+    return state_dir(loop_dir) / "controls.log"
+
+
+def audit(loop_dir, kind, key, old, new, result="ok", rid=None, src=None, **extra):
+    """Append one JSON line to loop/.state/controls.log (CONTROLS § 1.6); rotate past LOG_MAX."""
+    p = log_path(loop_dir)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if kind not in OVERLAY_KINDS:            # overlay values are restored by undo: never cut them
+        old, new = _cut(old), _cut(new)
+    entry = {"t": round(time.time(), 6), "src": src or os.environ.get("LOOP_CONTROLS_SRC", "cli"),
+             "actor": _actor(), "kind": kind, "key": key, "old": old, "new": new,
+             "result": _cut(result), "id": rid}
+    entry.update(extra)
+    line = json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n"
+    with _Locked(loop_dir, "controls.log.lock"):
+        try:
+            if p.stat().st_size + len(line.encode()) > LOG_MAX:
+                loop_os.replace(p, p.with_name("controls.log.1"))
+        except FileNotFoundError:
+            pass
+        fd = os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT | loop_os.O_BINARY, 0o600)
+        try:
+            os.write(fd, line.encode())
+        finally:
+            os.close(fd)
+    return entry
+
+
+def read_log(loop_dir, n=None):
+    """Audit entries, oldest first (the rotated generation included); the last N when N is given."""
+    out = []
+    for p in (log_path(loop_dir).with_name("controls.log.1"), log_path(loop_dir)):
+        try:
+            text = p.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        for line in text.splitlines():
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(e, dict) and "kind" in e:
+                out.append(e)
+    return out[-n:] if n else out
+
+
+def _change(loop_dir, mutate, environ=None, kind=None, key=None, log=None):
+    """Apply MUTATE(values dict) to the overlay values under the lock; refuse new cross-key violations.
+    KIND/KEY name the audit line; LOG(old values, new values) -> (old, new) gives its old/new fields."""
+    with _Locked(loop_dir):
+        try:
+            overlay, err = read_overlay(loop_dir)
+            if err:
+                raise ControlError(f"{err}; fix or `reset` it first")
+            layers = _layers(loop_dir, environ)
+            old_values = dict(overlay["values"])
+            new_values = dict(old_values)
+            mutate(new_values)
+            before, _ = _merge(layers, old_values)
+            after, errors = _merge(layers, new_values)
+            if errors:
+                raise ControlError(errors[0].replace("overlay key dropped: ", ""))
+            old_v = rule_violations({k: v for k, (v, _) in before.items()})
+            new_v = [m for m in rule_violations({k: v for k, (v, _) in after.items()}) if m not in old_v]
+            if new_v:
+                raise ControlError("; ".join(new_v))
+        except ControlError as e:
+            if kind:
+                audit(loop_dir, kind, key, None, None, result=f"rejected: {e}")
+            raise
+        overlay["values"] = {k: after[k][0] for k in new_values}
+        overlay["updated"] = int(time.time())
+        _atomic_write(overlay_path(loop_dir), overlay)
+        if kind:
+            lo, ln = log(old_values, overlay["values"]) if log else (old_values, overlay["values"])
+            audit(loop_dir, kind, key, lo, ln)
+        return old_values, overlay["values"]
+
+
+def set_value(loop_dir, key, value, environ=None):
+    if key not in CATALOGUE:
+        raise ControlError(f"unknown key {key!r} (not in the controls catalogue)")
+
+    def m(vals):
+        vals[key] = value
+    return _change(loop_dir, m, environ, "set", key, lambda o, n: (o.get(key), n.get(key)))
+
+
+def unset_value(loop_dir, key, environ=None):
+    if key not in CATALOGUE:
+        raise ControlError(f"unknown key {key!r} (not in the controls catalogue)")
+
+    def m(vals):
+        if key not in vals:
+            raise ControlError(f"{key} is not set in the overlay")
+        del vals[key]
+    return _change(loop_dir, m, environ, "unset", key, lambda o, n: (o.get(key), None))
+
+
+def reset(loop_dir):
+    """Clear the overlay values (Balanced); keep the overrides."""
+    with _Locked(loop_dir):
+        overlay, err = read_overlay(loop_dir)
+        if err is None and not overlay["values"]:
+            audit(loop_dir, "reset", "*", None, None, result="rejected: the overlay holds no values")
+            raise ControlError("the overlay holds no values")
+        old = dict(overlay["values"])
+        overlay["values"] = {}
+        overlay["updated"] = int(time.time())
+        _atomic_write(overlay_path(loop_dir), overlay)
+        audit(loop_dir, "reset", "*", old, {})
+        return old, {}
+
+
+def undo(loop_dir, environ=None):
+    """Revert the last overlay change (set|unset|reset|preset) that no later undo reverted (§ 1.6)."""
+    entries = read_log(loop_dir)
+    done = {e.get("undoes") for e in entries if e.get("kind") == "undo" and e.get("result") == "ok"}
+    target = next((e for e in reversed(entries)
+                   if e.get("kind") in UNDOABLE and e.get("result") == "ok" and e.get("t") not in done), None)
+    if target is None:
+        audit(loop_dir, "undo", None, None, None, result="rejected: nothing to undo")
+        raise ConflictError("nothing to undo")
+    key, old = target.get("key"), target.get("old")
+
+    def m(vals):
+        if target["kind"] in ("set", "unset"):
+            if old is None:
+                vals.pop(key, None)
+            else:
+                vals[key] = old
+        else:
+            vals.clear()
+            vals.update(old or {})
+    try:
+        res = _change(loop_dir, m, environ)
+    except ControlError as e:
+        audit(loop_dir, "undo", key, None, None, result=f"rejected: {e}", undoes=target["t"])
+        raise ControlError(f"cannot undo {target['kind']} {key}: {e}")
+    audit(loop_dir, "undo", key, res[0], res[1], undoes=target["t"])
+    return target, res
+
+
+# ---------------------------------------------------------------------------------------------- presets
+
+def presets_path():
+    return Path(machine_value("LOOP_PRESETS", str(kit_home() / "web" / "presets.json")))
+
+
+def _read_owner_presets():
+    p = presets_path()
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        raise ControlError(f"presets file {p} unreadable: {e}")
+    pr = data.get("presets") if isinstance(data, dict) else None
+    if not isinstance(pr, dict):
+        raise ControlError(f"presets file {p} has no presets object")
+    return {n: v for n, v in pr.items() if isinstance(v, dict)}
+
+
+def _builtin_name(name):
+    return next((b for b in BUILTIN_PRESETS if b.lower() == name.strip().lower()), None)
+
+
+def list_presets():
+    """[(name, 'built-in'|'owner')], built-ins first."""
+    out = [(n, "built-in") for n in BUILTIN_PRESETS]
+    try:
+        out += [(n, "owner") for n in sorted(_read_owner_presets())]
+    except ControlError:
+        pass
+    return out
+
+
+def get_preset(name):
+    b = _builtin_name(name)
+    if b:
+        return b, BUILTIN_PRESETS[b]
+    owner = _read_owner_presets()
+    if name in owner:
+        return name, owner[name]
+    raise ControlError(f"no preset named {name!r}")
+
+
+def apply_preset(loop_dir, name, environ=None):
+    """Merge a preset into the overlay values (§ 7.5): value = set, None = remove, others kept."""
+    try:
+        pname, keys = get_preset(name)
+        if keys is not None:
+            for k, v in keys.items():
+                if k not in CATALOGUE:
+                    raise ControlError(f"preset {pname!r}: unknown key {k!r}")
+                if v is not None and not isinstance(v, str):
+                    raise ControlError(f"preset {pname!r}: {k} must be a string or null")
+    except ControlError as e:
+        audit(loop_dir, "preset", name, None, None, result=f"rejected: {e}")
+        raise
+
+    def m(vals):
+        if keys is None:
+            vals.clear()
+            return
+        for k, v in keys.items():
+            if v is None:
+                vals.pop(k, None)
+            else:
+                vals[k] = v
+    return _change(loop_dir, m, environ, "preset", pname)
+
+
+def _write_presets(presets):
+    p = presets_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(p, {"version": 1, "presets": presets})
+
+
+class _PresetsLocked(_Locked):
+    def __init__(self):
+        self.path = Path(str(presets_path()) + ".lock")
+
+
+def save_preset(loop_dir, name):
+    """Store the current overlay values as owner preset NAME."""
+    if not isinstance(name, str) or not PRESET_NAME_RE.match(name):
+        raise ControlError("preset name must match [A-Za-z0-9 _-], 1-40 characters")
+    if _builtin_name(name):
+        raise ControlError(f"{name!r} is a built-in preset")
+    overlay, err = read_overlay(loop_dir)
+    if err:
+        raise ControlError(err)
+    if not overlay["values"]:
+        raise ControlError("the overlay holds no values to save")
+    with _PresetsLocked():
+        presets = _read_owner_presets()
+        presets[name] = dict(overlay["values"])
+        _write_presets(presets)
+    return presets[name]
+
+
+def delete_preset(name):
+    if _builtin_name(name):
+        raise ControlError(f"{name!r} is a built-in preset")
+    with _PresetsLocked():
+        presets = _read_owner_presets()
+        if name not in presets:
+            raise ControlError(f"no owner preset named {name!r}")
+        del presets[name]
+        _write_presets(presets)
+
+
+# ---------------------------------------------------------------------------------------------- CLI
+
+# ---- request queue (CONTROLS § 1.4, § 8.3) -----------------------------------------------------
+# One-off owner actions that change committed loop files are written as request files and applied by a
+# single writer: the runner between attempts (`apply --as-runner`, it holds the loop lock), or `apply`
+# with no runner active (start lock, then the loop lock without blocking; a busy lock leaves them).
+
+START_LOCK_WAIT = 10                  # seconds apply waits for loop/.state/start.lock (start.sh waits 30)
+TASK_ACTIONS = ("note", "append-step", "defer", "undefer", "undo-step")  # edit loop/TASKS.md, committed
+QUEUE_ACTIONS = ("queue-reorder", "queue-hold", "queue-release", "queue-remove", "queue-restore")  # gitignored
+REQUEST_ACTIONS = TASK_ACTIONS + QUEUE_ACTIONS + ("queue-program", "save-defaults")
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
+PHASE_RE = re.compile(r"^T[0-9]{1,3}[a-z]?\Z")
+PHASE_HEAD_RE = re.compile(r"^## (T[0-9]{1,3}[a-z]?) —")
+ENTRY_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,199}\Z")
+QUEUE_PROGRAM_MAX = 15 * 1024
+NEW_PROGRAM_MSG_MAX = 4096
+STEP_ID_RE = re.compile(r"^S[0-9a-z]{1,16}\Z")
+SOURCE_RE = re.compile(r"^(web|cli)\Z")
+STEP_LINE_RE = re.compile(r"^- \[( |x|~)\] \*\*(S[0-9a-z]+)\*\*")
+PROGRAM_RE = re.compile(r"^<!-- program: ([a-z0-9][a-z0-9-]*) -->$")
+NOTE_MAX = 1000
+REASON_MAX = 200
+STEP_TEXT_MAX = 4000
+TAG_RE = re.compile(r"\{[^}]*\}")
+OWNER_QUEUE_HEADER = ("# Owner queue\n"
+                      "Items the loop could not settle. The loop only appends; delete or edit lines once handled.\n")
+
+
+def requests_dir(loop_dir):
+    return state_dir(loop_dir) / "requests"
+
+
+def _repo_root(loop_dir):
+    r = subprocess.run(["git", "-C", str(loop_dir), "rev-parse", "--show-toplevel"], capture_output=True,
+                       text=True, encoding="utf-8", stdin=subprocess.DEVNULL)
+    return Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else Path(loop_dir).resolve().parent
+
+
+def _rel(loop_dir, path):
+    return os.path.relpath(Path(path).resolve(), _repo_root(loop_dir).resolve())
+
+
+def _git(loop_dir, *args, check=True):
+    r = subprocess.run(["git", "-C", str(_repo_root(loop_dir)), *args], capture_output=True, text=True, encoding="utf-8",
+                       stdin=subprocess.DEVNULL)
+    if check and r.returncode != 0:
+        raise ControlError(f"git {args[0]} failed: {(r.stderr or r.stdout).strip()[:300]}")
+    return r
+
+
+def _tasks_lines(loop_dir):
+    p = Path(loop_dir) / "TASKS.md"
+    if not p.is_file():
+        raise ControlError("no loop/TASKS.md (no active program)")
+    return p.read_text(encoding="utf-8").splitlines(keepends=True)
+
+
+def active_program(lines):
+    m = PROGRAM_RE.match(lines[0].rstrip("\n")) if lines else None
+    return m.group(1) if m else "program"   # lib.sh program_slug falls back to "program"
+
+
+def _steps(lines):
+    """[(index, id, mark)] of every step line."""
+    out = []
+    for i, line in enumerate(lines):
+        m = STEP_LINE_RE.match(line)
+        if m:
+            out.append((i, m.group(2), m.group(1)))
+    return out
+
+
+def _find_step(lines, sid):
+    for i, s, mark in _steps(lines):
+        if s == sid:
+            return i, mark
+    raise ControlError(f"no step {sid} in the active program")
+
+
+def _block_end(lines, i):
+    """Index just after step line i and its indented lines (its notes)."""
+    j = i + 1
+    while j < len(lines) and re.match(r"^[ \t]+\S", lines[j]):
+        j += 1
+    return j
+
+
+def _one_line(text, what, limit):
+    if not isinstance(text, str):
+        raise ControlError(f"{what} must be text")
+    t = " ".join(text.split())
+    if not t:
+        raise ControlError(f"{what} is empty")
+    if len(t) > limit:
+        raise ControlError(f"{what} is longer than {limit} characters")
+    if "<!--" in t:
+        raise ControlError(f"{what} must not hold '<!--'")
+    return t
+
+
+def _note_text(text):
+    t = _one_line(text, "note", NOTE_MAX)
+    if t.startswith("- [") or t.startswith("#"):
+        raise ControlError("note must not start with '- [' or '#'")
+    return t
+
+
+def _step_id(sid):
+    if not isinstance(sid, str) or not STEP_ID_RE.match(sid):
+        raise ControlError(f"bad step id {sid!r} (want S followed by 1-16 of 0-9 a-z)")
+    return sid
+
+
+def _running_step(loop_dir, program):
+    cur = state_dir(loop_dir) / "current"
+    try:
+        kv = dict(line.partition("=")[::2] for line in cur.read_text(encoding="utf-8").splitlines() if "=" in line)
+    except OSError:
+        return None
+    return kv.get("step") if kv.get("program") == program else None
+
+
+def _next_step_id(lines):
+    nums = [s for _, s, _ in _steps(lines) if re.fullmatch(r"S[0-9]+", s)]
+    if not nums:
+        return "S001"
+    top = max(nums, key=lambda s: int(s[1:]))
+    return "S" + str(int(top[1:]) + 1).zfill(max(3, len(top) - 1))
+
+
+def _new_program_script(loop_dir):
+    """loop/new_program.sh, or on Windows loop/new_program.ps1 (WINDOWS § 5.5); ControlError when missing."""
+    name = "new_program.ps1" if loop_os.IS_WINDOWS else "new_program.sh"
+    script = Path(loop_dir) / name
+    if not script.is_file():
+        raise ControlError(f"loop/{name} is missing")
+    return script
+
+
+def _new_program_argv(script, *args):
+    """Fixed argv for new_program (bash spellings in ARGS; on Windows pwsh with -Check / -NoStart)."""
+    if not loop_os.IS_WINDOWS:
+        return ["bash", str(script), *args]
+    ps = {"--check": "-Check", "--no-start": "-NoStart"}
+    pwsh = shutil.which("pwsh") or "pwsh"
+    return [pwsh, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script),
+            *(ps.get(a, a) for a in args)]
+
+
+def _check_step_line(loop_dir, line):
+    """new_program.sh's own validator (--check) on a one-step file, plus the stricter tag rule of § 8.3."""
+    tag = next((t for t in TAG_RE.findall(line) if "rung:" in t), None)
+    if not tag or not all(re.search(rf"\b{k}:\s*\S", tag) for k in ("rung", "est", "tok")):
+        raise ControlError("step needs a {rung:<rung> est:<minutes>m tok:<tokens>} tag")
+    script = _new_program_script(loop_dir)
+    fd, tmp = tempfile.mkstemp(prefix=".append-step.", suffix=".md", dir=state_dir(loop_dir))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            # `after:` names steps of the active program, not of this one-step file: _lint_appended checks it
+            one = re.sub(r"(\{[^}]*?)\s*\bafter:[^\s}]*(?:\s+S[0-9a-z]+,?)*", r"\1", line, count=1)
+            f.write("# append-step check\n\n## Context loading\n\n" + one + "\n")
+        r = subprocess.run(_new_program_argv(script, "--check", tmp), capture_output=True, text=True,
+                           encoding="utf-8", stdin=subprocess.DEVNULL, timeout=60, cwd=str(_repo_root(loop_dir)))
+    finally:
+        os.unlink(tmp)
+    if r.returncode != 0:
+        msg = (r.stderr or r.stdout).strip().replace(tmp, "step")
+        raise ControlError(f"{script.name} refused the step: {msg[:500]}")
+
+
+def _lint_appended(lines, line, sid):
+    """Plan checker (FEATURES § 3.2) on the active program plus the new step: the rules that need the program
+    (E2 duplicate id, E6 `after:` to a missing or later step) for the new step only. Missing engine: skipped."""
+    eng = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
+    if not os.path.isfile(os.path.join(eng, "plan_lint.py")):
+        return
+    if eng not in sys.path:
+        sys.path.insert(0, eng)
+    import plan_lint
+    text = "".join(lines)
+    res = plan_lint.lint(text + ("" if text.endswith("\n") or not text else "\n") + line + "\n", allow_untagged=True)
+    errs = [e for e in res["errors"] if e["step"] == sid and e["id"] in ("E2", "E6")]
+    if errs:
+        raise ControlError("plan_lint refused the step: " + "; ".join(f"{e['id']} {e['msg']}" for e in errs))
+
+
+# ---- undo step (FEATURES § 4): revert a done step's code commits as one new commit ------------------------
+
+UNDO_TAG_RE = re.compile(r"\[(S[0-9a-z]{1,16})\]\s*\Z")
+UNDO_LOOP_RE = re.compile(r"^chore\(loop\): (?:handoff|continue) (S[0-9a-z]{1,16})\s*\Z")
+UNDO_DONE_RE = re.compile(r"^chore\(loop\): owner undo (S[0-9a-z]{1,16}) via ")
+UNDO_INSERT_RE = re.compile(r"^([+-])- \[[ x~]\] \*\*(S[0-9a-z]+)\*\*")
+
+
+def _subject_step(subject):
+    """The step a commit belongs to: subject ends with [<id>], or the loop's handoff/continue commit."""
+    m = UNDO_TAG_RE.search(subject) or UNDO_LOOP_RE.match(subject)
+    return m.group(1) if m else None
+
+
+def _program_start(loop_dir, program, tasks_rel):
+    """The program's start commit (`chore(loop): start program <slug>`), else the commit that installed it."""
+    log = _git(loop_dir, "log", "--first-parent", "--format=%H%x09%s", "HEAD").stdout.splitlines()
+    for line in log:
+        sha, _, subj = line.partition("\t")
+        if subj == f"chore(loop): start program {program}":
+            return sha
+    r = _git(loop_dir, "log", "--first-parent", "--format=%H", "-S", f"<!-- program: {program} -->", "HEAD",
+             "--", tasks_rel, check=False)
+    shas = r.stdout.split()
+    return shas[0] if shas else None
+
+
+def _workers_running(loop_dir, sid):
+    d = state_dir(loop_dir) / "workers"
+    for p in sorted(d.iterdir()) if d.is_dir() else []:
+        if p.name == sid or p.stem == sid:
+            return True
+        try:
+            if any(line.strip() == f"step={sid}" for line in p.read_text(encoding="utf-8").splitlines()):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def undo_plan(loop_dir, sid, lines=None, running_check=True):
+    """Dry run of undo-step (FEATURES § 4.2–4.3). refusals = hard (exit 3); warnings = --force overrides them."""
+    loop_dir = Path(loop_dir)
+    sid = _step_id(sid)
+    lines = _tasks_lines(loop_dir) if lines is None else lines
+    program = active_program(lines)
+    plan = {"step": sid, "program": program, "start": None, "commits": [], "files": [], "inserted": [],
+            "later": [], "refusals": [], "warnings": []}
+
+    def refuse(n, text, force=False):
+        plan["warnings" if force else "refusals"].append({"n": n, "text": text})
+
+    marks = {s: m for _, s, m in _steps(lines)}
+    if sid not in marks:
+        refuse(1, f"no step {sid} in the active program")
+        return plan
+    if marks[sid] != "x":
+        refuse(1, f"step {sid} is {'deferred' if marks[sid] == '~' else 'unticked'}, not done")
+    if running_check and (_running_step(loop_dir, program) == sid or _workers_running(loop_dir, sid)):
+        refuse(2, f"step {sid} is running")
+    dirty = _git(loop_dir, "status", "--porcelain").stdout.splitlines()
+    if dirty:
+        refuse(3, "the working tree has uncommitted changes: " + ", ".join(x[3:] for x in dirty[:5])
+               + (" …" if len(dirty) > 5 else ""))
+    tasks_rel = _rel(loop_dir, loop_dir / "TASKS.md")
+    loop_rel = _rel(loop_dir, loop_dir)
+    try:
+        oq = _owner_queue_rel(loop_dir)
+    except ControlError:
+        oq = "loop/OWNER_QUEUE.md"
+    loop_files = {tasks_rel, _rel(loop_dir, loop_dir / "PROGRESS.md"), oq}
+    archive = loop_rel + "/archive/"
+
+    def is_loop(path):
+        return path in loop_files or path.startswith(archive)
+
+    start = _program_start(loop_dir, program, tasks_rel)
+    plan["start"] = start[:12] if start else None
+    rows = _git(loop_dir, "log", "--first-parent", "--format=%H%x09%P%x09%s",
+                f"{start}..HEAD" if start else "HEAD").stdout.splitlines()
+    mine, others = [], []                            # newest first
+    for row in rows:
+        sha, parents, subj = (row.split("\t", 2) + ["", ""])[:3]
+        if UNDO_DONE_RE.match(subj) and UNDO_DONE_RE.match(subj).group(1) == sid:
+            break                                    # an earlier undo of this step: only newer commits count
+        owner = _subject_step(subj)
+        if owner is None:
+            continue
+        nparents = len(parents.split())
+        paths = _git(loop_dir, "diff", "--name-only", "--no-renames", f"{sha}^", sha).stdout.splitlines() \
+            if nparents else _git(loop_dir, "show", "--name-only", "--format=", sha).stdout.splitlines()
+        c = {"sha": sha[:12], "full": sha, "subject": subj, "merge": nparents > 1,
+             "files": sorted(p for p in paths if p and not is_loop(p)),
+             "loop_files": sorted(p for p in paths if p and is_loop(p))}
+        (mine if owner == sid else others).append((owner, c))
+    commits = [c for _, c in mine]
+    plan["commits"] = [{k: c[k] for k in ("sha", "subject", "files", "loop_files")} for c in commits]
+    plan["_commits"] = commits
+    code = sorted({p for c in commits for p in c["files"]})
+    plan["files"] = code
+    if not commits:
+        refuse(4, f"no commit of the active program belongs to {sid}")
+        return plan
+    if not code:
+        refuse(4, f"no commit of {sid} changed code (only loop files: use a note or defer instead)")
+    merges = [c["sha"][:7] for c in commits if c["merge"]]
+    if merges:
+        refuse(5, f"step commit(s) {', '.join(merges)} are merge commits")
+    shas = [r.split("\t", 1)[0] for r in rows]
+    oldest = max(shas.index(c["full"]) for c in commits)
+    later = {}
+    for owner, c in others:
+        if owner == sid or marks.get(owner) != "x" or shas.index(c["full"]) >= oldest:
+            continue
+        hit = sorted(set(c["files"]) & set(code))
+        if hit:
+            later.setdefault(owner, set()).update(hit)
+    plan["later"] = [{"step": s, "files": sorted(f)} for s, f in later.items()]
+    if later:
+        refuse(6, "later done steps changed the same files: "
+               + ", ".join(f"{s} ({', '.join(sorted(f))})" for s, f in later.items()) + "; --force overrides",
+               force=True)
+    inserted = []
+    for c in commits:
+        if tasks_rel not in c["loop_files"] or c["merge"]:
+            continue
+        diff = _git(loop_dir, "diff", "--no-renames", f"{c['full']}^", c["full"], "--", tasks_rel).stdout
+        plus, minus = set(), set()
+        for line in diff.splitlines():
+            m = UNDO_INSERT_RE.match(line)
+            if m:
+                (plus if m.group(1) == "+" else minus).add(m.group(2))
+        inserted += [s for s in sorted(plus - minus) if s != sid and s not in inserted]
+    plan["inserted"] = inserted
+    done_ins = [s for s in inserted if marks.get(s) == "x"]
+    if done_ins:
+        refuse(7, f"steps it inserted are done: {', '.join(done_ins)}; --force overrides", force=True)
+    return plan
+
+
+def _gitb(cwd, *args, data=None):
+    return subprocess.run(["git", "-C", str(cwd), *args], input=data, capture_output=True)
+
+
+def _drop_worktree(loop_dir, wt):
+    _git(loop_dir, "worktree", "remove", "--force", str(wt), check=False)
+    if Path(wt).exists():
+        shutil.rmtree(wt, ignore_errors=True)
+    _git(loop_dir, "worktree", "prune", check=False)
+
+
+def _apply_undo(loop_dir, req, program):
+    """FEATURES § 4.4: build the undo commit in a temporary worktree, then fast-forward the main tree."""
+    loop_dir = Path(loop_dir)
+    args = req["args"]
+    sid, reason, src = args["step"], args["reason"], req.get("source") or "cli"
+    plan = undo_plan(loop_dir, sid, running_check=False)
+    blocking = plan["refusals"] + ([] if args.get("force") else plan["warnings"])
+    if blocking:
+        raise ConflictError(f"undo {sid} refused: " + "; ".join(r["text"] for r in blocking))
+    commits = plan["_commits"]
+    root = _repo_root(loop_dir)
+    tasks_rel = _rel(loop_dir, loop_dir / "TASKS.md")
+    prog_rel = _rel(loop_dir, loop_dir / "PROGRESS.md")
+    base = _git(loop_dir, "rev-parse", "HEAD").stdout.strip()
+    wt = state_dir(loop_dir) / "undo-wt"
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    if wt.exists():
+        _drop_worktree(loop_dir, wt)
+    _git(loop_dir, "worktree", "add", "-q", "--detach", str(wt), base)
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    short = [c["sha"][:7] for c in commits]
+    try:
+        for c in commits:                            # newest first
+            if not c["files"]:
+                continue
+            patch = _gitb(root, "diff", "--binary", "--full-index", "--no-renames", f"{c['full']}^", c["full"],
+                          "--", *c["files"])
+            if patch.returncode != 0:
+                raise ConflictError(f"undo {sid}: git diff of {c['sha'][:7]} failed")
+            r = _gitb(wt, "apply", "-R", "--3way", "--index", data=patch.stdout)
+            if r.returncode != 0:
+                msg = (r.stderr or r.stdout).decode("utf-8", "replace").strip().splitlines()
+                raise ConflictError(f"undo {sid} refused: the revert of {c['sha'][:7]} conflicts"
+                                    + (f" ({msg[-1][:200]})" if msg else ""))
+        tl = (wt / tasks_rel).read_text(encoding="utf-8").splitlines(keepends=True)
+        if tl and not tl[-1].endswith("\n"):
+            tl[-1] += "\n"
+        i, mark = _find_step(tl, sid)
+        if mark != "x":
+            raise ConflictError(f"undo {sid} refused: step is not done")
+        tl[i] = "- [ ]" + tl[i][5:]
+        note = f"  - Note from undo ({today}, {src}): {reason}; reverted {' '.join(short)}"
+        if plan["inserted"]:
+            note += f"; steps it inserted stay: {', '.join(plan['inserted'])}"
+        tl.insert(_block_end(tl, i), note + "\n")
+        loop_os.write_text(wt / tasks_rel, "".join(tl))
+        pp = wt / prog_rel
+        old = pp.read_text(encoding="utf-8") if pp.is_file() else ""
+        if old and not old.endswith("\n"):
+            old += "\n"
+        entry = (f"\n### {sid} — UNDONE — {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}\n"
+                 f"- Did: owner undo via {src}: reverted {len(commits)} commit(s) {' '.join(short)}; files "
+                 f"{', '.join(plan['files'])}\n- Handoff: {reason}\n")
+        loop_os.write_text(pp, old + entry)
+        _gitb(wt, "add", "--", tasks_rel, prog_rel)
+        body = (f"step {sid}: {reason}\n" + "".join(f"Reverted {c['sha']} {c['subject']}\n" for c in commits)
+                + f"Request {req.get('id')} by {req.get('actor')}.")
+        r = _gitb(wt, "commit", "-q", "-m", f"chore(loop): owner undo {sid} via {src}\n\n{body}")
+        if r.returncode != 0:
+            raise ControlError(f"undo {sid}: commit failed: {r.stderr.decode('utf-8', 'replace').strip()[:300]}")
+        new = _gitb(wt, "rev-parse", "HEAD").stdout.decode().strip()
+        if _git(loop_dir, "rev-parse", "HEAD").stdout.strip() != base:
+            raise ControlError(f"undo {sid}: HEAD moved while the undo was built")
+        _git(loop_dir, "merge", "--ff-only", "-q", new)
+    finally:
+        _drop_worktree(loop_dir, wt)
+    _drop_state_rows(loop_dir, program, sid)
+    rn = state_dir(loop_dir) / "resume-note"
+    try:
+        if any(x.strip() == f"step={sid}" for x in rn.read_text(encoding="utf-8").splitlines()):
+            rn.unlink()
+    except OSError:
+        pass
+    with open(loop_dir / "loop.log", "a", encoding="utf-8") as f:
+        f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}] undo: {sid} reverted {len(commits)} "
+                f"commits ({new[:7]}) via {src}\n")
+    with open(loop_dir / "metrics.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"kind": "undo", "program": program, "step": sid, "commits": len(commits),
+                            "sha": new[:12], "source": src, "t": int(time.time())}) + "\n")
+    return "ok", new[:7]
+
+
+def queue_dir(loop_dir):
+    return Path(loop_dir) / "queue"
+
+
+def _queue_entries(loop_dir, sub=None):
+    d = queue_dir(loop_dir) / sub if sub else queue_dir(loop_dir)
+    return sorted(p.name for p in d.glob("*.md") if p.is_file()) if d.is_dir() else []
+
+
+def _entry(name):
+    if not isinstance(name, str) or not ENTRY_RE.match(name) or name.startswith(("-", ".")):
+        raise ControlError(f"bad queue entry {name!r} (a file name in loop/queue/, no '/', no leading '.' or '-')")
+    return name
+
+
+def _check_queue(loop_dir, action, args):
+    """§ 8.4 queue actions; validated against the queue folders as they are now."""
+    if action == "queue-reorder":
+        order = args.get("order")
+        if not isinstance(order, list) or not order:
+            raise ControlError("queue-reorder needs --order <entry> …")
+        order = [_entry(e) for e in order]
+        current = _queue_entries(loop_dir)
+        if len(set(order)) != len(order) or sorted(order) != current:
+            raise ControlError("queue changed: --order must list exactly the queued programs "
+                               f"({', '.join(current) or 'none'})")
+        return {"order": order}
+    e = _entry(args.get("entry"))
+    where = {"queue-hold": [None], "queue-release": ["held"], "queue-remove": [None, "held"],
+             "queue-restore": ["removed"]}[action]
+    found = next((sub for sub in where if e in _queue_entries(loop_dir, sub)), "missing")
+    if found == "missing":
+        places = " or ".join("loop/queue/" + (sub + "/" if sub else "") for sub in where)
+        raise ControlError(f"no queued program {e} in {places}")
+    if action == "queue-restore" and (e in _queue_entries(loop_dir) or e in _queue_entries(loop_dir, "held")):
+        raise ControlError(f"cannot restore {e}: the name is taken in loop/queue/")
+    return {"entry": e, "from": found}
+
+
+def _archived_slugs(loop_dir):
+    d = Path(loop_dir) / "archive"
+    out = set()
+    for p in d.iterdir() if d.is_dir() else []:
+        m = re.match(r"^[0-9]{8}-[0-9]{4}-(.+)$", p.name)
+        if m:
+            out.add(m.group(1))
+    return out
+
+
+def _queued_slugs(loop_dir):
+    out = set()
+    for sub in (None, "held", "removed"):
+        for name in _queue_entries(loop_dir, sub):
+            out.add(re.sub(r"^[0-9]+-", "", name)[:-3])
+    return out
+
+
+def _run_new_program(loop_dir, slug, text, check_only):
+    """The platform's own loop/new_program.sh (Windows: new_program.ps1; fixed argv) on TEXT.
+    Returns (rc, message ≤ 4 KB)."""
+    script = _new_program_script(loop_dir)
+    state_dir(loop_dir).mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".queue-program.", suffix=".md", dir=state_dir(loop_dir))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        argv = _new_program_argv(script, "--check", tmp) if check_only else \
+            _new_program_argv(script, slug, tmp, "--no-start")
+        r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=120,
+                           cwd=str(_repo_root(loop_dir)))
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+    msg = ((r.stdout or "") + (r.stderr or "")).strip().replace(tmp, "steps")
+    return r.returncode, msg[:NEW_PROGRAM_MSG_MAX]
+
+
+def _check_queue_program(loop_dir, args, lines):
+    slug = args.get("slug")
+    if not isinstance(slug, str) or not SLUG_RE.match(slug):
+        raise ControlError(f"bad slug {slug!r} (kebab-case: a-z, 0-9, -)")
+    text = args.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ControlError("queue-program needs the steps text")
+    if len(text.encode()) > QUEUE_PROGRAM_MAX:
+        raise ControlError(f"steps text is larger than {QUEUE_PROGRAM_MAX // 1024} KB")
+    if lines is not None and active_program(lines) == slug:
+        raise ControlError(f"program {slug} is the active program")
+    if slug in _queued_slugs(loop_dir):
+        raise ControlError(f"program {slug} is already queued, held or removed")
+    if slug in _archived_slugs(loop_dir):
+        raise ControlError(f"program {slug} is already archived")
+    rc, msg = _run_new_program(loop_dir, slug, text, check_only=True)
+    if rc != 0:
+        raise ControlError(f"new_program.sh refused the program: {msg}")
+    return {"slug": slug, "text": text}
+
+
+def _check_save_defaults(loop_dir, args):
+    overlay, err = read_overlay(loop_dir)
+    if err:
+        raise ControlError(err)
+    vals = overlay["values"]
+    if not vals:
+        raise ControlError("the overlay has no values to save")
+    keys = args.get("keys")
+    if keys is None:
+        keys = sorted(vals)
+    if not isinstance(keys, list) or not keys:
+        raise ControlError("--keys needs at least one key")
+    eff = effective(loop_dir)
+    ladder = eff["LOOP_LADDER"][0].split()
+    for k in keys:
+        if k not in CATALOGUE:
+            raise ControlError(f"unknown key {k!r}")
+        if k not in vals:
+            raise ControlError(f"{k} is not in the overlay")
+        validate_value(k, vals[k], ladder)
+    return {"keys": list(dict.fromkeys(keys))}
+
+
+def _check(loop_dir, action, args, lines, running_check=True):
+    """Validate ACTION's ARGS against LINES (the current TASKS.md); return normalised args."""
+    args = dict(args or {})
+    if action == "note":
+        out = {"text": _note_text(args.get("text"))}
+        if args.get("context"):
+            if args.get("step"):
+                raise ControlError("note takes --step or --context, not both")
+            if not any(line.rstrip("\n") == "## Context loading" for line in lines):
+                raise ControlError("loop/TASKS.md has no '## Context loading' section")
+            out["context"] = True
+        else:
+            sid = _step_id(args.get("step"))
+            _, mark = _find_step(lines, sid)
+            if mark != " ":
+                raise ControlError(f"step {sid} is {'done' if mark == 'x' else 'deferred'}; notes go under "
+                                   "pending steps only")
+            out["step"] = sid
+        return out
+    if action == "append-step":
+        raw = args.get("text")
+        if not isinstance(raw, str) or "\n" in raw.strip("\n") or "\r" in raw:
+            raise ControlError("the step must be one line")
+        t = _one_line(raw, "step", STEP_TEXT_MAX)
+        nxt = _next_step_id(lines)
+        m = re.match(r"^(?:- \[ \] )?\*\*(S[0-9a-z]+)\*\*\s*", t)
+        if m:
+            if m.group(1) != nxt:
+                raise ControlError(f"step id {m.group(1)} is not the next free id {nxt}")
+            t = t[m.end():]
+        if not t or t.startswith("#") or t.startswith("- ["):
+            raise ControlError("step text must not be empty or start with '#' or '- ['")
+        if not _steps(lines):
+            raise ControlError("loop/TASKS.md has no steps to append after")
+        line = f"- [ ] **{nxt}** {t}"
+        _check_step_line(loop_dir, line)
+        _lint_appended(lines, line, nxt)
+        return {"text": t, "id": nxt}
+    if action in ("defer", "undefer"):
+        sid = _step_id(args.get("step"))
+        _, mark = _find_step(lines, sid)
+        out = {"step": sid}
+        if action == "defer":
+            if mark != " ":
+                raise ControlError(f"step {sid} is {'done' if mark == 'x' else 'already deferred'}")
+            if running_check and _running_step(loop_dir, active_program(lines)) == sid:
+                raise ControlError(f"step {sid} is running: use kill with mode defer")
+            reason = args.get("reason") or "deferred by owner"
+            out["reason"] = _one_line(reason, "reason", REASON_MAX)
+        elif mark != "~":
+            raise ControlError(f"step {sid} is not deferred")
+        return out
+    if action == "undo-step":
+        sid = _step_id(args.get("step"))
+        reason = _one_line(args.get("reason") or "undone by owner", "reason", REASON_MAX)
+        force = args.get("force") is True
+        plan = undo_plan(loop_dir, sid, lines=lines, running_check=running_check)
+        blocking = plan["refusals"] + ([] if force else plan["warnings"])
+        if blocking:
+            raise ConflictError(f"undo {sid} refused: " + "; ".join(r["text"] for r in blocking))
+        return {"step": sid, "reason": reason, "force": force}
+    if action in QUEUE_ACTIONS:
+        return _check_queue(loop_dir, action, args)
+    if action == "queue-program":
+        return _check_queue_program(loop_dir, args, lines)
+    if action == "save-defaults":
+        return _check_save_defaults(loop_dir, args)
+    raise ControlError(f"unknown request action {action!r} (one of {', '.join(REQUEST_ACTIONS)})")
+
+
+# ---- rung overrides (CONTROLS § 7.3, § 8.2): overlay data, no request, no commit ---------------------
+
+def _check_override(loop_dir, program, target, rung=None):
+    lines = _tasks_lines(loop_dir)
+    active = active_program(lines)
+    if not isinstance(program, str) or not SLUG_RE.match(program):
+        raise ControlError(f"bad program slug {program!r}")
+    if program != active:
+        raise ControlError(f"program {program} is not the active program ({active})")
+    if isinstance(target, str) and PHASE_RE.match(target):
+        start = next((i for i, line in enumerate(lines)
+                      if (m := PHASE_HEAD_RE.match(line)) and m.group(1) == target), None)
+        if start is None:
+            raise ControlError(f"no phase {target} ('## {target} — …') in the active program")
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+        if rung is not None and not any(i in range(start, end) and m == " " for i, _, m in _steps(lines)):
+            raise ControlError(f"phase {target} has no pending step")
+    else:
+        sid = _step_id(target)
+        _, mark = _find_step(lines, sid)
+        if rung is not None and mark == "x":
+            raise ControlError(f"step is done: {sid}")
+    if rung is not None:
+        ladder = effective(loop_dir)["LOOP_LADDER"][0].split()
+        if not isinstance(rung, str) or rung not in ladder:
+            raise ControlError(f"rung {rung!r} is not on the ladder ({' '.join(ladder)})")
+    return target
+
+
+def _write_overrides(loop_dir, mutate, key, new):
+    with _Locked(loop_dir):
+        overlay, err = read_overlay(loop_dir)
+        if err:
+            raise ControlError(f"{err}; fix or `reset` it first")
+        ov = {p: dict(t) for p, t in overlay["overrides"].items() if isinstance(t, dict)}
+        old = json.loads(json.dumps(ov))
+        mutate(ov)
+        overlay["overrides"] = {p: t for p, t in ov.items() if t}
+        overlay["updated"] = int(time.time())
+        _atomic_write(overlay_path(loop_dir), overlay)
+    audit(loop_dir, "override", key, old, new)
+    return overlay["overrides"]
+
+
+def override_set(loop_dir, program, target, rung):
+    """Rung override for a pending step or a phase of the active program (next attempt; § 7.3)."""
+    key = f"{program}/{target}"
+    try:
+        _check_override(loop_dir, program, target, rung)
+    except ControlError as e:
+        audit(loop_dir, "override", key, None, rung, result=f"rejected: {e}")
+        raise
+
+    def m(ov):
+        ov.setdefault(program, {})[target] = rung
+    return _write_overrides(loop_dir, m, key, rung)
+
+
+def override_clear(loop_dir, program=None, target=None, clear_all=False):
+    """Remove one override (PROGRAM, TARGET) or, with CLEAR_ALL, every override."""
+    key = "all" if clear_all else f"{program}/{target}"
+    overlay, _ = read_overlay(loop_dir)
+    if clear_all:
+        if not overlay["overrides"]:
+            audit(loop_dir, "override", key, None, None, result="rejected: no overrides")
+            raise ControlError("there are no rung overrides")
+        return _write_overrides(loop_dir, lambda ov: ov.clear(), key, None)
+    if target not in (overlay["overrides"].get(program) or {}):
+        audit(loop_dir, "override", key, None, None, result="rejected: no such override")
+        raise ControlError(f"no rung override for {program} {target}")
+
+    def m(ov):
+        ov[program].pop(target, None)
+    return _write_overrides(loop_dir, m, key, None)
+
+
+def _request_id():
+    now = time.time()
+    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime(now)) + f".{int(now * 1e6) % 1000000:06d}"
+    return f"{stamp}-{os.urandom(3).hex()}"
+
+
+def _write_json(path, data):
+    _atomic_write(Path(path), data)
+
+
+def make_request(loop_dir, action, args, source="cli", actor=None):
+    """Validate and queue a request (loop/.state/requests/<id>.json). Refusals raise and are audited."""
+    loop_dir = Path(loop_dir)
+    src = source if isinstance(source, str) and SOURCE_RE.match(source) else None
+    try:
+        if src is None:
+            raise ControlError(f"bad source {source!r} (web or cli)")
+        lines = _tasks_lines(loop_dir) if action in TASK_ACTIONS or (Path(loop_dir) / "TASKS.md").is_file() \
+            else None
+        norm = _check(loop_dir, action, args, lines)
+    except ControlError as e:
+        audit(loop_dir, "request", action, None, _cut(json.dumps(args, ensure_ascii=False, sort_keys=True)),
+              result=f"rejected: {e}", src=src or "cli")
+        raise
+    req = {"id": _request_id(), "action": action, "args": norm, "source": src, "actor": actor or _actor(),
+           "created": round(time.time(), 6), "program": active_program(lines) if lines is not None else None}
+    _write_json(requests_dir(loop_dir) / (req["id"] + ".json"), req)
+    audit(loop_dir, "request", action, None, _cut_args(norm), result="ok", rid=req["id"], src=src)
+    return req
+
+
+def pending_requests(loop_dir):
+    d = requests_dir(loop_dir)
+    out = []
+    for p in sorted(d.glob("*.json")) if d.is_dir() else []:
+        try:
+            out.append(json.loads(p.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            out.append({"id": p.stem, "action": None, "args": {}, "broken": True})
+    return out
+
+
+def _finish(loop_dir, req, folder, **fields):
+    req = dict(req, **fields)
+    d = requests_dir(loop_dir)
+    _write_json(d / folder / (req["id"] + ".json"), req)
+    try:
+        (d / (req["id"] + ".json")).unlink()
+    except FileNotFoundError:
+        pass
+    return req
+
+
+def cancel_request(loop_dir, rid, source="cli"):
+    """Immediate (§ 8.4): move a still-pending request to requests/failed/ with reason 'cancelled by owner'."""
+    if not isinstance(rid, str) or not re.fullmatch(r"[0-9]{8}T[0-9]{6}\.[0-9]{6}-[0-9a-f]{6}", rid):
+        raise ControlError(f"bad request id {rid!r}")
+    with _Locked(loop_dir, "requests.lock"):
+        p = requests_dir(loop_dir) / (rid + ".json")
+        try:
+            req = json.loads(p.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            audit(loop_dir, "action", "request-cancel", rid, None, result="rejected: not pending", src=source)
+            raise ControlError(f"request {rid} is not pending") from None
+        except ValueError:
+            req = {"id": rid}
+        _finish(loop_dir, req, "failed", reason="cancelled by owner", finished=round(time.time(), 6))
+    audit(loop_dir, "action", "request-cancel", rid, None, result="ok", rid=rid, src=source)
+    return req
+
+
+def _owner_queue_rel(loop_dir):
+    env = {k: v for k, v in os.environ.items() if k != "LOOP_OWNER_QUEUE"}
+    conf = Path(loop_dir) / "models.conf"
+    if _use_bash():
+        r = subprocess.run(["bash", "-c", '[ -f "$1" ] && . "$1" >/dev/null 2>&1; printf %s "${LOOP_OWNER_QUEUE:-}"',
+                            "controls-owner-queue", str(conf)], capture_output=True, text=True, encoding="utf-8",
+                           env=env, timeout=30, stdin=subprocess.DEVNULL)
+        q = r.stdout.strip()
+    else:
+        q = loop_os.read_models_conf(conf, keys=("LOOP_OWNER_QUEUE",)).get("LOOP_OWNER_QUEUE", "").strip()
+    q = q or os.environ.get("LOOP_OWNER_QUEUE") or "loop/OWNER_QUEUE.md"
+    if q.startswith("/") or ".." in Path(q).parts or FORBIDDEN.search(q):
+        raise ControlError(f"owner-queue path {q!r} is not a plain repository path")
+    return q
+
+
+def _step_text(line):
+    """lib.sh step_text: the text without id and tags, whitespace collapsed, first 80 bytes."""
+    t = STEP_LINE_RE.sub("", line.rstrip("\n"), count=1)
+    t = " ".join(TAG_RE.sub("", t).split())
+    return t.encode()[:80].decode(errors="ignore").rstrip(" ")
+
+
+def _drop_state_rows(loop_dir, program, sid):
+    """attempt_put/interrupts_put with 0: forget the step's attempts and interrupts."""
+    for name in ("attempts", "interrupts"):
+        p = state_dir(loop_dir) / name
+        if not p.is_file():
+            continue
+        keep = [line for line in p.read_text(encoding="utf-8").splitlines(keepends=True)
+                if not line.startswith(f"{program} {sid} ")]
+        tmp = p.with_name(name + ".tmp")
+        loop_os.write_text(tmp, "".join(keep))
+        loop_os.replace(tmp, p)
+
+
+def _edit(loop_dir, req, lines):
+    """Make REQ's change to LINES. Returns (new lines, extra paths {rel: new text}, commit body)."""
+    a, args = req["action"], req["args"]
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    lines = list(lines)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    extra = {}
+    if a == "note" and args.get("context"):
+        start = next(i for i, line in enumerate(lines) if line.rstrip("\n") == "## Context loading")
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+        while end > start + 1 and not lines[end - 1].strip():
+            end -= 1
+        lines.insert(end, f"- Note from owner ({today}): {args['text']}\n")
+        body = "Context loading note"
+    elif a == "note":
+        i, _ = _find_step(lines, args["step"])
+        lines.insert(_block_end(lines, i), f"  - Note from owner ({today}): {args['text']}\n")
+        body = f"step {args['step']}"
+    elif a == "append-step":
+        i = _steps(lines)[-1][0]
+        lines.insert(_block_end(lines, i), f"- [ ] **{args['id']}** {args['text']}\n")
+        body = f"step {args['id']}"
+    elif a == "defer":
+        sid = args["step"]
+        i, _ = _find_step(lines, sid)
+        program = active_program(lines)
+        text = _step_text(lines[i])
+        lines[i] = "- [~]" + lines[i][5:]
+        lines.insert(_block_end(lines, i), f"  - Deferred {today}: {args['reason']}\n")
+        done_n = sum(1 for _, _, m in _steps(lines) if m == "x")
+        total = len(_steps(lines))
+        q = _owner_queue_rel(loop_dir)
+        qp = _repo_root(loop_dir) / q
+        old = qp.read_text(encoding="utf-8") if qp.is_file() else OWNER_QUEUE_HEADER
+        if old and not old.endswith("\n"):
+            old += "\n"
+        extra[q] = old + (f"- {today} · {text or sid} · {program} {sid} · owner: review the deferred step, its "
+                          f"diagnosis {sid}dx and dependents none · meanwhile: {done_n}/{total} steps of "
+                          f"{program} completed; the runner moved on\n")
+        body = f"step {sid}: {args['reason']}"
+    elif a == "undefer":
+        sid = args["step"]
+        i, _ = _find_step(lines, sid)
+        lines[i] = "- [ ]" + lines[i][5:]
+        lines.insert(_block_end(lines, i), f"  - Undeferred {today} by owner\n")
+        body = f"step {sid}"
+    else:
+        raise ControlError(f"unknown request action {a!r}")
+    return lines, extra, body
+
+
+def _commit_marker(loop_dir, msg, paths):
+    """runner_commit_begin: msg= and path= lines; paths of an earlier marker are kept."""
+    p = state_dir(loop_dir) / "runner-commit"
+    old = []
+    if p.is_file():
+        old = [line[5:] for line in p.read_text(encoding="utf-8").splitlines() if line.startswith("path=")]
+    seen = []
+    for x in old + list(paths):
+        if x and x not in seen:
+            seen.append(x)
+    tmp = p.with_name("runner-commit.tmp")
+    loop_os.write_text(tmp, f"msg={msg}\n" + "".join(f"path={x}\n" for x in seen))
+    loop_os.replace(tmp, p)
+
+
+def _apply_one(loop_dir, req, applier):
+    """Apply one request. Returns ('ok', sha) | ('failed', reason) | ('pending', reason)."""
+    if req.get("broken") or req.get("action") not in REQUEST_ACTIONS:
+        return "failed", "unreadable request or unknown action"
+    if req["action"] not in TASK_ACTIONS:
+        return _apply_other(loop_dir, req, applier)
+    tasks_rel = _rel(loop_dir, Path(loop_dir) / "TASKS.md")
+    try:
+        lines = _tasks_lines(loop_dir)
+        program = active_program(lines)
+        if req.get("program") and req["program"] != program:
+            raise ControlError(f"program changed (request for {req['program']}, active {program})")
+        # re-validate against the files as they are now; the running-step rule is checked again too
+        req = dict(req, args=_check(loop_dir, req["action"], req.get("args"), lines))
+    except ControlError as e:
+        return "failed", str(e)
+    if req["action"] == "undo-step":
+        try:
+            return _apply_undo(loop_dir, req, program)
+        except ControlError as e:
+            return "failed", str(e)
+    if _git(loop_dir, "diff", "--quiet", "HEAD", "--", tasks_rel, check=False).returncode != 0:
+        return "pending", f"waiting: {tasks_rel} has uncommitted changes"
+    try:
+        new_lines, extra, body = _edit(loop_dir, req, lines)
+    except ControlError as e:
+        return "failed", str(e)
+    msg = f"chore(loop): owner {req['action']} via {req.get('source') or 'cli'}"
+    paths = [tasks_rel] + list(extra)
+    _commit_marker(loop_dir, msg, paths)
+    root = _repo_root(loop_dir)
+    tasks = Path(loop_dir) / "TASKS.md"
+    tmp = tasks.with_name("TASKS.md.tmp")
+    loop_os.write_text(tmp, "".join(new_lines))
+    loop_os.replace(tmp, tasks)
+    for rel, text in extra.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        t = p.with_name(p.name + ".tmp")
+        loop_os.write_text(t, text)
+        loop_os.replace(t, p)
+    if req["action"] in ("defer", "undefer"):
+        _drop_state_rows(loop_dir, program, req["args"]["step"])
+    # on a failed commit the marker stays: the runner's next start commits exactly these paths
+    return _commit_paths(loop_dir, req, applier, msg, body, paths)
+
+
+def _commit_paths(loop_dir, req, applier, msg, body, paths):
+    """git add + commit -- PATHS (marker already written). Returns ('ok', sha) | ('failed', reason)."""
+    full = f"{msg}\n\n{body}\nRequest {req['id']} by {req.get('actor')} ({applier})."
+    _git(loop_dir, "add", "--", *paths)
+    r = _git(loop_dir, "commit", "-q", "-m", full, "--", *paths, check=False)
+    if r.returncode != 0:
+        return "failed", f"edit made but the commit failed: {(r.stderr or r.stdout).strip()[:300]}"
+    (state_dir(loop_dir) / "runner-commit").unlink()
+    return "ok", _git(loop_dir, "rev-parse", "--short", "HEAD").stdout.strip()
+
+
+def _reorder(loop_dir, order):
+    """Rename the queued programs so `ls loop/queue/*.md | sort` gives ORDER. New prefix = the smallest
+    14-digit stamp now in the queue + a 3-digit position, so programs queued later still sort after them."""
+    q = queue_dir(loop_dir)
+    stamps = [m.group(1) for m in (re.match(r"^([0-9]{14})[0-9]*-", n) for n in order) if m]
+    base = min(stamps) if stamps else "00000000000000"
+    targets = [f"{base}{i:03d}-{re.sub(r'^[0-9]+-', '', n)}" for i, n in enumerate(order)]
+    if len(set(targets)) != len(targets):
+        raise ControlError("queue entries would get the same name")
+    tmp = []
+    for i, n in enumerate(order):                     # two passes: a target may be another entry's name
+        t = q / f".reorder-{i}.tmp"
+        loop_os.replace(q / n, t)
+        tmp.append(t)
+    for t, name in zip(tmp, targets):
+        loop_os.replace(t, q / name)
+    return targets
+
+
+def _conf_line(key, value):
+    """A models.conf assignment. An `ere` value may hold `"` and `\\` (never `'`): single quotes keep it
+    byte for byte (CONTROLS § 7); every other value is free of `"`, `$`, `` ` `` and `\\`."""
+    if CATALOGUE[key]["type"] == "ere":
+        return f"{key}='{value}'\n"
+    return f'{key}="{value}"\n'
+
+
+def _apply_other(loop_dir, req, applier):
+    """Queue actions (gitignored, no commit), queue-program (new_program.sh) and save-defaults."""
+    a = req["action"]
+    lines = _tasks_lines(loop_dir) if (Path(loop_dir) / "TASKS.md").is_file() else None
+    try:
+        args = _check(loop_dir, a, req.get("args"), lines)
+    except ControlError as e:
+        return "failed", str(e)
+    q = queue_dir(loop_dir)
+    if a == "queue-reorder":
+        try:
+            names = _reorder(loop_dir, args["order"])
+        except (ControlError, OSError) as e:
+            return "failed", str(e)
+        return "ok", "queue order: " + ", ".join(names)
+    if a in QUEUE_ACTIONS:
+        e, src = args["entry"], q / args["from"] if args["from"] else q
+        dest = {"queue-hold": q / "held", "queue-release": q, "queue-remove": q / "removed",
+                "queue-restore": q}[a]
+        dest.mkdir(parents=True, exist_ok=True)
+        if (dest / e).exists():
+            return "failed", f"{_rel(loop_dir, dest / e)} already exists"
+        loop_os.replace(src / e, dest / e)
+        return "ok", f"moved {e} to {_rel(loop_dir, dest)}"
+    if a == "queue-program":
+        try:
+            rc, msg = _run_new_program(loop_dir, args["slug"], args["text"], check_only=False)
+        except (ControlError, OSError, subprocess.SubprocessError) as e:
+            return "failed", str(e)
+        return ("ok", msg) if rc == 0 else ("failed", f"new_program.sh: {msg}")
+    # save-defaults
+    conf = Path(loop_dir) / "models.conf"
+    conf_rel = _rel(loop_dir, conf)
+    if conf.exists() and _git(loop_dir, "ls-files", "--error-unmatch", "--", conf_rel, check=False).returncode == 0 \
+            and _git(loop_dir, "diff", "--quiet", "HEAD", "--", conf_rel, check=False).returncode != 0:
+        return "pending", f"waiting: {conf_rel} has uncommitted changes"
+    overlay, _ = read_overlay(loop_dir)
+    vals = {k: overlay["values"][k] for k in args["keys"]}
+    text = conf.read_text(encoding="utf-8") if conf.is_file() else ""
+    out, done = [], set()
+    for line in text.splitlines(keepends=True):
+        m = re.match(r"^\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)=", line)
+        if m and m.group(1) in vals:
+            out.append(_conf_line(m.group(1), vals[m.group(1)]))
+            done.add(m.group(1))
+        else:
+            out.append(line)
+    rest = [k for k in vals if k not in done]
+    if rest:
+        if out and not out[-1].endswith("\n"):
+            out[-1] += "\n"
+        out.append(f"\n# --- saved by owner {time.strftime('%Y-%m-%d', time.gmtime())} ---\n")
+        out += [_conf_line(k, vals[k]) for k in rest]
+    msg = f"chore(loop): owner save-defaults via {req.get('source') or 'cli'}"
+    _commit_marker(loop_dir, msg, [conf_rel])
+    tmp = conf.with_name("models.conf.tmp")
+    loop_os.write_text(tmp, "".join(out))
+    loop_os.replace(tmp, conf)
+    status, info = _commit_paths(loop_dir, req, applier, msg, "keys " + " ".join(vals), [conf_rel])
+    if status != "ok":
+        return status, info
+    with _Locked(loop_dir):                           # those keys now live in models.conf
+        overlay, err = read_overlay(loop_dir)
+        if not err:
+            for k, v in vals.items():
+                if overlay["values"].get(k) == v:
+                    del overlay["values"][k]
+            overlay["updated"] = int(time.time())
+            _atomic_write(overlay_path(loop_dir), overlay)
+    audit(loop_dir, "save-defaults", None, vals, None, rid=req.get("id"),
+          src="runner" if applier == "runner" else req.get("source"))
+    return "ok", info
+
+
+class _TryLock:
+    """flock on PATH: wait up to WAIT seconds (0 = do not block). .ok tells whether it was taken."""
+
+    def __init__(self, path, wait):
+        self.path, self.wait, self.fd, self.ok = Path(path), wait, None, False
+
+    def __enter__(self):
+        self.lk = loop_os.lock(self.path, wait=self.wait, mode=0o644).__enter__()
+        self.fd, self.ok = self.lk.fd, self.lk.ok
+        return self
+
+    def __exit__(self, *exc):
+        self.lk.__exit__(*exc)
+
+
+def _pid_dir_busy(d):
+    """lib.sh pid_dir_lock fallback (hosts without flock): a live pid in <d>/pid holds it."""
+    try:
+        return loop_os.pid_alive(int((Path(d) / "pid").read_text(encoding="utf-8").split()[0]))
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def _cut_args(args):
+    """Audit form of request args: long texts (queue-program steps) are cut."""
+    if not isinstance(args, dict):
+        return args
+    return {k: (_cut(v) if isinstance(v, str) else v) for k, v in args.items()}
+
+
+def _run_pending(loop_dir, applier):
+    res = {"applied": 0, "failed": 0, "pending": 0, "busy": False, "reasons": [], "results": []}
+    with _Locked(loop_dir, "requests.lock"):
+        reqs = pending_requests(loop_dir)
+        for n, req in enumerate(reqs):
+            status, info = _apply_one(loop_dir, req, applier)
+            src = "runner" if applier == "runner" else (req.get("source") or "cli")
+            now = round(time.time(), 6)
+            if status == "pending":
+                res["pending"] = len(reqs) - n          # keep the order: later requests wait behind it
+                res["reasons"].append(info)
+                if req.get("waiting") != info:
+                    _write_json(requests_dir(loop_dir) / (req["id"] + ".json"), dict(req, waiting=info))
+                    audit(loop_dir, "apply", req.get("action"), None, _cut_args(req.get("args")), result="pending",
+                          rid=req.get("id"), src=src, reason=info)
+                break
+            if status == "ok":
+                res["applied"] += 1
+                done = {k: v for k, v in req.items() if k != "waiting"}
+                key = "commit" if req.get("action") in TASK_ACTIONS + ("save-defaults",) else "info"
+                _finish(loop_dir, done, "done", result="ok", applied_by=applier, finished=now, **{key: info})
+                audit(loop_dir, "apply", req.get("action"), None, _cut_args(req.get("args")), result="ok",
+                      rid=req.get("id"), src=src, **{key: _cut(info)})
+            else:
+                res["failed"] += 1
+                res["reasons"].append(info)
+                _finish(loop_dir, req, "failed", reason=info, applied_by=applier, finished=now)
+                audit(loop_dir, "apply", req.get("action"), None, _cut_args(req.get("args")), result=f"failed: {info}",
+                      rid=req.get("id"), src=src)
+            res["results"].append({"id": req.get("id"), "status": status, "info": info})
+    return res
+
+
+def apply_requests(loop_dir, as_runner=False, start_wait=None):
+    """Apply the pending requests in name order (§ 1.4). Never blocks on a busy loop lock."""
+    loop_dir = Path(loop_dir)
+    if as_runner:
+        return _run_pending(loop_dir, "runner")
+    wait = START_LOCK_WAIT if start_wait is None else start_wait
+    busy = {"applied": 0, "failed": 0, "pending": len(pending_requests(loop_dir)), "busy": True,
+            "reasons": ["a runner is active; it applies the requests between attempts"], "results": []}
+    if busy["pending"] == 0:
+        return dict(busy, busy=False, reasons=[])
+    with _TryLock(state_dir(loop_dir) / "start.lock", wait) as start:
+        if not start.ok or _pid_dir_busy(state_dir(loop_dir) / "start.lock.d"):
+            return busy
+        with _TryLock(loop_dir / ".lock", 0) as lock:
+            if not lock.ok or _pid_dir_busy(loop_dir / ".lock.d"):
+                return busy
+            return _run_pending(loop_dir, "apply")
+
+
+# ---------------------------------------------------------------------------------------------- rung policy
+# CONTROLS § 2.3: the model policy of choose_rung, kept here once (the runner calls `controls.py rung`, the
+# what-if reuses rung_policy). Rule 1 (tag, else LOOP_DEFAULT_RUNG) stays in run_loop.sh; this applies 2–10.
+
+def plan_usage_path():
+    return machine_value("LOOP_PLAN_USAGE", str(kit_home() / "plan-usage.json"))
+
+
+def read_plan_usage(path=None):
+    """The plan-usage record (statusline.py writes it), or None."""
+    try:
+        with open(path or plan_usage_path(), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def step_phase(lines, sid):
+    """Phase id (the `## Tn —` heading above step SID), or ''."""
+    phase = ""
+    for line in lines:
+        m = PHASE_HEAD_RE.match(line)
+        if m:
+            phase = m.group(1)
+        elif line.startswith("## "):
+            phase = ""
+        sm = STEP_LINE_RE.match(line)
+        if sm and sm.group(2) == sid:
+            return phase
+    return ""
+
+
+def rung_policy(vals, tag, step="", phase="", overrides=None, usage=None, now=None, trial="off", counted=0,
+                last="", diagnosed=False, fable_blocked=False):
+    """Apply rules 2–10 of CONTROLS § 2.3 to TAG (rule 1's result, a ladder rung). VALS: {key: value} of the
+    effective controls; OVERRIDES: {step or phase id: rung} of the active program; USAGE: the plan-usage record.
+    Returns {base, planned, rung, top, fallback, log}: base = rules 2–6 (the step's policy rung), planned =
+    after the trial shift, escalation and diagnosis, rung = after the Fable fallback, top = the effective top
+    (highest allowed rung at or below the ceiling; the floor wins), fallback = the mapped Fable fallback, log =
+    one line per rule that changed the rung, with its reason."""
+    ladder = vals["LOOP_LADDER"].split()
+    idx = {r: i for i, r in enumerate(ladder)}
+    allowed_set = set(vals.get("LOOP_ALLOWED_RUNGS", "").split()) & set(ladder) or set(ladder)
+    log = []
+
+    def note(rule, a, b, why):
+        if a != b:
+            log.append(f"{step} {rule} {a} -> {b} ({why})")
+
+    def amap(r):
+        i = idx[r]
+        return next((x for x in ladder[i:] if x in allowed_set), None) or \
+            next((x for x in reversed(ladder[:i]) if x in allowed_set), r)
+
+    floor = vals.get("LOOP_FLOOR_RUNG", "")
+    floor = floor if floor in idx else ""
+    ceiling = vals.get("LOOP_CEILING_RUNG", "")
+    ceiling = ceiling if ceiling in idx else ""
+    top = effective_top(vals)
+
+    def clamp(r):
+        return top if idx[r] > idx[top] else r
+
+    r = tag if tag in idx else vals["LOOP_DEFAULT_RUNG"]
+    is_dx = step.endswith("dx")
+    # 2. override: step, else phase (not for diagnose steps); both win over the tag
+    ov = overrides or {}
+    for key, what in ((step, "step override"), ("" if is_dx else phase, f"phase {phase} override")):
+        if key and isinstance(ov.get(key), str):
+            if ov[key] in idx:
+                note("override", r, ov[key], what)
+                r = ov[key]
+            else:
+                log.append(f"{step} {what} {ov[key]!r} ignored: not on the ladder")
+            break
+    # 3. auto-downgrade under weekly plan usage (fresh data only; never for diagnose steps)
+    try:
+        at = float(vals.get("LOOP_DOWNGRADE_AT", "0") or 0)
+    except ValueError:
+        at = 0.0
+    if at > 0 and not is_dx and not diagnosed:
+        now = int(time.time()) if now is None else now
+        week = (usage or {}).get("seven_day") if isinstance(usage, dict) else None
+        pct = week.get("used_percentage") if isinstance(week, dict) else None
+        max_age = duration_secs(vals.get("LOOP_GUARD_MAX_AGE", "30m")) or 1800
+        try:
+            age = now - int((usage or {}).get("updated", 0))
+            pct = float(pct) if pct is not None else None
+        except (TypeError, ValueError):
+            age, pct = None, None
+        if pct is None or age is None:
+            log.append(f"{step} no plan-usage data: downgrade ignored")
+        elif age > max_age:
+            log.append(f"{step} plan-usage data is {age // 60} min old: downgrade ignored")
+        elif pct >= at and idx[r] > 0:
+            d = ladder[idx[r] - 1]
+            note("downgraded", r, d, f"weekly plan usage {pct:g}% >= {at:g}%")
+            r = d
+    # 4. allowed rungs; 5. floor (then allowed again); 6. ceiling
+    m = amap(r)
+    note("allowed", r, m, "not in LOOP_ALLOWED_RUNGS")
+    r = m
+    if floor and idx[r] < idx[floor]:
+        m = amap(floor)
+        note("floor", r, m, f"LOOP_FLOOR_RUNG {floor}")
+        r = m
+    m = clamp(r)
+    note("ceiling", r, m, f"LOOP_CEILING_RUNG {ceiling}")
+    r = base = m
+    # 7. trial shift: the next allowed rung below, never below the floor
+    if trial == "shifted" and counted == 0:
+        d = next((x for x in reversed(ladder[:idx[r]]) if x in allowed_set), None)
+        if d and not (floor and idx[d] < idx[floor]):
+            r = d
+    # 8. escalation after a counted failure
+    if counted > 0 and vals.get("LOOP_ESCALATE", "1") == "1" and last in idx:
+        e = escalate_from(vals, last)
+        plain = ladder[min(idx[last] + 1, len(ladder) - 1)]
+        if idx[base] > idx[e]:
+            e = base
+        if idx[base] > idx[plain]:
+            plain = base
+        note("escalation", plain, e, f"by {vals.get('LOOP_ESCALATE_BY', '1')}, allowed rungs, ceiling {top}")
+        r = e
+    # 9. a diagnosed step runs on the effective top
+    if diagnosed:
+        note("diagnosed", ladder[-1], top, "effective top: allowed rungs at or below the ceiling")
+        r = top
+    planned = r
+    # 10. Fable fallback, mapped to allowed and clamped to the ceiling
+    fb = vals.get("LOOP_FABLE_FALLBACK", "opus-xhigh")
+    fallback = clamp(amap(fb)) if fb in idx else fb
+    if r.split("-")[0] == "fable" and fable_blocked:
+        note("fable fallback", fb, fallback, "allowed rungs, ceiling")
+        r = fallback
+    return {"base": base, "planned": planned, "rung": r, "top": top, "fallback": fallback, "log": log}
+
+
+def effective_top(vals):
+    """The highest allowed rung at or below LOOP_CEILING_RUNG; the floor wins if floor and ceiling cross."""
+    ladder = vals["LOOP_LADDER"].split()
+    idx = {r: i for i, r in enumerate(ladder)}
+    allowed = [r for r in ladder if r in (set(vals.get("LOOP_ALLOWED_RUNGS", "").split()) & set(ladder) or idx)]
+    floor, ceiling = vals.get("LOOP_FLOOR_RUNG", ""), vals.get("LOOP_CEILING_RUNG", "")
+    below = [r for r in allowed if ceiling not in idx or idx[r] <= idx[ceiling]]
+    top = below[-1] if below else allowed[0]
+    if floor in idx and idx[top] < idx[floor]:
+        top = next((r for r in allowed if idx[r] >= idx[floor]), allowed[-1])
+    return top
+
+
+def escalate_from(vals, rung):
+    """The rung an escalation from RUNG reaches: LOOP_ESCALATE_BY allowed rungs up, never above the top."""
+    ladder = vals["LOOP_LADDER"].split()
+    if rung not in ladder:
+        return rung
+    top = effective_top(vals)
+    allowed_set = set(vals.get("LOOP_ALLOWED_RUNGS", "").split()) & set(ladder) or set(ladder)
+    try:
+        by = max(1, min(2, int(vals.get("LOOP_ESCALATE_BY", "1") or 1)))
+    except ValueError:
+        by = 1
+    e = rung
+    for _ in range(by):
+        nxt = next((x for x in ladder[ladder.index(e) + 1:] if x in allowed_set), None)
+        if nxt is None:
+            break
+        e = nxt
+    if ladder.index(e) > ladder.index(top):
+        e = top if ladder.index(top) >= ladder.index(rung) else rung
+    return e
+
+
+def rung_cli(loop_dir, program, step, tag, **kw):
+    vals = {k: v for k, (v, _) in effective(loop_dir).items()}
+    overlay, _ = read_overlay(loop_dir)
+    ov = overlay["overrides"].get(program) if program else None
+    phase = ""
+    try:
+        phase = step_phase(_tasks_lines(loop_dir), step) if step else ""
+    except ControlError:
+        pass
+    usage = read_plan_usage() if (vals.get("LOOP_DOWNGRADE_AT", "0") or "0") not in ("0", "") else None
+    return vals, rung_policy(vals, tag, step=step, phase=phase, overrides=ov if isinstance(ov, dict) else None,
+                             usage=usage, **kw)
+
+
+
+# ---------------------------------------------------------------------------------------------- what-if
+# CONTROLS § 9.5: the projected effect of proposed settings and rung overrides on the active program's pending
+# steps. Same rung code as the runner (rung_policy), the calibration of loop_metrics; nothing is written.
+
+WHATIF_COST_PER_MTOK = {"haiku": 0.2, "sonnet": 0.6, "opus": 1.0, "fable": 2.0}  # cost-eq. per million tokens
+WHATIF_TARGET_RE = re.compile(r"^(S[0-9a-z]{1,16}|T[0-9]{1,3}[a-z]?)\Z")
+
+
+def _metrics():
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import loop_metrics
+    return loop_metrics
+
+
+def _cost_rates(records):
+    """Cost-eq. per token by model (claude, opus, …) from finished attempts, else WHATIF_COST_PER_MTOK."""
+    sums = {}
+    for r in records:
+        tok, cost = r.get("tokens_total"), r.get("cost_usd")
+        if isinstance(tok, int) and tok > 0 and isinstance(cost, (int, float)) and cost > 0 and r.get("rung"):
+            t = sums.setdefault(str(r["rung"]).split("-")[0], [0, 0.0])
+            t[0] += tok
+            t[1] += float(cost)
+    rates = {m: v / 1e6 for m, v in WHATIF_COST_PER_MTOK.items()}
+    rates.update({m: c / t for m, (t, c) in sums.items() if t})
+    return rates
+
+
+def _whatif_values(loop_dir, proposal, errors):
+    """The overlay values with PROPOSAL merged in (preset, then values, then unset); bad entries go to ERRORS."""
+    overlay, err = read_overlay(loop_dir)
+    vals = dict(overlay["values"])
+    name = proposal.get("preset")
+    if name:
+        try:
+            _, keys = get_preset(name)
+            if keys is None:
+                vals.clear()
+            else:
+                for k, v in keys.items():
+                    if k in CATALOGUE:
+                        vals.pop(k, None) if v is None else vals.__setitem__(k, v)
+        except ControlError as e:
+            errors["preset"] = str(e)
+    layers = _layers(loop_dir, None)
+    ladder = (vals.get("LOOP_LADDER") or _merge(layers, {})[0]["LOOP_LADDER"][0]).split()
+    for k, v in (proposal.get("values") or {}).items():
+        if k not in CATALOGUE:
+            errors[k] = f"unknown key {k!r}"
+            continue
+        try:
+            vals[k] = validate_value(k, v if isinstance(v, str) else str(v), ladder)
+        except ControlError as e:
+            errors[k] = str(e)
+    for k in proposal.get("unset") or []:
+        if k not in CATALOGUE:
+            errors[k] = f"unknown key {k!r}"
+        else:
+            vals.pop(k, None)
+    eff, _ = _merge(layers, vals)
+    flat = {k: v for k, (v, _) in eff.items()}
+    for msg in rule_violations(flat):
+        errors.setdefault("rules", msg)
+    return overlay, flat, err
+
+
+def _project(steps, start, pause, windows, tz):
+    """(finish epoch, first wait) when STEPS' seconds run one after another from START, a new step starting
+    only inside a run window (the running one finishes), PAUSE seconds between steps."""
+    t, wait = start, None
+    for i, secs in enumerate(steps):
+        if windows:
+            n = window_next(windows, tz, t)
+            if n:
+                wait = wait or {"kind": "window", "next_start": n}
+                t = n
+        t += secs + (pause if i < len(steps) - 1 else 0)
+    return t, wait
+
+
+def whatif(loop_dir, proposal, now=None):
+    """CONTROLS § 9.5: before/after projection for PROPOSAL {values, unset, preset, overrides}. Read only."""
+    lm = _metrics()
+    now = int(time.time()) if now is None else int(now)
+    errors, warnings = {}, []
+    overlay, after_vals, err = _whatif_values(loop_dir, proposal, errors)
+    if err:
+        warnings.append(err)
+    before_vals = {k: v for k, (v, _) in effective(loop_dir).items()}
+    lines = _tasks_lines(loop_dir)
+    program = active_program(lines)
+    ov_before = overlay["overrides"].get(program)
+    ov_before = dict(ov_before) if isinstance(ov_before, dict) else {}
+    ov_after = dict(ov_before)
+    ladder_after = after_vals["LOOP_LADDER"].split()
+    for target, rung in (proposal.get("overrides") or {}).items():
+        if not isinstance(target, str) or not WHATIF_TARGET_RE.match(target):
+            errors[str(target)[:40]] = "bad step or phase id"
+        elif rung is None:
+            ov_after.pop(target, None)
+        elif not isinstance(rung, str) or rung not in ladder_after:
+            errors[target] = f"{rung!r} is not on the ladder"
+        else:
+            ov_after[target] = rung
+    usage = None
+    if any((v.get("LOOP_DOWNGRADE_AT", "0") or "0") not in ("0", "") for v in (before_vals, after_vals)):
+        usage = read_plan_usage()
+    records = lm.load_records(lm.history_files(str(loop_dir)))
+    cal = lm.calibration(str(loop_dir), records)
+    rates = _cost_rates(records)
+    rows, sides = [], {"before": [], "after": []}
+    for i, sid, mark in _steps(lines):
+        if mark != " ":
+            continue
+        tag = lm.parse_tag(lines[i])
+        phase = step_phase(lines, sid)
+        trung = tag.get("rung") or before_vals["LOOP_DEFAULT_RUNG"]
+        secs0, tok0, _ = lm.estimate(str(loop_dir), trung, tag, cal)
+        c0 = cal.get(trung) or (secs0, tok0, "")
+        got = {}
+        for side, vals, ov in (("before", before_vals, ov_before), ("after", after_vals, ov_after)):
+            res = rung_policy(vals, tag.get("rung") or vals["LOOP_DEFAULT_RUNG"], step=sid, phase=phase,
+                              overrides=ov, usage=usage, now=now)
+            r = res["planned"]
+            for line in res["log"]:
+                if "ignored" in line and side == "after":
+                    w = line.split(" ", 1)[1] if line.startswith(sid + " ") else line
+                    if w not in warnings:
+                        warnings.append(w)
+            cr = cal.get(r) or c0
+            secs = int(round(secs0 * cr[0] / c0[0])) if c0[0] else secs0
+            tok = int(round(tok0 * cr[1] / c0[1])) if c0[1] else tok0
+            cost = tok * rates.get(r.split("-")[0], rates["opus"])
+            got[side] = r
+            sides[side].append((secs, tok, cost))
+        if got["before"] != got["after"]:
+            rows.append({"id": sid, "before": got["before"], "after": got["after"]})
+    out = {"ok": True, "errors": errors, "warnings": warnings, "steps": rows, "waits": []}
+    hold = _read_kv(state_dir(loop_dir) / "owner_hold")
+    for side, vals in (("before", before_vals), ("after", after_vals)):
+        start, waits = now, []
+        if hold is not None:
+            until = _num(hold.get("until")) or 0
+            waits.append({"kind": "hold", "until": until or None})
+            start = max(now, until)
+        try:
+            pause = int(vals.get("PAUSE_SECONDS", "0") or 0)
+        except ValueError:
+            pause = 0
+        try:
+            parse_windows(vals.get("LOOP_RUN_WINDOWS", ""))
+            windows = vals.get("LOOP_RUN_WINDOWS", "")
+        except ControlError:
+            windows = ""
+        steps = sides[side]
+        finish, wait = _project([s for s, _, _ in steps], start, pause, windows, vals.get("LOOP_RUN_TZ", ""))
+        if wait:
+            waits.append(wait)
+        if hold is not None and not (_num(hold.get("until")) or 0):
+            finish = None  # held until released: no finish to project
+        out[side] = {"remaining_secs": sum(s for s, _, _ in steps), "tokens": sum(t for _, t, _ in steps),
+                     "cost": round(sum(c for _, _, c in steps), 4), "finish": finish if steps else now,
+                     "steps": len(steps)}
+        if side == "after":
+            out["waits"] = waits
+    return out
+
+# ---------------------------------------------------------------------------------------------- machine policy
+# CONTROLS §§ 5, 7.4: ~/.claude/loop-kit/policy.json (LOOP_POLICY overrides the path), written only here
+# (atomic, flock on policy.json.lock), audited to policy.log. Every 3.7 runner reads it before an attempt
+# (`controls.py policy runner`): max_active_workers (slots next to the policy file), priority, plan_guard.
+
+POLICY_VERSION = 1
+POLICY_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}\Z")    # loop_web.py ID_RE
+POLICY_MAX_WORKERS = 32
+POLICY_MAX_PRIORITY = 64
+POLICY_GUARD_KEYS = ("weekly", "five_hour")
+
+
+def policy_path():
+    return Path(machine_value("LOOP_POLICY", str(kit_home() / "policy.json")))
+
+
+def slots_dir():
+    """slot-<i>.lock and waiting/ heartbeats live next to the policy file (a test policy gets its own)."""
+    return policy_path().parent / "slots"
+
+
+def policy_log_path():
+    if os.environ.get("LOOP_WEB_STATE"):
+        return Path(os.environ["LOOP_WEB_STATE"]) / "policy.log"
+    if os.environ.get("LOOP_POLICY"):       # a test policy never logs into the real ~/.claude
+        return policy_path().parent / "policy.log"
+    return kit_home() / "web" / "state" / "policy.log"
+
+
+def platform_id(root):
+    """<basename>-<first 6 hex of sha1(root)>, as loop_web.py platform_id and run_loop.sh PLATFORM_ID."""
+    import hashlib
+    root = str(root)
+    return "%s-%s" % (os.path.basename(root.rstrip("/")) or "root", hashlib.sha1(root.encode()).hexdigest()[:6])
+
+
+def _policy_int(v, what, lo, hi):
+    if isinstance(v, bool) or not isinstance(v, (int, str)) or (isinstance(v, str) and not INT_RE.match(v)):
+        raise ControlError(f"{what}: not a whole number: {v!r}")
+    n = int(v)
+    if not lo <= n <= hi:
+        raise ControlError(f"{what}: {n} outside {lo}-{hi}")
+    return n
+
+
+def validate_policy(data):
+    """The normalised policy (only set keys), or ControlError. Raw JSON values or CLI strings."""
+    if not isinstance(data, dict):
+        raise ControlError("the policy is not a JSON object")
+    out = {}
+    for k, v in data.items():
+        if k == "version":
+            if v != POLICY_VERSION:
+                raise ControlError(f"unsupported policy version {v!r}")
+        elif k == "max_active_workers":
+            out[k] = _policy_int(v, k, 0, POLICY_MAX_WORKERS)
+        elif k == "priority":
+            if not isinstance(v, list):
+                raise ControlError("priority: not a list of platform ids")
+            if len(v) > POLICY_MAX_PRIORITY:
+                raise ControlError(f"priority: more than {POLICY_MAX_PRIORITY} platforms")
+            for pid in v:
+                if not isinstance(pid, str) or not POLICY_ID_RE.match(pid):
+                    raise ControlError(f"priority: not a platform id: {pid!r}")
+            if len(set(v)) != len(v):
+                raise ControlError("priority: a platform is listed twice")
+            out[k] = list(v)
+        elif k == "plan_guard":
+            if not isinstance(v, dict):
+                raise ControlError("plan_guard: not an object")
+            g = {}
+            for gk, gv in v.items():
+                if gk not in POLICY_GUARD_KEYS:
+                    raise ControlError(f"plan_guard: unknown key {gk!r} (weekly, five_hour)")
+                g[gk] = _policy_int(gv, f"plan_guard.{gk}", 0, 100)
+            out[k] = g
+        else:
+            raise ControlError(f"unknown policy key {k!r} (max_active_workers, priority, plan_guard)")
+    return out
+
+
+def read_policy(path=None):
+    """(policy, error, exists): a missing file = ({}, None, False); unreadable or invalid = ({}, error, True)."""
+    p = Path(path) if path else policy_path()
+    try:
+        text = p.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}, None, False
+    except OSError as e:
+        return {}, f"unreadable: {e}", True
+    try:
+        return validate_policy(json.loads(text)), None, True
+    except ValueError as e:      # ControlError is a ValueError, as is a JSON error
+        return {}, f"invalid: {e}", True
+
+
+def known_platform_ids():
+    """Platform ids found under the machine's LOOP_WEB_ROOTS (default ~/projects), as loop_web.py scans them."""
+    ids = set()
+    try:
+        import loop_config
+        bases = loop_config.web_roots()
+    except ImportError:
+        dirs = os.environ.get("LOOP_WEB_ROOTS") or os.path.expanduser("~/projects")
+        bases = [d for d in dirs.split(os.pathsep) if d]
+    for base in bases:
+        for pat in ("*", os.path.join("*", "*")):
+            for rl in Path(base).glob(os.path.join(pat, "loop", "run_loop.sh")):
+                ids.add(platform_id(os.path.dirname(os.path.dirname(str(rl)))))
+    return ids
+
+
+def policy_audit(key, old, new, result="ok", src=None):
+    p = policy_log_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    entry = {"t": round(time.time(), 6), "src": src or os.environ.get("LOOP_CONTROLS_SRC", "cli"),
+             "actor": _actor(), "kind": "policy", "key": key, "old": old, "new": new, "result": _cut(result),
+             "path": str(policy_path())}
+    fd = os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT | loop_os.O_BINARY, 0o600)
+    try:
+        os.write(fd, (json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n").encode())
+    finally:
+        os.close(fd)
+    return entry
+
+
+def read_policy_log(n=20):
+    try:
+        lines = policy_log_path().read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict):
+            out.append(e)
+    return out[-n:] if n else out
+
+
+def policy_set(changes, src=None):
+    """Apply a partial change ({key: value}; None removes; plan_guard merges per key, None removes one)
+    under flock policy.json.lock; validate the whole result, write atomically, audit each changed key.
+    Returns (old policy, new policy, warnings)."""
+    if not isinstance(changes, dict) or not changes:
+        raise ControlError("nothing to set")
+    p = policy_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    lk = loop_os.lock(p.with_name(p.name + ".lock")).__enter__()
+    try:
+        old, err, _ = read_policy(p)          # an invalid file is replaced by the owner's change
+        new = json.loads(json.dumps(old))
+        for k, v in changes.items():
+            if k == "plan_guard" and isinstance(v, dict):
+                g = dict(new.get("plan_guard") or {})
+                for gk, gv in v.items():
+                    if gv is None:
+                        g.pop(gk, None)
+                    else:
+                        g[gk] = gv
+                if g:
+                    new["plan_guard"] = g
+                else:
+                    new.pop("plan_guard", None)
+            elif v is None:
+                new.pop(k, None)
+            else:
+                new[k] = v
+        new = validate_policy(new)
+        warnings = []
+        if "priority" in changes and new.get("priority"):
+            known = known_platform_ids()
+            unknown = [i for i in new["priority"] if i not in known]
+            if unknown:
+                warnings.append("priority: unknown platform id(s) kept: " + ", ".join(unknown))
+        if new != old or err:
+            _atomic_write(p, dict(new, version=POLICY_VERSION))
+            for k in sorted(set(old) | set(new)):
+                if old.get(k) != new.get(k):
+                    policy_audit(k, old.get(k), new.get(k), src=src)
+            if err and new == old:
+                policy_audit("*", err, new, result="invalid file replaced", src=src)
+        return old, new, warnings
+    finally:
+        lk.__exit__(None, None, None)
+
+
+def policy_cli_changes(key, values):
+    """`policy set KEY VALUE…` → a changes dict (CLI strings, validated by policy_set)."""
+    if key == "max_active_workers":
+        if len(values) != 1:
+            raise ControlError("max_active_workers takes one value")
+        return {key: _policy_int(values[0], key, 0, POLICY_MAX_WORKERS)}
+    if key == "priority":
+        return {key: list(values)}
+    if key.startswith("plan_guard.") and key.split(".", 1)[1] in POLICY_GUARD_KEYS:
+        if len(values) != 1:
+            raise ControlError(f"{key} takes one value")
+        return {"plan_guard": {key.split(".", 1)[1]: _policy_int(values[0], key, 0, 100)}}
+    raise ControlError(f"unknown policy key {key!r} (max_active_workers, priority, plan_guard.weekly, "
+                       "plan_guard.five_hour)")
+
+
+def policy_runner_lines(pid):
+    """key=value lines for run_loop.sh (validated numbers only): valid=1|0|none, max, rank, weekly, five_hour,
+    error. rank = index in priority; unlisted platforms rank after every listed one."""
+    pol, err, exists = read_policy()
+    pr = pol.get("priority") or []
+    g = pol.get("plan_guard") or {}
+    lines = [f"valid={'none' if not exists else ('0' if err else '1')}",
+             f"max={pol.get('max_active_workers', 0)}",
+             f"rank={pr.index(pid) if pid in pr else len(pr)}",
+             f"weekly={g.get('weekly', 0)}", f"five_hour={g.get('five_hour', 0)}"]
+    if err:
+        lines.append("error=" + err.replace("\n", " ")[:200])
+    return lines
+
+
+# ---------------------------------------------------------------------------------------------- runner actions
+# CONTROLS § 8.1, immediate state files under loop/.state/ that the runner polls (kit/run_loop.sh, kit/lib.sh).
+UPGRADE_FRESH = 900                 # lib.sh upgrade_pending_fresh: 15 min
+PAUSE_MAX_AHEAD = 30 * 86400
+HOURS_RE = re.compile(r"^[0-9]{1,3}(\.[0-9]{1,2})?\Z")
+KILL_MODES = ("retry", "escalate", "defer", "stop")
+RUNNER_ACTIONS = ("resume", "stop-after-program", "pause", "release", "kill", "upgrade")
+
+
+def _read_kv(path):
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    out = {}
+    for line in text.splitlines():
+        k, sep, v = line.partition("=")
+        if sep:
+            out[k.strip()] = v
+    return out
+
+
+def _write_kv(loop_dir, name, pairs):
+    """Atomic replace of loop/.state/<name> with k=v lines (the runner wakes on the inode change)."""
+    d = state_dir(loop_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{name}.", dir=str(d))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            for k, v in pairs:
+                f.write(f"{k}={v}\n")
+        loop_os.replace(tmp, d / name)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _one_line_text(text, what, limit):
+    text = " ".join(str(text or "").split())
+    if len(text) > limit or any(ord(c) < 32 for c in text):
+        raise ControlError(f"{what}: at most {limit} characters on one line")
+    return text
+
+
+def _version_tuple(v):
+    try:
+        return tuple(int(x) for x in str(v).strip().split("."))
+    except ValueError:
+        return None
+
+
+def installed_kit_version():
+    p = kit_home() / "VERSION"
+    try:
+        return p.read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def platform_kit_version(loop_dir):
+    try:
+        return (Path(loop_dir) / "KIT_VERSION").read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def upgrade_pending_fresh(loop_dir, now=None):
+    kv = _read_kv(state_dir(loop_dir) / "upgrade-pending")
+    if kv is None:
+        return False
+    try:
+        t = int(kv.get("t", "0"))
+    except ValueError:
+        t = 0
+    return (now or time.time()) - t < UPGRADE_FRESH
+
+
+def _action_audit(loop_dir, key, old, new, result="ok"):
+    return audit(loop_dir, "action", key, old, new, result=result)
+
+
+def _refuse(loop_dir, key, exc):
+    _action_audit(loop_dir, key, None, None, result=f"rejected: {exc}")
+    raise exc
+
+
+def action_resume(loop_dir):
+    """3.7 half of resume (§ 8.1): refused during a kit upgrade; drops a stop-after-program request. The
+    caller then runs loop/start.sh."""
+    if upgrade_pending_fresh(loop_dir):
+        _refuse(loop_dir, "resume", ConflictError("kit upgrade in progress"))
+    f = state_dir(loop_dir) / "owner_stop_after_program"
+    old = _read_kv(f)
+    if old is not None:
+        f.unlink()
+    _action_audit(loop_dir, "resume", old, None)
+
+
+def action_stop_after_program(loop_dir, program="current", cancel=False, stay=False):
+    f = state_dir(loop_dir) / "owner_stop_after_program"
+    old = _read_kv(f)
+    if cancel:
+        if old is None:
+            _refuse(loop_dir, "stop-after-program", ConflictError("no stop after program is set"))
+        f.unlink()
+        _action_audit(loop_dir, "stop-after-program", old, None)
+        return None
+    active = active_program(_tasks_lines(loop_dir)) if (Path(loop_dir) / "TASKS.md").is_file() else None
+    if program != "current" and (not isinstance(program, str) or not SLUG_RE.match(program) or program != active):
+        _refuse(loop_dir, "stop-after-program",
+                ControlError(f"program must be the active program ({active or 'none'}) or current"))
+    pairs = [("program", program), ("by", _actor()), ("t", int(time.time()))]
+    if stay:  # the runner sets the stop flag when it stops after the program (no watchdog restart)
+        pairs.append(("stay", 1))
+    _write_kv(loop_dir, "owner_stop_after_program", pairs)
+    _action_audit(loop_dir, "stop-after-program", old, dict((k, str(v)) for k, v in pairs))
+    return dict(pairs)
+
+
+def _parse_until(value, now):
+    v = str(value).strip()
+    if re.match(r"^[0-9]{9,11}$", v):
+        return int(v)
+    import datetime
+    try:
+        dt = datetime.datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        raise ControlError(f"bad --until {value!r} (ISO 8601 with a zone, or an epoch)")
+    if dt.tzinfo is None:
+        raise ControlError("--until needs a time zone (e.g. +03:00 or Z)")
+    return int(dt.timestamp())
+
+
+def action_pause(loop_dir, until=None, hours=None, indefinite=False, reason="", now=None):
+    now = int(now or time.time())
+    try:
+        if sum(x is not None and x is not False for x in (until, hours, indefinite or None)) != 1:
+            raise ControlError("pause needs exactly one of --until, --hours or --indefinite")
+        if until is not None:
+            t = _parse_until(until, now)
+            if t <= now or t > now + PAUSE_MAX_AHEAD:
+                raise ControlError("--until must be in the future and at most 30 days ahead")
+        elif hours is not None:
+            if not HOURS_RE.match(str(hours)) or not 0.25 <= float(hours) <= 720:
+                raise ControlError("--hours must be 0.25-720 (up to 2 decimals)")
+            t = now + int(round(float(hours) * 3600))
+        else:
+            t = 0
+        reason = _one_line_text(reason, "reason", 120)
+    except ControlError as e:
+        _refuse(loop_dir, "pause", e)
+    f = state_dir(loop_dir) / "owner_hold"
+    old = _read_kv(f)
+    pairs = [("until", t), ("reason", reason), ("by", _actor()), ("t", now)]
+    _write_kv(loop_dir, "owner_hold", pairs)
+    _action_audit(loop_dir, "pause", old, dict((k, str(v)) for k, v in pairs))
+    return dict(pairs)
+
+
+def action_release(loop_dir):
+    f = state_dir(loop_dir) / "owner_hold"
+    old = _read_kv(f)
+    if old is None:
+        _refuse(loop_dir, "release", ConflictError("not paused"))
+    f.unlink()
+    _action_audit(loop_dir, "release", old, None)
+
+
+def action_kill(loop_dir, mode, step):
+    try:
+        if mode not in KILL_MODES:
+            raise ControlError(f"bad mode {mode!r} (one of {', '.join(KILL_MODES)})")
+        _step_id(step)
+        cur = _read_kv(state_dir(loop_dir) / "current") or {}
+        if not runner_active(loop_dir) or not cur.get("step") or not cur.get("started"):
+            raise ConflictError("no step is running")
+        if cur["step"] != step:
+            raise ConflictError(f"step {step} is not running (running: {cur['step']})")
+        old = _read_kv(state_dir(loop_dir) / "owner_kill")
+        if old and (old.get("program"), old.get("step"), old.get("started")) == \
+                (cur.get("program"), cur["step"], cur["started"]):
+            raise ConflictError("a kill for this attempt is already pending")
+    except ControlError as e:
+        _refuse(loop_dir, "kill", e)
+    pairs = [("program", cur.get("program", "")), ("step", step), ("started", cur["started"]), ("mode", mode),
+             ("by", _actor()), ("t", int(time.time()))]
+    _write_kv(loop_dir, "owner_kill", pairs)
+    _action_audit(loop_dir, "kill", None, dict((k, str(v)) for k, v in pairs))
+    return dict(pairs)
+
+
+def action_upgrade(loop_dir, at=None, cancel=False):
+    f = state_dir(loop_dir) / "owner_upgrade"
+    old = _read_kv(f)
+    if cancel:
+        if old is None:
+            _refuse(loop_dir, "upgrade", ConflictError("no upgrade is pending"))
+        f.unlink()
+        _action_audit(loop_dir, "upgrade", old, None)
+        return None
+    try:
+        if at not in ("step", "program"):
+            raise ControlError("--at must be step or program")
+        have, new = _version_tuple(platform_kit_version(loop_dir) or "0"), _version_tuple(installed_kit_version() or "")
+        if new is None or (have is not None and new <= have):
+            raise ConflictError("kit is current")
+    except ControlError as e:
+        _refuse(loop_dir, "upgrade", e)
+    pairs = [("at", at), ("by", _actor()), ("t", int(time.time()))]
+    _write_kv(loop_dir, "owner_upgrade", pairs)
+    _action_audit(loop_dir, "upgrade", old, dict((k, str(v)) for k, v in pairs))
+    return dict(pairs)
+
+
+def _num(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _autostart_enabled(loop_dir):
+    """Autostart fact: the crontab line (POSIX) or the Task Scheduler task (Windows; LOOP_SCHTASKS_FAKE)."""
+    root = str(_repo_root(loop_dir))
+    if loop_os.IS_WINDOWS:
+        return loop_os.autostart_task_enabled(root)
+    try:
+        cron = subprocess.run([os.environ.get("LOOP_CRONTAB_BIN", "crontab"), "-l"], capture_output=True,
+                              text=True, encoding="utf-8", timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        cron = ""
+    return any("loop-kit" in line and line.rstrip().endswith(root) for line in cron.splitlines())
+
+
+def full_view(loop_dir):
+    """`show --json --full` (CONTROLS § 9.1): catalogue, values with source and fallback, overrides, state,
+    requests, the last 50 audit lines and the presets. Read only."""
+    loop_dir = Path(loop_dir)
+    overlay, err = read_overlay(loop_dir)
+    layers = _layers(loop_dir, None)
+    eff, errors = _merge(layers, overlay["values"])
+    base, _ = _merge(layers, {})
+    if err:
+        errors.insert(0, err)
+    cat = [dict({"key": k}, **{a: b for a, b in spec.items()}) for k, spec in CATALOGUE.items()]
+    values = {}
+    for k, (v, src) in eff.items():
+        values[k] = {"value": v, "source": src}
+        if src == "overlay":
+            values[k]["below"] = {"value": base[k][0], "source": base[k][1]}
+    sd = state_dir(loop_dir)
+    hold = _read_kv(sd / "owner_hold")
+    if hold is not None:
+        hold = {"until": _num(hold.get("until")), "reason": hold.get("reason", ""), "by": hold.get("by", "")}
+    sap = _read_kv(sd / "owner_stop_after_program")
+    kill = _read_kv(sd / "owner_kill")
+    upg = _read_kv(sd / "owner_upgrade")
+    wait = _read_kv(sd / "wait")
+    cur = _read_kv(sd / "current")
+    active = runner_active(loop_dir)
+    have, inst = platform_kit_version(loop_dir), installed_kit_version()
+    newer = _version_tuple(inst or "") is not None and \
+        _version_tuple(inst) > (_version_tuple(have or "0") or (0,))
+    try:
+        gd = subprocess.run(["git", "-C", str(_repo_root(loop_dir)), "rev-parse", "--absolute-git-dir"],
+                            capture_output=True, text=True, encoding="utf-8", timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        gd = ""
+    stop_flag = Path(gd or str(loop_dir), "loop-stop").exists()
+    autostart = _autostart_enabled(loop_dir)
+    failed = []
+    fd = requests_dir(loop_dir) / "failed"
+    for p in sorted(fd.glob("*.json"))[-10:] if fd.is_dir() else []:
+        try:
+            failed.append(json.loads(p.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            pass
+    return {
+        "kit_version": have, "kit_installed": inst,
+        "catalogue": cat, "values": values, "errors": errors,
+        "overrides": overlay.get("overrides", {}), "overlay_error": err,
+        "state": {"runner_active": active, "stop_flag": stop_flag,
+                  "stop_after_program": sap, "hold": hold, "kill": kill, "upgrade": upg,
+                  "upgrade_available": {"from": have, "to": inst} if newer else None,
+                  "autostart": autostart,
+                  "wait": wait if active else None,
+                  "current": ({"program": cur.get("program"), "step": cur.get("step"),
+                               "started": _num(cur.get("started")), "rung": cur.get("rung")}
+                              if active and cur else None)},
+        "requests": {"pending": pending_requests(loop_dir), "failed": failed},
+        "queue": {"queued": _queue_entries(loop_dir), "held": _queue_entries(loop_dir, "held"),
+                  "removed": _queue_entries(loop_dir, "removed")},
+        "audit": read_log(loop_dir, 50),
+        "presets": {"builtin": [n for n, k in list_presets() if k == "built-in"],
+                    "owner": [n for n, k in list_presets() if k == "owner"]},
+    }
+
+
+def default_loop_dir():
+    if os.environ.get("LOOP_DIR"):
+        return Path(os.environ["LOOP_DIR"])
+    here = Path(__file__).resolve().parent
+    return here if here.name == "loop" else Path.cwd() / "loop"
+
+
+def show_data(loop_dir):
+    eff, errors = effective(loop_dir, with_errors=True)
+    return {"values": {k: {"value": v, "source": s} for k, (v, s) in eff.items()}, "errors": errors}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        prog="controls.py",
+        description="Loop controls: owner settings in loop/.state/controls.json (overlay). "
+                    "Precedence: default < env < models.conf < overlay.")
+    ap.add_argument("--loop-dir", type=Path, default=None, help="the platform's loop/ directory")
+    ap.add_argument("--source", dest="g_source", choices=("web", "cli"), default=None,
+                    help="audit source of every change this call makes (default cli)")
+    ap.add_argument("--actor", dest="g_actor", default=None,
+                    help="audit actor (default the OS user; the web server passes web:<6 hex>)")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="get|set|unset|reset|undo|log|preset|show|env|rung|window-next|override|request|apply|undo-plan|request-cancel|whatif|policy|resume|stop-after-program|pause|release|kill|upgrade")
+    sub.add_parser("resume", help="before loop/start.sh: refused during a kit upgrade; drops stop-after-program")
+    p = sub.add_parser("stop-after-program", help="stop the runner once this program is archived")
+    p.add_argument("--program", default="current", help="the active program's slug, or current")
+    p.add_argument("--cancel", action="store_true")
+    p.add_argument("--stay", action="store_true",
+                   help="stay stopped: set the stop flag when the program ends, so the watchdog does not restart it")
+    p = sub.add_parser("pause", help="hold the runner (no new step starts) until a time, for N hours or until released")
+    p.add_argument("--until", help="ISO 8601 with a zone, or an epoch (at most 30 days ahead)")
+    p.add_argument("--hours", help="0.25-720")
+    p.add_argument("--indefinite", action="store_true")
+    p.add_argument("--reason", default="")
+    sub.add_parser("release", help="end a pause")
+    p = sub.add_parser("kill", help="kill the running step now")
+    p.add_argument("--mode", required=True, choices=KILL_MODES)
+    p.add_argument("--step", required=True, help="the running step's id (confirmation)")
+    p = sub.add_parser("upgrade", help="install the newer machine kit at the next step or program boundary")
+    p.add_argument("--at", choices=("step", "program"))
+    p.add_argument("--cancel", action="store_true")
+    p = sub.add_parser("get", help="print the effective value of KEY")
+    p.add_argument("key")
+    p = sub.add_parser("set", help="set KEY to VALUE in the overlay (validated)")
+    p.add_argument("key")
+    p.add_argument("value")
+    p = sub.add_parser("unset", help="remove KEY from the overlay")
+    p.add_argument("key")
+    sub.add_parser("reset", help="clear every overlay value (rung overrides are kept)")
+    p = sub.add_parser("show", help="every key with its effective value and source")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--full", action="store_true", help="with --json: catalogue, state, requests, audit, presets")
+    sub.add_parser("undo", help="revert the last overlay change not yet undone")
+    p = sub.add_parser("log", help="the last audit lines of loop/.state/controls.log")
+    p.add_argument("--n", type=int, default=20)
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("preset", help="list|apply NAME|save NAME|delete NAME")
+    p.add_argument("op", choices=("list", "apply", "save", "delete"))
+    p.add_argument("name", nargs="?")
+    p.add_argument("--json", action="store_true")
+    sub.add_parser("env", help="KEY=VALUE lines for the runner (raw values, catalogue keys only)")
+    p = sub.add_parser("request", help="queue an owner action on loop/TASKS.md, then apply it unless a runner "
+                                       "is active (it applies it between attempts)")
+    p.add_argument("action", choices=REQUEST_ACTIONS)
+    p.add_argument("--step", help="step id (note, defer, undefer)")
+    p.add_argument("--order", nargs="+", help="queue-reorder: every queued entry, in the new order")
+    p.add_argument("--entry", help="queue-hold|release|remove|restore: the queue file name")
+    p.add_argument("--slug", help="queue-program: the new program's slug (steps via --text/--text-file/stdin)")
+    p.add_argument("--keys", nargs="+", help="save-defaults: only these overlay keys (default: all)")
+    p.add_argument("--context", action="store_true", help="note: at the end of '## Context loading'")
+    p.add_argument("--text", help="note or step text (else --text-file, else stdin)")
+    p.add_argument("--text-file", type=Path)
+    p.add_argument("--reason", help="defer, undo-step: why (at most 200 characters)")
+    p.add_argument("--force", action="store_true",
+                   help="undo-step: override the refusals for later steps on the same files and done inserted steps")
+    p.add_argument("--source", default="cli", choices=("web", "cli"))
+    p.add_argument("--actor")
+    p.add_argument("--no-apply", action="store_true", help="only queue it")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("override", help="rung override for a pending step or phase: set|clear")
+    p.add_argument("op", choices=("set", "clear"))
+    p.add_argument("--program")
+    p.add_argument("--target", help="step id (S012) or phase id (T3)")
+    p.add_argument("--rung")
+    p.add_argument("--all", action="store_true", help="clear: every override")
+    p = sub.add_parser("apply", help="apply pending requests (needs the loop lock; busy = left for the runner)")
+    p.add_argument("--as-runner", action="store_true", help="called by run_loop.sh, which holds the loop lock")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("window-next", help="0 when now is inside a run window (or none is set), else the epoch "
+                                           "of the next window start (effective LOOP_RUN_WINDOWS / LOOP_RUN_TZ)")
+    p.add_argument("--windows", default=None, help="windows to read instead of the effective LOOP_RUN_WINDOWS")
+    p.add_argument("--tz", default=None, help="zone to read instead of the effective LOOP_RUN_TZ")
+    p.add_argument("--now", type=int, default=None, help="epoch to evaluate (default: now)")
+    p = sub.add_parser("rung", help="the model policy for one attempt (CONTROLS § 2.3): base=, planned=, rung=, "
+                                    "top=, fallback=, up= and log= lines for run_loop.sh choose_rung")
+    p.add_argument("--program", default="")
+    p.add_argument("--step", default="")
+    p.add_argument("--tag", default="", help="rule 1: the step's tag rung, else LOOP_DEFAULT_RUNG")
+    p.add_argument("--trial", default="off", help="the step's trial arm (shifted shifts one allowed rung down)")
+    p.add_argument("--counted", type=int, default=0)
+    p.add_argument("--last", default="")
+    p.add_argument("--diagnosed", type=int, default=0)
+    p.add_argument("--fable-blocked", type=int, default=0)
+    p.add_argument("--up", default=None, help="also print up=: where an escalation from this rung goes")
+    p = sub.add_parser("whatif", help="projected remaining time, tokens, cost and finish with proposed settings "
+                                      "(JSON file: values, unset, preset, overrides); writes nothing")
+    p.add_argument("--json", dest="file", required=True, help="the proposal file ('-' = stdin)")
+    p = sub.add_parser("undo-plan", help="dry run of request undo-step: the commits and files it reverts, refusals "
+                                         "and the warnings --force overrides")
+    p.add_argument("--step", required=True)
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("request-cancel", help="cancel a pending request")
+    p.add_argument("--id", required=True)
+    p.add_argument("--source", default="cli", choices=("web", "cli"))
+    p = sub.add_parser("policy", help="machine policy (LOOP_POLICY, default <kit home>/policy.json): "
+                                      "show | set KEY VALUE… | set --object JSON | unset KEY | log | runner")
+    p.add_argument("op", choices=("show", "set", "unset", "log", "runner"))
+    p.add_argument("key", nargs="?", help="max_active_workers | priority | plan_guard.weekly | plan_guard.five_hour")
+    p.add_argument("values", nargs="*", help="set: the value (priority: platform ids, best first; none = empty)")
+    p.add_argument("--object", help="set: a partial policy object; null removes a key")
+    p.add_argument("--platform", default="", help="runner: this platform's id (<basename>-<path hash>)")
+    p.add_argument("--n", type=int, default=20)
+    p.add_argument("--source", default="cli", choices=("web", "cli"))
+    p.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    loop_dir = a.loop_dir or default_loop_dir()
+    if a.g_actor is not None:
+        if not NAME_RE.match(a.g_actor):
+            print("controls: bad --actor (1-64 of A-Z a-z 0-9 _ . : @ -)", file=sys.stderr)
+            return 2
+        os.environ["LOOP_CONTROLS_ACTOR"] = a.g_actor
+    if a.g_source is not None:
+        os.environ["LOOP_CONTROLS_SRC"] = a.g_source
+    try:
+        if a.cmd in RUNNER_ACTIONS:
+            res = None
+            if a.cmd == "resume":
+                action_resume(loop_dir)
+            elif a.cmd == "stop-after-program":
+                res = action_stop_after_program(loop_dir, a.program, cancel=a.cancel, stay=a.stay)
+            elif a.cmd == "pause":
+                res = action_pause(loop_dir, until=a.until, hours=a.hours, indefinite=a.indefinite,
+                                   reason=a.reason)
+            elif a.cmd == "release":
+                action_release(loop_dir)
+            elif a.cmd == "kill":
+                res = action_kill(loop_dir, a.mode, a.step)
+            else:
+                if not a.cancel and not a.at:
+                    raise ControlError("upgrade needs --at step|program or --cancel")
+                res = action_upgrade(loop_dir, a.at, cancel=a.cancel)
+            print(f"{a.cmd}: " + ("cancelled" if getattr(a, "cancel", False) else "ok")
+                  + ("" if not res else " (" + ", ".join(f"{k}={v}" for k, v in res.items()) + ")"))
+            return 0
+        if a.cmd == "get":
+            print(get_value(loop_dir, a.key))
+        elif a.cmd == "set":
+            old, new = set_value(loop_dir, a.key, a.value)
+            print(f"{a.key}={new[a.key]} (overlay; was {old.get(a.key, '<unset>')})")
+        elif a.cmd == "unset":
+            unset_value(loop_dir, a.key)
+            print(f"{a.key} removed from the overlay")
+        elif a.cmd == "reset":
+            old, _ = reset(loop_dir)
+            print(f"overlay reset ({len(old)} value(s) cleared)")
+        elif a.cmd == "undo":
+            target, (old, new) = undo(loop_dir)
+            print(f"undone: {target['kind']} {target.get('key')} (overlay now {len(new)} value(s))")
+        elif a.cmd == "log":
+            rows = read_log(loop_dir, max(a.n, 1))
+            if a.json:
+                print(json.dumps(rows, indent=1, ensure_ascii=False))
+            else:
+                for e in rows:
+                    when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e.get("t", 0)))
+                    print(f"{when}  {e.get('src')}/{e.get('actor')}  {e.get('kind')} {e.get('key')}  "
+                          f"{json.dumps(e.get('old'), ensure_ascii=False)} -> "
+                          f"{json.dumps(e.get('new'), ensure_ascii=False)}  {e.get('result')}")
+        elif a.cmd == "preset":
+            if a.op != "list" and not a.name:
+                raise ControlError(f"preset {a.op} needs a NAME")
+            if a.op == "list":
+                rows = [{"name": n, "kind": k, "keys": get_preset(n)[1]} for n, k in list_presets()]
+                if a.json:
+                    print(json.dumps(rows, indent=1))
+                else:
+                    for r in rows:
+                        keys = "clears the overlay" if r["keys"] is None else ", ".join(
+                            f"{k}={'<unset>' if v is None else v}" for k, v in r["keys"].items())
+                        print(f"{r['name']} ({r['kind']}): {keys}")
+            elif a.op == "apply":
+                _, new = apply_preset(loop_dir, a.name)
+                print(f"preset {a.name!r} applied (overlay now {len(new)} value(s))")
+            elif a.op == "save":
+                vals = save_preset(loop_dir, a.name)
+                print(f"preset {a.name!r} saved ({len(vals)} value(s)) in {presets_path()}")
+            else:
+                delete_preset(a.name)
+                print(f"preset {a.name!r} deleted")
+        elif a.cmd == "show":
+            if a.full:
+                print(json.dumps(full_view(loop_dir), ensure_ascii=False))
+                return 0
+            data = show_data(loop_dir)
+            if a.json:
+                print(json.dumps(data, indent=1))
+            else:
+                w = max(len(k) for k in CATALOGUE)
+                for k, d in data["values"].items():
+                    print(f"{k:<{w}}  {d['source']:<11}  {d['value']}")
+                for e in data["errors"]:
+                    print(f"error: {e}")
+        elif a.cmd == "env":
+            eff, errors = effective(loop_dir, with_errors=True)
+            for e in errors:
+                print(f"controls: {e}", file=sys.stderr)
+            for k, (v, _) in eff.items():
+                print(f"{k}={v}")
+        elif a.cmd == "request":
+            args = {}
+            if a.step:
+                args["step"] = a.step
+            if a.context:
+                args["context"] = True
+            for k in ("order", "entry", "slug", "keys"):
+                if getattr(a, k) is not None:
+                    args[k] = getattr(a, k)
+            if a.action in ("note", "append-step", "queue-program"):
+                if a.text is not None:
+                    args["text"] = a.text
+                elif a.text_file is not None:
+                    args["text"] = a.text_file.read_text(encoding="utf-8")
+                else:
+                    args["text"] = sys.stdin.read()
+                if a.action == "append-step":
+                    args["text"] = args["text"].strip("\n")
+            if a.reason is not None:
+                args["reason"] = a.reason
+            if a.force:
+                args["force"] = True
+            src = a.g_source if a.g_source and a.source == "cli" else a.source
+            req = make_request(loop_dir, a.action, args, source=src, actor=a.actor or a.g_actor)
+            res = None if a.no_apply else apply_requests(loop_dir)
+            if a.json:
+                print(json.dumps({"request": req, "apply": res}, indent=1, ensure_ascii=False))
+            else:
+                print(f"queued {req['id']} ({req['action']})")
+                if res is not None:
+                    _print_apply(res)
+            if res and res["failed"]:
+                return 3 if a.action == "undo-step" else 1
+        elif a.cmd == "undo-plan":
+            plan = undo_plan(loop_dir, a.step)
+            plan.pop("_commits", None)
+            if a.json:
+                print(json.dumps(plan, indent=1, ensure_ascii=False))
+            else:
+                print(f"undo {plan['step']} ({plan['program']}): {len(plan['commits'])} commit(s), newest first")
+                for c in plan["commits"]:
+                    print(f"  {c['sha'][:7]} {c['subject']}" + (f"  [{', '.join(c['files'])}]" if c["files"] else ""))
+                print("files: " + (", ".join(plan["files"]) or "none"))
+                if plan["inserted"]:
+                    print("inserted steps (they stay): " + ", ".join(plan["inserted"]))
+                for r in plan["refusals"]:
+                    print(f"refused ({r['n']}): {r['text']}")
+                for r in plan["warnings"]:
+                    print(f"needs --force ({r['n']}): {r['text']}")
+        elif a.cmd == "apply":
+            res = apply_requests(loop_dir, as_runner=a.as_runner)
+            if a.json:
+                print(json.dumps(res, indent=1, ensure_ascii=False))
+            else:
+                _print_apply(res)
+            if res["failed"]:
+                return 1
+        elif a.cmd == "override":
+            if a.op == "set":
+                if not (a.program and a.target and a.rung):
+                    raise ControlError("override set needs --program, --target and --rung")
+                override_set(loop_dir, a.program, a.target, a.rung)
+                print(f"override {a.program} {a.target} -> {a.rung} (overlay; next attempt)")
+            else:
+                if not a.all and not (a.program and a.target):
+                    raise ControlError("override clear needs --program and --target, or --all")
+                override_clear(loop_dir, a.program, a.target, clear_all=a.all)
+                print("override(s) cleared")
+        elif a.cmd == "window-next":
+            if a.windows is None or a.tz is None:
+                eff = effective(loop_dir)
+            win = eff["LOOP_RUN_WINDOWS"][0] if a.windows is None else a.windows
+            tz = eff["LOOP_RUN_TZ"][0] if a.tz is None else a.tz
+            print(window_next(win, tz, a.now))
+        elif a.cmd == "rung":
+            vals, res = rung_cli(loop_dir, a.program, a.step, a.tag, trial=a.trial, counted=a.counted,
+                                 last=a.last, diagnosed=bool(a.diagnosed), fable_blocked=bool(a.fable_blocked))
+            for k in ("base", "planned", "rung", "top", "fallback"):
+                print(f"{k}={res[k]}")
+            if a.up is not None:
+                print(f"up={escalate_from(vals, a.up)}")
+            for line in res["log"]:
+                print("log=" + line.replace("\n", " "))
+        elif a.cmd == "whatif":
+            try:
+                raw = sys.stdin.read() if a.file == "-" else Path(a.file).read_text(encoding="utf-8")
+                proposal = json.loads(raw)
+            except ValueError as e:
+                raise ControlError(f"proposal is not JSON: {e}")
+            if not isinstance(proposal, dict):
+                raise ControlError("proposal must be a JSON object")
+            print(json.dumps(whatif(loop_dir, proposal), indent=1))
+        elif a.cmd == "request-cancel":
+            cancel_request(loop_dir, a.id, source=a.g_source if a.g_source and a.source == "cli" else a.source)
+            print(f"cancelled {a.id}")
+        elif a.cmd == "policy":
+            return _policy_main(a)
+    except ConflictError as e:
+        print(f"controls: {e}", file=sys.stderr)
+        return 3
+    except ControlError as e:
+        print(f"controls: {e}", file=sys.stderr)
+        return 2
+    except OSError as e:
+        print(f"controls: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _policy_main(a):
+    if a.op == "runner":
+        print("\n".join(policy_runner_lines(a.platform)))
+        return 0
+    if a.op == "log":
+        rows = read_policy_log(max(a.n, 1))
+        if a.json:
+            print(json.dumps(rows, indent=1, ensure_ascii=False))
+        else:
+            for e in rows:
+                when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e.get("t", 0)))
+                print(f"{when}  {e.get('src')}/{e.get('actor')}  {e.get('key')}  "
+                      f"{json.dumps(e.get('old'))} -> {json.dumps(e.get('new'))}  {e.get('result')}")
+        return 0
+    if a.op == "show":
+        pol, err, exists = read_policy()
+        if a.json:
+            print(json.dumps({"policy": pol, "valid": err is None, "error": err, "exists": exists,
+                              "path": str(policy_path()), "slots": str(slots_dir())}, indent=1))
+        else:
+            print(f"policy: {policy_path()} ({'invalid: no limits' if err else 'set' if exists else 'none: no limits'})")
+            if err:
+                print(f"error: {err}")
+            print(f"max_active_workers={pol.get('max_active_workers', 0)}")
+            print("priority=" + " ".join(pol.get("priority") or []))
+            for gk in POLICY_GUARD_KEYS:
+                print(f"plan_guard.{gk}={(pol.get('plan_guard') or {}).get(gk, 0)}")
+        return 0
+    if a.op == "set":
+        if a.object is not None:
+            if a.key:
+                raise ControlError("policy set takes KEY VALUE… or --object, not both")
+            try:
+                changes = json.loads(a.object)
+            except ValueError as e:
+                raise ControlError(f"--object is not JSON: {e}")
+            if not isinstance(changes, dict):
+                raise ControlError("--object is not a JSON object")
+        elif a.key:
+            changes = policy_cli_changes(a.key, a.values)
+        else:
+            raise ControlError("policy set needs KEY VALUE… or --object JSON")
+    else:
+        if not a.key or a.values:
+            raise ControlError("policy unset takes one KEY")
+        if a.key.startswith("plan_guard.") and a.key.split(".", 1)[1] in POLICY_GUARD_KEYS:
+            changes = {"plan_guard": {a.key.split(".", 1)[1]: None}}
+        elif a.key in ("max_active_workers", "priority", "plan_guard"):
+            changes = {a.key: None}
+        else:
+            raise ControlError(f"unknown policy key {a.key!r}")
+    old, new, warnings = policy_set(changes, src=a.source)
+    for w in warnings:
+        print(f"warning: {w}", file=sys.stderr)
+    print(json.dumps(new, sort_keys=True) if a.json else
+          f"policy {'unchanged' if new == old else 'saved'}: {json.dumps(new, sort_keys=True)} ({policy_path()})")
+    return 0
+
+
+def _print_apply(res):
+    print(f"applied {res['applied']}, failed {res['failed']}, pending {res['pending']}"
+          + (" (a runner is active: it applies them between attempts)" if res.get("busy") else ""))
+    for r in res["results"]:
+        print(f"  {r['id']}: {r['status']} {r['info']}")
+    for why in res["reasons"]:
+        if not any(why == r["info"] for r in res["results"]):
+            print(f"  {why}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

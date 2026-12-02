@@ -1,0 +1,4200 @@
+"use strict";
+// Loop dashboard page (docs/web/PLAN.md § 8). Read-only: the only setting is the display
+// time zone, kept in localStorage. All text goes in through textContent; no inline code or style.
+(function () {
+  var LS_TZ = "loopweb.tz", LS_PLATFORM = "loopweb.platform";
+  // Until /api/config answers: the browser's own offset (minutes east of UTC). The machine's LOOP_TZ then
+  // replaces it (GENERALIZE § 2.5); a zone saved in this browser always wins.
+  var DEFAULT_TZ = -new Date().getTimezoneOffset();
+
+  var S = {
+    platforms: [], pid: null, snap: null, snapAt: 0, skew: 0,
+    tree: null, treeEtag: null, treeFetching: false,
+    es: null, esRetry: 0, esTimer: null, tz: DEFAULT_TZ,
+  };
+
+  // ---------- small helpers ----------
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+  }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function store(key, val) { try { localStorage.setItem(key, String(val)); } catch (e) { /* private mode */ } }
+  function load(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+  function now() { return Date.now() / 1000 + S.skew; } // server clock, seconds
+  function num(v) { return typeof v === "number" && isFinite(v); }
+  function pad(n) { return (n < 10 ? "0" : "") + n; }
+
+  function clock(secs) { // h:mm:ss
+    if (!num(secs)) return "–";
+    var neg = secs < 0; secs = Math.abs(Math.round(secs));
+    var h = Math.floor(secs / 3600), m = Math.floor(secs % 3600 / 60), s = secs % 60;
+    return (neg ? "−" : "") + h + ":" + pad(m) + ":" + pad(s);
+  }
+  function mss(secs) { // m:ss, h:mm:ss from one hour
+    if (!num(secs)) return "–";
+    secs = Math.max(0, Math.round(secs));
+    return secs >= 3600 ? clock(secs) : Math.floor(secs / 60) + ":" + pad(secs % 60);
+  }
+  function span(secs) { // 3d 4h, 2h 05m, 12m, 40s
+    if (!num(secs)) return "–";
+    var neg = secs < 0; secs = Math.abs(Math.round(secs));
+    var d = Math.floor(secs / 86400), h = Math.floor(secs % 86400 / 3600), m = Math.floor(secs % 3600 / 60);
+    var out = d ? d + "d " + h + "h" : h ? h + "h " + pad(m) + "m" : m ? m + "m" : secs + "s";
+    return (neg ? "−" : "") + out;
+  }
+  function tok(n) {
+    if (!num(n)) return "–";
+    var a = Math.abs(n);
+    if (a >= 1e9) return (n / 1e9).toFixed(2) + "B";
+    if (a >= 1e6) return (n / 1e6).toFixed(1) + "M";
+    if (a >= 1e3) return (n / 1e3).toFixed(0) + "k";
+    return String(Math.round(n));
+  }
+  function pct(f, digits) { return num(f) ? (100 * f).toFixed(digits === undefined ? 1 : digits) + "%" : "–"; }
+  function tzLabel(min) {
+    var sign = min < 0 ? "−" : "+", a = Math.abs(min);
+    return "GMT" + sign + Math.floor(a / 60) + (a % 60 ? ":" + pad(a % 60) : "");
+  }
+  function at(ts, withDate) { // epoch seconds → "Mon 30 Nov 14:05" in the chosen zone
+    if (!num(ts)) return "–";
+    var d = new Date((ts + S.tz * 60) * 1000);
+    var hm = pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
+    if (withDate === false) return hm;
+    var days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return days[d.getUTCDay()] + " " + d.getUTCDate() + " " + months[d.getUTCMonth()] + " " + hm;
+  }
+  function paceWord(ratio) { // ratio = expected / actual
+    if (!num(ratio) || ratio <= 0) return "";
+    var p = (ratio - 1) * 100;
+    if (Math.abs(p) < 2) return "on expected pace";
+    return p > 0 ? Math.round(p) + "% faster" : Math.round((1 / ratio - 1) * 100) + "% slower";
+  }
+  function rungText(r) { return r ? String(r).replace("-", " · ") : "–"; }
+
+  // ---------- time zone ----------
+  function initTz() {
+    var sel = $("tz"), extra = [-570, -210, 210, 270, 330, 345, 390, 525, 570, 630, 765, 825];
+    var list = [];
+    for (var h = -12; h <= 14; h++) list.push(h * 60);
+    list = list.concat(extra).sort(function (a, b) { return a - b; });
+    list.forEach(function (m) {
+      var o = el("option", null, tzLabel(m)); o.value = String(m); sel.appendChild(o);
+    });
+    function savedTz() { var v = parseInt(load(LS_TZ), 10); return isFinite(v) && Math.abs(v) <= 14 * 60 ? v : null; }
+    var saved = savedTz(), hasSaved = saved !== null;
+    S.tz = hasSaved ? saved : DEFAULT_TZ;
+    tzOption(S.tz);
+    sel.value = String(S.tz);
+    sel.addEventListener("change", function () {
+      S.tz = parseInt(sel.value, 10) || 0; store(LS_TZ, S.tz); rerenderTz();
+    });
+    if (hasSaved) return;
+    api("/api/config").then(function (cfg) {
+      var d = cfg && cfg.display_tz;
+      if (!d || savedTz() !== null) return; // a choice made meanwhile wins
+      var m = d.mode === "local" ? -new Date().getTimezoneOffset() : parseInt(d.offset_min, 10);
+      if (!isFinite(m) || m === S.tz) return;
+      S.tz = m; tzOption(m); sel.value = String(m); rerenderTz();
+    }).catch(function () {});
+  }
+  // the configured or browser offset may be missing from the list (e.g. GMT+5:45 is there, GMT−2:30 is not)
+  function tzOption(m) {
+    var sel = $("tz");
+    for (var i = 0; i < sel.options.length; i++) if (parseInt(sel.options[i].value, 10) === m) return;
+    var o = el("option", null, tzLabel(m)); o.value = String(m);
+    for (var j = 0; j < sel.options.length; j++) {
+      if (parseInt(sel.options[j].value, 10) > m) { sel.insertBefore(o, sel.options[j]); return; }
+    }
+    sel.appendChild(o);
+  }
+  function rerenderTz() { renderCards(); renderFinished(); renderDetails(); renderCharts(); renderTimeline(); renderActivity(); renderLogList(); renderStep(); renderControls(); }
+
+  // ---------- data ----------
+  function api(path) {
+    return fetch(path, { headers: { "Accept": "application/json" } }).then(function (r) {
+      if (!r.ok) throw new Error(path + ": HTTP " + r.status);
+      return r.json();
+    });
+  }
+  function notice(text) {
+    var n = $("notice");
+    n.hidden = !text; n.textContent = text || "";
+  }
+  function setPlatforms(list) {
+    S.platforms = Array.isArray(list) ? list : [];
+    var sel = $("platform"); clear(sel);
+    S.platforms.forEach(function (p) {
+      var o = el("option", null, (p.runner_active ? "● " : "○ ") + p.name + (p.program ? " — " + p.program : ""));
+      o.value = p.id; sel.appendChild(o);
+    });
+    renderProjects();
+    if (!S.platforms.length) { notice("No project with a loop was found."); return; }
+    var want = S.pid || load(LS_PLATFORM);
+    var ids = S.platforms.map(function (p) { return p.id; });
+    var pid = ids.indexOf(want) >= 0 ? want : ids[0];
+    sel.value = pid;
+    renderRunnerDot();
+    if (pid !== S.pid) selectPlatform(pid);
+  }
+  function renderRunnerDot() {
+    var p = S.platforms.filter(function (x) { return x.id === S.pid; })[0];
+    var d = $("runner-dot");
+    d.className = "dot " + (p && p.runner_active ? "dot-green" : "dot-grey");
+    d.title = p && p.runner_active ? "runner active" : "runner stopped";
+  }
+  function selectPlatform(pid) {
+    S.pid = pid; store(LS_PLATFORM, pid);
+    S.snap = null; S.tree = null; S.treeEtag = null;
+    T.open = {}; T.opened = false; T.sel = null; T.limit = 400; FIN.limit = 200;
+    renderRunnerDot(); renderCards(); renderProjects(); renderTree();
+    resetLogs(); loadLog();
+    resetControlsView();
+    C.data = null; C.error = null; R.msg = null; renderControls(); fetchControls();
+    api("/api/snapshot?p=" + encodeURIComponent(pid)).then(function (d) { if (pid === S.pid) onSnapshot(d); })
+      .catch(function (e) { notice(e.message); });
+    fetchTree();
+    connect();
+  }
+  // Platform switch (DRAWER § 2.10): no value, message, form edit or open dialog of the old platform survives.
+  // The drawer keeps its open state and width (per viewer, not per platform).
+  function resetControlsView() {
+    var dl = $("ctl-dialog"); if (dl && dl.open) { try { dl.close(); } catch (e) { dl.removeAttribute("open"); } }
+    Q.msg = {}; Q.busy = false; Object.keys(Q.v).forEach(function (k) { Q.v[k] = ""; });
+    H.msg = null; H.busy = false;
+    F.pid = null; formState();
+    R.busy = false; R.wait = null;
+    DW.openAfterUnlock = false;
+  }
+  function onSnapshot(snap) {
+    if (!snap || typeof snap !== "object") return;
+    S.snap = snap; S.snapAt = Date.now() / 1000;
+    if (num(snap.generated)) S.skew = snap.generated - Date.now() / 1000;
+    // The controls panel shows runner state too; no `controls` event fires when the runner
+    // starts, stops or moves to another step, so refetch on those snapshot changes.
+    var rk = [S.pid, !!snap.runner_active, (snap.current && snap.current.id) || "", !!snap.stop_flag].join("|");
+    if (S.runKey !== undefined && rk !== S.runKey) scheduleControls();
+    S.runKey = rk;
+    notice("");
+    if (snap.tree_version && snap.tree_version !== S.treeEtag) fetchTree();
+    renderCards(); tickUpdated(); renderDetails();
+  }
+  function fetchTree() { // one fetch per platform at a time; a request during it fetches again afterwards
+    if (!S.pid) return;
+    if (S.treeFetching === S.pid) { S.treeAgain = true; return; }
+    var pid = S.pid, headers = { "Accept": "application/json" };
+    if (S.treeEtag) headers["If-None-Match"] = '"' + S.treeEtag + '"';
+    S.treeFetching = pid; S.treeAgain = false;
+    function done() {
+      if (S.treeFetching !== pid) return; // a newer platform's fetch owns the flag
+      S.treeFetching = null;
+      if (S.treeAgain && pid === S.pid) { S.treeAgain = false; fetchTree(); }
+    }
+    fetch("/api/tree?p=" + encodeURIComponent(pid), { headers: headers }).then(function (r) {
+      if (r.status === 304) return null;
+      if (!r.ok) throw new Error("tree: HTTP " + r.status);
+      var etag = (r.headers.get("ETag") || "").replace(/^W\//, "").replace(/"/g, "");
+      return r.json().then(function (t) { return { t: t, etag: etag }; });
+    }).then(function (res) {
+      if (res && pid === S.pid) {
+        S.tree = res.t; S.treeEtag = res.etag || res.t.version || null;
+        renderCards();
+        document.dispatchEvent(new CustomEvent("loopweb:tree", { detail: S.tree }));
+      }
+      done();
+    }).catch(function (e) { if (pid === S.pid) notice(e.message); done(); });
+  }
+
+  // ---------- live connection (SSE, auto-reconnect) ----------
+  function setConn(state) {
+    var dot = $("conn-dot"), txt = $("conn-text");
+    var map = { live: ["dot-green", "live"], reconnecting: ["dot-amber", "reconnecting"], lost: ["dot-red", "connection lost"] };
+    var m = map[state] || map.reconnecting;
+    dot.className = "dot " + m[0]; txt.textContent = m[1];
+  }
+  function connect() {
+    if (S.es) { S.es.close(); S.es = null; }
+    if (S.esTimer) { clearTimeout(S.esTimer); S.esTimer = null; }
+    if (!S.pid || typeof EventSource === "undefined") { setConn("lost"); return; }
+    setConn("reconnecting");
+    var es = new EventSource("/events?p=" + encodeURIComponent(S.pid));
+    S.es = es;
+    es.onopen = function () { S.esRetry = 0; setConn("live"); loadLog(); }; // refetch: fills a reconnect gap
+    es.onerror = function () {
+      if (es !== S.es) return;
+      if (es.readyState === EventSource.CLOSED) { // the browser gave up: retry ourselves with back-off
+        setConn("lost");
+        var wait = Math.min(30000, 2000 * Math.pow(2, S.esRetry++));
+        S.esTimer = setTimeout(function () {
+          api("/api/platforms").then(setPlatforms).catch(function () {}).then(connect);
+        }, wait);
+      } else {
+        setConn("reconnecting");
+      }
+    };
+    function parse(ev) { try { return JSON.parse(ev.data); } catch (e) { return null; } }
+    es.addEventListener("snapshot", function (ev) { var d = parse(ev); if (d) { setConn("live"); onSnapshot(d); } });
+    es.addEventListener("tree", function (ev) {
+      var d = parse(ev); if (d && d.version !== S.treeEtag) fetchTree();
+    });
+    es.addEventListener("platforms", function (ev) { var d = parse(ev); if (d) { setPlatforms(d); schedulePolicy(); } });
+    es.addEventListener("controls", function (ev) {
+      var d = parse(ev); if (d) {
+        scheduleControls();
+        if (Array.isArray(d.changed) && d.changed.indexOf("policy") >= 0) schedulePolicy();
+        document.dispatchEvent(new CustomEvent("loopweb:controls", { detail: d })); }
+    });
+    es.addEventListener("log", function (ev) {
+      var d = parse(ev); if (d) document.dispatchEvent(new CustomEvent("loopweb:log", { detail: d }));
+    });
+  }
+
+  // ---------- live cards ----------
+  function card(title) {
+    var c = el("div", "card"); c.appendChild(el("h2", "card-title", title)); return c;
+  }
+  function line(parent, cls, text) { var e = el("div", cls, text); parent.appendChild(e); return e; }
+  function bar(parent, frac, cls) {
+    var b = el("div", "bar"), f = el("span", "bar-fill" + (cls ? " " + cls : ""));
+    f.style.width = Math.max(0, Math.min(1, num(frac) ? frac : 0)) * 100 + "%"; // CSSOM, allowed by CSP
+    b.setAttribute("role", "img");
+    b.setAttribute("aria-label", pct(frac));
+    b.appendChild(f); parent.appendChild(b); return b;
+  }
+  var live = {}; // nodes ticked every second
+  var TK = { tree: null, det: null, bul: null }; // the same, for the tree and details (re-registered on their re-render)
+
+  function runningProgram() {
+    var t = S.tree, snap = S.snap;
+    if (!t || !Array.isArray(t.programs) || !snap) return null;
+    return t.programs.filter(function (p) { return p.state === "active"; })[0] ||
+      t.programs.filter(function (p) { return p.slug === snap.program; }).pop() || null;
+  }
+  function programClock(prog) { // first step start and working seconds, from the tree's step rows
+    var f = (S.tree && S.tree.step_fields) || [];
+    var iS = f.indexOf("secs"), iE = f.indexOf("ended"), start = null, work = 0;
+    (prog.phases || []).forEach(function (ph) {
+      (ph.steps || []).forEach(function (r) {
+        var secs = r[iS], ended = r[iE];
+        if (num(secs)) work += secs;
+        if (num(ended) && num(secs) && (start === null || ended - secs < start)) start = ended - secs;
+      });
+    });
+    return { start: start, work: work };
+  }
+
+  function renderCards() {
+    var root = $("cards"); clear(root); live = {};
+    var s = S.snap;
+    if (!s) { var w0 = el("div", "card"); line(w0, "card-sub", S.pid ? "Loading…" : "Choose a project."); root.appendChild(w0); return; }
+    var cur = s.current || null, b = s.build || {};
+
+    // Runner state, stop flag, waits, deferred, interrupted.
+    var c = card("Runner");
+    var waiting = s.waiting_until && s.waiting_until > now();
+    var stateTxt = s.runner_active ? (waiting ? "◐ waiting" : cur ? "● running" : "● between steps") : "○ stopped";
+    line(c, "card-value " + (s.runner_active ? (waiting ? "st-warn" : "st-ok") : "st-muted"), stateTxt);
+    line(c, "card-line " + (s.stop_flag ? "st-warn" : ""), s.stop_flag ? "⚑ stop requested (ends after this step)" : "no stop flag");
+    if (waiting) {
+      var w = line(c, "card-line st-warn", "");
+      live.wait = { node: w, until: s.waiting_until, what: s.wait || "wait" };
+    } else {
+      line(c, "card-sub", "no wait");
+    }
+    line(c, "card-line " + (s.deferred_count ? "st-warn" : ""),
+      (s.deferred_count ? "⚠ " : "") + (s.deferred_count || 0) + " deferred" +
+      (s.deferred_ids && s.deferred_ids.length ? ": " + s.deferred_ids.join(", ") : ""));
+    if (s.interrupted && !(cur && cur.id === s.interrupted && s.runner_active))
+      line(c, "card-line st-warn", "↺ interrupted step " + s.interrupted);
+    if (s.autostart) line(c, "card-sub", "autostart " + s.autostart);
+    root.appendChild(c);
+
+    // Program #n of total, wall clock and working time.
+    c = card("Phase");
+    var total = b.programs_total || 1;
+    var n = Math.min(total, (b.programs_done || 0) + (s.archived ? 0 : 1)) || 1;
+    line(c, "card-line", "#" + n + " of " + total);
+    line(c, "card-value", s.program || "–");
+    var prog = runningProgram();
+    var pc = prog ? programClock(prog) : null;
+    var started = pc && pc.start !== null ? pc.start : (cur && cur.started) || null;
+    if (started) {
+      live.progWall = { node: line(c, "card-line clock", ""), start: started };
+      live.progWork = { node: line(c, "card-sub", ""), base: pc ? pc.work : 0 };
+    } else {
+      line(c, "card-sub", "no step metrics yet");
+    }
+    line(c, "card-sub", (s.steps_done || 0) + " / " + (s.steps_total || 0) + " steps · " + pct(s.progress_steps));
+    bar(c, s.progress_steps, "ok");
+    root.appendChild(c);
+
+    // Current step.
+    c = card("Current step");
+    if (cur) {
+      line(c, "card-value st-run", "▶ " + cur.id);
+      line(c, "card-line", cur.name || cur.title || "");
+      line(c, "card-sub", rungText(cur.rung) + " · attempt " + (cur.attempt || "1") +
+        (cur.rungs_tried && cur.rungs_tried.length > 1 ? " · tried " + cur.rungs_tried.join(", ") : ""));
+      var clk = line(c, "card-line clock", "");
+      var stepBar = bar(c, 0, "run");
+      live.step = { node: clk, bar: stepBar.firstChild, label: stepBar, started: cur.started, prior: cur.prior_secs || 0, est: cur.est_secs || 0 };
+      line(c, "card-sub", "tokens " + tok(cur.tokens_so_far) + " of " + tok(cur.est_tokens) + " expected (" + pct(cur.pct_expected_tokens, 0) + ")");
+    } else {
+      line(c, "card-value st-muted", "between steps");
+      var nx = (s.next_steps || [])[0];
+      if (nx) line(c, "card-line", "next " + nx.id + " · " + (nx.title || "") + " · " + rungText(nx.rung) + " · " + span(nx.est_secs));
+    }
+    root.appendChild(c);
+
+    // Build completion and projected finish.
+    c = card(b.programs_total > 1 ? "Build" : "Completion");
+    var bDone = b.steps_done, bTot = b.steps_total;
+    if (!num(bTot)) { bDone = s.steps_done; bTot = s.steps_total; }
+    var frac = bTot ? bDone / bTot : 0;
+    line(c, "card-value", pct(frac));
+    line(c, "card-line", (bDone || 0) + " / " + (bTot || 0) + " steps" + (b.programs_total > 1 ? " · " + b.programs_total + " phases" : ""));
+    bar(c, frac, "ok");
+    var fin = b.projected_finish || s.eta_wall;
+    if (fin) {
+      line(c, "card-line", "finish ≈ " + at(fin));
+      live.countdown = { node: line(c, "card-sub clock", ""), at: fin };
+    } else {
+      line(c, "card-sub", "no projection yet");
+    }
+    if (num(b.expected_secs_left)) line(c, "card-sub", "expected left " + span(b.expected_secs_left) +
+      (num(b.projected_secs_left) ? " · at pace " + span(b.projected_secs_left) : ""));
+    root.appendChild(c);
+
+    // Average step time of the running program (PLAN § 9 overall row).
+    c = card("Average step time");
+    var avg = s.avg || (S.tree && S.tree.aggregates && S.tree.aggregates.running && S.tree.aggregates.running.overall) || null;
+    if (avg && avg.n) {
+      line(c, "card-value", "mean " + span(avg.mean_secs) + " · median " + span(avg.median_secs));
+      line(c, "card-line", "expected mean " + span(avg.mean_est_secs) + " · median " + span(avg.median_est_secs));
+      var pw = paceWord(avg.ratio);
+      line(c, "card-sub " + (avg.ratio >= 1 ? "st-ok" : "st-warn"), (avg.ratio >= 1 ? "▲ " : "▼ ") + (num(avg.ratio) ? avg.ratio.toFixed(2) + "× " : "") + pw);
+      line(c, "card-sub", avg.n + " steps" + (avg.untracked ? " · " + avg.untracked + " without metrics" : ""));
+    } else {
+      line(c, "card-sub", S.tree ? "no finished step with metrics yet" : "loading…");
+    }
+    root.appendChild(c);
+
+    // Tokens spent vs expected.
+    c = card("Tokens");
+    var st = (S.tree && S.tree.status) || {};
+    if (num(st.done_tokens)) {
+      line(c, "card-value", tok(st.done_tokens + ((cur && cur.tokens_so_far) || 0)));
+      line(c, "card-line", "done steps " + tok(st.done_tokens) + " of " + tok(st.done_tokens_expected) + " expected");
+    }
+    line(c, "card-line " + (num(s.token_ratio) ? (s.token_ratio <= 1 ? "st-ok" : "st-warn") : ""), s.tokens_text || "no token data yet");
+    if (num(s.remaining_projected_tokens)) line(c, "card-sub", "left: " + tok(s.remaining_projected_tokens) + " at pace · " + tok(s.remaining_expected_tokens) + " expected");
+    if (num(st.done_cost)) line(c, "card-sub", "cost-eq. $" + st.done_cost.toFixed(2));
+    root.appendChild(c);
+
+    // Plan limits.
+    c = card("Plan limits");
+    var plan = s.plan;
+    function limit(label, key) {
+      var lim = (plan && plan[key]) || {};
+      if (!num(lim.used_percentage)) { line(c, "card-sub", label + ": not available yet (needs the status-line hook)"); return; }
+      var used = lim.used_percentage, left = Math.max(0, 100 - used);
+      line(c, "card-line " + (left < 10 ? "st-bad" : left < 25 ? "st-warn" : ""), label + ": " + left.toFixed(0) + "% left (" + used.toFixed(0) + "% used)");
+      bar(c, used / 100, left < 25 ? "over" : "");
+      if (lim.resets_at) line(c, "card-sub", "resets " + at(lim.resets_at));
+    }
+    limit("This week", "seven_day");
+    limit("5-hour session", "five_hour");
+    if (plan && plan.updated) line(c, "card-sub", "as of " + at(plan.updated));
+    root.appendChild(c);
+
+    tick();
+  }
+
+  // ---------- 1 s ticker ----------
+  function tick() {
+    var t = now();
+    if (live.wait) live.wait.node.textContent = "◐ " + live.wait.what + " until " + at(live.wait.until) + " (in " + clock(live.wait.until - t) + ")";
+    if (live.progWall) live.progWall.node.textContent = "wall clock " + clock(t - live.progWall.start) + " · since " + at(live.progWall.start);
+    if (live.progWork) {
+      var curRun = S.snap && S.snap.current && S.snap.current.started ? t - S.snap.current.started : 0;
+      live.progWork.node.textContent = "working on steps " + clock(live.progWork.base + Math.max(0, curRun));
+    }
+    if (live.step && live.step.started) {
+      var secs = live.step.prior + Math.max(0, t - live.step.started), est = live.step.est;
+      var over = est && secs > est;
+      live.step.node.textContent = "actual " + mss(secs) + " of " + (est ? span(est) : "–") + " expected" + (over ? " · over expected" : "");
+      live.step.node.className = "card-line clock" + (over ? " st-warn" : "");
+      var f = est ? Math.min(1, secs / est) : 0;
+      live.step.bar.style.width = f * 100 + "%";
+      live.step.bar.className = "bar-fill " + (over ? "over" : "run");
+      live.step.label.setAttribute("aria-label", pct(est ? secs / est : 0, 0) + " of expected time");
+    }
+    if (live.countdown) live.countdown.node.textContent = "in " + clock(live.countdown.at - t);
+    var sc = S.snap && S.snap.current;
+    if (TK.tree && sc && sc.started && sc.id === TK.tree.id && TK.tree.node.isConnected) { // running step's actual time in the tree
+      TK.tree.node.textContent = mss((sc.prior_secs || 0) + Math.max(0, t - sc.started));
+    }
+    if (TK.det && TK.det.node.isConnected) {
+      var de = (TK.det.prior || 0) + Math.max(0, t - TK.det.started); // prior attempts count
+      TK.det.node.textContent = mss(de);
+      if (TK.det.pct) TK.det.pct.textContent = pct(TK.det.est ? de / TK.det.est : null, 0);
+    }
+    if (TK.bul && TK.bul.chart) { try { TK.bul.chart.update(curItems(TK.bul.c, t)); } catch (e) { TK.bul = null; } }
+    tickControls(t);
+    tickAlerts(t);
+    tickUpdated();
+  }
+  function tickUpdated() {
+    var u = $("updated");
+    if (!S.snapAt) { u.textContent = "not updated yet"; return; }
+    var ago = Math.max(0, Math.round(Date.now() / 1000 - S.snapAt));
+    u.textContent = "updated " + (ago < 60 ? ago + " s" : span(ago)) + " ago";
+  }
+
+  // ---------- toggle chips (PLAN § 8.3) ----------
+  // Each chip sets body class "hide-<name>" when off; anything tagged ".g-<name>" follows it.
+  // Phases and Steps also change the tree's levels; Time, Tokens and Models switch its column groups.
+  var LS_CHIPS = "loopweb.chips", LS_FINSORT = "loopweb.finsort";
+  var CHIPS = ["programs", "phases", "steps", "time", "tokens", "models", "quality", "trial", "charts", "timeline", "activity", "logs"];
+  // The keys keep the code names (stored view state survives); labels use the owner's words (CHARTS § 2).
+  var CHIP_LABELS = { programs: "Phases (programs)", phases: "Topics" };
+  function chipLabel(k) { return CHIP_LABELS[k] || k.charAt(0).toUpperCase() + k.slice(1); }
+  var chipOn = {};
+  function loadChips() {
+    var saved = null;
+    try { saved = JSON.parse(load(LS_CHIPS) || "null"); } catch (e) { saved = null; }
+    CHIPS.forEach(function (k) {
+      chipOn[k] = !(saved && typeof saved === "object" && saved[k] === false);
+    });
+  }
+  function applyChips() {
+    var cls = document.body.classList;
+    CHIPS.forEach(function (k) { cls.toggle("hide-" + k, !chipOn[k]); });
+  }
+  function renderChips() {
+    var root = $("chips"); clear(root);
+    root.setAttribute("role", "group");
+    CHIPS.forEach(function (k) {
+      var b = el("button", "chip" + (chipOn[k] ? " on" : ""), (chipOn[k] ? "✓ " : "") + chipLabel(k));
+      b.type = "button"; b.setAttribute("aria-pressed", chipOn[k] ? "true" : "false");
+      b.addEventListener("click", function () {
+        chipOn[k] = !chipOn[k]; store(LS_CHIPS, JSON.stringify(chipOn));
+        applyChips(); renderChips();
+        if (k === "phases" || k === "steps") renderTree();
+        document.dispatchEvent(new CustomEvent("loopweb:chips", { detail: chipOn }));
+      });
+      root.appendChild(b);
+    });
+  }
+
+  // ---------- extra sections built here (index.html stays fixed) ----------
+  function section(id, label, before) {
+    var s = $(id);
+    if (s) return s;
+    s = el("section", "panel"); s.id = id; s.setAttribute("aria-label", label);
+    before.parentNode.insertBefore(s, before);
+    return s;
+  }
+
+  // ---------- projects list ----------
+  function renderProjects() {
+    var root = section("projects", "Projects", $("tree")); clear(root);
+    if (!S.platforms.length) return;
+    root.appendChild(el("h2", "panel-title", "Projects"));
+    var list = el("ul", "projects");
+    S.platforms.forEach(function (p) {
+      var li = el("li", "project" + (p.id === S.pid ? " sel" : ""));
+      var b = el("button", "linkish", p.name); b.type = "button";
+      b.title = p.root || "";
+      b.addEventListener("click", function () { $("platform").value = p.id; if (p.id !== S.pid) selectPlatform(p.id); });
+      li.appendChild(el("span", p.runner_active ? "st-ok" : "st-muted", p.runner_active ? "● running" : "○ stopped"));
+      li.appendChild(b);
+      li.appendChild(el("span", "muted", p.program ? p.program + (p.step ? " · step " + p.step : "") +
+        " · " + (p.steps_done || 0) + "/" + (p.steps_total || 0) : "no phase"));
+      if (p.kit_version) li.appendChild(el("span", "muted small", "kit " + p.kit_version));
+      list.appendChild(li);
+    });
+    root.appendChild(list);
+  }
+
+  // ---------- tree: build → program → phase → step (PLAN § 8.4) ----------
+  // Only expanded nodes are rendered. Step rows are arrays keyed by tree.step_fields.
+  var T = { open: {}, opened: false, f: { state: "", rung: "", phase: "", q: "" }, sel: null, limit: 400 };
+  var STATE_MARK = { done: "✓ done", running: "▶ running", pending: "○ pending", deferred: "⚠ deferred" };
+  var STATE_CLS = { done: "st-ok", running: "st-run", pending: "st-muted", deferred: "st-warn" };
+  function fi(name) { return ((S.tree && S.tree.step_fields) || []).indexOf(name); }
+  function rowObj(r) {
+    var o = {}; (S.tree.step_fields || []).forEach(function (f, i) { o[f] = r[i]; }); return o;
+  }
+  function filtersOn() { return !!(T.f.state || T.f.rung || T.f.phase || T.f.q); }
+  function stepMatches(o, ph, prog) {
+    if (T.f.state && o.state !== T.f.state) return false;
+    if (T.f.rung && o.rung !== T.f.rung && o.final_rung !== T.f.rung) return false;
+    if (T.f.phase && ph.name !== T.f.phase) return false;
+    if (T.f.q) {
+      var hay = (o.id + " " + (o.name || "") + " " + (prog.slug || "") + " " + (ph.name || "")).toLowerCase();
+      if (hay.indexOf(T.f.q) < 0) return false;
+    }
+    return true;
+  }
+  function sumSteps(rows) { // figures of a phase, from its step rows
+    var g = { total: 0, done: 0, es: 0, as: 0, et: 0, at: 0, pe: 0 };
+    rows.forEach(function (o) {
+      g.total++; if (o.state === "done") g.done++;
+      g.es += o.est_secs || 0; g.et += o.est_tokens || 0;
+      if (num(o.secs)) { g.as += o.secs; g.pe += o.est_secs || 0; }
+      if (num(o.tokens)) g.at += o.tokens;
+    });
+    return g;
+  }
+  function ratioCls(r, higherIsGood) {
+    if (!num(r)) return "";
+    var good = higherIsGood ? r >= 1 : r <= 1;
+    return good ? "st-ok" : "st-warn";
+  }
+  function cell(tr, cls, text, title) {
+    var td = el("td", cls, text); if (title) td.title = title; tr.appendChild(td); return td;
+  }
+  // One row: name cell (with toggle), state, Time (expected, actual, pace), Tokens (expected, actual, ratio), Models (rung, final, tries)
+  function treeRow(tbody, level, key, label, sub, kids, v) {
+    var tr = el("tr", "lvl" + level + (v.cls ? " " + v.cls : ""));
+    var td = el("td", "name");
+    var ind = el("span", "ind ind" + level); td.appendChild(ind);
+    if (kids) {
+      var open = !!T.open[key] || (filtersOn() && level < 3);
+      var b = el("button", "tog", open ? "▾" : "▸"); b.type = "button";
+      b.setAttribute("aria-expanded", open ? "true" : "false");
+      b.setAttribute("aria-label", (open ? "Collapse " : "Expand ") + label);
+      b.addEventListener("click", function () { T.open[key] = !open; renderTree(); });
+      td.appendChild(b);
+    } else if (v.step) {
+      var sb = el("button", "tog step-pick", "·"); sb.type = "button";
+      sb.setAttribute("aria-label", "Show details of " + label);
+      sb.addEventListener("click", function () { pickStep(v.step); });
+      td.appendChild(sb);
+    }
+    td.appendChild(el("span", "lbl", label));
+    if (sub) td.appendChild(el("span", "muted small sub", sub));
+    tr.appendChild(td);
+    cell(tr, "state " + (v.stateCls || ""), v.state || "");
+    cell(tr, "num g-time", v.es === undefined ? "" : span(v.es), "expected time");
+    cell(tr, "num g-time", v.as === undefined ? "" : span(v.as), "actual time");
+    cell(tr, "num g-time " + ratioCls(v.pace, true), num(v.pace) ? v.pace.toFixed(2) + "×" : "", "pace = expected ÷ actual");
+    cell(tr, "num g-tokens", v.et === undefined ? "" : tok(v.et), "expected tokens");
+    cell(tr, "num g-tokens", v.at === undefined ? "" : tok(v.at), "actual tokens");
+    cell(tr, "num g-tokens " + ratioCls(v.tr, false), num(v.tr) ? v.tr.toFixed(2) + "×" : "", "actual ÷ expected tokens");
+    cell(tr, "g-models", v.rung ? rungText(v.rung) : "");
+    cell(tr, "g-models", v.final ? rungText(v.final) : "");
+    var tc = cell(tr, "num g-models", (v.tries || "") + (v.verify ? " " + v.verify : ""));
+    if (v.verify) tc.title = "runner verification per attempt: \u2713 pass, ? unchecked, \u2717 fail, ! error";
+    tbody.appendChild(tr);
+    return tr;
+  }
+  function pickStep(sp) {
+    T.sel = sp.key;
+    document.dispatchEvent(new CustomEvent("loopweb:step", { detail: sp }));
+    renderTree();
+  }
+  function buildFilters(root) {
+    var t = S.tree, rungs = {}, phases = {};
+    t.programs.forEach(function (p) {
+      (p.phases || []).forEach(function (ph) {
+        if (ph.name) phases[ph.name] = 1;
+        (ph.steps || []).forEach(function (r) {
+          var o = rowObj(r); if (o.rung) rungs[o.rung] = 1; if (o.final_rung) rungs[o.final_rung] = 1;
+        });
+      });
+    });
+    var bar = el("div", "filters");
+    function sel(label, key, opts, text) {
+      var l = el("label", "field"); l.appendChild(el("span", "field-label", label));
+      var s = el("select"); s.setAttribute("aria-label", label + " filter");
+      var o0 = el("option", null, "all"); o0.value = ""; s.appendChild(o0);
+      opts.forEach(function (v) { var o = el("option", null, text ? text(v) : v); o.value = v; s.appendChild(o); });
+      s.value = opts.indexOf(T.f[key]) >= 0 ? T.f[key] : "";
+      T.f[key] = s.value;
+      s.addEventListener("change", function () { T.f[key] = s.value; T.limit = 400; renderTree(); });
+      l.appendChild(s); bar.appendChild(l);
+    }
+    sel("State", "state", ["done", "running", "pending", "deferred"]);
+    sel("Model · effort", "rung", Object.keys(rungs).sort(), rungText);
+    sel("Topic", "phase", Object.keys(phases).sort());
+    var ql = el("label", "field"); ql.appendChild(el("span", "field-label", "Search"));
+    var q = el("input"); q.type = "search"; q.placeholder = "step id, name, phase"; q.value = T.f.q;
+    q.setAttribute("aria-label", "Search steps");
+    var qt = null;
+    q.addEventListener("input", function () {
+      clearTimeout(qt);
+      qt = setTimeout(function () {
+        T.f.q = q.value.trim().toLowerCase(); T.limit = 400; renderTree();
+        var n = $("tree-q"); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); }
+      }, 250);
+    });
+    q.id = "tree-q";
+    ql.appendChild(q); bar.appendChild(ql);
+    if (filtersOn()) {
+      var cb = el("button", "chip", "clear filters"); cb.type = "button";
+      cb.addEventListener("click", function () { T.f = { state: "", rung: "", phase: "", q: "" }; renderTree(); });
+      bar.appendChild(cb);
+    }
+    root.appendChild(bar);
+  }
+  function renderTree() {
+    var root = $("tree"); clear(root); TK.tree = null;
+    root.classList.add("g-programs");
+    var t = S.tree;
+    if (!t || !Array.isArray(t.programs)) { var fz = $("finished"); if (fz) clear(fz); return; }
+    if (!T.opened) { // first tree of this platform: open the running program
+      T.opened = true;
+      t.programs.forEach(function (p) { if (p.state === "active") T.open[p.key] = true; });
+      T.open.build = true;
+    }
+    var head = el("div", "panel-head");
+    head.appendChild(el("h2", "panel-title", "Phases, topics and steps"));
+    var all = el("div", "tree-acts");
+    [["expand phases", true], ["collapse all", false]].forEach(function (a) {
+      var b = el("button", "linkish small", a[0]); b.type = "button";
+      b.addEventListener("click", function () {
+        T.open = { build: true };
+        if (a[1]) t.programs.forEach(function (p) { T.open[p.key] = true; });
+        renderTree();
+      });
+      all.appendChild(b);
+    });
+    head.appendChild(all); root.appendChild(head);
+    buildFilters(root);
+
+    var wrap = el("div", "tablewrap"), table = el("table", "tree"), thead = el("thead"), hr = el("tr");
+    [["Name", ""], ["State", ""], ["Expected", "g-time"], ["Actual", "g-time"], ["Pace", "g-time"],
+     ["Exp. tokens", "g-tokens"], ["Tokens", "g-tokens"], ["Ratio", "g-tokens"],
+     ["Model · effort", "g-models"], ["Final", "g-models"], ["Tries", "g-models"]].forEach(function (h) {
+      var th = el("th", h[1], h[0]); th.scope = "col"; hr.appendChild(th);
+    });
+    thead.appendChild(hr); table.appendChild(thead);
+    var tbody = el("tbody"); table.appendChild(tbody);
+    var rendered = 0, cut = 0, fon = filtersOn();
+    var showPh = chipOn.phases, showSt = chipOn.steps;
+
+    // build row: all programs
+    var bf = { total: 0, done: 0, es: 0, as: 0, et: 0, at: 0 };
+    t.programs.forEach(function (p) {
+      var f = p.figures || {};
+      bf.total += f.steps_total || 0; bf.done += f.steps_done || 0;
+      bf.es += f.expected_secs || 0; bf.as += f.actual_secs || 0;
+      bf.et += f.expected_tokens || 0; bf.at += f.actual_tokens || 0;
+    });
+    var bOpen = !!T.open.build || fon;
+    treeRow(tbody, 0, "build", "Build" + (t.prefix ? " " + t.prefix : ""), t.programs.length + " phases · " + bf.done + "/" + bf.total + " steps",
+      t.programs.length > 0, { state: pct(bf.total ? bf.done / bf.total : 0, 0), es: bf.es, as: bf.as, et: bf.et, at: bf.at });
+    if (bOpen) t.programs.forEach(function (p, pi) {
+      var f = p.figures || {};
+      // collect matching steps per phase only when filtering (cheap otherwise)
+      var phs = (p.phases || []).map(function (ph) {
+        var rows = (ph.steps || []).map(rowObj).map(function (o) { o.key = p.key + "/" + o.id; return o; });
+        return { ph: ph, rows: fon ? rows.filter(function (o) { return stepMatches(o, ph, p); }) : rows };
+      });
+      if (fon && !phs.some(function (x) { return x.rows.length; })) return;
+      var pOpen = !!T.open[p.key] || fon;
+      var st = p.state === "active" ? "▶ active" : p.state === "queued" ? "○ queued" : "✓ archived";
+      treeRow(tbody, 1, p.key, "#" + (pi + 1) + " " + (p.slug || p.key), (p.title && p.title !== p.slug ? p.title + " · " : "") +
+        (f.steps_done || 0) + "/" + (f.steps_total || 0) + " steps", phs.length > 0,
+        { state: st, stateCls: p.state === "active" ? "st-run" : p.state === "queued" ? "st-muted" : "st-ok",
+          es: f.expected_secs, as: f.actual_secs, pace: f.pace, et: f.expected_tokens, at: f.actual_tokens, tr: f.token_ratio,
+          cls: "prog" });
+      rendered++;
+      if (!pOpen) return;
+      phs.forEach(function (x) {
+        var ph = x.ph, rows = x.rows;
+        if (fon && !rows.length) return;
+        var phOpen = !showPh || !!T.open[ph.key] || fon;
+        if (showPh) {
+          var g = sumSteps(rows);
+          var phr = treeRow(tbody, 2, ph.key, ph.name || "(no topic)", g.done + "/" + g.total + " steps" + (ph.context ? " · " + ph.context : ""),
+            showSt && rows.length > 0, { state: pct(g.total ? g.done / g.total : 0, 0), es: g.es, as: g.as, pace: g.as ? g.pe / g.as : null,
+              et: g.et, at: g.at, tr: g.et && g.at ? g.at / g.et : null, cls: "phase" });
+          if (p.state === "active" && phaseId(ph) && (ph.steps || []).some(function (r) { return rowObj(r).state === "pending"; })) {
+            rungButton(phr, p.slug, phaseId(ph), phaseId(ph));
+          }
+          rendered++;
+        }
+        if (!showSt || !phOpen) return;
+        rows.forEach(function (o) {
+          if (rendered >= T.limit) { cut++; return; }
+          rendered++;
+          var sp = { key: o.key, program: p.slug, program_key: p.key, step: o.id, state: o.state };
+          var cur = S.snap && S.snap.current, liveRow = o.state === "running" && cur && cur.id === o.id && cur.started &&
+            (!S.snap.program || S.snap.program === p.slug);
+          var trow = treeRow(tbody, showPh ? 3 : 2, o.key, o.id, o.name, false, {
+            step: sp, state: STATE_MARK[o.state] || o.state, stateCls: STATE_CLS[o.state] || "",
+            es: o.est_secs, as: num(o.secs) ? o.secs : null, pace: num(o.secs) && o.secs > 0 && o.est_secs ? o.est_secs / o.secs : null,
+            et: o.est_tokens, at: num(o.tokens) ? o.tokens : null, tr: num(o.tokens) && o.est_tokens ? o.tokens / o.est_tokens : null,
+            rung: o.rung, final: o.final_rung, tries: o.attempts, verify: o.verify || "",
+            cls: "step" + (T.sel === o.key ? " sel" : "") });
+          if (p.state === "active" && o.state === "pending") rungButton(trow, p.slug, o.id, o.id);
+          if (p.state === "active" && (o.state === "pending" || o.state === "deferred")) taskButtons(trow, p.slug, o);
+          if (liveRow) { // live counter: earlier attempts + this attempt so far
+            var ac = trow.children[3];
+            ac.title = "actual time so far (running)"; ac.classList.add("clock");
+            TK.tree = { node: ac, id: o.id };
+            ac.textContent = mss((cur.prior_secs || 0) + Math.max(0, now() - cur.started));
+          }
+        });
+      });
+    });
+    wrap.appendChild(table); root.appendChild(wrap);
+    if (cut) {
+      var more = el("button", "linkish", cut + " more rows not shown: show " + Math.min(cut, 400) + " more"); more.type = "button";
+      more.addEventListener("click", function () { T.limit += 400; renderTree(); });
+      root.appendChild(more);
+    }
+    renderFinished();
+  }
+
+  // ---------- finished steps across all programs (PLAN § 8.5) ----------
+  var FIN = { sort: "ended", dir: -1, limit: 200 };
+  (function () {
+    try { var v = JSON.parse(load(LS_FINSORT) || "null"); if (v && v.sort) { FIN.sort = v.sort; FIN.dir = v.dir === 1 ? 1 : -1; } } catch (e) { /* ignore */ }
+  })();
+  function renderFinished() {
+    var root = section("finished", "Finished steps", $("details")); clear(root);
+    root.classList.add("g-steps");
+    var t = S.tree;
+    if (!t || !Array.isArray(t.programs)) return;
+    var iSt = fi("state"), rows = [];
+    t.programs.forEach(function (p) {
+      (p.phases || []).forEach(function (ph) {
+        (ph.steps || []).forEach(function (r) {
+          if (r[iSt] !== "done") return;
+          var o = rowObj(r); o.prog = p.slug || p.key; o.pkey = p.key; o.phase = ph.name;
+          o.pace = num(o.secs) && o.secs > 0 && o.est_secs ? o.est_secs / o.secs : null;
+          rows.push(o);
+        });
+      });
+    });
+    root.appendChild(el("h2", "panel-title", "Finished steps (" + rows.length + ", all phases)"));
+    if (!rows.length) { root.appendChild(el("p", "muted", "No finished step yet.")); return; }
+    var key = { ended: "ended", duration: "secs", pace: "pace", tokens: "tokens" }[FIN.sort] || "ended";
+    rows.sort(function (a, b) {
+      var x = a[key], y = b[key];
+      if (!num(x) && !num(y)) return 0;
+      if (!num(x)) return 1; if (!num(y)) return -1; // missing values last either way
+      return (x - y) * FIN.dir;
+    });
+    var wrap = el("div", "tablewrap"), table = el("table", "fin"), tr = el("tr");
+    function th(label, sortKey, cls) {
+      var h = el("th", cls || ""); h.scope = "col";
+      if (!sortKey) { h.textContent = label; tr.appendChild(h); return; }
+      var b = el("button", "linkish sort", label + (FIN.sort === sortKey ? (FIN.dir < 0 ? " ▼" : " ▲") : "")); b.type = "button";
+      h.setAttribute("aria-sort", FIN.sort === sortKey ? (FIN.dir < 0 ? "descending" : "ascending") : "none");
+      b.addEventListener("click", function () {
+        if (FIN.sort === sortKey) FIN.dir = -FIN.dir; else { FIN.sort = sortKey; FIN.dir = -1; }
+        store(LS_FINSORT, JSON.stringify({ sort: FIN.sort, dir: FIN.dir })); renderFinished();
+      });
+      h.appendChild(b); tr.appendChild(h);
+    }
+    th("Step"); th("Phase"); th("Ended", "ended", "num"); th("Duration", "duration", "num g-time");
+    th("Expected", null, "num g-time"); th("Pace", "pace", "num g-time"); th("Tokens", "tokens", "num g-tokens");
+    th("Model · effort", null, "g-models");
+    var thead = el("thead"); thead.appendChild(tr); table.appendChild(thead);
+    var tbody = el("tbody");
+    rows.slice(0, FIN.limit).forEach(function (o) {
+      var r = el("tr", T.sel === o.pkey + "/" + o.id ? "sel" : "");
+      var td = el("td", "name"), b = el("button", "linkish", o.id); b.type = "button";
+      b.title = o.name || "";
+      b.addEventListener("click", function () { pickStep({ key: o.pkey + "/" + o.id, program: o.prog, program_key: o.pkey, step: o.id, state: "done" }); });
+      td.appendChild(b); td.appendChild(el("span", "muted small sub", o.name || "")); r.appendChild(td);
+      cell(r, "", o.prog, o.phase || "");
+      cell(r, "num", num(o.ended) ? at(o.ended) : "–");
+      cell(r, "num g-time", num(o.secs) ? span(o.secs) : "–");
+      cell(r, "num g-time", span(o.est_secs));
+      cell(r, "num g-time " + ratioCls(o.pace, true), num(o.pace) ? o.pace.toFixed(2) + "× " + (o.pace >= 1 ? "▲" : "▼") : "–");
+      cell(r, "num g-tokens", tok(o.tokens));
+      cell(r, "g-models", rungText(o.final_rung || o.rung));
+      tbody.appendChild(r);
+    });
+    table.appendChild(tbody); wrap.appendChild(table); root.appendChild(wrap);
+    if (rows.length > FIN.limit) {
+      var more = el("button", "linkish", "show " + Math.min(200, rows.length - FIN.limit) + " more of " + (rows.length - FIN.limit)); more.type = "button";
+      more.addEventListener("click", function () { FIN.limit += 200; renderFinished(); });
+      root.appendChild(more);
+    }
+  }
+  document.addEventListener("loopweb:tree", function () { renderTree(); });
+
+  // ---------- details panels: every status.py figure + dashboard tokens panel (PLAN § 8) ----------
+  var DET = { open: { done: true, current: true, remaining: true } };
+  function money(c) { return num(c) ? "$" + c.toFixed(2) : "n/a"; }
+  function ratioX(r) { return num(r) ? r.toFixed(2) + "×" : "–"; }
+  function rungsText(list) { return Array.isArray(list) && list.length ? list.map(rungText).join(" → ") : "–"; }
+  function merged() { // tree.status (slow keys) + snapshot (live keys); the build's program rows come from the tree
+    var t = (S.tree && S.tree.status) || {}, s = S.snap || {}, d = {}, k;
+    for (k in t) d[k] = t[k];
+    for (k in s) d[k] = s[k];
+    if (t.build && s.build) { d.build = {}; for (k in t.build) d.build[k] = t.build[k]; for (k in s.build) d.build[k] = s.build[k]; }
+    return d;
+  }
+  function panel(root, id, title, cls) {
+    var det = el("details", "det " + (cls || "")); det.open = !!DET.open[id];
+    det.addEventListener("toggle", function () { DET.open[id] = det.open; });
+    det.appendChild(el("summary", "det-title", title));
+    root.appendChild(det); return det;
+  }
+  function grid(parent, heads, rows, colCls) { // heads: labels; rows: arrays of text; colCls: per-column class
+    var wrap = el("div", "tablewrap"), table = el("table", "fin det-table"), thead = el("thead"), tr = el("tr");
+    heads.forEach(function (h, i) { var th = el("th", (colCls && colCls[i]) || "", h); th.scope = "col"; tr.appendChild(th); });
+    thead.appendChild(tr); table.appendChild(thead);
+    var tbody = el("tbody");
+    rows.forEach(function (r) {
+      var row = el("tr");
+      r.forEach(function (v, i) { row.appendChild(el("td", (colCls && colCls[i]) || "", v === null || v === undefined ? "–" : String(v))); });
+      tbody.appendChild(row);
+    });
+    table.appendChild(tbody); wrap.appendChild(table); parent.appendChild(wrap);
+  }
+  function kv(parent, rows) { grid(parent, ["Figure", "Value"], rows.filter(Boolean), ["", "num"]); }
+  function note(parent, text) { parent.appendChild(el("p", "muted small", text)); }
+  function avgRows(list, label) {
+    return (list || []).map(function (a) {
+      return [label(a), a.n, span(a.mean_secs), span(a.mean_est_secs), span(a.median_secs), span(a.median_est_secs),
+        ratioX(a.ratio) + (paceWord(a.ratio) ? " (" + paceWord(a.ratio) + ")" : ""), a.untracked || 0];
+    });
+  }
+  var AVG_HEADS = ["", "Steps", "Mean actual", "Mean expected", "Median actual", "Median expected", "Pace", "No metrics"];
+  var AVG_CLS = ["", "num", "num g-time", "num g-time", "num g-time", "num g-time", "num g-time", "num"];
+
+  // ---------- per-panel charts (S016; CHARTS § 3 charts 12–17 and 24, § 8.3) ----------
+  // Each panel: one chartCard first, the panel's tables and notes behind its "numbers" toggle
+  // (loopweb.numbers.<panel id>). Charts are destroyed before every details re-render.
+  var DETC = { charts: [], cards: [] };
+  function detDestroy() {
+    DETC.charts.forEach(function (h) { try { h.destroy(); } catch (e) { /* already gone */ } });
+    DETC.cards.forEach(function (c) { try { c.destroy(); } catch (e) { /* already gone */ } });
+    DETC.charts = []; DETC.cards = []; TK.bul = null;
+  }
+  function detBox(card, title) { // one chart of a panel's card body, with its own small heading
+    var box = el("div", "det-chart");
+    if (title) box.appendChild(el("p", "det-chart-title", title));
+    card.body.appendChild(box); return box;
+  }
+  function detCard(p, id, title, sub, make) { // make(card, LC) → chart handle(s), or a string = empty reason
+    var LC = window.LoopCharts, tw = el("div", "det-numbers");
+    while (p.children.length > 1) tw.appendChild(p.children[1]); // everything after the summary
+    p.appendChild(tw);
+    if (!LC) return;
+    var card = LC.chartCard(p, { id: id, title: title, subtitle: sub, name: title, table: tw });
+    p.insertBefore(card.el, tw); DETC.cards.push(card);
+    card.body.classList.add("det-charts");
+    try {
+      var r = make(card, LC);
+      if (typeof r === "string") card.empty(r);
+      else (Array.isArray(r) ? r : [r]).forEach(function (h) { if (h) DETC.charts.push(h); });
+    } catch (e) { card.error(e.message); }
+  }
+  function detSer() { return (S.tree && S.tree.aggregates && S.tree.aggregates.series) || {}; }
+  function detPickKey(key) { // step_scatter key "<program key>/<step id>" → the step's details
+    var i = String(key || "").lastIndexOf("/"); if (i < 0) return;
+    var pk = key.slice(0, i), prog = ((S.tree && S.tree.programs) || []).filter(function (x) { return x.key === pk; })[0];
+    pickStep({ key: key, program: prog ? prog.slug : pk, program_key: pk, step: key.slice(i + 1), state: "done" });
+  }
+  function chartsDone(p) { // charts 12 + 13: actual vs expected per step (log-log) and the duration histogram per rung
+    detCard(p, "done", "Done steps: time", "Actual vs expected per step and the spread of step durations, build-wide", function (card, LC) {
+      var ser = detSer(), pts = (ser.step_scatter || []).filter(function (x) { return x.secs > 0 && x.est_secs > 0; });
+      var hist = ser.duration_hist || {}, hr = hist.rungs || {}, ladder = Object.keys(hr);
+      if (!pts.length && !ladder.length) return "No finished steps with metrics yet.";
+      card.ready();
+      var over = pts.filter(function (x) { return x.secs > x.est_secs; }).length, out = [];
+      if (pts.length) out.push(LC.scatter(detBox(card, "Actual vs expected per step"), pts.map(function (x) {
+        return { x: x.est_secs, y: x.secs, rung: x.rung, label: x.id, key: x.key };
+      }), { log: true, diagonal: true, fmtX: span, fmtY: span, xTitle: "Expected time", yTitle: "Actual time",
+        label: "Actual versus expected time of " + pts.length + " done steps; " + over + " took longer than expected",
+        onClick: function (d) { if (d && d.point && d.point.src) detPickKey(d.point.src.key); } }));
+      if (ladder.length && (hist.edges || []).length) {
+        ladder.sort(function (a, b) { return LC.rungSlot(a) - LC.rungSlot(b) || (a < b ? -1 : 1); });
+        out.push(LC.histogram(detBox(card, "Step durations per model · effort"), {
+          edges: hist.edges, groups: ladder.map(function (k) { return { key: k, name: rungText(k), slot: LC.rungSlot(k), counts: hr[k] }; })
+        }, { xTitle: "Minutes", yTitle: "Steps", label: "Histogram of done step durations in minutes, " + ladder.length + " rungs" }));
+      }
+      return out;
+    });
+  }
+  function chartsRungs(p, rungs) { // chart 14: time, tokens and cost per rung, each on its own small axis
+    detCard(p, "rungs", "Done by model · effort", "Time, tokens and cost-equivalent per rung", function (card, LC) {
+      var keys = Object.keys(rungs).filter(function (k) { var g = rungs[k]; return g.attempts || g.secs || g.tokens; });
+      if (!keys.length) return "No attempts with metrics yet.";
+      card.ready();
+      return [["Time", "secs", span], ["Tokens", "tokens", tok], ["Cost-equivalent", "cost", money]].map(function (m, i) {
+        return LC.bar(detBox(card, m[0]), keys.map(function (k) { return { key: k, label: rungText(k), values: [rungs[k][m[1]] || 0] }; }), {
+          horizontal: true, series: [{ key: m[1], name: m[0], slot: i + 1 }], fmt: m[2], fmtTick: m[2],
+          label: m[0] + " per model · effort, " + keys.length + " rungs" });
+      });
+    });
+  }
+  function curSecs(c, t) { return (c.prior_secs || 0) + Math.max(0, t - c.started); } // prior attempts count
+  function curItems(c, t) { // chart 15: elapsed vs expected time, tokens so far vs expected; ranges 100 % and 150 %
+    var e = c.est_secs, k = c.est_tokens;
+    return [
+      { label: "Actual time", value: num(c.started) ? curSecs(c, t) : c.elapsed, expected: num(e) && e > 0 ? e : null,
+        ranges: num(e) && e > 0 ? [e, 1.5 * e] : [], fmt: mss, note: "so far" + (c.prior_secs ? ", incl. earlier attempts" : "") },
+      { label: "Tokens", value: num(c.tokens_so_far) ? c.tokens_so_far : 0, expected: num(k) && k > 0 ? k : null,
+        ranges: num(k) && k > 0 ? [k, 1.5 * k] : [], fmt: tok, note: "so far" }
+    ];
+  }
+  function chartsCurrent(p, c, d) {
+    detCard(p, "current", "Current step", c ? c.id + " — actual time and tokens so far against expected" : "", function (card, LC) {
+      if (!c) return "No step is running" + (d.wait ? " (waiting: " + d.wait + ")" : "") + ".";
+      card.ready();
+      var h = LC.bullet(card.body, curItems(c, now()), { label: "Current step " + c.id + ": actual time and tokens so far against expected" });
+      if (num(c.started)) TK.bul = { chart: h, c: c };
+      return h;
+    });
+  }
+  function chartsRemaining(p, d, r) { // charts 16 + 17: remaining work per rung, projected-finish timeline
+    detCard(p, "remaining", "Remaining work", "Expected work left per rung, and when each phase finishes at the build's pace", function (card, LC) {
+      var br = r.by_rung || {}, b = d.build || {}, out = [];
+      var keys = Object.keys(br).filter(function (k) { return br[k].steps || br[k].expected_secs || br[k].expected_tokens; });
+      if (!r.steps && !keys.length) return "Nothing left: every step is done.";
+      card.ready();
+      if (keys.length) out.push(LC.bar(detBox(card, "Remaining work per model · effort"), [
+        { key: "time", label: "Expected time", values: keys.map(function (k) { return br[k].expected_secs || 0; }) },
+        { key: "tokens", label: "Expected tokens", values: keys.map(function (k) { return br[k].expected_tokens || 0; }) }
+      ], { stacked: true, normalize: true, horizontal: true, label: "Remaining expected time and tokens by rung, " + keys.length + " rungs",
+        series: keys.map(function (k) { return { key: k, name: rungText(k), slot: LC.rungSlot(k) }; }) }));
+      var tl = finishTimeline(d, r, b);
+      if (tl) out.push(LC.gantt(detBox(card, "Projected finish per phase"), tl, { tz: S.tz, laneWidth: 150,
+        label: "Projected finish of " + tl.lanes.length + " phases laid end to end from now at pace " + ratioX(tl.pace) }));
+      return out.length ? out : "No remaining work with expected times.";
+    });
+  }
+  function finishTimeline(d, r, b) { // phases left, end to end from now: expected time left ÷ build pace
+    var t = now(), pace = num(b.pace) && b.pace > 0 ? b.pace : num(d.pace) && d.pace > 0 ? d.pace : 1, MAX = 16;
+    var rows = (b.programs || []).filter(function (x) { return x.steps_left > 0 && num(x.expected_secs_left); })
+      .map(function (x) { return { name: x.slug, secs: x.expected_secs_left }; });
+    if (!rows.length && r.steps && num(r.expected_secs)) rows = [{ name: d.program, secs: r.expected_secs }];
+    if (!rows.length) return null;
+    if (rows.length > MAX) {
+      var rest = rows.slice(MAX - 1);
+      rows = rows.slice(0, MAX - 1).concat([{ name: "others (" + rest.length + ")", secs: rest.reduce(function (a, x) { return a + x.secs; }, 0) }]);
+    }
+    var at0 = t, lanes = [], atts = [];
+    rows.forEach(function (x, i) {
+      var end = at0 + Math.max(60, x.secs / pace);
+      lanes.push({ key: x.name, name: x.name });
+      atts.push([i, at0, end, "at pace " + ratioX(pace), "projected", 1, "finish " + at(end)]);
+      at0 = end;
+    });
+    var waits = num(d.eta_wall) && num(d.eta_busy) && d.eta_wall - d.eta_busy >= 60 ?
+      [{ from: d.eta_busy, to: d.eta_wall, kind: "usage_wait", text: "projected usage-limit waits until " + at(d.eta_wall) }] : [];
+    return { lanes: lanes, attempts: atts, waits: waits, now: t, pace: pace };
+  }
+  function buildBars(p, programs) { // chart 24: thin done / deferred bars inside the build table's rows (no toggle)
+    var tables = p.querySelectorAll("table"), tb = tables.length && tables[tables.length - 1].tBodies[0];
+    if (!tb) return;
+    programs.forEach(function (x, i) {
+      var row = tb.rows[i], cell = row && row.cells[2], tot = x.steps_total || 0;
+      if (!cell || !tot) return;
+      var b = el("div", "bar det-pbar"), f1 = el("span", "bar-fill ok"), f2 = el("span", "bar-fill dfr");
+      f1.style.width = 100 * (x.steps_done || 0) / tot + "%"; // CSSOM, allowed by CSP
+      f2.style.width = 100 * (x.steps_deferred || 0) / tot + "%";
+      b.appendChild(f1); b.appendChild(f2);
+      b.setAttribute("role", "img");
+      b.setAttribute("aria-label", x.slug + ": " + pct((x.steps_done || 0) / tot, 0) + " done" + (x.steps_deferred ? ", " + x.steps_deferred + " deferred" : ""));
+      cell.appendChild(b);
+    });
+  }
+
+  // ---------- per-panel charts, part 2 (S017; CHARTS § 3 charts 18–23) ----------
+  function detNote(box, text) { box.appendChild(el("p", "det-chart-note", text)); }
+  function chartsAvg(p, run) { // chart 20: mean and median per topic and per rung, expected tick on each bar
+    detCard(p, "avg", "Average step time", run ? "Mean and median actual time per topic and per model · effort; the dark tick is the expected time" : "", function (card, LC) {
+      if (!run) return "No phase with finished steps yet.";
+      var groups = [["Per topic", run.per_phase, function (a) { return a.name || a.key; }], ["Per model · effort", run.per_rung, function (a) { return rungText(a.rung); }]];
+      var out = [];
+      groups.forEach(function (g) {
+        var list = (g[1] || []).filter(function (a) { return num(a.mean_secs) || num(a.median_secs); });
+        if (!list.length) return;
+        if (!out.length) card.ready();
+        var over = list.filter(function (a) { return num(a.mean_est_secs) && a.mean_secs > a.mean_est_secs; }).length;
+        out.push(LC.bar(detBox(card, g[0]), list.map(function (a, i) {
+          return { key: String(a.key || a.rung || i), label: g[2](a), values: [a.mean_secs, a.median_secs], marks: [a.mean_est_secs, a.median_est_secs] };
+        }), { horizontal: true, series: [{ key: "mean", name: "Mean", slot: 1 }, { key: "median", name: "Median", slot: 2 }], fmt: span, fmtTick: span,
+          markName: "expected", label: "Mean and median actual step time " + g[0].toLowerCase() + ", " + list.length + " rows; " + over + " with a mean over expected" }));
+      });
+      return out.length ? out : "No timed steps yet.";
+    });
+  }
+  function chartsQuality(p, q) { // chart 18: retry rate and defects per 10 done steps, per rung
+    detCard(p, "quality", "Quality per model · effort", "Retry rate and review defects per 10 done steps, by rung", function (card, LC) {
+      var rows = (q.rows || []).filter(function (x) { return x.done; });
+      if (!rows.length) return "No finished steps yet.";
+      card.ready();
+      var f1 = function (v) { return num(v) ? v.toFixed(1) : "–"; };
+      return [
+        LC.bar(detBox(card, "Retry rate"), rows.map(function (x) { return { key: x.rung, label: rungText(x.rung), values: [x.retry_rate], cls: x.retry_rate > 0 ? "warn" : "" }; }), {
+          horizontal: true, series: [{ key: "retry", name: "Retry rate", slot: 1 }], fmt: function (v) { return num(v) ? v.toFixed(1) + "%" : "–"; },
+          fmtTick: function (v) { return v + "%"; }, label: "Retry rate per model · effort, " + rows.length + " rungs" }),
+        LC.bar(detBox(card, "Defects per 10 done steps"), rows.map(function (x) { return { key: x.rung, label: rungText(x.rung), values: [x.critical_per_10, x.important_per_10] }; }), {
+          horizontal: true, series: [{ key: "critical", name: "Critical /10", slot: 4 }, { key: "important", name: "Important /10", slot: 3 }], fmt: f1, fmtTick: f1,
+          label: "Critical and important defects per 10 done steps, per model · effort, " + rows.length + " rungs" })
+      ];
+    });
+  }
+  function chartsTrial(p, tr) { // chart 19: one small bar chart per metric, one bar per arm
+    detCard(p, "trial", "Trial arms", "Each metric compared across the trial arms; lower is better for all four", function (card, LC) {
+      var rows = (tr.rows || []).filter(function (x) { return x.done; });
+      if (!rows.length) return "No finished steps yet.";
+      card.ready();
+      return [["Retry rate", "retry_rate", function (v) { return num(v) ? v.toFixed(1) + "%" : "–"; }],
+        ["Critical + important /10", "defects_per_10", function (v) { return num(v) ? v.toFixed(1) : "–"; }],
+        ["Median tokens / step", "median_tokens", tok], ["Median cost-eq. / step", "median_cost", money]].map(function (m, i) {
+        return LC.bar(detBox(card, m[0]), rows.map(function (x) { return { key: String(x.arm), label: String(x.arm), values: [x[m[1]]] }; }), {
+          horizontal: true, series: [{ key: m[1], name: m[0], slot: i + 1 }], fmt: m[2], fmtTick: m[2], label: m[0] + " per trial arm, " + rows.length + " arms" });
+      });
+    });
+  }
+  function chartsTokens(p, d, t) { // charts 21–23: plan-usage gauges, cumulative tokens vs expected, burn rate
+    detCard(p, "tokens", "Tokens", "Plan usage, tokens against their tags, and the burn rate", function (card, LC) {
+      var plan = d.plan || {}, ser = detSer(), out = [], c = d.current;
+      var g = [["Week", "seven_day"], ["5 hours", "five_hour"]].filter(function (x) { return num((plan[x[1]] || {}).used_percentage); });
+      var cum = (ser.tokens_cumulative || []).filter(function (r) { return num(r[0]); });
+      var tph = (ser.tokens_per_hour || []).slice(-6), live = c ? Math.max(num(t && t.live) ? t.live : 0, num(c.tokens_so_far) ? c.tokens_so_far : 0) : 0;
+      var tphSum = tph.reduce(function (a, r) { return a + (r[1] || 0); }, 0) + live;
+      if (!g.length && !cum.length && !tphSum) return t ? "No plan figures and no tokens yet." : "No token figures.";
+      card.ready();
+      if (g.length) {
+        var gb = detBox(card, "Plan usage (% used)");
+        out.push(LC.bullet(gb, g.map(function (x) {
+          var l = plan[x[1]];
+          return { label: x[0], value: l.used_percentage, max: 100, ranges: [80, 95], note: num(l.resets_at) ? "resets " + at(l.resets_at) : "reset time unknown" };
+        }), { gauge: true, fmt: function (v) { return num(v) ? v.toFixed(0) + "%" : "–"; },
+          label: "Plan usage: " + g.map(function (x) { var l = plan[x[1]]; return x[0] + " " + l.used_percentage.toFixed(0) + "% used" + (num(l.resets_at) ? ", resets " + at(l.resets_at) : ""); }).join("; ") }));
+      } else detNote(detBox(card, "Plan usage"), "Plan figures not available yet (needs the status-line hook).");
+      if (cum.length) {
+        var lastC = cum[cum.length - 1];
+        out.push(LC.line(detBox(card, "Cumulative tokens vs expected"), [
+          { key: "actual", name: "actual", slot: 1, points: cum.map(function (r) { return [r[0], r[1]]; }) },
+          { key: "expected", name: "expected (tags)", slot: 2, dash: "6 4", points: cum.map(function (r) { return [r[0], r[2]]; }) }
+        ], { tz: S.tz, yMin: 0, fmtY: tok, yTitle: "Tokens", markers: cum.length <= 30,
+          label: "Cumulative tokens of " + cum.length + " timed done steps: " + tok(lastC[1]) + " actual against " + tok(lastC[2]) + " expected" }));
+      }
+      if (tphSum) {
+        var rows = tph.map(function (r, i) {
+          return { key: String(r[0]), label: at(r[0], false), values: [r[1] || 0, i === tph.length - 1 ? live : 0] };
+        }), tb = detBox(card, "Burn rate (last 6 hours)");
+        out.push(LC.bar(tb, rows, { stacked: true, series: [{ key: "done", name: "finished attempts", slot: 1 }, { key: "live", name: "running step (so far)", slot: 3 }],
+          fmt: tok, xTitle: "Hour (" + tzLabel(S.tz) + ")", yTitle: "Tokens", label: "Tokens per hour over the last 6 hours: " + tok(tphSum) + " in total" }));
+        if (t) detNote(tb, tok(t.last_hour) + "/h last hour · " + tok(t.day_rate) + "/h 24-hour average" + (c ? " · running step " + tok(live) + " so far" : ""));
+      }
+      return out;
+    });
+  }
+
+  function renderDetails() {
+    var root = $("details"); if (!root) return;
+    var d = merged();
+    detDestroy(); clear(root); TK.det = null;
+    if (!S.snap || !d.program) return;
+    root.appendChild(el("h2", "panel-title", "Details · " + d.program + (d.archived ? " (archived)" : "")));
+    var b = d.build || {}, p;
+
+    // Build
+    if (b.programs_total) {
+      p = panel(root, "build", "Build (" + b.programs_total + " phases)");
+      kv(p, [
+        ["Phases: done · active · queued · total", [b.programs_done, b.programs_active, b.programs_queued, b.programs_total].join(" · ")],
+        ["Steps done", b.steps_done + " / " + b.steps_total + " (" + pct(b.steps_total ? b.steps_done / b.steps_total : null) + ")"],
+        ["Steps left · deferred", b.steps_left + " · " + b.steps_deferred],
+        ["Expected time left", span(b.expected_secs_left)],
+        ["Projected time left at the build's pace", span(b.projected_secs_left)],
+        ["Build pace (expected ÷ actual)", ratioX(b.pace) + (paceWord(b.pace) ? " (" + paceWord(b.pace) + ")" : "")],
+        ["Build tokens vs expected", num(b.token_ratio) ? pct(b.token_ratio, 0) + " of expected" : "n/a"],
+        ["Expected tokens left", tok(b.expected_tokens_left)],
+        ["Projected tokens left", tok(b.projected_tokens_left)],
+        ["Projected finish", !b.steps_left ? "done" : (num(b.projected_finish) ? at(b.projected_finish) : "n/a") + (d.runner_active ? "" : " (runner not running)")],
+      ]);
+      if (Array.isArray(b.programs)) {
+        grid(p, ["Phase", "State", "Steps done", "Left", "Deferred", "Expected time left", "Expected tokens left"],
+          b.programs.map(function (x) { return [x.slug, x.state, x.steps_done + " / " + x.steps_total, x.steps_left, x.steps_deferred, span(x.expected_secs_left), tok(x.expected_tokens_left)]; }),
+          ["", "", "num", "num", "num", "num g-time", "num g-tokens"]);
+        buildBars(p, b.programs);
+      }
+      note(p, "Build = " + (b.prefix ? "archived phases starting with " + b.prefix + ", " : "") + "the active phase and every queued phase. " + (b.note || ""));
+    }
+
+    // Done
+    p = panel(root, "done", "Done");
+    kv(p, [
+      ["Steps done", d.steps_done + " / " + d.steps_total + " (" + pct(d.progress_steps) + ")"],
+      ["Progress by expected time", pct(d.progress_time) + " (done steps counted at their expected time)"],
+      ["Done steps: actual time", span(d.done_actual_secs)],
+      ["Done steps: expected time", span(d.done_expected_secs)],
+      ["Done steps: expected time (all, incl. without metrics)", span(d.done_expected_secs_all)],
+      ["Pace (expected ÷ actual)", d.pace_text || "n/a"],
+      ["Done steps: tokens", tok(d.done_tokens) + " (cost-eq. " + money(d.done_cost) + ")"],
+      ["Done steps: expected tokens", tok(d.done_tokens_expected)],
+      ["Tokens vs expected", d.tokens_text || "n/a"],
+      ["Retries · escalations · Fable fallbacks", (d.retries || 0) + " · " + (d.escalations || 0) + " · " + (d.fable_fallbacks || 0) + (d.continues ? ", " + d.continues + " continues" : "")],
+      ["Usage-limit waits", (d.limit_waits || 0) + " (" + span(d.limit_wait_secs || 0) + ")"],
+      ["Environment-fault waits", String(d.env_faults || 0)],
+      ["Stop flag", d.stop_flag ? "set" : "not set"],
+      ["Autostart", d.autostart || "unknown"],
+      ["Deferred steps", (d.deferred_count || 0) + (d.deferred_ids && d.deferred_ids.length ? " (" + d.deferred_ids.join(" ") + ")" : "")],
+      d.wait ? ["Waiting", d.wait] : null,
+      ["Owner queue", (d.owner_queue_lines || 0) + " line(s)"],
+      d.interrupted ? ["Interrupted", d.interrupted + " (resumes on the next start)"] : null,
+      d.untracked_done ? ["Done steps without metrics", d.untracked_done + " (counted in steps, not in time/token ratios)"] : null,
+      ["All attempts: tokens · cost-eq.", tok(d.tokens_all) + " · " + money(d.cost_all)],
+    ]);
+    chartsDone(p);
+
+    // Done by model · effort
+    p = panel(root, "rungs", "Done by model · effort", "g-models");
+    var rungs = d.rungs || {}, ladder = Object.keys(rungs);
+    grid(p, ["Model · effort", "Attempts", "Steps done", "Time", "Tokens", "% tokens", "Cost-eq.", "% cost", "Base ctx"],
+      ladder.map(function (k) { var g = rungs[k]; return [rungText(k), g.attempts, g.done, span(g.secs), tok(g.tokens), pct(g.pct_tokens), money(g.cost), pct(g.pct_cost), num(g.base_context_median) ? tok(g.base_context_median) : "–"]; }),
+      ["", "num", "num", "num g-time", "num g-tokens", "num g-tokens", "num", "num", "num"]);
+    if (Array.isArray(d.ladder)) note(p, "Ladder: " + d.ladder.map(rungText).join(" → "));
+    chartsRungs(p, rungs);
+
+    // Average step time of the running program (S005): overall, per phase, per model · effort
+    var run = S.tree && S.tree.aggregates && S.tree.aggregates.running;
+    p = panel(root, "avg", "Average step time" + (run ? " · " + (run.slug || "") : ""), "g-time");
+    if (!run) note(p, "No phase with finished steps yet.");
+    else {
+      grid(p, AVG_HEADS, avgRows([run.overall], function () { return "Overall"; }), AVG_CLS);
+      p.appendChild(el("h3", "det-sub", "Per topic"));
+      grid(p, AVG_HEADS, avgRows(run.per_phase, function (a) { return a.name || a.key; }), AVG_CLS);
+      p.appendChild(el("h3", "det-sub", "Per model · effort"));
+      grid(p, AVG_HEADS, avgRows(run.per_rung, function (a) { return rungText(a.rung); }), AVG_CLS);
+      note(p, "Pace = Σ expected ÷ Σ actual over steps with metrics.");
+    }
+    chartsAvg(p, run);
+
+    // Done steps
+    var ds = d.done_steps || [];
+    p = panel(root, "donesteps", "Done steps (" + ds.length + ")", "g-steps");
+    if (!ds.length) note(p, "No finished step yet.");
+    else {
+      var shown = DET.allDone ? ds : ds.slice(-20);
+      grid(p, ["Step", "Topic", "Title", "Model · effort", "Rungs tried", "Attempts", "Time", "Expected", "Pace", "Tokens", "Expected tokens", "% of expected", "Cost-eq.", "Base ctx", "Outcome"],
+        shown.map(function (x) { return [x.id, x.topic || "—", x.name || "—", rungText(x.rung), rungsText(x.rungs_tried), x.attempts, span(x.secs), span(x.est_secs), ratioX(x.pace), tok(x.tokens), tok(x.est_tokens), pct(x.token_ratio, 0), money(x.cost), num(x.base_context_median) ? tok(x.base_context_median) : "–", x.outcome + (x.verify ? " " + x.verify : "")]; }),
+        ["", "", "name", "g-models", "g-models", "num", "num g-time", "num g-time", "num g-time", "num g-tokens", "num g-tokens", "num g-tokens", "num", "num", ""]);
+      if (shown.length < ds.length) {
+        var more = el("button", "linkish", "show all " + ds.length + " rows"); more.type = "button";
+        more.addEventListener("click", function () { DET.allDone = true; renderDetails(); });
+        p.appendChild(more);
+      }
+    }
+
+    // Current step (both status.py tables)
+    var c = d.current;
+    p = panel(root, "current", "Current step" + (c ? " · " + c.id : ""));
+    if (!c) note(p, "No step is running" + (d.wait ? " (waiting: " + d.wait + ")" : "") + ".");
+    else {
+      var rl = rungText(c.rung) + (c.rung !== c.base_rung ? " (planned " + rungText(c.base_rung) + ")" : "") +
+        ", attempt " + c.attempt + (c.resumed ? ", resumed" : "") + (c.continues ? ", continue " + c.continues + "/" + c.max_continues : "");
+      var el_ = num(c.started) ? curSecs(c, now()) : c.elapsed;
+      grid(p, ["Step", "Topic", "Title", "Model · effort", "Started", "Actual time (so far)", "Expected time", "% of expected", "Expected tokens"],
+        [[c.id, c.topic || "—", c.name || "—", rl, at(c.started), span(el_), span(c.est_secs), pct(c.est_secs ? el_ / c.est_secs : null, 0), tok(c.est_tokens)]],
+        ["", "", "name", "g-models", "num", "num g-time", "num g-time", "num g-time", "num g-tokens"]);
+      var dr = p.querySelector("tbody tr");
+      if (dr && num(c.started)) TK.det = { node: dr.children[5], pct: dr.children[7], started: c.started, prior: c.prior_secs || 0, est: c.est_secs };
+      if (TK.det) TK.det.node.textContent = mss(el_);
+      grid(p, ["Tokens so far", "% of expected tokens", "Rungs tried", "Models so far", "Projected time", "Projected tokens", "Projected time left", "Projected end"],
+        [[tok(c.tokens_so_far), pct(c.pct_expected_tokens), rungsText(c.rungs_tried), (c.models_so_far || []).join(", ") || "—", span(c.projected_secs), tok(c.projected_tokens), span(c.projected_rest_secs), num(c.projected_end) ? at(c.projected_end) : "n/a"]],
+        ["num g-tokens", "num g-tokens", "g-models", "g-models", "num g-time", "num g-tokens", "num g-time", "num"]);
+      if (c.prior_secs) note(p, "Earlier attempts at this step: " + span(c.prior_secs) + ", " + tok(c.prior_tokens) + " tokens.");
+      if (c.est_src) note(p, "Estimate source: " + c.est_src);
+    }
+    chartsCurrent(p, c, d);
+
+    // Remaining
+    var r = d.remaining || {};
+    p = panel(root, "remaining", "Remaining (" + (r.steps || 0) + " steps)");
+    var fin = !r.steps ? "done" : d.archived ? "not scheduled (archived)" :
+      (num(d.eta_wall) && num(d.eta_busy) && d.eta_wall - d.eta_busy >= 60 ? at(d.eta_busy) + " without waits; " + at(d.eta_wall) + " with usage-limit waits" :
+        at(d.eta_busy) + (d.runner_active ? "" : " (runner not running)"));
+    grid(p, ["Steps left", "% of steps", "Expected time", "% of expected time", "Projected time at current pace", "Expected tokens", "% of expected tokens", "Projected tokens", "Projected finish"],
+      [[r.steps, pct(r.pct_steps), span(r.expected_secs), pct(r.pct_expected_secs), span(r.projected_secs), tok(r.expected_tokens), pct(r.pct_expected_tokens), tok(r.projected_tokens), fin]],
+      ["num", "num", "num g-time", "num g-time", "num g-time", "num g-tokens", "num g-tokens", "num g-tokens", "num"]);
+    note(p, "Wait ratio (usage-limit waits ÷ busy time): " + pct(d.wait_ratio));
+    var rl2 = d.remaining_list || d.next_steps || [];
+    if (rl2.length) {
+      grid(p, ["Step", "Topic", "Name", "Model · effort", "Expected time", "Expected tokens"],
+        rl2.map(function (x) { return [x.id, x.section || "", x.name || x.title || "", rungText(x.rung), span(x.est_secs), tok(x.est_tokens)]; }),
+        ["", "", "name", "g-models", "num g-time", "num g-tokens"]);
+    }
+    chartsRemaining(p, d, r);
+
+    // Remaining by model · effort
+    p = panel(root, "remrungs", "Remaining by model · effort", "g-models");
+    var br = r.by_rung || {};
+    grid(p, ["Model · effort", "Steps left", "Expected time", "Expected tokens", "% of remaining tokens"],
+      Object.keys(br).map(function (k) { var g = br[k]; return [rungText(k), g.steps, span(g.expected_secs), tok(g.expected_tokens), pct(g.pct_tokens)]; }),
+      ["", "num", "num g-time", "num g-tokens", "num g-tokens"]);
+    var lr = d.remaining_by_rung || {};
+    note(p, "Unchecked steps per planned rung: " + (Object.keys(lr).map(function (k) { return rungText(k) + " " + lr[k]; }).join(", ") || "none") +
+      (c ? ". Per model · effort counts the current step in full; the Remaining totals count only its rest." : ""));
+
+    // Tokens (kit/dashboard.py TOKENS panel)
+    var t = d.tokens;
+    p = panel(root, "tokens", "Tokens", "g-tokens");
+    if (!t) note(p, "No token figures.");
+    else {
+      var plan = d.plan || {}, wk = plan.seven_day || {}, mixTot = 0, mt = 0, mk;
+      for (mk in t.mix || {}) mixTot += t.mix[mk] || 0;
+      (t.models || []).forEach(function (m) { mt += m[1] || 0; });
+      function lim(key) {
+        var l = plan[key] || {};
+        if (!num(l.used_percentage)) return "not available yet (needs the status-line hook)";
+        return Math.max(0, 100 - l.used_percentage).toFixed(0) + "% left · " + l.used_percentage.toFixed(0) + "% used" + (num(l.resets_at) ? " · resets " + at(l.resets_at) : "");
+      }
+      var eff = t.efficiency;
+      kv(p, [
+        ["Spent in total (build)", tok(t.spent) + " · cost-eq. " + money(t.cost) + " · " + t.sessions + " sessions"],
+        ["Spent this week", tok(t.week_tokens) + " · cost-eq. " + money(t.week_cost) + " · " + (t.week_known ? "plan week since " + at(t.week_start) : "last 7 days (plan week start unknown)")],
+        ["Left this week (plan limit)", lim("seven_day")],
+        ["Left this session (5-hour limit)", lim("five_hour")],
+        num(plan.updated) ? ["Plan figures seen", span(now() - plan.updated) + " ago"] : null,
+        ["Expected tokens (build)", tok(t.expected_build) + " · left " + tok(t.expected_left) + (num(t.projected_left) ? " · at measured ratio " + tok(t.projected_left) : "")],
+        ["Efficiency (spent ÷ expected)", num(eff) ? eff.toFixed(2) + " · " + Math.abs((eff - 1) * 100).toFixed(0) + "% " + (eff > 1 ? "over" : "under") + " expected on " + t.finished + " finished steps" : "no finished steps yet"],
+        ["Burn rate", tok(t.last_hour) + "/h last hour · " + tok(t.day_rate) + "/h 24-hour average · " + tok(t.median_step) + " median per step"],
+        t.week_tokens && num(wk.used_percentage) && wk.used_percentage > 0 ? ["Weekly limit, estimated", "≈ " + tok(t.week_tokens / (wk.used_percentage / 100)) + " (loop spend ÷ % used; other Claude use counts too)"] : null,
+        ["Token mix", mixTot ? "cache reads " + pct(t.mix.cache_read / mixTot, 0) + " · cache writes " + pct(t.mix.cache_write / mixTot) + " · input " + pct(t.mix.input / mixTot, 2) + " · output " + pct(t.mix.output / mixTot, 2) : "–"],
+        ["By model", mt ? t.models.map(function (m) { return m[0] + " " + pct(m[1] / mt, 0); }).join(" · ") : "–"],
+        c ? ["Current step tokens", tok(t.live) + (c.est_tokens ? " of " + tok(c.est_tokens) + " expected (" + pct(t.live / c.est_tokens, 0) + ")" : "")] : null,
+      ]);
+      note(p, "Tokens = input + output + cache writes + cache reads; cost-eq. = list price, a common unit across models.");
+    }
+    chartsTokens(p, d, t);
+
+    // Quality
+    var q = d.quality || {};
+    p = panel(root, "quality", "Quality", "g-quality");
+    if (q.rows && q.rows.length) {
+      grid(p, ["Rung", "Done", "Retry rate", "Critical /10", "Important /10"],
+        q.rows.map(function (x) { return [rungText(x.rung), x.done, num(x.retry_rate) ? x.retry_rate.toFixed(1) + "%" : "–", num(x.critical_per_10) ? x.critical_per_10.toFixed(1) : "–", num(x.important_per_10) ? x.important_per_10.toFixed(1) : "–"]; }),
+        ["", "num", "num", "num", "num"]);
+    } else note(p, "No finished steps yet.");
+    note(p, "Defects not attributed: " + (q.defects_unattributed || 0) + " (unknown or unfinished steps) · follow-ups inserted by reviews: " + (q.followups_by_reviews || 0));
+    chartsQuality(p, q);
+
+    // Trial
+    var tr = d.trial || {};
+    p = panel(root, "trial", "Trial", "g-trial");
+    if (tr.rows && tr.rows.length) {
+      grid(p, ["Arm", "Done", "Retry rate", "Crit+Imp /10", "Median tokens / step", "Median cost-eq. / step"],
+        tr.rows.map(function (x) { return [x.arm, x.done, num(x.retry_rate) ? x.retry_rate.toFixed(1) + "%" : "–", num(x.defects_per_10) ? x.defects_per_10.toFixed(1) : "–", tok(x.median_tokens), money(x.median_cost)]; }),
+        ["", "num", "num", "num", "num", "num"]);
+    } else note(p, "No finished steps yet.");
+    chartsTrial(p, tr);
+
+    note(root, "Expected values from: " + ((d.estimate_sources || []).join(", ") || "n/a") + ". Times in " + tzLabel(S.tz) + ". Figures as of " + at(d.generated) + ".");
+  }
+  document.addEventListener("loopweb:tree", function () { renderDetails(); });
+
+  // ---------- chart overview grid (S015; CHARTS § 1.2, § 3 charts 2–11, § 8.2) ----------
+  // Every chart is a charts.js chart inside a chartCard (tooltip, export, numbers toggle, dark mode, hidden
+  // table). The five 3.6 charts keep their title, data and form; five new ones sit beside them.
+  var OV = { items: [], burn: null };
+  function ovDestroy() {
+    OV.items.forEach(function (it) { try { if (it.chart) it.chart.destroy(); } catch (e) { /* already gone */ } it.card.destroy(); });
+    OV.items = [];
+  }
+  function ovNote(card, text) { if (text) card.body.appendChild(el("p", "ov-note", text)); }
+  function ovCard(grid, id, title, sub, make) { // make(card, LC) → chart handle, or a string = empty reason
+    var LC = window.LoopCharts, card = LC.chartCard(grid, { id: "ov-" + id, title: title, subtitle: sub, name: title }), it = { card: card, chart: null };
+    OV.items.push(it);
+    try {
+      var r = make(card, LC);
+      if (typeof r === "string") card.empty(r); else it.chart = r || null;
+    } catch (e) { card.error(e.message); }
+    return it;
+  }
+  function ovTimeTitle() { return "Time (" + tzLabel(S.tz) + ")"; }
+  function ovSlot(i) { return i % 8 + 1; }
+
+  function chartBurndown(grid, ser) { // 3.6 chart 2: steps left, dashed projection to 0 at the projected finish
+    return ovCard(grid, "burndown", "Steps burn-down", "Steps left in the build over time; dashed = projection to the projected finish", function (card, LC) {
+      var done = ser.steps_done || [], proj = ser.projection || [];
+      if (!done.length && !proj.length) return "No finished steps yet.";
+      var total = proj.length ? proj[1][1] : done[done.length - 1][1];
+      var pts = done.map(function (p) { return [p[0], total - p[1]]; });
+      if (pts.length) pts.unshift([pts[0][0], total]);
+      var s = { key: "left", name: "steps left", slot: 1, points: pts.length ? pts : [[proj[0][0], total - proj[0][1]]],
+        projection: proj.length ? { from: [proj[0][0], total - proj[0][1]], to: [proj[1][0], 0], band: null } : null };
+      card.ready();
+      var h = LC.line(card.body, [s], { label: "Steps burn-down: " + (done.length ? done[done.length - 1][1] : 0) + " of " + total + " steps done" +
+        (proj.length ? ", projected finish " + at(proj[1][0]) : ""), tz: S.tz, yMin: 0, fmtY: function (v) { return num(v) ? String(Math.round(v)) : "–"; },
+        yTitle: "Steps left", xTitle: ovTimeTitle(), markers: done.length <= 120, now: now() });
+      ovNote(card, "done so far (" + (done.length ? done[done.length - 1][1] : 0) + " of " + total + ") · " +
+        (proj.length ? "dashed: projection, finish " + at(proj[1][0]) : "no steps left"));
+      return h;
+    });
+  }
+
+  function chartBurnup(grid) { // chart 7: steps done and expected time done, % of the build's scope as of now
+    return ovCard(grid, "burnup", "Burn-up", "Steps done and expected time done, as % of the build written so far; dashed = projection", function (card, LC) {
+      var b = OV.burn;
+      if (!b || b.pid !== S.pid) { card.loading(); ovBurnLoad(); return null; }
+      if (b.error) { card.error(b.error); return null; }
+      var list = [];
+      [["steps", "steps done", 1], ["time", "expected time done", 2]].forEach(function (u) {
+        var s = (b[u[0]] && b[u[0]].series || [])[0];
+        if (s && (s.points.length || s.projection)) list.push({ key: u[0], name: u[1], slot: u[2],
+          dash: u[0] === "time" ? "6 3" : null, total: s.total, points: s.points.map(function (p) { return [p[0], p[1]]; }), projection: s.projection });
+      });
+      if (!list.length) return "No finished steps yet.";
+      card.ready();
+      var h = LC.line(card.body, list, { label: "Burn-up of the build (" + list[0].total + " steps written so far): " + list.map(function (s) {
+          var l = s.points[s.points.length - 1]; return s.name + " " + (l ? l[1].toFixed(1) + " %" : "0 %"); }).join("; "),
+        tz: S.tz, yMin: 0, yMax: 100, fmtY: function (v) { return num(v) ? v.toFixed(Math.abs(v) >= 10 ? 0 : 1) + " %" : "–"; },
+        yTitle: "% of the build", xTitle: ovTimeTitle(), waits: b.steps && b.steps.waits, now: b.steps && b.steps.now });
+      ovNote(card, "scope: " + list[0].total + " steps written so far (100 %) · dashed ends: projections");
+      return h;
+    });
+  }
+  function ovBurnLoad() { // two /api/series answers (units steps and time); refetched once per tree version
+    var pid = S.pid, ver = S.treeEtag;
+    if (!pid || (OV.burnBusy === pid + ver)) return;
+    OV.burnBusy = pid + ver;
+    var q = "/api/series?p=" + encodeURIComponent(pid) + "&level=step&key=build&points=600&unit=";
+    Promise.all([api(q + "steps"), api(q + "time")]).then(function (r) {
+      OV.burn = { pid: pid, ver: ver, steps: r[0], time: r[1] };
+    }).catch(function (e) { OV.burn = { pid: pid, ver: ver, error: e.message }; }).then(function () {
+      OV.burnBusy = null;
+      if (pid === S.pid) ovRedraw("burnup");
+    });
+  }
+  function ovRedraw(id) { // rebuild one card in place
+    if (!S.tree || !S.tree.aggregates) return; // platform switch cleared the tree: the next tree render rebuilds the overview
+    var i = -1;
+    OV.items.forEach(function (it, k) { if (it.id === id) i = k; });
+    if (i < 0) return;
+    var old = OV.items[i], next = old.card.el.nextSibling, grid = old.card.el.parentNode;
+    if (old.chart) old.chart.destroy();
+    old.card.destroy();
+    OV.items.splice(i, 1);
+    var it = OV_CHARTS.filter(function (c) { return c[0] === id; })[0][1](grid, S.tree.aggregates.series);
+    it.id = id;
+    grid.insertBefore(it.card.el, next);
+    OV.items.splice(OV.items.indexOf(it), 1); OV.items.splice(i, 0, it);
+  }
+
+  function chartCompletion(grid, ser) { // chart 8: done / left / deferred per build phase, active first
+    return ovCard(grid, "completion", "Phase completion", "Steps done, left and deferred in each phase of the build; active first", function (card, LC) {
+      var rows = ser.phase_completion || [], MAX = 24;
+      if (!rows.length) return "No phases in the build.";
+      var shown = rows.slice(0, MAX).map(function (p) {
+        return { key: p.key, label: p.slug + (p.state === "active" ? " ▶" : ""), values: [p.done, p.left, p.deferred] };
+      });
+      if (rows.length > MAX) {
+        var rest = rows.slice(MAX), sum = function (k) { return rest.reduce(function (a, p) { return a + (p[k] || 0); }, 0); };
+        shown.push({ key: "others", label: "others (" + rest.length + ")", values: [sum("done"), sum("left"), sum("deferred")] });
+      }
+      card.ready();
+      return LC.bar(card.body, shown, { horizontal: true, stacked: true, labels: false, fmt: function (v) { return num(v) ? String(Math.round(v)) : "–"; },
+        series: [{ key: "done", name: "done", slot: 1 }, { key: "left", name: "left", slot: 2 }, { key: "deferred", name: "deferred", slot: "other" }],
+        xTitle: "Steps", label: "Phase completion: " + rows.length + " phases; " + rows.filter(function (p) { return !p.left && !p.deferred; }).length + " complete" });
+    });
+  }
+
+  function chartTokensHour(grid, ser) { // 3.6 chart 3: 48 hourly bars
+    return ovCard(grid, "tokens-hour", "Tokens per hour (48 h)", "Tokens of finished attempts, by the hour they ended", function (card, LC) {
+      var rows = ser.tokens_per_hour || [], sum = rows.reduce(function (a, r) { return a + (r[1] || 0); }, 0);
+      if (!rows.length || !sum) return "No tokens in the last 48 hours.";
+      var max = Math.max.apply(null, rows.map(function (r) { return r[1] || 0; }));
+      card.ready();
+      var h = LC.bar(card.body, rows.map(function (r) {
+        return { key: String(r[0]), label: at(r[0], false), values: [r[1] || 0] };
+      }), { series: [{ key: "tokens", name: "Tokens", slot: 1 }], labels: false, fmt: tok, yTitle: "Tokens", xTitle: "Hour (" + tzLabel(S.tz) + ")",
+        label: "Tokens per hour: " + tok(sum) + " tokens in 48 h, peak " + tok(max) + " per hour" });
+      ovNote(card, tok(sum) + " tokens in 48 h, peak " + tok(max) + " per hour");
+      return h;
+    });
+  }
+
+  function chartPaceTime(grid, ser) { // chart 9: rolling pace with the 1× reference
+    return ovCard(grid, "pace-time", "Pace over time", "Expected ÷ actual time over the last 10 timed steps; above 1× = faster than expected", function (card, LC) {
+      var pts = (ser.pace_rolling || []).filter(function (p) { return num(p[1]); });
+      if (!pts.length) return "Fewer than 3 timed steps yet.";
+      card.ready();
+      var t0 = pts[0][0], t1 = Math.max(pts[pts.length - 1][0], t0 + 3600), last = pts[pts.length - 1][1];
+      return LC.line(card.body, [
+        { key: "pace", name: "rolling pace (last 10 steps)", slot: 1, points: pts },
+        { key: "ref", name: "1× expected", slot: "other", dash: "4 3", points: [[t0, 1], [t1, 1]] }
+      ], { label: "Pace over time: now " + last.toFixed(2) + "× — " + paceWord(last), tz: S.tz, yMin: 0, fmtY: function (v) { return num(v) ? v.toFixed(2) + "×" : "–"; },
+        yTitle: "Pace", xTitle: ovTimeTitle(), markers: pts.length <= 120 });
+    });
+  }
+
+  function chartPace(grid, ser) { // 3.6 chart 4: bars per program in build order, capped at 4×, 1× reference
+    return ovCard(grid, "pace", "Pace per phase", "Expected ÷ actual time; above 1× = faster than expected", function (card, LC) {
+      var rows = (ser.pace_per_program || []).filter(function (p) { return num(p.pace) && p.pace > 0; });
+      if (!rows.length) return "No phase with timed steps yet.";
+      var fast = rows.filter(function (p) { return p.pace >= 1; }).length;
+      card.ready();
+      var h = LC.bar(card.body, rows.map(function (p) {
+        return { key: p.key, label: p.slug, values: [p.pace], cls: p.pace >= 1 ? "ok" : "warn" };
+      }), { series: [{ key: "pace", name: "Pace", slot: 1 }], cap: 4, labels: false, refs: [{ value: 1, label: "1× expected" }],
+        fmt: function (v) { return num(v) ? v.toFixed(2) + "× — " + paceWord(v) : "–"; }, fmtTick: function (v) { return v + "×"; },
+        yTitle: "Pace", xTitle: "Phases in build order (" + rows.length + ")",
+        label: "Pace per phase: " + fast + " faster or on pace, " + (rows.length - fast) + " slower" });
+      ovNote(card, "green: faster or on pace (" + fast + ") · amber: slower (" + (rows.length - fast) + ")");
+      return h;
+    });
+  }
+
+  function chartMix(grid, ser) { // 3.6 chart 5: two 100 % stacked lanes (Steps, Tokens), one segment per rung
+    return ovCard(grid, "mix", "Model · effort mix", "Share of done steps and of their tokens, by the rung that finished them", function (card, LC) {
+      var rows = ser.model_mix || [];
+      if (!rows.length) return "No finished steps with metrics yet.";
+      card.ready();
+      return LC.bar(card.body, [
+        { key: "steps", label: "Steps", values: rows.map(function (r) { return r.steps || 0; }) },
+        { key: "tokens", label: "Tokens", values: rows.map(function (r) { return r.tokens || 0; }) }
+      ], { stacked: true, normalize: true, horizontal: true, label: "Model and effort mix of " + rows.length + " rungs",
+        series: rows.map(function (r, i) { return { key: r.rung, name: rungText(r.rung), slot: ovSlot(i) }; }) });
+    });
+  }
+
+  function chartMixTime(grid, ser) { // chart 10: tokens per hour stacked by rung, 48 h
+    return ovCard(grid, "mix-time", "Model · effort mix over time", "Tokens per hour by the rung of each attempt, stacked (48 h)", function (card, LC) {
+      var m = ser.mix_hourly || {}, hours = m.hours || [], rungs = Object.keys(m.rungs || {}), sum = 0;
+      rungs.forEach(function (r) { (m.rungs[r] || []).forEach(function (v) { sum += v || 0; }); });
+      if (!hours.length || !sum) return "No tokens in the last 48 hours.";
+      card.ready();
+      return LC.area(card.body, rungs.map(function (r) {
+        return { key: r, name: rungText(r), slot: LC.rungSlot(r), points: hours.map(function (t, i) { return [t, m.rungs[r][i] || 0]; }) };
+      }), { stacked: true, label: "Tokens per hour by model · effort: " + tok(sum) + " tokens in 48 h over " + rungs.length + " rungs",
+        tz: S.tz, yMin: 0, fmtY: tok, yTitle: "Tokens per hour", xTitle: ovTimeTitle() });
+    });
+  }
+
+  function chartCost(grid, ser) { // chart 11: cost-equivalent by rung, donut
+    return ovCard(grid, "cost", "Cost by model · effort", "Cost-equivalent of the build's attempts, by rung", function (card, LC) {
+      var rows = (ser.cost_by_rung || []).filter(function (r) { return num(r.cost) && r.cost > 0; });
+      var total = rows.reduce(function (a, r) { return a + r.cost; }, 0);
+      if (!rows.length) return "No cost recorded yet.";
+      card.ready();
+      return LC.donut(card.body, rows.map(function (r) {
+        return { key: r.rung, name: rungText(r.rung) + " (" + r.steps + " steps)", value: r.cost, slot: LC.rungSlot(r.rung) };
+      }), { fmt: LC.fmtCost, centerLabel: "cost-eq.", label: "Cost by model · effort: " + LC.fmtCost(total) + " over " + rows.length + " rungs" });
+    });
+  }
+
+  function chartPhases(grid, ser) { // 3.6 chart 6: grouped expected / actual minutes per ## section of the running program
+    var run = S.tree && S.tree.aggregates && S.tree.aggregates.running;
+    return ovCard(grid, "phases", "Expected vs actual per topic", "Done steps of the running phase" + (run && run.slug ? " (" + run.slug + ")" : ""), function (card, LC) {
+      var rows = (ser.phase_expected_actual || []).filter(function (p) { return p.n > 0; });
+      if (!rows.length) return "No topic of the running phase has timed steps yet.";
+      card.ready();
+      var fm = function (v) { return num(v) ? (v < 10 ? v.toFixed(1) : String(Math.round(v))) + "m" : "–"; };
+      return LC.bar(card.body, rows.map(function (p) {
+        var label = (p.name || p.key || "").split(/\s+/)[0];
+        return { key: p.key, label: label.length > 10 ? label.slice(0, 9) + "…" : label, values: [(p.expected_secs || 0) / 60, (p.actual_secs || 0) / 60] };
+      }), { series: [{ key: "expected", name: "expected", slot: 1 }, { key: "actual", name: "actual", slot: 2 }], labels: false, fmt: fm,
+        yTitle: "Minutes", xTitle: "Topic", label: "Expected versus actual time per topic: " + rows.map(function (p) {
+          return (p.name || p.key) + " expected " + span(p.expected_secs) + ", actual " + span(p.actual_secs) + " over " + p.n + " steps"; }).join("; ") });
+    });
+  }
+
+  // § 8.2 grid order: 2 · 7 · 8 · 3 · 9 · 4 · 5 · 10 · 11 · 6
+  var OV_CHARTS = [["burndown", chartBurndown], ["burnup", chartBurnup], ["completion", chartCompletion], ["tokens-hour", chartTokensHour],
+    ["pace-time", chartPaceTime], ["pace", chartPace], ["mix", chartMix], ["mix-time", chartMixTime], ["cost", chartCost], ["phases", chartPhases]];
+
+  // ---------- progress line graph (CHARTS § 4; S014) ----------
+  // Lives in its own host at the top of #charts: renderCharts() rebuilds the grid below it but never this
+  // graph, so the zoom survives tree updates. Live: SSE `tree` → fetch only the new points (from = last
+  // point) and append them; a changed total (steps inserted) or a new series → one full refetch.
+  var LS_PG = "loopweb.progress";
+  var PG_LEVELS = [["project", "Projects"], ["phase", "Phases"], ["topic", "Topics"], ["step", "Steps"]];
+  var PG_UNITS = [["steps", "% steps"], ["time", "% expected time"], ["count", "count"]];
+  var PG_RANGES = [["6h", "6 h", 6 * 3600], ["24h", "24 h", 86400], ["7d", "7 d", 7 * 86400], ["all", "all", 0]];
+  var PG_N = 6, PG_TOPICS = 12, PG_WAIT_TYPES = { usage_wait: 1, env_fault: 1, stop: 1, other: 1, loop_start: 1, loop_end: 1 };
+  var G = { level: "phase", unit: "steps", range: "all", pid: null, key: null, keyName: null, chosen: {}, q: "", folded: false,
+    host: null, card: null, chart: null, data: null, etag: null, seq: 0, fetchedAt: 0, busy: false, again: false,
+    zoom: null, base: null, tz: null, sig: null, pickOpen: false, liveTimer: null };
+  (function () { // view state: level, unit, range, the program chosen and the series chosen per (project, level, key)
+    var v = null;
+    try { v = JSON.parse(load(LS_PG) || "null"); } catch (e) { v = null; }
+    if (!v || typeof v !== "object") return;
+    if (PG_LEVELS.some(function (l) { return l[0] === v.level; })) G.level = v.level;
+    if (PG_UNITS.some(function (u) { return u[0] === v.unit; })) G.unit = v.unit;
+    if (PG_RANGES.some(function (r) { return r[0] === v.range; })) G.range = v.range;
+    if (typeof v.pid === "string") G.pid = v.pid;
+    if (typeof v.key === "string") { G.key = v.key; G.keyName = typeof v.keyName === "string" ? v.keyName : null; }
+    if (v.chosen && typeof v.chosen === "object") G.chosen = v.chosen;
+  })();
+  function pgSave() {
+    var ks = Object.keys(G.chosen);
+    if (ks.length > 60) ks.slice(0, ks.length - 60).forEach(function (k) { delete G.chosen[k]; });
+    store(LS_PG, JSON.stringify({ level: G.level, unit: G.unit, range: G.range, pid: G.pid, key: G.key, keyName: G.keyName, chosen: G.chosen }));
+  }
+  function pgCtx() { return (G.level === "project" ? "*" : S.pid) + "|" + G.level + "|" + (G.key || ""); }
+  function pgSeries() { return (G.data && G.data.series) || []; }
+  function pgLast(s) { var p = s.points || []; return p.length ? p[p.length - 1][0] : 0; }
+  function pgOrder(list) { // § 4.7: active first, then latest ended first, then queued in queue order, then the rest
+    function rank(s) { return s.state === "active" ? 0 : pgLast(s) ? 1 : s.state === "queued" ? 2 : 3; }
+    return list.map(function (s, i) { return { s: s, i: i }; }).sort(function (a, b) {
+      var ra = rank(a.s), rb = rank(b.s);
+      if (ra !== rb) return ra - rb;
+      if (ra === 1) return pgLast(b.s) - pgLast(a.s);
+      return a.i - b.i;
+    }).map(function (x) { return x.s; });
+  }
+  function pgAll() { // every series of the answer, the flat ones (no timed point) included, in picker order
+    var flat = ((G.data && G.data.flat) || []).map(function (f) {
+      return { key: f.key, name: f.name, state: f.state, total: f.total, done: f.done, baseline: f.baseline, points: [], flat: true };
+    });
+    return pgOrder(pgSeries().concat(flat));
+  }
+  function pgChosen() { // keys drawn as their own line; the rest fold into "others" (phase and topic levels)
+    var all = pgAll(), saved = G.chosen[pgCtx()];
+    if (Array.isArray(saved)) {
+      var have = {}; all.forEach(function (s) { have[s.key] = true; });
+      var keep = saved.filter(function (k) { return have[k]; });
+      if (keep.length || !all.length) return keep;
+    }
+    if (G.level === "phase") {
+      var act = all.filter(function (s) { return s.state === "active"; }), rest = all.filter(function (s) { return s.state !== "active" && pgLast(s); });
+      return act.concat(rest.slice(0, PG_N)).map(function (s) { return s.key; });
+    }
+    if (G.level === "topic") return all.slice(0, PG_TOPICS).map(function (s) { return s.key; });
+    return all.map(function (s) { return s.key; });
+  }
+  function pgOthers(folded, unit) { // Σ done ÷ Σ total of the folded series (count: Σ done), as a step function
+    if (!folded.length) return null;
+    var LC = window.LoopCharts, ts = {}, wsum = 0;
+    folded.forEach(function (s) { (s.points || []).forEach(function (p) { ts[p[0]] = true; }); wsum += s.total || 0; });
+    var xs = Object.keys(ts).map(Number).sort(function (a, b) { return a - b; });
+    function at(t) {
+      var acc = 0;
+      folded.forEach(function (s) {
+        var v = (s.points || []).length && t >= s.points[0][0] ? LC.valueAt(s.points, t) : s.baseline;
+        v = num(v) ? v : 0;
+        acc += unit === "count" ? v : v * (s.total || 0);
+      });
+      return unit === "count" ? acc : wsum ? acc / wsum : 0;
+    }
+    var pts = xs.map(function (t) { return [t, at(t)]; });
+    if (pts.length > 1500) pts = LC.lttb(pts, 1500);
+    var done = 0; folded.forEach(function (s) { done += s.done || 0; });
+    return { key: "__others", name: "others (" + folded.length + ")", slot: "other", dash: true, points: pts, others: folded.map(function (s) { return s.key; }),
+      total: wsum, done: done, projection: null, expected: [] };
+  }
+  function pgFmt(v) {
+    if (!num(v)) return "–";
+    return G.unit === "count" ? String(Math.round(v)) : (Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(1)) + "%";
+  }
+  function pgDomain() { // range preset → x domain; "all" lets the chart fit every point and projection
+    var r = PG_RANGES.filter(function (x) { return x[0] === G.range; })[0], t = now();
+    if (!r || !r[2]) return null;
+    var fin = t;
+    pgSeries().forEach(function (s) { if (s.projection && s.projection.to) fin = Math.max(fin, s.projection.to[0]); });
+    return [t - r[2], t + Math.min(r[2], Math.max(0, fin - t))];
+  }
+  function pgUrl(lo, hi) {
+    var w = G.card ? Math.floor(G.card.body.clientWidth || 0) : 0, q = [];
+    q.push("unit=" + G.unit, "points=" + Math.max(50, Math.min(4000, w || 1000)));
+    if (num(lo)) q.push("from=" + Math.max(0, Math.floor(lo)));
+    if (num(hi)) q.push("to=" + Math.floor(hi));
+    if (G.level === "project") return "/api/series/projects?" + q.join("&");
+    q.unshift("p=" + encodeURIComponent(S.pid), "level=" + G.level);
+    if (G.level !== "phase") q.push("key=" + encodeURIComponent(G.key || "build"));
+    return "/api/series?" + q.join("&");
+  }
+  function pgDefaultKey(level) { // the program a Topics or Steps view opens on without a drill-down
+    var progs = (S.tree && S.tree.programs) || [];
+    var p = progs.filter(function (x) { return x.state === "active"; })[0] || progs.filter(function (x) { return x.state !== "queued"; }).pop() || progs[0];
+    if (level === "step" && !p) return ["build", "build"];
+    return p ? [p.key, p.slug || p.key] : [null, null];
+  }
+  function pgSet(level, key, keyName) { // change the view (selector, drill-down, breadcrumb)
+    G.level = level;
+    if (level === "topic" || level === "step") {
+      if (key === undefined) {
+        if (!G.key || (level === "topic" && G.key === "build")) { var d = pgDefaultKey(level); key = d[0]; keyName = d[1]; }
+        else { key = G.key; keyName = G.keyName; }
+      }
+      G.key = key; G.keyName = keyName || key;
+    }
+    G.pid = S.pid; G.q = ""; G.folded = false; G.pickOpen = false;
+    pgSave(); pgLoad(true);
+  }
+  function pgFindStep(id) { // tree row of a step id under the graph's program (or the build), for the details panel
+    var progs = ((S.tree && S.tree.programs) || []).filter(function (p) { return G.key === "build" ? true : p.key === G.key; });
+    for (var i = progs.length - 1; i >= 0; i--) {
+      var p = progs[i], hit = null;
+      (p.phases || []).forEach(function (ph) { (ph.steps || []).forEach(function (r) { var o = rowObj(r); if (o.id === id && o.state === "done") hit = o; }); });
+      if (hit) return { key: p.key + "/" + id, program: p.slug, program_key: p.key, step: id, state: "done" };
+    }
+    return null;
+  }
+  function pgClick(d) { // drill-down: project → its phases → that phase's topics → that phase's steps
+    var s = d && d.series;
+    if (!s) return;
+    if (s.key === "__others") { G.pickOpen = true; G.folded = true; G.q = ""; pgControls(); var b = G.host && G.host.querySelector(".pg-pick input[type=search]"); if (b) b.focus(); return; }
+    if (G.level === "project") {
+      if (s.key !== S.pid) { $("platform").value = s.key; G.level = "phase"; G.key = null; G.pid = null; pgSave(); selectPlatform(s.key); return; }
+      pgSet("phase");
+    } else if (G.level === "phase") pgSet("topic", s.key, s.name);
+    else if (G.level === "topic") pgSet("step", G.key, G.keyName);
+    else if (d.step && d.step[0]) { var sp = pgFindStep(d.step[0]); if (sp) pickStep(sp); }
+  }
+  function pgList() { // the series the chart draws: chosen ones, then "others"
+    var all = pgAll(), chosen = pgChosen(), on = {}, t = now(), lo = G.data && num(G.data.from) ? G.data.from : null;
+    chosen.forEach(function (k) { on[k] = true; });
+    var list = all.filter(function (s) { return on[s.key]; }).map(function (s) {
+      if (G.level === "topic" && s.projection && s.state !== "active") { // S007: archived/queued topics never project
+        var c = {}; Object.keys(s).forEach(function (k) { c[k] = s[k]; }); c.projection = null; return c;
+      }
+      if (!s.flat) return s;
+      var a = num(lo) ? lo : t - 86400; // flat series: a level line at its baseline over the visible range
+      return { key: s.key, name: s.name, state: s.state, total: s.total, done: s.done, points: [[a, s.baseline], [t, s.baseline]], projection: null, expected: [] };
+    });
+    if (G.level === "phase" || G.level === "topic") {
+      var o = pgOthers(all.filter(function (s) { return !on[s.key]; }), G.unit);
+      if (o) list.push(o);
+    }
+    return list.concat(pgWhatif(all));
+  }
+  // S020: the open what-if preview (CONTROLS § 10.5) as two projections of the active phase (program), from
+  // its current value to its end: dashed "now" (before) and dotted "with change" (after), finish in the legend.
+  // what-if projects the active program's remaining steps, so it is drawn at the phase level only.
+  function pgWhatif(all) {
+    var w = G.whatif;
+    if (!w || w.pid !== S.pid || G.level !== "phase") return [];
+    var a = all.filter(function (s) { return s.state === "active"; })[0];
+    if (!a) return [];
+    var t = now(), p = a.points || [], last = p.length ? p[p.length - 1] : null;
+    var v0 = a.projection && a.projection.from ? a.projection.from[1] : last ? last[1] : num(a.baseline) ? a.baseline : 0;
+    var end = a.projection && a.projection.to ? a.projection.to[1] : G.unit === "count" ? a.total : 100;
+    if (!num(v0) || !num(end)) return [];
+    function one(side, key, label, style) {
+      var f = side && num(side.finish) ? Math.max(side.finish, t) : null;
+      return { key: key, name: label + ": " + (f ? "finish " + at(f, true) + " " + tzLabel(S.tz) : "no end (held)"), state: "whatif",
+        points: [], slotKey: a.key, projStyle: style, expected: [],
+        projection: f ? { from: [t, v0], to: [f, end], band: null } : null };
+    }
+    return [one(w.before, "__whatif_now", "Now", "dashed"), one(w.after, "__whatif_after", "With change", "dotted")];
+  }
+  function pgWhatifSet(w) { // w = {pid, before, after} while a preview is open, null when it closes
+    G.whatif = w;
+    if (G.chart || w) pgDraw(false);
+  }
+  function pgLabel(list) {
+    var lv = PG_LEVELS.filter(function (l) { return l[0] === G.level; })[0][1], u = PG_UNITS.filter(function (x) { return x[0] === G.unit; })[0][1];
+    var named = list.filter(function (s) { return s.key !== "__others"; }).map(function (s) {
+      var p = s.points || [], v = p.length ? p[p.length - 1][1] : null;
+      return s.name + " " + pgFmt(v) + (s.projection && s.projection.to ? ", projected finish " + at(s.projection.to[0], true) : "");
+    });
+    return "Progress line graph, " + lv + " level, " + u + ". " + (named.length ? named.slice(0, 8).join("; ") + (named.length > 8 ? "; and " + (named.length - 8) + " more" : "") : "No series.");
+  }
+  function pgDraw(rebuild) { // rebuild: new chart (view changed); else update in place, keeping the zoom
+    var LC = window.LoopCharts;
+    if (!G.card || !LC) return;
+    var d = G.data, list = d ? pgList() : [], sig = [S.pid, G.level, G.key, G.unit, G.range, S.tz].join("|");
+    if (sig !== G.sig) rebuild = true;
+    if (!d) return;
+    if (!list.length || !list.some(function (s) { return (s.points || []).length || s.projection; })) {
+      if (G.chart) { G.chart.destroy(); G.chart = null; }
+      G.card.empty(G.level === "project" ? "No project has timed steps yet." : "No timed steps in this view yet.");
+      return;
+    }
+    G.card.ready();
+    // a zoomed (exact) answer holds only the window: keep the unzoomed domain as the chart's base
+    var o = { waits: d.waits || [], steps: d.steps || null, now: num(d.now) ? Math.max(d.now, now()) : now(),
+      xDomain: pgDomain() || (G.zoom && G.base ? G.base : null) };
+    if (G.chart && !rebuild) {
+      G.chart.update(list, o); G.chart.setLabel(pgLabel(list));
+      if (!G.zoom) G.base = G.chart.domain();
+      return;
+    }
+    if (G.chart) { G.chart.destroy(); G.chart = null; }
+    G.sig = sig; G.zoom = null;
+    var phone = window.matchMedia && window.matchMedia("(max-width: 480px)").matches;
+    G.chart = LC.line(G.card.body, list, {
+      label: pgLabel(list), tz: S.tz, fmtY: pgFmt, brush: true, height: phone ? 240 : 320,
+      yTitle: G.unit === "count" ? "steps done" : G.unit === "time" ? "% of expected time" : "% of steps",
+      yMin: 0, yMax: G.unit === "count" ? undefined : 100, empty: "No timed steps in this range.",
+      waits: o.waits, steps: o.steps, now: o.now, xDomain: o.xDomain,
+      onClick: pgClick,
+      onZoom: function (z) {
+        G.zoom = z.zoomed ? [z.from, z.to] : null;
+        if (z.exact || !z.zoomed) pgLoad(false, z.zoomed ? z.from : null, z.zoomed ? z.to : null);
+      },
+    });
+    G.base = G.chart.domain();
+  }
+  function pgMerge(d) { // live append: the new points after the last one held; false = needs a full refetch
+    var old = G.data, by = {};
+    if (!old || old.level !== d.level || old.unit !== d.unit) return false;
+    pgSeries().forEach(function (s) { by[s.key] = s; });
+    var ok = (d.series || []).every(function (s) { var o = by[s.key]; return o && o.total === s.total; });
+    if (!ok) return false;
+    (d.series || []).forEach(function (s) {
+      var o = by[s.key], last = pgLast(o);
+      (s.points || []).forEach(function (p) { if (p[0] > last) o.points.push(p); });
+      ["projection", "done", "deferred", "state", "untimed_done", "baseline"].forEach(function (k) { if (k in s) o[k] = s[k]; });
+      if ((s.expected || []).length >= (o.expected || []).length) o.expected = s.expected;
+    });
+    var seen = {}, waits = [];
+    (old.waits || []).concat(d.waits || []).forEach(function (w) { // later answers carry the closed end of an open wait
+      var k = w.from + "|" + w.kind;
+      if (seen[k] !== undefined) waits[seen[k]] = w; else { seen[k] = waits.length; waits.push(w); }
+    });
+    old.waits = waits;
+    ["now", "running", "version", "steps", "flat", "errors"].forEach(function (k) { if (k in d) old[k] = d[k]; });
+    return true;
+  }
+  function pgLoad(rebuild, lo, hi, live) { // one fetch at a time; a request during it fetches again afterwards
+    if (!G.card || (G.level !== "project" && !S.pid)) return;
+    if (G.busy) { // the answer in flight is for the old view: drop it, then fetch again once it lands
+      if (rebuild) G.seq++;
+      G.again = { rebuild: rebuild || !!(G.again && G.again.rebuild), lo: lo, hi: hi, live: live && !(G.again && !G.again.live) };
+      return;
+    }
+    var seq = ++G.seq, url, headers = { "Accept": "application/json" }, isLive = false;
+    if (rebuild) { G.data = null; G.etag = null; G.card.loading(); }
+    if (!num(lo) && !num(hi)) {
+      var dom = pgDomain(), last = 0;
+      pgSeries().forEach(function (s) { last = Math.max(last, pgLast(s)); });
+      if (live && G.data && !G.zoom && last && last < now() - 2) { isLive = true; lo = last; }
+      else if (dom) lo = dom[0];
+    }
+    url = pgUrl(lo, hi);
+    if (!isLive && !num(hi) && G.etag && G.etag.url === url) headers["If-None-Match"] = G.etag.tag;
+    G.busy = true;
+    function done() {
+      G.busy = false;
+      var a = G.again; G.again = false;
+      if (a) pgLoad(a.rebuild, a.lo, a.hi, a.live);
+    }
+    fetch(url, { headers: headers }).then(function (r) {
+      if (r.status === 304) return null;
+      if (!r.ok) return r.json().catch(function () { return {}; }).then(function (b) { throw new Error((b && b.error) || "series: HTTP " + r.status); });
+      var tag = r.headers.get("ETag");
+      return r.json().then(function (j) { return { d: j, tag: tag }; });
+    }).then(function (res) {
+      if (seq !== G.seq) return done();
+      G.fetchedAt = Date.now();
+      if (res) {
+        var zoomedAnswer = num(hi);
+        if (isLive && pgMerge(res.d)) { /* appended */ }
+        else if (isLive) { G.busy = false; G.again = false; return pgLoad(false); }
+        else {
+          G.data = res.d;
+          G.etag = !zoomedAnswer && res.tag ? { url: url, tag: res.tag } : null; // a zoomed answer is not the base one
+        }
+        pgDraw(rebuild);
+        pgControls();
+      } else if (G.data) pgDraw(false);
+      done();
+    }).catch(function (e) {
+      if (seq === G.seq) {
+        if (G.chart) { G.chart.destroy(); G.chart = null; G.sig = null; }
+        G.card.error(e.message);
+      }
+      done();
+    });
+  }
+  function pgLive() { // debounced: a burst of SSE events makes one fetch
+    clearTimeout(G.liveTimer);
+    G.liveTimer = setTimeout(function () {
+      if (G.data) pgLoad(false, G.zoom ? G.zoom[0] : null, G.zoom ? G.zoom[1] : null, !G.zoom);
+    }, 400);
+  }
+  function seg(parent, label, items, cur, fn) { // one-of-n buttons with aria-pressed
+    var g = el("div", "pg-seg"); g.setAttribute("role", "group"); g.setAttribute("aria-label", label);
+    items.forEach(function (it) {
+      var b = el("button", "lc-btn", it[1]); b.type = "button";
+      b.setAttribute("aria-pressed", it[0] === cur ? "true" : "false");
+      b.addEventListener("click", function () { if (it[0] !== cur) fn(it[0]); });
+      g.appendChild(b);
+    });
+    parent.appendChild(g);
+  }
+  function pgCrumbs(parent) { // All projects › project › phase › Steps
+    var nav = el("nav", "pg-crumbs"); nav.setAttribute("aria-label", "Progress graph level");
+    var plat = S.platforms.filter(function (p) { return p.id === S.pid; })[0], items = [["All projects", function () { pgSet("project"); }]];
+    if (G.level !== "project") items.push([(plat && plat.name) || S.pid || "project", function () { pgSet("phase"); }]);
+    if (G.level === "topic" || G.level === "step") items.push([G.key === "build" ? "build" : G.keyName || G.key, G.key === "build" ? null : function () { pgSet("topic", G.key, G.keyName); }]);
+    if (G.level === "step") items.push(["Steps", null]);
+    items.forEach(function (it, i) {
+      if (i) nav.appendChild(el("span", "pg-sep muted", " › "));
+      var last = i === items.length - 1;
+      if (last || !it[1]) { var c = el("span", last ? "pg-here" : "", it[0]); if (last) c.setAttribute("aria-current", "page"); nav.appendChild(c); return; }
+      var b = el("button", "linkish", it[0]); b.type = "button"; b.addEventListener("click", it[1]); nav.appendChild(b);
+    });
+    parent.appendChild(nav);
+  }
+  function pgPicker(parent) { // searchable series picker: checkboxes, active and most recent first
+    if (G.level !== "phase" && G.level !== "topic") return;
+    var all = pgAll(), chosen = pgChosen(), on = {};
+    chosen.forEach(function (k) { on[k] = true; });
+    var det = el("details", "pg-pick"); det.open = G.pickOpen;
+    det.addEventListener("toggle", function () { G.pickOpen = det.open; });
+    det.appendChild(el("summary", "lc-btn", "Series: " + chosen.length + " of " + all.length + (all.length > chosen.length ? " (rest in others)" : "")));
+    var box = el("div", "pg-pick-box");
+    var q = el("input"); q.type = "search"; q.placeholder = "search names"; q.value = G.q; q.setAttribute("aria-label", "Search series");
+    var fl = el("label", "pg-fold"), fcb = el("input"); fcb.type = "checkbox"; fcb.checked = G.folded;
+    fl.appendChild(fcb); fl.appendChild(document.createTextNode(" only those in others"));
+    var acts = el("div", "pg-pick-acts");
+    var ul = el("ul", "pg-pick-list");
+    function save(keys) { G.chosen[pgCtx()] = keys; pgSave(); pgDraw(false); pgControls(); }
+    function fill() {
+      clear(ul);
+      var t = G.q.toLowerCase(), shown = all.filter(function (s) {
+        return (!G.folded || !on[s.key]) && (!t || (s.name + " " + s.key).toLowerCase().indexOf(t) >= 0);
+      });
+      shown.slice(0, 300).forEach(function (s) {
+        var li = el("li"), lb = el("label"), cb = el("input"); cb.type = "checkbox"; cb.checked = !!on[s.key];
+        cb.addEventListener("change", function () {
+          var keys = chosen.filter(function (k) { return k !== s.key; });
+          if (cb.checked) keys.push(s.key);
+          save(keys);
+        });
+        lb.appendChild(cb);
+        lb.appendChild(document.createTextNode(" " + s.name + (s.state === "active" ? " (active)" : s.state === "queued" ? " (queued)" : "") +
+          " · " + (s.done || 0) + "/" + (s.total || 0)));
+        li.appendChild(lb); ul.appendChild(li);
+      });
+      if (shown.length > 300) ul.appendChild(el("li", "muted", shown.length - 300 + " more: refine the search"));
+      if (!shown.length) ul.appendChild(el("li", "muted", "No series match."));
+    }
+    var qt = null;
+    q.addEventListener("input", function () { clearTimeout(qt); qt = setTimeout(function () { G.q = q.value; fill(); }, 150); });
+    fcb.addEventListener("change", function () { G.folded = fcb.checked; fill(); });
+    [["Default", function () { delete G.chosen[pgCtx()]; pgSave(); pgDraw(false); pgControls(); }],
+     ["None", function () { save([]); }]].forEach(function (a) {
+      var b = el("button", "linkish", a[0]); b.type = "button"; b.addEventListener("click", a[1]); acts.appendChild(b);
+    });
+    box.appendChild(q); box.appendChild(fl); box.appendChild(acts); box.appendChild(ul);
+    det.appendChild(box); parent.appendChild(det);
+    fill();
+  }
+  function pgControls() { // one row above the graph: level, unit, range, series picker; then the breadcrumb
+    if (!G.ctl) return;
+    var focus = document.activeElement && G.ctl.contains(document.activeElement) && document.activeElement.type === "search";
+    clear(G.ctl);
+    var row = el("div", "pg-row");
+    seg(row, "Level", PG_LEVELS, G.level, function (v) { pgSet(v); });
+    seg(row, "Unit", PG_UNITS, G.unit, function (v) { G.unit = v; pgSave(); pgLoad(true); });
+    seg(row, "Range", PG_RANGES, G.range, function (v) { G.range = v; pgSave(); pgLoad(true); });
+    pgPicker(row);
+    G.ctl.appendChild(row);
+    pgCrumbs(G.ctl);
+    var d = G.data;
+    if (d) {
+      var info = [];
+      if (d.series && d.series.length === 1 && d.series[0].untimed_done) info.push(d.series[0].untimed_done + " steps done before metrics began are the baseline");
+      var defd = 0; pgSeries().forEach(function (s) { defd += s.deferred || 0; });
+      if (defd) info.push(defd + " deferred");
+      if ((d.errors || []).length) info.push(d.errors.length + " project(s) failed to load: " + d.errors.map(function (e) { return e.p; }).join(", "));
+      if (info.length) G.ctl.appendChild(el("p", "muted small pg-info", info.join(" · ")));
+    }
+    if (focus) { var s = G.ctl.querySelector("input[type=search]"); if (s) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); } }
+  }
+  function pgMount(root) { // the persistent host; built once, kept across renderCharts()
+    if (G.host && G.host.parentNode === root) return G.host;
+    var LC = window.LoopCharts;
+    G.host = el("div", "pg"); G.ctl = el("div", "pg-ctl");
+    root.insertBefore(G.host, root.firstChild ? root.firstChild.nextSibling : null);
+    if (!LC) { G.host.appendChild(el("p", "chart-empty", "Chart module missing.")); return G.host; }
+    G.card = LC.chartCard(G.host, { id: "progress", title: "Progress", subtitle: "done over time, with projections", name: "progress" });
+    G.card.el.classList.add("pg-card");
+    G.card.el.insertBefore(G.ctl, G.card.el.querySelector(".lc-state"));
+    if (G.pid && G.pid !== S.pid && G.level !== "project") { G.level = "phase"; G.key = null; }
+    G.pid = S.pid;
+    pgControls();
+    pgLoad(true);
+    return G.host;
+  }
+  document.addEventListener("loopweb:tree", function () {
+    if (!G.host) return;
+    if (G.level !== "project" && G.pid !== S.pid) { // platform switched: start on its phases
+      G.pid = S.pid; if (G.level !== "phase") { G.level = "phase"; G.key = null; } pgSave(); pgControls(); pgLoad(true); return;
+    }
+    if (G.data) pgLive(); else pgLoad(true);
+  });
+  document.addEventListener("loopweb:log", function (ev) { // a wait starts or ends: refetch the bands
+    var es = (ev.detail && ev.detail.events) || [], open = ((G.data && G.data.waits) || []).some(function (w) { return !num(w.to) || w.open; });
+    if (G.data && es.some(function (e) { return e && (PG_WAIT_TYPES[e.type] || open); })) pgLive();
+  });
+  setInterval(function () { // the "now" end of projections moves; answers with projections live 60 s on the server
+    if (!G.data || document.hidden || !G.card) return;
+    if (Date.now() - G.fetchedAt > 60000) pgLoad(false, G.zoom ? G.zoom[0] : null, G.zoom ? G.zoom[1] : null);
+  }, 15000);
+
+  function renderCharts() {
+    var root = $("charts"); if (!root) return;
+    // keep the title and the progress graph (its zoom and live state); rebuild only the grid after them
+    if (!root.firstChild || !root.firstChild.classList.contains("panel-title")) { clear(root); root.appendChild(el("h2", "panel-title", "Charts")); }
+    pgMount(root);
+    ovDestroy();
+    while (G.host.nextSibling) root.removeChild(G.host.nextSibling);
+    if (G.tz !== null && G.tz !== S.tz) pgDraw(true);
+    G.tz = S.tz;
+    var ser = S.tree && S.tree.aggregates && S.tree.aggregates.series;
+    if (!ser || !window.LoopCharts) { root.appendChild(el("p", "chart-empty", !S.tree ? "Loading…" : ser ? "Chart module missing." : "No chart data for this project.")); return; }
+    if (OV.burn && (OV.burn.pid !== S.pid || OV.burn.ver !== S.treeEtag)) ovBurnLoad(); // keep the old lines until the new answer lands
+    var grid = el("div", "chart-grid"); root.appendChild(grid);
+    OV_CHARTS.forEach(function (c) { c[1](grid, ser).id = c[0]; });
+  }
+  document.addEventListener("loopweb:tree", function () { renderCharts(); }); // charts.js frames redraw themselves on resize
+
+  // ---------- Timeline and Activity sections (S018; CHARTS § 3 charts 25–26, § 8.1, § 8.4) ----------
+  // Timeline: Gantt of step attempts (/api/timeline), lanes = phases of the build or topics of one phase,
+  // wait bands, zoom kept across live updates, click → the step's details. Activity: steps done by hour × day
+  // (tree aggregates.series.activity, UTC cells shifted to the chosen zone). A hidden section is not rendered.
+  var LS_TL = "loopweb.timeline";
+  var TL = { chart: null, card: null, key: null, data: null, ver: null, seq: 0, zoom: null, pid: null };
+  var ACT = { chart: null, card: null };
+  // Lazy sections (S021): Timeline and Activity sit below the fold. They draw (and Timeline fetches) only when
+  // their section is within 400 px of the viewport; an update that arrives while one is off screen waits for it.
+  var LAZY = { io: null, seen: {}, pend: {} };
+  function lazyWait(root, title, fn) { // true = deferred until root comes into view
+    if (!window.IntersectionObserver || !root.id) return false;
+    if (!root.firstChild) { // an empty panel is display:none and would never intersect
+      root.appendChild(el("h2", "panel-title", title)); root.appendChild(el("p", "chart-empty", "Loading…"));
+    }
+    if (!LAZY.io) LAZY.io = new IntersectionObserver(function (es) {
+      es.forEach(function (e) {
+        var id = e.target.id, f = LAZY.pend[id];
+        LAZY.seen[id] = e.isIntersecting;
+        if (e.isIntersecting && f) { LAZY.pend[id] = null; f(); }
+      });
+    }, { rootMargin: "400px 0px" });
+    if (!(root.id in LAZY.seen)) { LAZY.seen[root.id] = false; LAZY.io.observe(root); } // first callback says
+    if (LAZY.seen[root.id]) return false;
+    LAZY.pend[root.id] = fn;
+    return true;
+  }
+  function tlSection() { var s = section("timeline", "Timeline", $("logs")); s.classList.add("g-timeline"); return s; }
+  function actSection() { var s = section("activity", "Activity", $("logs")); s.classList.add("g-activity"); return s; }
+  function tlKeyDefault() { var p = ((S.tree && S.tree.programs) || []).filter(function (x) { return x.state === "active"; })[0]; return p ? p.key : "build"; }
+  function tlKeyValid(k) {
+    return k === "build" || ((S.tree && S.tree.programs) || []).some(function (p) { return p.key === k; });
+  }
+  function tlDestroy() {
+    if (TL.chart) { try { TL.chart.destroy(); } catch (e) { /* gone */ } TL.chart = null; }
+    if (TL.card) { TL.card.destroy(); TL.card = null; }
+  }
+  function tlFindStep(lane, id) { // tree row of an attempt's step: lane = program (build) or topic (one phase)
+    var progs = (S.tree && S.tree.programs) || [], pk = TL.key === "build" ? (TL.data.lanes[lane] || {}).key : TL.key;
+    var p = progs.filter(function (x) { return x.key === pk; })[0], hit = null;
+    if (!p) return null;
+    (p.phases || []).forEach(function (ph) { (ph.steps || []).forEach(function (r) { var o = rowObj(r); if (o.id === id) hit = o; }); });
+    return hit ? { key: p.key + "/" + id, program: p.slug, program_key: p.key, step: id, state: hit.state } : null;
+  }
+  function tlClick(d) {
+    var a = d && d.attempt;
+    if (!a || !TL.data) return;
+    var sp = tlFindStep(a[0], a[6]);
+    if (!sp) return;
+    pickStep(sp);
+    var det = $("details"); if (det && det.scrollIntoView) det.scrollIntoView({ block: "start" });
+  }
+  function tlLabel(d) {
+    var n = (d.attempts || []).length, w = (d.waits || []).length;
+    return "Timeline of " + n + " step attempt" + (n === 1 ? "" : "s") + " in " + d.lanes.length +
+      (TL.key === "build" ? " phases" : " topics") + (w ? ", " + w + " wait band" + (w === 1 ? "" : "s") : "") +
+      (d.capped ? " (newest 4,000 attempts)" : "") + "; times in " + tzLabel(S.tz);
+  }
+  function tlClip(d) { // waits only where attempts ran (loop.log holds every wait since the loop began), clipped to that span
+    var lo = Infinity, hi = -Infinity, t = num(d.now) ? d.now : now();
+    d.attempts.forEach(function (a) { if (num(a[1])) { lo = Math.min(lo, a[1]); hi = Math.max(hi, num(a[2]) ? a[2] : t); } });
+    if (!(hi > lo)) return d;
+    var c = {}; Object.keys(d).forEach(function (k) { c[k] = d[k]; });
+    c.waits = (d.waits || []).filter(function (w) { return num(w.from) && w.from < hi && (num(w.to) ? w.to : t) > lo; }).map(function (w) {
+      var x = {}; Object.keys(w).forEach(function (k) { x[k] = w[k]; });
+      x.from = Math.max(w.from, lo); if (num(w.to)) x.to = Math.min(w.to, hi); else if (hi < t) x.to = hi;
+      return x;
+    });
+    return c;
+  }
+  function tlDraw() {
+    var LC = window.LoopCharts, d = TL.data;
+    if (!TL.card || !LC) return;
+    if (!d || !d.lanes || !d.lanes.length || !(d.attempts || []).length) {
+      if (TL.chart) { try { TL.chart.destroy(); } catch (e) { /* gone */ } TL.chart = null; }
+      TL.card.empty(!d ? "Loading…" : "No step attempts recorded for " + (TL.key === "build" ? "this build" : "this phase") + " yet.");
+      return;
+    }
+    TL.card.ready();
+    d = tlClip(d);
+    if (TL.chart) { TL.chart.setLabel && TL.chart.setLabel(tlLabel(d)); TL.chart.update(d); return; } // keeps the zoom
+    TL.chart = LC.gantt(TL.card.body, d, { tz: S.tz, laneWidth: 160, label: tlLabel(d), onClick: tlClick,
+      onZoom: function (z) { TL.zoom = z && z.zoomed ? [z.from, z.to] : null; } });
+    if (TL.zoom) TL.chart.zoom(TL.zoom);
+  }
+  function tlLoad() {
+    if (!S.pid || !TL.key) return;
+    var seq = ++TL.seq, ver = S.pid + "|" + TL.key + "|" + (S.treeEtag || "");
+    api("/api/timeline?p=" + encodeURIComponent(S.pid) + "&key=" + encodeURIComponent(TL.key)).then(function (d) {
+      if (seq !== TL.seq) return;
+      TL.data = d; TL.ver = ver; tlDraw();
+    }).catch(function (e) {
+      if (seq !== TL.seq) return;
+      if (TL.card) TL.card.error(e.message);
+    });
+  }
+  function renderTimeline() {
+    var root = tlSection();
+    if (!chipOn.timeline) { tlDestroy(); clear(root); TL.ver = null; return; }
+    if (lazyWait(root, "Timeline", renderTimeline)) return;
+    if (!S.tree || !window.LoopCharts) { tlDestroy(); clear(root); root.appendChild(el("h2", "panel-title", "Timeline")); root.appendChild(el("p", "chart-empty", !S.tree ? "Loading…" : "Chart module missing.")); return; }
+    var saved = null;
+    try { saved = JSON.parse(load(LS_TL) || "null"); } catch (e) { saved = null; }
+    var want = saved && saved[S.pid] && tlKeyValid(saved[S.pid]) ? saved[S.pid] : tlKeyDefault();
+    if (TL.pid !== S.pid || TL.key !== want) { TL.pid = S.pid; TL.key = want; TL.data = null; TL.zoom = null; TL.ver = null; tlDestroy(); }
+    if (!TL.card) {
+      clear(root);
+      root.appendChild(el("h2", "panel-title", "Timeline"));
+      var bar = el("div", "tl-bar"), lab = el("label", null, "Lanes "), sel = el("select");
+      sel.id = "tl-key";
+      var ob = el("option", null, "Phases of the build"); ob.value = "build"; sel.appendChild(ob);
+      S.tree.programs.forEach(function (p) {
+        var o = el("option", null, "Topics of " + p.slug + (p.state === "active" ? " (active)" : p.state === "queued" ? " (queued)" : ""));
+        o.value = p.key; sel.appendChild(o);
+      });
+      sel.value = TL.key;
+      sel.addEventListener("change", function () {
+        var m = null;
+        try { m = JSON.parse(load(LS_TL) || "null"); } catch (e) { m = null; }
+        if (!m || typeof m !== "object") m = {};
+        m[S.pid] = sel.value; store(LS_TL, JSON.stringify(m));
+        renderTimeline();
+      });
+      lab.appendChild(sel); bar.appendChild(lab);
+      bar.appendChild(el("span", "muted", "Drag to zoom, double-click to reset; click an attempt to open its step."));
+      root.appendChild(bar);
+      TL.card = window.LoopCharts.chartCard(root, { id: "timeline", title: "Step attempts over time",
+        subtitle: "One bar per attempt, coloured by model · effort; ✓ done, ↻ retried, ↑ escalated, ✕ failed, ⏸ waiting, ▶ running; shaded = waits", name: "Timeline" });
+      TL.card.loading();
+    }
+    if (TL.chart && TL.chart.setTz) TL.chart.setTz(S.tz);
+    var ver = S.pid + "|" + TL.key + "|" + (S.treeEtag || "");
+    if (TL.ver !== ver) tlLoad(); else tlDraw();
+  }
+  function renderActivity() {
+    var root = actSection(), LC = window.LoopCharts;
+    if (chipOn.activity && lazyWait(root, "Activity", renderActivity)) return;
+    if (ACT.chart) { try { ACT.chart.destroy(); } catch (e) { /* gone */ } ACT.chart = null; }
+    if (ACT.card) { ACT.card.destroy(); ACT.card = null; }
+    clear(root);
+    if (!chipOn.activity) return;
+    root.appendChild(el("h2", "panel-title", "Activity"));
+    var ser = S.tree && S.tree.aggregates && S.tree.aggregates.series;
+    if (!ser || !LC) { root.appendChild(el("p", "chart-empty", !S.tree ? "Loading…" : ser ? "Chart module missing." : "No activity data for this project.")); return; }
+    var cells = ser.activity || [], total = 0;
+    cells.forEach(function (c) { total += +c[2] || 0; });
+    ACT.card = LC.chartCard(root, { id: "activity", title: "Steps done by hour and day",
+      subtitle: "Last 28 days, hours in " + tzLabel(S.tz) + "; darker = more steps done (legend below)", name: "Activity" });
+    if (!total) { ACT.card.empty("No steps finished in the last 28 days."); return; }
+    ACT.card.ready();
+    try {
+      ACT.chart = LC.heatmap(ACT.card.body, cells, { tz: S.tz, days: 28,
+        label: "Activity heatmap: " + total + " steps done in the last 28 days by hour of day in " + tzLabel(S.tz) });
+    } catch (e) { ACT.card.error(e.message); }
+  }
+  document.addEventListener("loopweb:tree", function () { renderTimeline(); renderActivity(); });
+  document.addEventListener("loopweb:log", function (ev) { // a wait starts or ends: refetch the Gantt's bands
+    var es = (ev.detail && ev.detail.events) || [];
+    if (TL.card && es.some(function (e) { return e && PG_WAIT_TYPES[e.type]; })) tlLoad();
+  });
+  document.addEventListener("loopweb:chips", function () { renderTimeline(); renderActivity(); });
+
+  // ---------- logs: live loop.log events, owner queue, deferred (PLAN § 8.8) ----------
+  var LOG_CAP = 500;
+  var LOG = { events: [], type: "", types: "" };
+  var EVENT_CLS = { stuck: "st-bad", env_fault: "st-bad", usage_wait: "st-warn", deferred: "st-warn", escalation: "st-warn",
+    fable_fallback: "st-warn", no_progress: "st-warn", step_done: "st-ok", program_archived: "st-ok", iteration_start: "st-run" };
+  function typeWord(t) { return String(t).replace(/^program_/, "phase_").replace(/_/g, " "); }
+  function addEvents(list) { // oldest first; a refetch and the live stream may overlap, so drop repeats
+    var seen = {};
+    function key(e) { return e.t + "|" + e.type + "|" + e.text; }
+    LOG.events.forEach(function (e) { seen[key(e)] = true; });
+    (list || []).forEach(function (e) { if (!seen[key(e)]) { seen[key(e)] = true; LOG.events.push(e); } });
+    LOG.events.sort(function (a, b) { return (a.t || 0) - (b.t || 0); });
+    LOG.events = LOG.events.slice(-LOG_CAP);
+    renderLogList();
+  }
+  function loadLog() {
+    var pid = S.pid;
+    if (!pid) return;
+    api("/api/log?p=" + encodeURIComponent(pid) + "&n=" + LOG_CAP).then(function (d) {
+      if (pid === S.pid) addEvents(d.events);
+    }).catch(function (e) { notice(e.message); });
+  }
+  function resetLogs() {
+    LOG.events = []; LOG.type = ""; LOG.types = ""; STEP.pick = null; STEP.data = null; STEP.seq++;
+    renderLogs(); renderStep();
+  }
+  function renderLogs() { // the skeleton stays, so a live event never closes the open filter
+    var root = $("logs"); clear(root);
+    var head = el("div", "panel-head"), label = el("label", "field");
+    head.appendChild(el("h2", "panel-title", "Logs"));
+    label.appendChild(el("span", "field-label", "Event type"));
+    var sel = el("select"); sel.id = "log-type";
+    sel.addEventListener("change", function () { LOG.type = sel.value; renderLogList(); });
+    label.appendChild(sel); head.appendChild(label); root.appendChild(head);
+    var count = el("p", "muted small"); count.id = "log-count"; root.appendChild(count);
+    var list = el("ol", "log"); list.id = "log-list"; list.tabIndex = 0; list.setAttribute("aria-label", "Log events, newest first");
+    root.appendChild(list);
+    var side = el("div"); side.id = "log-side"; root.appendChild(side);
+    renderLogList(); renderLogSide();
+  }
+  function renderLogList() {
+    var list = $("log-list"), sel = $("log-type");
+    if (!list || !sel) return;
+    var seen = {};
+    LOG.events.forEach(function (e) { seen[e.type] = true; });
+    if (LOG.type) seen[LOG.type] = true;
+    var types = Object.keys(seen).sort();
+    if (!sel.options.length || LOG.types !== types.join()) {
+      LOG.types = types.join(); clear(sel);
+      [""].concat(types).forEach(function (t) { var o = el("option", null, t ? typeWord(t) : "all types"); o.value = t; sel.appendChild(o); });
+      sel.value = LOG.type;
+    }
+    var rows = LOG.events.filter(function (e) { return !LOG.type || e.type === LOG.type; });
+    var top = list.scrollTop, height = list.scrollHeight;
+    clear(list);
+    for (var i = rows.length - 1; i >= 0; i--) {
+      var e = rows[i], li = el("li", "log-row");
+      li.appendChild(el("span", "log-time muted", at(e.t)));
+      li.appendChild(el("span", "log-type " + (EVENT_CLS[e.type] || "st-muted"), typeWord(e.type)));
+      li.appendChild(el("span", "log-text", (e.program ? "[" + e.program + "] " : "") + e.text));
+      list.appendChild(li);
+    }
+    if (top > 0) list.scrollTop = top + list.scrollHeight - height; // a reader who scrolled down keeps their place
+    $("log-count").textContent = rows.length ? rows.length + " events, newest first (the page keeps the last " + LOG_CAP + ")" : "No log events.";
+  }
+  function renderLogSide() {
+    var root = $("log-side"); if (!root) return;
+    clear(root);
+    var queue = (S.tree && S.tree.owner_queue) || [];
+    root.appendChild(el("h3", "det-sub", "Owner queue (" + queue.length + ")"));
+    if (!queue.length) note(root, S.tree ? "Nothing waits for the owner." : "Loading…");
+    var ul = el("ul", "queue-lines");
+    queue.forEach(function (l) { ul.appendChild(el("li", null, l.replace(/^- /, ""))); });
+    root.appendChild(ul);
+    var deferred = [];
+    ((S.tree && S.tree.programs) || []).forEach(function (p) {
+      (p.phases || []).forEach(function (ph) {
+        (ph.steps || []).forEach(function (r) {
+          var o = rowObj(r);
+          if (o.state === "deferred") deferred.push({ p: p, o: o });
+        });
+      });
+    });
+    root.appendChild(el("h3", "det-sub", "Deferred steps (" + deferred.length + ")"));
+    if (!deferred.length) note(root, S.tree ? "No deferred step." : "Loading…");
+    var dl = el("ul", "queue-lines");
+    deferred.forEach(function (d) {
+      var li = el("li"), b = el("button", "linkish", d.o.id); b.type = "button";
+      b.addEventListener("click", function () {
+        pickStep({ key: d.p.key + "/" + d.o.id, program: d.p.slug, program_key: d.p.key, step: d.o.id, state: d.o.state });
+      });
+      li.appendChild(b); li.appendChild(el("span", null, " " + d.p.slug + " — " + (d.o.name || "")));
+      dl.appendChild(li);
+    });
+    root.appendChild(dl);
+  }
+
+  // ---------- one step: task text, PROGRESS entries, commits (/api/step) ----------
+  var STEP = { pick: null, data: null, error: null, seq: 0, msg: null };
+  function loadStep() {
+    var sp = STEP.pick, seq = ++STEP.seq;
+    if (!sp || !S.pid) return;
+    api("/api/step?p=" + encodeURIComponent(S.pid) + "&program=" + encodeURIComponent(sp.program_key) +
+        "&step=" + encodeURIComponent(sp.step)).then(function (d) {
+      if (seq !== STEP.seq) return;
+      STEP.data = d; STEP.error = null; renderStep();
+    }).catch(function (e) {
+      if (seq !== STEP.seq) return;
+      STEP.error = e.message; renderStep();
+    });
+  }
+  function renderStep() {
+    var root = $("stepinfo");
+    if (!root) { if (!STEP.pick) return; root = section("stepinfo", "Step details", $("details")); }
+    var scrolls = Array.prototype.map.call(root.querySelectorAll("pre"), function (p) { return p.scrollTop; });
+    clear(root); root.hidden = !STEP.pick;
+    if (!STEP.pick) return;
+    var head = el("div", "panel-head"), close = el("button", "linkish", "close"); close.type = "button";
+    head.appendChild(el("h2", "panel-title", "Step " + STEP.pick.step + " — " + STEP.pick.program));
+    close.addEventListener("click", function () { STEP.pick = null; STEP.data = null; STEP.seq++; T.sel = null; renderStep(); renderTree(); });
+    var pk = STEP.pick, act = S.snap && (!S.snap.program || S.snap.program === pk.program);
+    if (act) { // § 2.12: open the drawer at the panel that acts on this step
+      var oc = el("button", "linkish", "Open in Controls"); oc.type = "button";
+      oc.title = "Open the Controls drawer at the panel for step " + pk.step;
+      oc.addEventListener("click", function () { openDrawer(panelFor(pk)); });
+      head.appendChild(oc);
+      var urow = STEP.data && STEP.data.step === pk.step ? (Array.isArray(STEP.data.row) ? (S.tree ? rowObj(STEP.data.row) : null) : STEP.data.row) : null;
+      if (urow && urow.state === "done" && C.data && (C.data.capabilities || {}).full && !readOnly()) {
+        var ub = el("button", "linkish", "Undo step…"); ub.type = "button"; // FEATURES § 4.5 (S034)
+        var uwhy = ctlReason("undo-step");
+        ub.setAttribute("aria-label", "Undo step " + pk.step);
+        if (uwhy) { ub.disabled = true; ub.title = uwhy; }
+        else { ub.title = "Revert this step's commits and queue it again"; ub.addEventListener("click", function () { undoDialog(pk.step); }); }
+        head.appendChild(ub);
+      }
+    }
+    head.appendChild(close); root.appendChild(head);
+    if (STEP.error) root.appendChild(el("p", "st-bad", STEP.error));
+    if (STEP.msg && STEP.msg.step === pk.step) {
+      var um = el("p", "ctl-res " + (STEP.msg.ok ? "st-ok" : "st-bad"), STEP.msg.text); um.setAttribute("role", "status"); root.appendChild(um);
+    }
+    var d = STEP.data;
+    if (!d) { if (!STEP.error) note(root, "Loading…"); return; }
+    root.appendChild(el("pre", "step-text", d.text || "(no step text)"));
+    root.appendChild(el("h3", "det-sub", "PROGRESS entries"));
+    if (!(d.progress || []).length) note(root, "No PROGRESS entry for this step.");
+    (d.progress || []).forEach(function (e) {
+      root.appendChild(el("div", "entry-head", e.status + " · " + e.time));
+      root.appendChild(el("pre", "step-text", e.text));
+    });
+    root.appendChild(el("h3", "det-sub", "Commits"));
+    if (!(d.commits || []).length) note(root, "No commit mapped to this step.");
+    var ul = el("ul", "queue-lines");
+    (d.commits || []).forEach(function (c) {
+      var li = el("li");
+      li.appendChild(el("code", null, String(c.sha).slice(0, 7)));
+      li.appendChild(el("span", "muted", " " + at(c.time) + " "));
+      li.appendChild(el("span", null, c.subject));
+      ul.appendChild(li);
+    });
+    root.appendChild(ul);
+    Array.prototype.forEach.call(root.querySelectorAll("pre"), function (p, i) { p.scrollTop = scrolls[i] || 0; });
+  }
+  document.addEventListener("loopweb:step", function (ev) {
+    STEP.pick = ev.detail; STEP.data = null; STEP.error = null;
+    renderStep(); loadStep();
+    $("stepinfo").scrollIntoView({ block: "nearest" });
+  });
+  document.addEventListener("loopweb:log", function (ev) { addEvents(ev.detail.events); });
+  document.addEventListener("loopweb:tree", function () { renderLogSide(); loadStep(); });
+
+  // ---------- unlock and controls (docs/web/CONTROLS.md § 10.1, § 10.2) ----------
+  // The write token lives only in memory and sessionStorage (never localStorage, a URL or a log).
+  var SS_TOKEN = "loopWebToken";
+  var C = { data: null, pid: null, error: null, fetching: false, again: false, timer: null, mem: "", msg: "", form: false, treeKey: null };
+  function tokenGet() {
+    var t = null; try { t = sessionStorage.getItem(SS_TOKEN); } catch (e) { t = null; }
+    return t || C.mem || "";
+  }
+  function tokenSet(t) {
+    C.mem = t || "";
+    try { if (t) sessionStorage.setItem(SS_TOKEN, t); else sessionStorage.removeItem(SS_TOKEN); } catch (e) { /* private mode: memory only */ }
+  }
+  function readHashToken() { // #token=<t> → sessionStorage, then strip it from the address bar
+    var h = location.hash || "", m = /(?:^#|&)token=([^&]*)/.exec(h);
+    if (!m) return;
+    var t = m[1]; try { t = decodeURIComponent(t); } catch (e) { /* keep raw */ }
+    if (t) { tokenSet(t); C.msg = ""; DW.openAfterUnlock = true; }
+    var rest = h.replace(/(^#|&)token=[^&]*/, "$1").replace(/^#&/, "#").replace(/&$/, "");
+    if (rest === "#") rest = "";
+    try { history.replaceState(null, "", location.pathname + location.search + rest); } catch (e) { location.hash = ""; }
+  }
+  function readOnly() { return !!(C.data && C.data.server && C.data.server.read_only); }
+  function unlocked() { return !!tokenGet(); }
+  // Why a control cannot be used now, in text (null = usable). `action` is a § 8 action name; omit it
+  // for settings, which need the full 3.7 kit.
+  function ctlReason(action) {
+    var d = C.data;
+    if (!d) return C.error ? "Controls unavailable: " + C.error : "Loading controls";
+    var cap = d.capabilities || {};
+    if (readOnly()) return "Server is read-only";
+    var acts = Array.isArray(cap.actions) ? cap.actions : [];
+    if (action ? acts.indexOf(action) < 0 : !cap.full) {
+      return cap.reason || ("Needs kit 3.7 (installed: " + (d.kit_installed || d.kit_version || "unknown") + ")");
+    }
+    if (!unlocked()) return "Unlock to change";
+    return null;
+  }
+  // POST helper for the write routes: token header, JSON body; 403 forgets the token, 429 says wait.
+  function post(path, body) {
+    A.lastPost = now();
+    var t = tokenGet(), h = { "Content-Type": "application/json", "Accept": "application/json" };
+    if (t) h["X-Loop-Token"] = t;
+    return fetch(path, { method: "POST", headers: h, body: JSON.stringify(body || {}), credentials: "same-origin" }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (r.status === 403 && t) { tokenSet(""); C.msg = "Locked: token rejected (server restarted or rotated?)"; renderLock(); renderControls(); }
+        else if (r.status === 429) { C.msg = "Too many bad tokens: wait 60 s"; renderLock(); }
+        return { status: r.status, ok: r.ok && !(d && d.ok === false), data: d || {} };
+      });
+    }, function (e) { return { status: 0, ok: false, data: { ok: false, error: e.message || "network error" } }; });
+  }
+  // The lock widget is drawn twice: in the top bar (#lock, ids "lock-…") and in the drawer head
+  // (#ctl-drawer-lock, ids "dlock-…", DRAWER § 2.6). Both share C.form and C.msg; renderLock() redraws both
+  // and keeps the focus, caret and typed value of a token field that an SSE refetch redraws.
+  function renderLock() {
+    var keep = null;
+    ["lock-input", "dlock-input"].forEach(function (id) {
+      var n = $(id); if (!n) return;
+      if (document.activeElement === n || n.value) {
+        keep = keep || {};
+        var k = { value: n.value, focus: document.activeElement === n, caret: null };
+        try { k.caret = k.focus ? [n.selectionStart, n.selectionEnd] : null; } catch (e) { k.caret = null; }
+        keep[id] = k;
+      }
+    });
+    lockInto($("lock"), "lock");
+    lockInto($("ctl-drawer-lock"), "dlock");
+    if (keep) Object.keys(keep).forEach(function (id) {
+      var n = $(id), k = keep[id]; if (!n) return;
+      n.value = k.value;
+      if (k.focus) { n.focus(); if (k.caret) { try { n.setSelectionRange(k.caret[0], k.caret[1]); } catch (e) { /* no selection API */ } } }
+    });
+    renderCtlButton();
+    if (DW.ready && DW.openAfterUnlock) { DW.openAfterUnlock = false; if (unlocked()) openDrawer(null, { soft: true }); }
+  }
+  // Top-bar "⚙ Controls" button (DRAWER § 2.7): lock glyph or "(read-only)", and the pending + failed badge.
+  // Called from renderLock, so it follows every token change (unlock, lock, a 403) and every controls refetch (SSE).
+  function renderCtlButton() {
+    var b = $("ctl-open"); if (!b) return;
+    var ro = readOnly(), on = unlocked(), d = C.data;
+    var n = d && (d.capabilities || {}).full ? LD.badgeCount(d.requests, now()) : 0;
+    var lbl = ro ? "⚙ Controls (read-only)" : "⚙ Controls " + (on ? "🔓" : "🔒");
+    var badge = $("ctl-badge") || el("span", "badge ctl-badge");
+    badge.id = "ctl-badge";
+    clear(b);
+    b.appendChild(document.createTextNode(lbl));
+    badge.textContent = n ? String(n) : ""; badge.hidden = !n;
+    b.appendChild(badge);
+    b.title = ro ? "Controls: values only, the server is read-only" : on ? "Controls: unlocked, changes allowed" : "Controls: locked, unlock to change";
+    var al = ro ? "Controls, read-only" : "Controls, " + (on ? "unlocked" : "locked");
+    if (n) al += ", " + n + (n === 1 ? " request" : " requests") + " pending or failed";
+    b.setAttribute("aria-label", al);
+  }
+  function lockInto(root, prefix) {
+    if (!root) return; clear(root);
+    var on = unlocked(), ro = readOnly();
+    var b = el("button", "chip lock-btn" + (on && !ro ? " on" : ""), ro ? "🔒 Read-only" : on ? "🔓 Unlocked" : "🔒 Locked");
+    b.type = "button"; b.id = prefix + "-btn";
+    b.title = ro ? "Server is read-only: no change is possible" : on ? "Changes allowed. Click to lock." : "Click to paste the write token";
+    b.setAttribute("aria-expanded", C.form ? "true" : "false");
+    b.addEventListener("click", function () { C.form = !C.form; renderLock(); var i = $(prefix + "-input"); if (i) i.focus(); });
+    root.appendChild(b);
+    if (C.msg) root.appendChild(el("span", "lock-msg", C.msg));
+    if (!C.form || ro) return;
+    var f = el("form", "lock-form");
+    if (on) {
+      var lb = el("button", "chip", "Lock"); lb.type = "submit";
+      lb.title = "Forget the token in this tab";
+      f.appendChild(lb);
+      f.addEventListener("submit", function (ev) {
+        ev.preventDefault(); tokenSet(""); C.msg = ""; C.form = false; renderLock(); renderControls();
+      });
+    } else {
+      var inp = el("input"); inp.id = prefix + "-input"; inp.type = "password"; inp.autocomplete = "off";
+      inp.placeholder = "paste token"; inp.setAttribute("aria-label", "Write token"); inp.spellcheck = false;
+      var ub = el("button", "chip", "Unlock"); ub.type = "submit";
+      f.appendChild(inp); f.appendChild(ub);
+      f.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        var v = inp.value.trim(); inp.value = "";
+        var m = /(?:#|^)token=([^&\s]+)/.exec(v); if (m) v = m[1]; // a pasted URL works too
+        if (!v) return;
+        ["lock-input", "dlock-input"].forEach(function (id) { var o = $(id); if (o) o.value = ""; });
+        tokenSet(v); C.msg = ""; C.form = false; DW.openAfterUnlock = true; renderLock(); renderControls();
+      });
+    }
+    root.appendChild(f);
+  }
+  function fetchControls() { // one fetch per platform at a time; a request during it fetches again afterwards
+    var pid = S.pid; if (!pid) return;
+    if (C.fetching) { C.again = true; return; }
+    C.fetching = true; C.again = false;
+    api("/api/controls?p=" + encodeURIComponent(pid)).then(function (d) {
+      if (pid !== S.pid) return;
+      C.data = d; C.pid = pid; C.error = null;
+      alertsFromControls(pid, d);
+    }, function (e) {
+      if (pid !== S.pid) return;
+      C.data = null; C.error = e.message;
+    }).then(function () {
+      C.fetching = false;
+      if (pid === S.pid) { renderLock(); renderControls(); }
+      if (C.again || pid !== S.pid) fetchControls();
+    });
+  }
+  function scheduleControls() { // SSE `controls` → refetch, debounced 500 ms (§ 9.7)
+    clearTimeout(C.timer); C.timer = setTimeout(fetchControls, 500);
+  }
+  function valueText(v) {
+    if (v === null || v === undefined || v === "") return "(empty)";
+    if (Array.isArray(v)) return v.join(" ");
+    if (typeof v === "object") { try { return JSON.stringify(v); } catch (e) { return String(v); } }
+    return String(v);
+  }
+  // The controls render into the drawer (DRAWER § 3.2), open or closed, so the badge, the tree's rung…
+  // buttons and the alerts keep working while it is closed. The focus and caret logic covers the drawer
+  // head's quick actions and the body (the head's lock copy keeps its own in renderLock).
+  function renderControls() {
+    var root = $("ctl-drawer-body"); if (!root) return;
+    var scope = $("ctl-drawer") || root;
+    var ae = document.activeElement, fid = ae && ae.id && scope.contains(ae) ? ae.id : null, caret = null;
+    try { caret = fid && (ae.type === "text" || ae.tagName === "TEXTAREA") ? [ae.selectionStart, ae.selectionEnd] : null; } catch (e) { caret = null; }
+    var top = root.scrollTop;
+    renderDrawerHead();
+    clear(root);
+    renderControlsBody(root);
+    root.scrollTop = top;
+    if (fid && $(fid)) { // an SSE refetch re-renders while the owner types: keep the focus and caret
+      var n = $(fid); n.focus();
+      if (caret) { try { n.setSelectionRange(caret[0], caret[1]); } catch (e) { /* not a text field */ } }
+    }
+    var tk = JSON.stringify([C.data && C.data.overrides, ctlReason(), !!(C.data && (C.data.capabilities || {}).full)]);
+    if (tk !== C.treeKey) { C.treeKey = tk; renderTree(); } // rung… buttons and override badges live in the tree
+    if (DW.panel && DW.open && $("ctl-p-" + DW.panel)) showPanel(DW.panel, DW.panelFocus);
+  }
+  function renderControlsBody(root) {
+    var d = C.data;
+    if (!d) {
+      root.appendChild(el("p", "muted", C.error ? "Controls unavailable: " + C.error : "Loading controls…"));
+      renderPolicy(root); renderAlerts(root); return;
+    }
+    var cap = d.capabilities || {}, why = ctlReason();
+    var st = el("p", "ctl-state");
+    st.appendChild(el("span", "badge", cap.full ? "kit " + (d.kit_version || "3.7") : "limited"));
+    st.appendChild(document.createTextNode(" " + (why ? "Settings: " + why + "." : "Settings can be changed (token set).")));
+    if (!cap.full && !readOnly() && Array.isArray(cap.actions) && cap.actions.length) {
+      st.appendChild(document.createTextNode(" Available here: " + cap.actions.join(", ") + "."));
+    }
+    root.appendChild(st);
+    var errs = [];
+    if (d.overlay_error) errs.push("Overlay: " + d.overlay_error);
+    if (Array.isArray(d.errors)) errs = errs.concat(d.errors.map(String));
+    errs.forEach(function (t) { root.appendChild(el("p", "ctl-err", "⚠ " + t)); });
+    renderRunner(root, d);
+    renderForms(root, d);
+    renderOverrides(root, d);
+    renderTasks(root, d);
+    renderRequests(root, d);
+    renderPresets(root, d);
+    renderHistory(root, d);
+    renderGated(root, d, why);
+    renderPolicy(root);
+    renderAlerts(root);
+    renderToken(root);
+    var cat = Array.isArray(d.catalogue) ? d.catalogue : [], vals = d.values || {};
+    var nkeys = cat.filter(function (k) { return k && k.key; }).length;
+    var all = ctlPanel(root, "all", "All settings (" + nkeys + ")", readOnly());
+    if (!cat.length) {
+      all.appendChild(el("p", "muted", "No settings table: " + (why || "the project reports no keys") + "."));
+      return;
+    }
+    var runner = !!(d.state && d.state.runner_active);
+    var wrap = el("div", "tablewrap"), tb = el("table", "fin ctl-table");
+    var thr = el("tr");
+    ["Setting", "Value", "Source", "Since"].forEach(function (h) { thr.appendChild(el("th", null, h)); });
+    var thead = el("thead"); thead.appendChild(thr); tb.appendChild(thead);
+    var body = el("tbody"), group = null;
+    cat.forEach(function (k) {
+      if (!k || !k.key) return;
+      if (k.group !== group) {
+        group = k.group;
+        var gr = el("tr", "ctl-group"), gc = el("th", null, group || "Other"); gc.colSpan = 4; gc.scope = "colgroup";
+        gr.appendChild(gc); body.appendChild(gr);
+      }
+      var v = vals[k.key] || {}, tr = el("tr");
+      var nm = el("td", "name");
+      nm.appendChild(el("span", "lbl", k.label || k.key));
+      if (k.label && k.label !== k.key) nm.appendChild(el("span", "sub muted", k.key));
+      if (k.help) nm.title = String(k.help);
+      tr.appendChild(nm);
+      var vc = el("td", "ctl-val", valueText(v.value));
+      if (v.below && v.source === "overlay") vc.appendChild(el("span", "sub muted", "below: " + valueText(v.below.value) + " (" + (v.below.source || "default") + ")"));
+      tr.appendChild(vc);
+      var src = v.source || "default";
+      var sc = el("td"); sc.appendChild(el("span", "badge src-" + src.replace(/[^a-z.-]/g, ""), src === "env" && !runner ? "env (at next start)" : src));
+      tr.appendChild(sc);
+      tr.appendChild(el("td", "num", k.since ? "since " + k.since : "–"));
+      body.appendChild(tr);
+    });
+    tb.appendChild(body); wrap.appendChild(tb); all.appendChild(wrap);
+  }
+
+  // ---------- Runner panel (CONTROLS § 10.2 item 1, § 10.4, S023) ----------
+  var LS_CTLOPEN = "loopweb.ctlopen";
+  var R = { msg: null, busy: false, wait: null }; // msg = {text, ok}: the last action's result, kept across re-renders
+  function ctlOpen(id, dflt) {
+    var m = {}; try { m = JSON.parse(load(LS_CTLOPEN) || "{}") || {}; } catch (e) { m = {}; }
+    return m[id] === undefined ? dflt : !!m[id];
+  }
+  // An old-kit platform (CONTROLS § 1.7): every 3.7 control area shows as a closed, disabled panel that
+  // names the gate, so the owner sees what the upgrade brings. Nothing in it can be changed.
+  var GATED_PANELS = [["form-Time", "Time settings"], ["form-Models", "Models settings"], ["form-Budget", "Budget settings"],
+    ["form-Retries", "Retries settings"], ["form-Worker", "Worker settings"], ["overrides", "Rung overrides"],
+    ["tasks", "Tasks and queue"], ["requests", "Requests"], ["presets", "Presets"], ["history", "History"]];
+  function renderGated(root, d, why) {
+    if ((d.capabilities || {}).full || readOnly()) return;
+    GATED_PANELS.forEach(function (g) {
+      var p = ctlPanel(root, g[0], g[1] + " — " + (why || "needs kit 3.7"), false);
+      p.classList.add("ctl-gated");
+      line(p, "card-sub ctl-why-off", "Disabled: " + (why || "needs kit 3.7"));
+    });
+  }
+  function ctlPanel(root, id, title, dflt) {
+    var det = el("details", "ctl-panel"); det.id = "ctl-p-" + id; det.open = ctlOpen(id, dflt);
+    det.appendChild(el("summary", null, title));
+    det.addEventListener("toggle", function () {
+      var m = {}; try { m = JSON.parse(load(LS_CTLOPEN) || "{}") || {}; } catch (e) { m = {}; }
+      m[id] = det.open; store(LS_CTLOPEN, JSON.stringify(m));
+    });
+    root.appendChild(det); return det;
+  }
+  function epochOf(v) { var n = typeof v === "number" ? v : parseFloat(v); return isFinite(n) && n > 0 ? n : null; }
+  function errText(r) {
+    var d = r.data || {};
+    var t = d.error || d.reason || (r.status ? "HTTP " + r.status : "no answer");
+    return String(t) + (d.field ? " (" + d.field + ")" : "");
+  }
+  function resultText(d) {
+    if (!d) return "done";
+    if (d.result === "pending") return "queued" + (d.waiting ? " (" + d.waiting + ")" : "");
+    var out = d.output ? String(d.output).trim().split("\n").pop() : "";
+    return (d.result || "done") + (out ? ": " + out.slice(0, 200) : "");
+  }
+  // Send one action or control change; the result or the server's refusal shows in the panel.
+  function runAct(label, path, body, after) {
+    if (R.busy) return;
+    R.busy = true; R.msg = { text: label + "…", ok: true }; renderControls();
+    post(path, Object.assign({ p: S.pid }, body)).then(function (r) {
+      R.busy = false;
+      R.msg = r.ok ? { text: "✓ " + label + ": " + resultText(r.data), ok: true } : { text: "✗ " + label + " refused: " + errText(r), ok: false };
+      if (r.ok && after) after();
+      renderControls(); fetchControls();
+    });
+  }
+  function act(label, action, args, confirm, after) {
+    runAct(label, "/api/action", { action: action, args: args || {}, confirm: confirm === undefined ? null : confirm }, after);
+  }
+  // Modal dialog (one at a time): build(body) fills it; ok() returns false to keep it open.
+  function dialog(title, build, okLabel, ok) {
+    var dl = $("ctl-dialog");
+    if (!dl) { dl = el("dialog", "ctl-dialog"); dl.id = "ctl-dialog"; document.body.appendChild(dl); }
+    clear(dl);
+    var f = el("form", "ctl-dlg-form"); f.method = "dialog";
+    var h = el("h3", null, title); h.id = "ctl-dialog-title"; f.appendChild(h);
+    dl.setAttribute("aria-labelledby", "ctl-dialog-title");
+    var body = el("div", "ctl-dlg-body"); f.appendChild(body);
+    var bar_ = el("div", "ctl-btns");
+    var okB = el("button", "chip on", okLabel); okB.type = "submit";
+    var noB = el("button", "chip", "Cancel"); noB.type = "button";
+    noB.addEventListener("click", function () { dl.close(); });
+    bar_.appendChild(okB); bar_.appendChild(noB); f.appendChild(bar_);
+    f.addEventListener("submit", function (ev) { ev.preventDefault(); if (ok() !== false) dl.close(); });
+    dl.appendChild(f);
+    build(body, okB);
+    if (typeof dl.showModal === "function") { if (!dl.open) dl.showModal(); } else dl.setAttribute("open", "");
+    var first = body.querySelector("input, select"); if (first) first.focus(); else okB.focus();
+  }
+  function radio(parent, name, value, label, help, checked) {
+    var lb = el("label", "ctl-radio"), r = el("input"); r.type = "radio"; r.name = name; r.value = value; r.checked = !!checked;
+    lb.appendChild(r); lb.appendChild(el("span", "lbl", " " + label));
+    if (help) lb.appendChild(el("span", "sub muted", help));
+    parent.appendChild(lb); return r;
+  }
+  function picked(parent, name) { var r = parent.querySelector("input[name=" + name + "]:checked"); return r ? r.value : null; }
+  function localToEpoch(v) { // "YYYY-MM-DDTHH:MM" in the chosen display zone → epoch seconds
+    var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(v || ""); if (!m) return null;
+    return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) / 1000 - S.tz * 60;
+  }
+  function epochToLocal(ts) {
+    var d = new Date((ts + S.tz * 60) * 1000);
+    return d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate()) + "T" + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
+  }
+  function waitInfo(st) { // the current hold, window, guard, slot or usage wait → {kind, reason, until, since}
+    var w = st.wait || (S.snap && S.snap.controls && S.snap.controls.wait) || null;
+    if (w && (w.kind || w.reason || w.text)) {
+      return { kind: w.kind || "wait", reason: w.reason || w.text || "", until: epochOf(w.until), since: epochOf(w.since) };
+    }
+    if (st.hold) return { kind: "hold", reason: st.hold.reason || "paused by the owner", until: epochOf(st.hold.until), since: null };
+    if (S.snap && num(S.snap.waiting_until) && S.snap.waiting_until > now())
+      return { kind: "wait", reason: S.snap.wait || "", until: S.snap.waiting_until, since: null };
+    return null;
+  }
+  var WAIT_KIND = { hold: "paused (owner hold)", window: "outside the run window", guard: "plan-usage guard", slot: "waiting for a machine slot",
+    usage: "usage limit", limit: "usage limit", budget: "budget reached", env: "environment fault back-off" };
+  function waitText(w, t) {
+    var s = "◐ Why waiting: " + (WAIT_KIND[w.kind] || w.kind) + (w.reason && w.reason !== w.kind ? " — " + w.reason : "");
+    if (w.until) s += " · until " + at(w.until) + " " + tzLabel(S.tz) + " (in " + span(Math.max(0, w.until - t)) + (w.until - t < 3600 ? ", " + mss(Math.max(0, w.until - t)) : "") + ")";
+    else s += w.kind === "hold" ? " · until released" : " · no end time";
+    if (w.since) s += " · since " + at(w.since);
+    return s;
+  }
+  function tickControls(t) {
+    if (R.wait && R.wait.node.isConnected) R.wait.node.textContent = waitText(R.wait.w, t);
+  }
+  function boundaryWord(b) { return b === "program" ? "phase" : b; } // API value -> owner's word
+  function btn(parent, label, action, onClick, reasons, extraWhy) {
+    var why = extraWhy || ctlReason(action);
+    var b = el("button", "chip", label); b.type = "button";
+    if (readOnly()) return b; // read-only server: values only, no button (DRAWER § 2.8); the node stays detached
+    if (why || R.busy) {
+      b.disabled = true; b.title = why || "busy";
+      if (why) { (reasons[why] = reasons[why] || []).push(label); }
+    } else b.addEventListener("click", onClick);
+    parent.appendChild(b); return b;
+  }
+  // One runner state line for the Runner panel and the drawer head (DRAWER § 2.6 item 3).
+  function runnerStateText(st, step, w) {
+    return !st.runner_active ? (st.hold ? "○ stopped · paused" : "○ stopped") :
+      w && w.kind === "hold" ? "◐ paused" : w ? "◐ waiting" : st.stop_after_program ? "● running · stopping after phase" : step ? "● running " + step : "● between steps";
+  }
+  function runnerStateClass(st, w) { return st.runner_active ? (w ? "st-warn" : "st-ok") : "st-muted"; }
+  function runnerWait(st) { return st.runner_active ? waitInfo(st) : (st.hold ? waitInfo({ hold: st.hold }) : null); }
+  function runnerStep(st) {
+    var cur = st.current || null, snapCur = S.snap && S.snap.current;
+    return (cur && cur.step) || (snapCur && snapCur.id) || null;
+  }
+  // Sticky drawer head (DRAWER § 2.6): platform and kit, the lock copy, runner state and the quick actions
+  // Stop after step · Resume · Pause…, gated and posted exactly like the Runner panel's buttons.
+  function renderDrawerHead() {
+    var plat = $("ctl-drawer-plat"), quick = $("ctl-drawer-quick"), d = C.data;
+    if (plat) {
+      var p = S.platforms.filter(function (x) { return x.id === S.pid; })[0];
+      var kit = (p && p.kit_version) || (d && d.kit_version); // the project's own kit (kit_installed = machine's)
+      plat.textContent = (p ? p.name : S.pid || "") + (kit ? " · kit " + kit : "");
+      plat.title = plat.textContent;
+    }
+    renderLock();
+    if (!quick) return;
+    clear(quick);
+    if (!d) { quick.appendChild(el("p", "muted small", C.error ? "Controls unavailable: " + C.error : "Loading controls…")); return; }
+    var st = d.state || {}, w = runnerWait(st);
+    line(quick, "ctl-state " + runnerStateClass(st, w), runnerStateText(st, runnerStep(st), w));
+    if (readOnly()) return;
+    var reasons = {}, row = el("div", "ctl-btns");
+    btn(row, "Stop after step", "stop", function () { act("Stop after step", "stop"); }, reasons).id = "dq-stop";
+    btn(row, "Resume", "resume", function () { act("Resume", "resume"); }, reasons).id = "dq-resume";
+    btn(row, "Pause…", "pause", function () { pauseDialog(); }, reasons).id = "dq-pause";
+    quick.appendChild(row);
+    var whys = Object.keys(reasons);
+    if (whys.length) line(quick, "card-sub ctl-why-off", "Disabled: " + whys.join("; "));
+    if (R.msg) line(quick, "ctl-res small " + (R.msg.ok ? "st-ok" : "st-bad"), R.msg.text).setAttribute("role", "status");
+  }
+  function renderRunner(root, d) {
+    var st = d.state || {}, cur = st.current || null, snapCur = S.snap && S.snap.current;
+    var step = (cur && cur.step) || (snapCur && snapCur.id) || null;
+    var prog = (cur && cur.program) || (S.snap && S.snap.program) || null;
+    var p = ctlPanel(root, "runner", "Runner", true);
+    R.wait = null;
+    var w = st.runner_active ? waitInfo(st) : (st.hold ? waitInfo({ hold: st.hold }) : null);
+    var sap = st.stop_after_program;
+    line(p, "ctl-state card-value " + runnerStateClass(st, w), runnerStateText(st, step, w));
+    var facts = [];
+    if (st.stop_flag) facts.push("⚑ stop requested: ends after the current step");
+    if (sap) facts.push("⚑ stopping after phase " + (sap.program || "current") + (String(sap.stay) === "1" ? " (stays stopped)" : ""));
+    if (st.hold) facts.push("⏸ paused " + (epochOf(st.hold.until) ? "until " + at(epochOf(st.hold.until)) : "until released") + (st.hold.reason ? " — " + st.hold.reason : "") + (st.hold.by ? " (by " + st.hold.by + ")" : ""));
+    if (st.kill) facts.push("✖ kill pending: " + (st.kill.step || "?") + ", mode " + (st.kill.mode || "?"));
+    if (st.upgrade) facts.push("⇪ upgrade pending at the next " + boundaryWord(st.upgrade.at || "step") + " boundary");
+    if (st.upgrade_available) facts.push("kit " + st.upgrade_available.to + " is installed (this project: " + st.upgrade_available.from + ")");
+    facts.push("autostart " + (st.autostart ? "on" : "off"));
+    facts.forEach(function (f) { line(p, "card-line", f); });
+    if (w) {
+      R.wait = { node: line(p, "card-line st-warn ctl-why", ""), w: w };
+      R.wait.node.setAttribute("role", "status");
+      tickControls(now());
+    } else line(p, "card-sub", st.runner_active ? "Why waiting: not waiting" : "");
+
+    var reasons = {}, row = el("div", "ctl-btns");
+    btn(row, "Stop after step", "stop", function () { act("Stop after step", "stop"); }, reasons);
+    btn(row, "Resume", "resume", function () { act("Resume", "resume"); }, reasons);
+    if (sap) btn(row, "Cancel stop after phase", "stop-after-program", function () { act("Cancel stop after phase", "stop-after-program", { cancel: true }); }, reasons);
+    else btn(row, "Stop after phase…", "stop-after-program", function () {
+      var also;
+      dialog("Stop after phase", function (b) {
+        b.appendChild(el("p", null, "The runner stops when phase " + (prog || "(current)") + " is finished, before the next queued phase starts."));
+        b.appendChild(el("p", "muted", st.autostart ? "Autostart is on: the watchdog will start the runner again later (on the next queued phase) unless you tick Stay stopped."
+          : "Autostart is off: the runner stays stopped until you resume it."));
+        var lb = el("label", "ctl-radio"); also = el("input"); also.type = "checkbox"; also.checked = false;
+        lb.appendChild(also); lb.appendChild(el("span", null, " Stay stopped after it (sets the stop flag when the phase ends, so the watchdog does not restart it)"));
+        b.appendChild(lb);
+      }, "Stop after phase", function () {
+        var a = { program: "current" };
+        if (also.checked) a.stay = true;
+        act("Stop after phase", "stop-after-program", a);
+      });
+    }, reasons);
+    btn(row, "Pause…", "pause", function () { pauseDialog(); }, reasons);
+    if (st.hold) btn(row, "Release", "release", function () { act("Release", "release"); }, reasons);
+    btn(row, "Kill now…", "kill", function () { killDialog(step); }, reasons, step && st.runner_active ? null : (ctlReason("kill") || "no step is running"));
+    btn(row, st.autostart ? "Autostart: turn off" : "Autostart: turn on", "autostart", function () {
+      act(st.autostart ? "Autostart off" : "Autostart on", "autostart", { state: st.autostart ? "off" : "on" });
+    }, reasons);
+    if (st.upgrade) btn(row, "Cancel upgrade", "upgrade", function () { act("Cancel upgrade", "upgrade", { cancel: true }); }, reasons);
+    else if (st.upgrade_available) {
+      ["step", "program"].forEach(function (bd) {
+        btn(row, "Upgrade at next " + boundaryWord(bd) + "…", "upgrade", function () {
+          dialog("Upgrade the kit", function (b) {
+            b.appendChild(el("p", null, "Upgrade this project's kit from " + st.upgrade_available.from + " to " + st.upgrade_available.to +
+              " at the next " + boundaryWord(bd) + " boundary."));
+            b.appendChild(el("p", "muted", "The runner stops there, install.sh runs and commits, then the runner starts again."));
+          }, "Upgrade at next " + boundaryWord(bd), function () { act("Upgrade at next " + boundaryWord(bd), "upgrade", { at: bd }); });
+        }, reasons);
+      });
+    }
+    if (row.firstChild) p.appendChild(row);
+
+    // Max iterations: a key (§ 8.1), set through /api/control. Read-only: the value is in All settings.
+    var mi = (d.values || {}).MAX_ITERATIONS, miWhy = ctlReason();
+    if (!readOnly() && (mi || (d.catalogue || []).some(function (k) { return k && k.key === "MAX_ITERATIONS"; }))) {
+      var f = el("form", "ctl-inline");
+      var lb = el("label", null, "Max iterations "), inp = el("input");
+      inp.type = "text"; inp.setAttribute("inputmode", "numeric"); inp.size = 7; inp.id = "ctl-maxit";
+      inp.value = mi && mi.value !== undefined && mi.value !== null ? String(mi.value) : "0";
+      lb.htmlFor = "ctl-maxit"; f.appendChild(lb); f.appendChild(inp);
+      f.appendChild(el("span", "muted small", " 0 = no limit · " + (mi && mi.source ? mi.source : "default") + " "));
+      var sb = el("button", "chip", "Set"); sb.type = "submit"; f.appendChild(sb);
+      if (miWhy || R.busy) { inp.disabled = true; sb.disabled = true; sb.title = miWhy || "busy"; if (miWhy) (reasons[miWhy] = reasons[miWhy] || []).push("Max iterations"); }
+      f.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        var v = inp.value.trim();
+        if (!/^\d{1,6}$/.test(v)) { R.msg = { text: "✗ Max iterations: enter a whole number (0 = no limit)", ok: false }; renderControls(); return; }
+        runAct("Max iterations = " + v, "/api/control", { op: "set", key: "MAX_ITERATIONS", value: v });
+      });
+      p.appendChild(f);
+    }
+    Object.keys(reasons).forEach(function (why) { line(p, "card-sub ctl-why-off", "Disabled (" + reasons[why].join(", ") + "): " + why); });
+    if (R.msg) {
+      var m = line(p, "ctl-res " + (R.msg.ok ? "st-ok" : "st-bad"), R.msg.text);
+      m.setAttribute("role", "status");
+    }
+  }
+  function pauseDialog() {
+    var body;
+    dialog("Pause the runner", function (b) {
+      body = b;
+      b.appendChild(el("p", "muted", "The runner stays alive and starts no new step; the running step finishes. Times are in " + tzLabel(S.tz) + "."));
+      var r1 = radio(b, "pmode", "hours", "For N hours", null, true);
+      var h = el("input"); h.type = "text"; h.setAttribute("inputmode", "decimal"); h.value = "2"; h.size = 6; h.name = "phours";
+      h.setAttribute("aria-label", "Hours (0.25 to 720)"); r1.parentNode.appendChild(h); r1.parentNode.appendChild(el("span", "muted small", " hours (0.25–720)"));
+      var r2 = radio(b, "pmode", "until", "Until a time", null, false);
+      var u = el("input"); u.type = "datetime-local"; u.name = "puntil"; u.value = epochToLocal(Math.ceil(now() / 3600) * 3600 + 3600);
+      u.setAttribute("aria-label", "Until (" + tzLabel(S.tz) + ")"); r2.parentNode.appendChild(u);
+      radio(b, "pmode", "indefinite", "Until released", "Only Release (or Resume) ends it.", false);
+      var rl = el("label", "ctl-radio", "Reason (optional) "), rs = el("input"); rs.type = "text"; rs.name = "preason"; rs.maxLength = 120;
+      rl.appendChild(rs); b.appendChild(rl);
+      b.appendChild(el("p", "ctl-err", "")).id = "ctl-dlg-err";
+    }, "Pause", function () {
+      var mode = picked(body, "pmode"), err = $("ctl-dlg-err"), args = {}, until = null;
+      var reason = body.querySelector("input[name=preason]").value.trim();
+      if (mode === "hours") {
+        var hv = body.querySelector("input[name=phours]").value.trim();
+        if (!/^\d{1,3}(\.\d{1,2})?$/.test(hv) || +hv < 0.25 || +hv > 720) { err.textContent = "Hours: a number from 0.25 to 720."; return false; }
+        args.hours = hv; until = now() + 3600 * hv;
+      } else if (mode === "until") {
+        until = localToEpoch(body.querySelector("input[name=puntil]").value);
+        if (!until || until <= now()) { err.textContent = "Until: pick a time in the future."; return false; }
+        args.until = Math.round(until);
+      } else args.indefinite = true;
+      if (reason) args.reason = reason;
+      var label = mode === "indefinite" ? "Pause until released" : "Pause until " + at(until);
+      if (mode === "indefinite" || until - now() > 86400) { // § 10.4: longer than 24 h or until released → confirm
+        if (!err.dataset.confirmed) {
+          err.dataset.confirmed = "1";
+          err.textContent = mode === "indefinite" ? "This pause has no end: press Pause again to confirm." :
+            "This pause lasts until " + at(until) + " " + tzLabel(S.tz) + " (more than 24 h): press Pause again to confirm.";
+          return false;
+        }
+      }
+      act(label, "pause", args);
+    });
+    var radios = body.querySelectorAll("input[name=pmode]"), e0 = $("ctl-dlg-err");
+    Array.prototype.forEach.call(body.querySelectorAll("input"), function (i) {
+      i.addEventListener("input", function () { delete e0.dataset.confirmed; e0.textContent = ""; });
+      i.addEventListener("change", function () { delete e0.dataset.confirmed; e0.textContent = ""; });
+    });
+    void radios;
+  }
+  var KILL_MODES = [
+    ["retry", "Retry on the same rung", "The step starts again on the same model; not counted as a stall."],
+    ["escalate", "Escalate", "The step starts again one rung stronger."],
+    ["defer", "Defer the step", "The step is marked deferred and goes to the owner queue; the runner moves on."],
+    ["stop", "Stop the runner", "The attempt ends and the runner stops."]];
+  function killDialog(step) {
+    if (!step) return;
+    var body, okBtn, typed;
+    dialog("Kill step " + step + " now", function (b, okB) {
+      body = b; okBtn = okB;
+      b.appendChild(el("p", null, "The running attempt of " + step + " is ended at once. Its uncommitted work stays in the working tree for the next attempt."));
+      var fs = el("fieldset", "ctl-fs"); fs.appendChild(el("legend", null, "After the kill"));
+      KILL_MODES.forEach(function (m, i) { radio(fs, "kmode", m[0], m[1], m[2], i === 0); });
+      b.appendChild(fs);
+      var lb = el("label", "ctl-radio", "Type the step id (" + step + ") to confirm ");
+      typed = el("input"); typed.type = "text"; typed.autocomplete = "off"; typed.spellcheck = false; typed.size = 8; typed.name = "kstep";
+      lb.appendChild(typed); b.appendChild(lb);
+      okB.disabled = true;
+      typed.addEventListener("input", function () { okBtn.disabled = typed.value.trim() !== step; });
+    }, "Kill now", function () {
+      if (typed.value.trim() !== step) return false;
+      var mode = picked(body, "kmode") || "retry";
+      act("Kill " + step + " (" + mode + ")", "kill", { step: step, mode: mode }, step);
+    });
+  }
+
+  // ---------- Settings forms from the catalogue (CONTROLS § 10.2 item 2, § 10.3, S024) ----------
+  // No hand-written key list: every key of a group in FORM_GROUPS gets the widget of its catalogue type.
+  // Edits stay in F across re-renders (SSE refetches) until applied or discarded; the server's message
+  // for a key shows under its field.
+  var FORM_GROUPS = ["Time", "Models", "Budget", "Retries", "Worker"];
+  var ADVANCED_TYPES = { ladder: 1, ere: 1 };
+  var F = { pid: null, edits: {}, errs: {}, msg: null, busy: false };
+  var DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+  function formState() {
+    if (F.pid !== S.pid) { F.pid = S.pid; F.edits = {}; F.errs = {}; F.msg = null; }
+    return F;
+  }
+  function ladderOf(d) {
+    var v = d && d.values && d.values.LOOP_LADDER;
+    return String(v && v.value || "").split(/\s+/).filter(Boolean);
+  }
+  function durText(secs) {
+    if (!num(secs)) return "";
+    if (secs % 86400 === 0 && secs >= 86400 * 2) return secs / 86400 + "d";
+    if (secs % 3600 === 0 && secs >= 3600) return secs / 3600 + "h";
+    if (secs % 60 === 0 && secs >= 60) return secs / 60 + "m";
+    return secs + "s";
+  }
+  function rangeHint(k) {
+    var t = k.type, lo = k.lo, hi = k.hi, h = [];
+    if (num(lo) && num(hi)) h.push(t === "duration" ? durText(lo) + "–" + durText(hi) : lo + "–" + hi);
+    else if (num(hi)) h.push("max " + (t === "money" ? "$" : "") + (hi % 1e9 === 0 ? hi / 1e9 + "G" : hi % 1e6 === 0 ? hi / 1e6 + "M" : hi));
+    if (t === "percent") h.push("0–100 %");
+    // 0 switches the limit off: these types, a 0 allowed outside the range, or an int that defaults to 0.
+    if ({ ratio: 1, percent: 1, count: 1, money: 1 }[t] || k.zero_ok || (t === "int" && lo === 0 && k["default"] === "0")) h.push("0 = off");
+    if (t === "count") h.push("k, M, G allowed");
+    return h.join(" · ");
+  }
+  function appliesText(a) {
+    return a === "next" ? "next attempt" : a === "wait" ? "in waits" : a || "";
+  }
+  // Windows grammar (§ 7.1): "<days> <HH:MM>-<HH:MM>" joined by ";". days: daily | mon-fri | sat,sun | mon.
+  function parseDays(s) {
+    var out = {};
+    String(s).toLowerCase().split(",").forEach(function (part) {
+      part = part.trim(); if (!part) return;
+      if (part === "daily") { DAYS.forEach(function (x) { out[x] = 1; }); return; }
+      var m = part.split("-"), a = DAYS.indexOf(m[0]), b = m.length > 1 ? DAYS.indexOf(m[1]) : a;
+      if (a < 0 || b < 0) return;
+      for (var i = a; ; i = (i + 1) % 7) { out[DAYS[i]] = 1; if (i === b) break; }
+    });
+    return out;
+  }
+  function parseWindows(s) {
+    return String(s || "").split(";").map(function (e) { return e.trim(); }).filter(Boolean).map(function (e) {
+      var m = /^(\S+)\s+(\d{1,2}:\d{2})-(\d{1,2}:\d{2})$/.exec(e);
+      return m ? { days: parseDays(m[1]), from: m[2], to: m[3] } : { days: {}, from: "", to: "", raw: e };
+    });
+  }
+  function daysText(days) {
+    var on = DAYS.filter(function (x) { return days[x]; });
+    if (on.length === 7) return "daily";
+    var a = DAYS.indexOf(on[0]), contiguous = on.length > 2 && on.every(function (x, i) { return DAYS.indexOf(x) === a + i; });
+    return contiguous ? on[0] + "-" + on[on.length - 1] : on.join(",");
+  }
+  function windowsText(rows) {
+    return rows.map(function (r) { return r.raw !== undefined ? r.raw : daysText(r.days) + " " + r.from + "-" + r.to; }).join("; ");
+  }
+  function splitDuration(v) {
+    var m = /^(\d+)([smhd]?)$/.exec(String(v || "").trim());
+    return m ? { n: m[1], u: m[2] || "s" } : { n: String(v || ""), u: "m" };
+  }
+  var TZ_LIST = null;
+  function tzList() {
+    if (TZ_LIST === null) {
+      try { TZ_LIST = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : []; } catch (e) { TZ_LIST = []; }
+    }
+    return TZ_LIST;
+  }
+  function option(sel, value, text) { var o = el("option", null, text); o.value = value; sel.appendChild(o); return o; }
+  // One widget per catalogue type; set(v) records an edit (a string in the § 7.1 grammar).
+  function fieldWidget(k, cur, ladder, set, disabled) {
+    var id = "ctl-f-" + k.key, t = k.type, box = el("div", "ctl-widget"), first = null;
+    function text(mode) {
+      var i = el("input"); i.type = "text"; i.id = id; i.value = cur; i.disabled = disabled;
+      if (mode) i.setAttribute("inputmode", mode);
+      i.addEventListener("input", function () { set(i.value.trim()); });
+      return i;
+    }
+    if (t === "bool") {
+      var c = el("input"); c.type = "checkbox"; c.id = id; c.checked = cur === "1" || cur === "true"; c.disabled = disabled;
+      c.setAttribute("role", "switch");
+      var lb = el("label", "ctl-switch"), st = el("span", null, c.checked ? " on" : " off"); lb.appendChild(c); lb.appendChild(st);
+      c.addEventListener("change", function () { st.textContent = c.checked ? " on" : " off"; set(c.checked ? "1" : "0"); });
+      box.appendChild(lb); first = c;
+    } else if (t === "enum" || t === "rung") {
+      var s = el("select"); s.id = id; s.disabled = disabled;
+      var opts = t === "enum" ? (k.choices || []) : ladder.slice();
+      if (t === "rung" && k.empty_ok) option(s, "", "none");
+      if (cur && opts.indexOf(cur) < 0) option(s, cur, cur + " (not in ladder)");
+      opts.forEach(function (o) { option(s, o, t === "rung" ? rungText(o) : o); });
+      s.value = cur;
+      s.addEventListener("change", function () { set(s.value); });
+      box.appendChild(s); first = s;
+    } else if (t === "rungs") {
+      var have = String(cur).split(/\s+/).filter(Boolean), fs = el("fieldset", "ctl-checks");
+      fs.appendChild(el("legend", "sub muted", "none ticked = every rung allowed"));
+      ladder.forEach(function (r, i) {
+        var l = el("label", "ctl-check"), cb = el("input"); cb.type = "checkbox"; cb.value = r; cb.checked = have.indexOf(r) >= 0;
+        cb.disabled = disabled; if (!i) { cb.id = id; first = cb; }
+        cb.addEventListener("change", function () {
+          set(Array.prototype.filter.call(fs.querySelectorAll("input"), function (x) { return x.checked; })
+            .map(function (x) { return x.value; }).join(" "));
+        });
+        l.appendChild(cb); l.appendChild(el("span", null, " " + rungText(r))); fs.appendChild(l);
+      });
+      box.appendChild(fs);
+    } else if (t === "duration") {
+      var dv = splitDuration(cur), n = el("input"), u = el("select");
+      n.type = "text"; n.id = id; n.size = 6; n.value = dv.n; n.disabled = disabled; n.setAttribute("inputmode", "numeric");
+      u.disabled = disabled; u.setAttribute("aria-label", (k.label || k.key) + " unit");
+      [["s", "seconds"], ["m", "minutes"], ["h", "hours"], ["d", "days"]].forEach(function (x) { option(u, x[0], x[1]); });
+      u.value = dv.u;
+      function dset() { var nv = n.value.trim(); set(nv === "" ? "" : nv + (u.value === "s" ? "" : u.value)); }
+      n.addEventListener("input", dset); u.addEventListener("change", dset);
+      box.appendChild(n); box.appendChild(u); first = n;
+    } else if (t === "windows") {
+      first = windowsEditor(box, id, cur, set, disabled);
+    } else if (t === "tz") {
+      var zones = tzList();
+      if (zones.length) {
+        var z = el("select"); z.id = id; z.disabled = disabled;
+        option(z, "", "runner's local time");
+        if (zones.indexOf("UTC") < 0) option(z, "UTC", "UTC");
+        if (cur && cur !== "UTC" && zones.indexOf(cur) < 0) option(z, cur, cur);
+        zones.forEach(function (x) { option(z, x, x); });
+        z.value = cur;
+        z.addEventListener("change", function () { set(z.value); });
+        box.appendChild(z); first = z;
+      } else { first = text(); first.placeholder = "e.g. Europe/Istanbul (empty = local)"; box.appendChild(first); }
+    } else if ({ int: 1, ratio: 1, percent: 1, count: 1, money: 1 }[t]) {
+      if (t === "money") box.appendChild(el("span", "muted", "$ "));
+      first = text("decimal"); first.size = 10; box.appendChild(first);
+      if (t === "percent") box.appendChild(el("span", "muted", " %"));
+    } else { // names, ladder, ere and any type a later kit adds
+      first = text(); first.className = "ctl-wide"; box.appendChild(first);
+    }
+    if (first) first.setAttribute("aria-describedby", id + "-msg");
+    return box;
+  }
+  function windowsEditor(box, id, cur, set, disabled) {
+    var rows = parseWindows(cur), list = el("div", "ctl-win"), raw = el("div", "sub muted ctl-raw"), first = null;
+    function emit() { var s = windowsText(rows); raw.textContent = s ? "= " + s : "= always (no window)"; set(s); }
+    function draw() {
+      clear(list);
+      rows.forEach(function (r, ri) {
+        var row = el("div", "ctl-win-row");
+        if (r.raw !== undefined) row.appendChild(el("span", "ctl-err", "unreadable entry kept as is: " + r.raw + " "));
+        else {
+          var all = DAYS.every(function (x) { return r.days[x]; });
+          var dl = el("button", "chip small" + (all ? " on" : ""), "Daily"); dl.type = "button"; dl.disabled = disabled;
+          dl.setAttribute("aria-pressed", all ? "true" : "false");
+          dl.addEventListener("click", function () { DAYS.forEach(function (x) { r.days[x] = all ? 0 : 1; }); draw(); emit(); });
+          row.appendChild(dl);
+          DAYS.forEach(function (x) {
+            var b = el("button", "chip small" + (r.days[x] ? " on" : ""), x.charAt(0).toUpperCase() + x.slice(1)); b.type = "button";
+            b.disabled = disabled; b.setAttribute("aria-pressed", r.days[x] ? "true" : "false");
+            b.addEventListener("click", function () { r.days[x] = r.days[x] ? 0 : 1; draw(); emit(); });
+            row.appendChild(b);
+          });
+          ["from", "to"].forEach(function (w) {
+            var lb = el("label", "ctl-time", w + " "), i = el("input"); i.type = "text"; i.size = 5; i.placeholder = "HH:MM";
+            i.value = r[w]; i.disabled = disabled; i.setAttribute("inputmode", "numeric");
+            if (ri === 0 && w === "from") { i.id = id; first = i; }
+            i.addEventListener("input", function () { r[w] = i.value.trim(); emit(); });
+            lb.appendChild(i); row.appendChild(lb);
+          });
+        }
+        var rm = el("button", "chip small", "Remove"); rm.type = "button"; rm.disabled = disabled;
+        rm.setAttribute("aria-label", "Remove window " + (ri + 1));
+        rm.addEventListener("click", function () { rows.splice(ri, 1); draw(); emit(); });
+        row.appendChild(rm); list.appendChild(row);
+      });
+    }
+    draw();
+    var add = el("button", "chip small", "Add window"); add.type = "button"; add.disabled = disabled || rows.length >= 14;
+    add.addEventListener("click", function () { rows.push({ days: parseDays("mon-fri"), from: "09:00", to: "17:00" }); draw(); emit(); });
+    if (!first) { first = add; add.id = id; }
+    box.appendChild(list); box.appendChild(add);
+    raw.textContent = cur ? "= " + cur : "= always (no window)"; box.appendChild(raw);
+    return first;
+  }
+  function renderForms(root, d) {
+    var cat = Array.isArray(d.catalogue) ? d.catalogue : [];
+    if (!cat.length || readOnly()) return; // read-only: the values are in "All settings" (DRAWER § 2.8)
+    var f = formState(), vals = d.values || {}, ladder = ladderOf(d), why = ctlReason(), off = !!why || f.busy;
+    FORM_GROUPS.forEach(function (g) {
+      var keys = LD.formKeys ? LD.formKeys(cat, g)
+        : cat.filter(function (k) { return k && k.key && k.group === g && k.key !== "MAX_ITERATIONS"; });
+      if (!keys.length) return;
+      var p = ctlPanel(root, "form-" + g, g + " settings", false), adv = null;
+      if (why) line(p, "card-sub ctl-why-off", "Disabled: " + why);
+      keys.forEach(function (k) {
+        var v = vals[k.key] || {}, has = Object.prototype.hasOwnProperty.call(f.edits, k.key);
+        var cur = has ? f.edits[k.key] : (v.value === null || v.value === undefined ? "" : String(v.value));
+        var host = p;
+        if (ADVANCED_TYPES[k.type]) {
+          if (!adv) { adv = el("details", "ctl-adv"); adv.appendChild(el("summary", null, "Advanced")); p.appendChild(adv); }
+          host = adv;
+          if (has) adv.open = true;
+        }
+        var row = el("div", "ctl-field" + (has ? " edited" : ""));
+        var head = el("div", "ctl-fhead"), lb = el("label", "lbl", k.label || k.key);
+        lb.htmlFor = "ctl-f-" + k.key; head.appendChild(lb);
+        if (k.label && k.label !== k.key) head.appendChild(el("span", "sub muted", " " + k.key));
+        var src = v.source || "default";
+        head.appendChild(el("span", "badge src-" + src.replace(/[^a-z.-]/g, ""), src));
+        if (has) head.appendChild(el("span", "badge ctl-edited", "edited"));
+        if (src === "overlay" && !has) {
+          var ub = el("button", "chip small", "↺"); ub.type = "button"; ub.disabled = off;
+          var below = v.below ? valueText(v.below.value) + " (" + (v.below.source || "default") + ")" : "the value below";
+          ub.title = "Remove the overlay value: back to " + below; ub.setAttribute("aria-label", "Unset " + k.key + ", back to " + below);
+          ub.addEventListener("click", function () {
+            whatifDialog("Unset " + k.key, "Back to " + below + ".", { unset: [k.key] }, function () { unsetKey(k.key); });
+          });
+          head.appendChild(ub);
+        }
+        row.appendChild(head);
+        row.appendChild(fieldWidget(k, cur, ladder, function (nv) {
+          var base = v.value === null || v.value === undefined ? "" : String(v.value);
+          if (nv === base) delete f.edits[k.key]; else f.edits[k.key] = nv;
+          delete f.errs[k.key];
+          row.classList.toggle("edited", Object.prototype.hasOwnProperty.call(f.edits, k.key));
+          updateFormBar();
+        }, off));
+        var meta = [rangeHint(k), k.since ? "since " + k.since : "", "applies: " + appliesText(k.applies)].filter(Boolean).join(" · ");
+        row.appendChild(el("div", "sub muted", meta));
+        if (k.help) row.title = String(k.help);
+        var msg = el("div", "ctl-fmsg ctl-err", f.errs[k.key] ? "✗ " + f.errs[k.key] : ""); msg.id = "ctl-f-" + k.key + "-msg";
+        if (f.errs[k.key]) msg.setAttribute("role", "alert");
+        row.appendChild(msg);
+        host.appendChild(row);
+      });
+    });
+    var bar = el("div", "ctl-btns ctl-formbar"); bar.id = "ctl-formbar";
+    root.appendChild(bar);
+    updateFormBar();
+  }
+  function updateFormBar() {
+    var bar = $("ctl-formbar"); if (!bar) return;
+    clear(bar);
+    var f = formState(), n = Object.keys(f.edits).length, why = ctlReason();
+    var ap = el("button", "chip on", "Preview and apply (" + n + " change" + (n === 1 ? "" : "s") + ")"); ap.type = "button";
+    ap.disabled = !n || !!why || f.busy; if (why) ap.title = why;
+    ap.addEventListener("click", previewEdits);
+    var dc = el("button", "chip", "Discard"); dc.type = "button"; dc.disabled = !n || f.busy;
+    dc.addEventListener("click", function () { f.edits = {}; f.errs = {}; f.msg = null; renderControls(); });
+    bar.appendChild(ap); bar.appendChild(dc);
+    if (f.msg) { var m = el("span", "ctl-res " + (f.msg.ok ? "st-ok" : "st-bad"), f.msg.text); m.setAttribute("role", "status"); bar.appendChild(m); }
+  }
+  // Sends one `set` per edited key, in catalogue order (floor before ceiling and so on); a refused key keeps
+  // its edit and shows the server's message under its field.
+  function editKeys() {
+    var f = formState(), cat = (C.data && C.data.catalogue) || [];
+    return cat.map(function (k) { return k.key; }).filter(function (k) { return Object.prototype.hasOwnProperty.call(f.edits, k); });
+  }
+  // Preview first (CONTROLS § 10.5): what-if field errors go under the fields and keep Apply disabled.
+  function previewEdits() {
+    var f = formState(), keys = editKeys(), vals = {};
+    if (!keys.length || f.busy) return;
+    keys.forEach(function (k) { vals[k] = f.edits[k]; });
+    whatifDialog("Preview " + keys.length + " change" + (keys.length === 1 ? "" : "s"),
+      keys.map(function (k) { return k + " = " + valueText(vals[k]); }), { values: vals }, applyEdits, function (errs) {
+        Object.keys(errs).forEach(function (k) { if (keys.indexOf(k) >= 0) f.errs[k] = String(errs[k]); });
+        f.msg = errs.rules ? { text: "✗ " + String(errs.rules), ok: false } : f.msg;
+        renderControls();
+      });
+  }
+  function applyEdits() {
+    var f = formState(), pid = S.pid, keys = editKeys();
+    if (!keys.length || f.busy) return;
+    f.busy = true; f.msg = { text: "Applying " + keys.length + "…", ok: true }; renderControls();
+    var ok = 0, bad = 0;
+    keys.reduce(function (p, key) {
+      return p.then(function () {
+        if (pid !== S.pid) return;
+        return post("/api/control", { p: pid, op: "set", key: key, value: f.edits[key] }).then(function (r) {
+          if (r.ok) { ok++; delete f.edits[key]; delete f.errs[key]; }
+          else { bad++; f.errs[key] = String((r.data && (r.data.error || r.data.reason)) || errText(r)); }
+        });
+      });
+    }, Promise.resolve()).then(function () {
+      f.busy = false;
+      if (pid !== S.pid) return;
+      f.msg = { text: (bad ? "✗ " : "✓ ") + ok + " applied" + (bad ? ", " + bad + " refused (see the fields)" : ""), ok: !bad };
+      renderControls(); fetchControls();
+    });
+  }
+  function unsetKey(key) {
+    var f = formState(), pid = S.pid;
+    if (f.busy) return;
+    f.busy = true; f.msg = { text: "Unset " + key + "…", ok: true }; renderControls();
+    post("/api/control", { p: pid, op: "unset", key: key }).then(function (r) {
+      f.busy = false;
+      if (pid !== S.pid) return;
+      if (r.ok) { delete f.errs[key]; f.msg = { text: "✓ " + key + " unset", ok: true }; }
+      else { f.errs[key] = errText(r); f.msg = { text: "✗ unset " + key + " refused", ok: false }; }
+      renderControls(); fetchControls();
+    });
+  }
+
+  // ---------- Rung overrides from the tree (CONTROLS § 7.3, § 10.2 item 3, § 10.3) ----------
+  function phaseId(ph) { var m = /^(T\d{1,3}[a-z]?)\b/.exec(String(ph && ph.name || "")); return m ? m[1] : null; }
+  function overrideOf(slug, target) {
+    var o = C.data && C.data.overrides && C.data.overrides[slug];
+    return o && typeof o === "object" && o[target] ? String(o[target]) : null;
+  }
+  // A small "rung…" button (and the current override) in a pending step or phase row of the active program.
+  function rungButton(tr, slug, target, label) {
+    if (!C.data || !(C.data.capabilities || {}).full || readOnly()) return;
+    var td = tr.firstChild, cur = overrideOf(slug, target), why = ctlReason();
+    if (cur) td.appendChild(el("span", "badge src-overlay ctl-ovr", "override: " + rungText(cur)));
+    var b = el("button", "linkish small ctl-rung", "rung…"); b.type = "button";
+    b.setAttribute("aria-label", "Rung override for " + label);
+    if (why) { b.disabled = true; b.title = why; }
+    else b.addEventListener("click", function (ev) { ev.stopPropagation(); overrideDialog(slug, target, label); });
+    td.appendChild(b);
+  }
+  function overrideDialog(slug, target, label) {
+    var ladder = ladderOf(C.data), cur = overrideOf(slug, target), sel;
+    dialog("Rung for " + label, function (b) {
+      b.appendChild(el("p", "muted", "Phase " + slug + ". The override applies from the next attempt; allowed rungs, floor and ceiling still map it."));
+      var lb = el("label", null, "Model · effort "); sel = el("select"); sel.id = "ctl-ovr-sel"; lb.htmlFor = sel.id;
+      ladder.forEach(function (r) { option(sel, r, rungText(r)); });
+      if (cur) option(sel, "", "clear override (back to the tag)");
+      sel.value = cur || C.data.values && C.data.values.LOOP_DEFAULT_RUNG && C.data.values.LOOP_DEFAULT_RUNG.value || ladder[0] || "";
+      lb.appendChild(sel); b.appendChild(lb);
+      if (cur) b.appendChild(el("p", "sub muted", "Current override: " + rungText(cur)));
+    }, "Preview…", function () {
+      var r = sel.value, ov = {}; ov[target] = r || null;
+      whatifDialog((r ? "Override " + target + " = " + rungText(r) : "Clear override " + target), "Phase " + slug + ".", { overrides: ov }, function () {
+        if (!r) runAct("Clear override " + target, "/api/control", { op: "override", verb: "clear", program: slug, target: target }, renderTree);
+        else runAct("Override " + target + " = " + r, "/api/control", { op: "override", verb: "set", program: slug, target: target, rung: r }, renderTree);
+      });
+      return false; // the shared dialog now holds the preview: keep it open
+    });
+  }
+  // Overrides panel: the active program's overrides with Clear.
+  function renderOverrides(root, d) {
+    if (!(d.capabilities || {}).full) return;
+    var ov = d.overrides || {}, rows = [];
+    Object.keys(ov).forEach(function (slug) {
+      Object.keys(ov[slug] || {}).forEach(function (t) { rows.push([slug, t, String(ov[slug][t])]); });
+    });
+    var p = ctlPanel(root, "overrides", "Rung overrides (" + rows.length + ")", false), why = ctlReason();
+    if (!rows.length) { line(p, "muted", "None. Use “rung…” on a pending step or topic row in the tree."); return; }
+    rows.forEach(function (r) {
+      var row = el("div", "ctl-inline");
+      row.appendChild(el("span", "lbl", r[1]));
+      row.appendChild(el("span", "muted", r[0]));
+      row.appendChild(el("span", null, "→ " + rungText(r[2])));
+      var c = el("button", "chip small", "Clear"); c.type = "button"; c.setAttribute("aria-label", "Clear override " + r[1]);
+      if (why || R.busy) { c.disabled = true; c.title = why || "busy"; }
+      else c.addEventListener("click", function () {
+        var ov = {}; ov[r[1]] = null;
+        whatifDialog("Clear override " + r[1], "Phase " + r[0] + ": back to the tag's rung.", { overrides: ov }, function () {
+          runAct("Clear override " + r[1], "/api/control", { op: "override", verb: "clear", program: r[0], target: r[1] }, renderTree);
+        });
+      });
+      if (!readOnly()) row.appendChild(c);
+      p.appendChild(row);
+    });
+    if (why) line(p, "card-sub ctl-why-off", "Disabled: " + why);
+  }
+
+  // ---------- Tasks, queue and requests (CONTROLS § 10.2 items 4–5, § 10.4, S026) ----------
+  // Q.v: form values kept across SSE re-renders; Q.msg[sink]: {text, ok, full} the last result per panel.
+  var Q = { v: { ctx: "", text: "", rung: "", est: "", tok: "", verify: "", slug: "", steps: "" }, msg: {}, busy: false };
+  function qAct(sink, label, action, args, confirm, after) {
+    if (Q.busy) return;
+    Q.busy = true; Q.msg[sink] = { text: label + "…", ok: true }; renderControls();
+    post("/api/action", { p: S.pid, action: action, args: args || {}, confirm: confirm === undefined ? null : confirm }).then(function (r) {
+      Q.busy = false;
+      var d = r.data || {}, full = r.ok ? String(d.commit || d.output || "") : String(d.error || "");
+      Q.msg[sink] = r.ok ? { text: "✓ " + label + ": " + resultText(d), ok: true, full: full }
+        : { text: "✗ " + label + " refused: " + errText(r), ok: false, full: full };
+      if (r.ok && after) after();
+      renderControls(); fetchControls();
+    });
+  }
+  function qMsg(parent, sink, withFull) {
+    var m = Q.msg[sink]; if (!m) return;
+    var p = line(parent, "ctl-res " + (m.ok ? "st-ok" : "st-bad"), m.text); p.setAttribute("role", "status");
+    if (withFull && m.full && m.full.indexOf("\n") >= 0) parent.appendChild(el("pre", "ctl-out", m.full.slice(0, 4096)));
+  }
+  function qBtn(parent, label, action, onClick, aria) {
+    var why = ctlReason(action), b = el("button", "chip small", label); b.type = "button";
+    if (readOnly()) return b; // read-only server: no button (DRAWER § 2.8)
+    if (aria) b.setAttribute("aria-label", aria);
+    if (why || Q.busy) { b.disabled = true; b.title = why || "busy"; } else b.addEventListener("click", onClick);
+    parent.appendChild(b); return b;
+  }
+  function qInput(parent, key, label, cls, area) {
+    var lb = el("label", "ctl-q-lbl", label + " "), inp = el(area ? "textarea" : "input", cls || null);
+    if (!area) inp.type = "text";
+    inp.id = "ctl-q-" + key; lb.htmlFor = inp.id; inp.value = Q.v[key] || "";
+    inp.addEventListener("input", function () { Q.v[key] = inp.value; if (key !== "ctx" && key !== "slug" && key !== "steps") updatePreview(); });
+    lb.appendChild(inp); parent.appendChild(lb); return inp;
+  }
+  function entrySlug(e) { return String(e).replace(/\.md$/, "").replace(/^[0-9]+-/, ""); }
+  // Note / Defer on pending step rows and Un-defer on deferred rows of the active program's tree.
+  function taskButtons(tr, slug, o) {
+    if (!C.data || !(C.data.capabilities || {}).full || readOnly()) return;
+    var td = tr.firstChild;
+    function mk(label, action, aria, fn) {
+      var b = el("button", "linkish small ctl-rung", label); b.type = "button"; b.setAttribute("aria-label", aria);
+      var why = ctlReason(action);
+      if (why) { b.disabled = true; b.title = why; }
+      else b.addEventListener("click", function (ev) { ev.stopPropagation(); fn(); });
+      td.appendChild(b);
+    }
+    if (o.state === "pending") {
+      mk("note…", "note", "Add an owner note under " + o.id, function () { noteDialog(o.id); });
+      mk("defer…", "defer", "Defer " + o.id, function () { deferDialog(o.id); });
+    } else if (o.state === "deferred") {
+      mk("un-defer", "undefer", "Un-defer " + o.id, function () { qAct("tasks", "Un-defer " + o.id, "undefer", { step: o.id }); });
+    }
+  }
+  // "Undo step…" (FEATURES § 4.5, S034): the dry run from GET /api/undo-plan, a reason, --force when the
+  // plan warns, the step id typed to confirm; POST /api/action undo-step (token + Origin like every write).
+  function undoDialog(step) {
+    var body, okB, reason, conf, force, view = null;
+    var U = window.LoopDrawer || null;
+    function sync() { okB.disabled = !(U && view && U.undoCanSubmit(view, !!(force && force.checked), conf ? conf.value : "")); }
+    function list(title, items, cls) {
+      if (!items.length) return;
+      body.appendChild(el("h4", "det-sub", title));
+      var ul = el("ul", "queue-lines" + (cls ? " " + cls : ""));
+      items.forEach(function (t) { ul.appendChild(el("li", null, t)); }); body.appendChild(ul);
+    }
+    function fill(plan, err) {
+      clear(body);
+      if (err || !U) { body.appendChild(el("p", "st-bad", err || "drawer.js missing")); sync(); return; }
+      view = U.undoView(plan);
+      body.appendChild(el("p", "muted", view.summary + ". Program " + view.program + ". The runner applies it between steps (at once when no runner is active), as one commit."));
+      body.appendChild(el("h4", "det-sub", "Commits"));
+      var ul = el("ul", "queue-lines");
+      view.commits.forEach(function (c) {
+        var li = el("li"); li.appendChild(el("code", null, c.sha)); li.appendChild(el("span", null, " " + c.subject));
+        if (c.files.length) li.appendChild(el("span", "muted", " — " + c.files.join(", ")));
+        ul.appendChild(li);
+      });
+      if (!view.commits.length) ul.appendChild(el("li", "muted", "none"));
+      body.appendChild(ul);
+      list("Files restored to their state before " + step, view.files);
+      list("Inserted steps (they stay)", view.inserted);
+      list("Later steps on the same files", view.later);
+      list("Refused", view.refusals, "st-bad");
+      list("Needs --force", view.warnings, "st-warn");
+      if (view.blocked) { sync(); return; }
+      var lb = el("label", null, "Reason (optional) "); reason = el("input"); reason.type = "text"; reason.id = "ctl-undo-reason"; reason.maxLength = 200; lb.htmlFor = reason.id;
+      lb.appendChild(reason); body.appendChild(lb);
+      if (view.needsForce) {
+        var lf = el("label", "ctl-radio"); force = el("input"); force.type = "checkbox"; force.id = "ctl-undo-force";
+        lf.appendChild(force); lf.appendChild(el("span", "lbl", " Force (override the warnings above)")); body.appendChild(lf);
+        force.addEventListener("change", sync);
+      }
+      var lc = el("label", null, "Type " + step + " to confirm "); conf = el("input"); conf.type = "text"; conf.id = "ctl-undo-confirm"; lc.htmlFor = conf.id;
+      conf.autocomplete = "off"; lc.appendChild(conf); body.appendChild(lc);
+      conf.addEventListener("input", sync); sync(); conf.focus();
+    }
+    dialog("Undo " + step, function (b, ok) { body = b; okB = ok; okB.disabled = true; b.appendChild(el("p", "muted", "Loading the dry run…")); }, "Undo step", function () {
+      if (!U || !view || !U.undoCanSubmit(view, !!(force && force.checked), conf ? conf.value : "")) return false;
+      var a = { step: step }, r = reason ? reason.value.replace(/\s+/g, " ").trim() : ""; if (r) a.reason = r;
+      if (force && force.checked) a.force = true;
+      STEP.msg = { step: step, ok: true, text: "Undo " + step + "…" }; renderStep();
+      post("/api/action", { p: S.pid, action: "undo-step", args: a, confirm: step }).then(function (res) {
+        var dd = res.data || {};
+        STEP.msg = { step: step, ok: res.ok, text: res.ok ? "✓ Undo " + step + ": " + resultText(dd) : "✗ Undo " + step + " refused: " + errText(res) };
+        renderStep(); fetchControls();
+      });
+    });
+    fetch("/api/undo-plan?p=" + encodeURIComponent(S.pid) + "&step=" + encodeURIComponent(step), { headers: { "Accept": "application/json" } }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (r.ok) fill(d, null); else fill(null, "Dry run failed: " + ((d && d.error) || "HTTP " + r.status));
+      });
+    }, function (e) { fill(null, "Dry run failed: " + (e.message || "network error")); });
+  }
+  function noteDialog(step) {
+    var inp;
+    dialog("Note under " + step, function (b) {
+      b.appendChild(el("p", "muted", "Written as “  - Note from owner (date): …” below the step's existing notes. One line, at most 1000 characters; it cannot start with “- [” or “#”."));
+      var lb = el("label", null, "Note "); inp = el("input"); inp.type = "text"; inp.id = "ctl-note-text"; inp.maxLength = 1000; lb.htmlFor = inp.id;
+      lb.appendChild(inp); b.appendChild(lb);
+    }, "Add note", function () {
+      var t = inp.value.replace(/\s+/g, " ").trim();
+      if (!t) { inp.focus(); return false; }
+      qAct("tasks", "Note under " + step, "note", { step: step, text: t });
+    });
+  }
+  function deferDialog(step) {
+    var reason, conf;
+    dialog("Defer " + step, function (b, okB) {
+      b.appendChild(el("p", "muted", "The step is marked “- [~]” and skipped; an owner-queue line records it. Un-defer brings it back. The running step cannot be deferred here (use Kill now with mode defer)."));
+      var lb = el("label", null, "Reason (optional) "); reason = el("input"); reason.type = "text"; reason.id = "ctl-defer-reason"; reason.maxLength = 200; lb.htmlFor = reason.id;
+      lb.appendChild(reason); b.appendChild(lb);
+      var lc = el("label", null, "Type " + step + " to confirm "); conf = el("input"); conf.type = "text"; conf.id = "ctl-defer-confirm"; lc.htmlFor = conf.id;
+      conf.autocomplete = "off"; lc.appendChild(conf); b.appendChild(lc);
+      okB.disabled = true;
+      conf.addEventListener("input", function () { okB.disabled = conf.value.trim() !== step; });
+    }, "Defer", function () {
+      if (conf.value.trim() !== step) return false;
+      var a = { step: step }, r = reason.value.replace(/\s+/g, " ").trim(); if (r) a.reason = r;
+      qAct("tasks", "Defer " + step, "defer", a, step);
+    });
+  }
+  function nextStepId() { // display only: the server assigns the next free id at apply
+    var prog = runningProgram(), top = null, width = 3;
+    if (!prog) return null;
+    (prog.phases || []).forEach(function (ph) {
+      (ph.steps || []).forEach(function (r) {
+        var m = /^S([0-9]+)$/.exec(String(rowObj(r).id || ""));
+        if (m && (top === null || +m[1] > top)) { top = +m[1]; width = Math.max(3, m[1].length); }
+      });
+    });
+    var n = String(top === null ? 1 : top + 1); while (n.length < width) n = "0" + n;
+    return "S" + n;
+  }
+  function stepLine() { // the line append-step sends (without id; the server adds the next free one)
+    var v = Q.v, est = String(v.est).trim(), tk = String(v.tok).trim();
+    if (est && /^[0-9]+$/.test(est)) est += "m";
+    var tag = "{rung:" + (v.rung || "?") + " est:" + (est || "?") + " tok:" + (tk || "?") + "}";
+    var body = String(v.text).replace(/\s+/g, " ").trim(), ver = String(v.verify).replace(/\s+/g, " ").trim();
+    return tag + " " + body + (ver ? (/[.!?]$/.test(body) || !body ? " " : ". ") + "Verify: " + ver : "");
+  }
+  function updatePreview() {
+    var n = $("ctl-q-preview"); if (!n) return;
+    var id = nextStepId();
+    n.textContent = "- [ ] **" + (id || "S…") + "** " + stepLine();
+  }
+  function renderTasks(root, d) {
+    if (!(d.capabilities || {}).full) return;
+    var q = d.queue || {}, queued = q.queued || [], held = q.held || [], removed = q.removed || [];
+    var p = ctlPanel(root, "tasks", "Tasks and queue (" + queued.length + " queued" + (held.length ? ", " + held.length + " held" : "") + ")", false);
+    line(p, "muted small", "Notes, deferrals and new steps are committed by the runner between steps (at once when no runner is active). Existing steps are never reworded, ticked or deleted here. Note / defer… / un-defer buttons sit on the step rows of the tree.");
+    qMsg(p, "tasks", true);
+    // context-loading note
+    p.appendChild(el("h4", "det-sub", "Note for every remaining step"));
+    var cf = el("div", "ctl-inline");
+    var ci = qInput(cf, "ctx", "Context-loading note", "ctl-q-wide"); ci.maxLength = 1000;
+    qBtn(cf, "Add note", "note", function () {
+      var t = Q.v.ctx.replace(/\s+/g, " ").trim(); if (!t) { $("ctl-q-ctx").focus(); return; }
+      qAct("tasks", "Context-loading note", "note", { context: true, text: t }, null, function () { Q.v.ctx = ""; });
+    });
+    p.appendChild(cf);
+    // append step
+    p.appendChild(el("h4", "det-sub", "Append step"));
+    var af = el("div", "ctl-q-form");
+    qInput(af, "text", "What to do", "ctl-q-wide");
+    var row = el("div", "ctl-inline");
+    var lb = el("label", "ctl-q-lbl", "Rung "), sel = el("select"); sel.id = "ctl-q-rung"; lb.htmlFor = sel.id;
+    var ladder = ladderOf(d);
+    ladder.forEach(function (r) { option(sel, r, rungText(r)); });
+    if (!Q.v.rung || ladder.indexOf(Q.v.rung) < 0) {
+      var dr = d.values && d.values.LOOP_DEFAULT_RUNG && d.values.LOOP_DEFAULT_RUNG.value;
+      Q.v.rung = ladder.indexOf(dr) >= 0 ? dr : ladder[0] || "";
+    }
+    sel.value = Q.v.rung;
+    sel.addEventListener("change", function () { Q.v.rung = sel.value; updatePreview(); });
+    lb.appendChild(sel); row.appendChild(lb);
+    var e1 = qInput(row, "est", "Est (minutes)", "ctl-q-num"); e1.setAttribute("inputmode", "numeric");
+    qInput(row, "tok", "Tokens (e.g. 1.5M)", "ctl-q-num");
+    af.appendChild(row);
+    qInput(af, "verify", "Verify", "ctl-q-wide");
+    var pv = el("p", "ctl-q-preview"); pv.appendChild(el("span", "muted small", "Line to append: "));
+    var code = el("code"); code.id = "ctl-q-preview"; pv.appendChild(code); af.appendChild(pv);
+    var ab = el("div", "ctl-btns");
+    qBtn(ab, "Append step", "append-step", function () {
+      if (!Q.v.text.trim() || !String(Q.v.est).trim() || !String(Q.v.tok).trim() || !Q.v.verify.trim()) {
+        Q.msg.tasks = { text: "✗ Append step: fill in text, est, tok and Verify", ok: false }; renderControls(); return;
+      }
+      if (!/^[0-9]+m?$/.test(String(Q.v.est).trim())) {
+        Q.msg.tasks = { text: "✗ Append step: est is whole minutes, e.g. 12", ok: false }; renderControls(); return;
+      }
+      qAct("tasks", "Append step", "append-step", { text: stepLine() }, null, function () { Q.v.text = ""; Q.v.verify = ""; Q.v.est = ""; Q.v.tok = ""; });
+    });
+    af.appendChild(ab); p.appendChild(af);
+    // queued programs
+    p.appendChild(el("h4", "det-sub", "Queued phases"));
+    qMsg(p, "queue", false);
+    if (!queued.length && !held.length && !removed.length) line(p, "muted", "No queued phase.");
+    queued.forEach(function (e, i) {
+      var r = el("div", "ctl-inline ctl-q-row");
+      r.appendChild(el("span", "lbl", "#" + (i + 1) + " " + entrySlug(e)));
+      r.appendChild(el("span", "muted small", e));
+      function move(dir) {
+        var o = queued.slice(), j = i + dir, t = o[i]; o[i] = o[j]; o[j] = t;
+        qAct("queue", "Move " + entrySlug(e) + (dir < 0 ? " up" : " down"), "queue-reorder", { order: o });
+      }
+      var up = qBtn(r, "↑ Up", "queue-reorder", function () { move(-1); }, "Move " + entrySlug(e) + " up");
+      if (i === 0) { up.disabled = true; up.title = "already first"; }
+      var dn = qBtn(r, "↓ Down", "queue-reorder", function () { move(1); }, "Move " + entrySlug(e) + " down");
+      if (i === queued.length - 1) { dn.disabled = true; dn.title = "already last"; }
+      qBtn(r, "Hold", "queue-hold", function () { qAct("queue", "Hold " + entrySlug(e), "queue-hold", { entry: e }); }, "Hold " + entrySlug(e));
+      qBtn(r, "Remove…", "queue-remove", function () { removeDialog(e); }, "Remove " + entrySlug(e));
+      p.appendChild(r);
+    });
+    held.forEach(function (e) {
+      var r = el("div", "ctl-inline ctl-q-row");
+      r.appendChild(el("span", "lbl", entrySlug(e))); r.appendChild(el("span", "badge", "held"));
+      qBtn(r, "Release", "queue-release", function () { qAct("queue", "Release " + entrySlug(e), "queue-release", { entry: e }); }, "Release " + entrySlug(e));
+      qBtn(r, "Remove…", "queue-remove", function () { removeDialog(e); }, "Remove " + entrySlug(e));
+      p.appendChild(r);
+    });
+    removed.forEach(function (e) {
+      var r = el("div", "ctl-inline ctl-q-row");
+      r.appendChild(el("span", "lbl muted", entrySlug(e))); r.appendChild(el("span", "badge", "removed"));
+      qBtn(r, "Restore", "queue-restore", function () { qAct("queue", "Restore " + entrySlug(e), "queue-restore", { entry: e }); }, "Restore " + entrySlug(e));
+      p.appendChild(r);
+    });
+    // queue a new program
+    p.appendChild(el("h4", "det-sub", "Queue phase"));
+    var qf = el("div", "ctl-q-form");
+    var si = qInput(qf, "slug", "Slug", "ctl-q-num"); si.maxLength = 64; si.autocomplete = "off";
+    var ta = qInput(qf, "steps", "Steps (paste the step lines, as for new_program.sh)", "ctl-q-area", true); ta.rows = 6;
+    var qb = el("div", "ctl-btns");
+    qBtn(qb, "Queue phase", "queue-program", function () {
+      var s = Q.v.slug.trim();
+      if (!s || !Q.v.steps.trim()) { Q.msg.program = { text: "✗ Queue phase: give a slug and the steps", ok: false }; renderControls(); return; }
+      qAct("program", "Queue phase " + s, "queue-program", { slug: s, text: Q.v.steps }, null, function () { Q.v.slug = ""; Q.v.steps = ""; });
+    });
+    qf.appendChild(qb); qMsg(qf, "program", true); p.appendChild(qf);
+    var why = ctlReason("note"); if (why) line(p, "card-sub ctl-why-off", "Disabled: " + why);
+    updatePreview();
+  }
+  function removeDialog(e) {
+    var slug = entrySlug(e), conf;
+    dialog("Remove queued phase " + slug, function (b, okB) {
+      b.appendChild(el("p", "muted", "Moves " + e + " to loop/queue/removed/. Restore brings it back."));
+      var lc = el("label", null, "Type " + slug + " to confirm "); conf = el("input"); conf.type = "text"; conf.id = "ctl-rm-confirm"; lc.htmlFor = conf.id;
+      conf.autocomplete = "off"; lc.appendChild(conf); b.appendChild(lc);
+      okB.disabled = true;
+      conf.addEventListener("input", function () { okB.disabled = conf.value.trim() !== slug; });
+    }, "Remove", function () {
+      if (conf.value.trim() !== slug) return false;
+      qAct("queue", "Remove " + slug, "queue-remove", { entry: e }, slug);
+    });
+  }
+  function reqArgs(a) {
+    if (!a || typeof a !== "object") return "";
+    return Object.keys(a).filter(function (k) { return k !== "text"; }).map(function (k) {
+      var v = a[k]; return k + "=" + (Array.isArray(v) ? v.join(",") : String(v));
+    }).join(" ").slice(0, 200) + (typeof a.text === "string" ? " “" + a.text.slice(0, 80) + (a.text.length > 80 ? "…" : "") + "”" : "");
+  }
+  function renderRequests(root, d) {
+    if (!(d.capabilities || {}).full) return;
+    var rq = d.requests || {}, pend = Array.isArray(rq.pending) ? rq.pending : [], failed = Array.isArray(rq.failed) ? rq.failed : [];
+    var p = ctlPanel(root, "requests", "Requests (" + pend.length + " pending)", pend.length > 0);
+    qMsg(p, "requests", false);
+    if (!pend.length) line(p, "muted", "No pending request. Applied requests show in History.");
+    pend.forEach(function (r) {
+      var row = el("div", "ctl-inline ctl-q-row");
+      row.appendChild(el("span", "lbl", String(r.action || "(unreadable)")));
+      var ar = reqArgs(r.args); if (ar) row.appendChild(el("span", null, ar));
+      if (num(r.created)) row.appendChild(el("span", "muted small", at(r.created, true)));
+      row.appendChild(el("span", "badge", (r.source || "?") + (r.actor ? " · " + r.actor : "")));
+      row.appendChild(el("span", "st-warn small", r.broken ? "unreadable file" : "waiting: " + (r.waiting || "runner applies it between steps")));
+      if (r.id) qBtn(row, "Cancel", "request-cancel", function () { qAct("requests", "Cancel " + r.action + " request", "request-cancel", { id: r.id }); }, "Cancel request " + r.id);
+      p.appendChild(row);
+    });
+    if (failed.length) {
+      p.appendChild(el("h4", "det-sub", "Last " + failed.length + " failed or cancelled"));
+      failed.slice().reverse().forEach(function (r) {
+        var row = el("div", "ctl-inline ctl-q-row");
+        row.appendChild(el("span", "lbl", String(r.action || "?")));
+        var ar = reqArgs(r.args); if (ar) row.appendChild(el("span", null, ar));
+        if (num(r.finished)) row.appendChild(el("span", "muted small", at(r.finished, true)));
+        row.appendChild(el("span", "st-bad small", String(r.reason || "failed").slice(0, 300)));
+        p.appendChild(row);
+      });
+    }
+  }
+
+  // ---------- What-if, presets, history and token (CONTROLS § 10.2 items 6–7, §§ 10.4–10.5, S027) ----------
+  // H.msg: {text, ok} the last result of a preset, undo, reset, save-defaults or token change.
+  var H = { msg: null, busy: false, seq: 0 };
+  function hAct(label, path, body, after) {
+    if (H.busy) return;
+    var pid = S.pid;
+    H.busy = true; H.msg = { text: label + "…", ok: true }; renderControls();
+    post(path, Object.assign({ p: pid }, body)).then(function (r) {
+      H.busy = false;
+      H.msg = r.ok ? { text: "✓ " + label + ": " + resultText(r.data), ok: true } : { text: "✗ " + label + " refused: " + errText(r), ok: false };
+      if (r.ok && after) after(r);
+      renderControls(); if (pid === S.pid) fetchControls();
+    });
+  }
+  function hMsg(parent) {
+    if (!H.msg) return;
+    var m = el("p", "ctl-res " + (H.msg.ok ? "st-ok" : "st-bad"), H.msg.text); m.setAttribute("role", "status"); parent.appendChild(m);
+  }
+  function money(v) { return num(v) ? "$" + (Math.abs(v) < 10 ? v.toFixed(2) : Math.round(v).toLocaleString()) : "–"; }
+  function signed(d, fmt) { return !num(d) ? "–" : d === 0 ? "no change" : (d > 0 ? "+" : "−") + fmt(Math.abs(d)); }
+  function overlayKeys(d) {
+    var v = (d && d.values) || {};
+    return Object.keys(v).filter(function (k) { return v[k] && v[k].source === "overlay"; });
+  }
+  // The preview of a settings change: posts /api/whatif with PROPOSAL {values, unset, preset, overrides};
+  // Apply (enabled only when the preview has no error) calls APPLY(). ON_ERRORS(errors) puts field errors
+  // on the form.
+  function whatifDialog(title, summary, proposal, apply, onErrors) {
+    var seq = ++H.seq, pid = S.pid, okBtn = null, box = null, ready = false;
+    dialog(title, function (b, okB) {
+      okBtn = okB; okB.disabled = true;
+      if (summary) (Array.isArray(summary) ? summary : [summary]).forEach(function (t) { b.appendChild(el("p", "muted", t)); });
+      box = el("div", "ctl-whatif"); box.setAttribute("aria-live", "polite"); b.appendChild(box);
+      box.appendChild(el("p", "muted", "Computing preview…"));
+    }, "Apply", function () { if (!ready) return false; apply(); });
+    var dl = $("ctl-dialog");
+    if (dl && !dl.wiDone) { dl.wiDone = true; dl.addEventListener("close", function () { if (G.whatif) pgWhatifSet(null); }); }
+    if (G.whatif) pgWhatifSet(null);
+    post("/api/whatif", Object.assign({ p: pid }, proposal)).then(function (r) {
+      if (seq !== H.seq || !box || !box.isConnected) return;
+      clear(box);
+      var d = r.data || {};
+      if (!r.ok && r.status !== 200) {
+        box.appendChild(el("p", "ctl-err", "✗ No preview: " + errText(r)));
+        if (r.status !== 400 && r.status !== 403 && r.status !== 429) { // the server could not project (old kit, read-only, no answer): the change itself may still go through
+          box.appendChild(el("p", "muted", "Apply sends the change without a preview; the server still validates it."));
+          ready = true; okBtn.disabled = false; okBtn.textContent = "Apply without preview";
+        }
+        return;
+      }
+      var errs = d.errors || {}, ek = Object.keys(errs);
+      if (ek.length) {
+        box.appendChild(el("p", "ctl-err", "✗ The change is refused; fix it first:"));
+        var ul = el("ul", "ctl-err");
+        ek.forEach(function (k) { ul.appendChild(el("li", null, (k === "rules" ? "cross-key rule" : k) + ": " + String(errs[k]))); });
+        box.appendChild(ul);
+        if (onErrors) onErrors(errs);
+      }
+      var bf = d.before || {}, af = d.after || {};
+      if (!ek.length) { // S020: before and after projections on the progress line graph while the preview is open
+        pgWhatifSet({ pid: pid, before: bf, after: af });
+        box.appendChild(el("p", "muted", G.level === "phase" ? "The progress graph shows both finishes: dashed now, dotted with the change."
+          : "Switch the progress graph to Phases to see both finishes."));
+      }
+      var wrap = el("div", "tablewrap"), tb = el("table", "fin ctl-whatif-table"), th = el("tr");
+      ["", "Before", "After", "Change"].forEach(function (h) { th.appendChild(el("th", null, h)); });
+      var thead = el("thead"); thead.appendChild(th); tb.appendChild(thead);
+      var body = el("tbody");
+      function row(label, a, b2, fmt, diff) {
+        var tr = el("tr"), h = el("th", null, label); h.scope = "row"; tr.appendChild(h);
+        tr.appendChild(el("td", "num", fmt(a))); tr.appendChild(el("td", "num", fmt(b2)));
+        tr.appendChild(el("td", "num", num(a) && num(b2) ? signed(b2 - a, diff || fmt) : "–"));
+        body.appendChild(tr);
+      }
+      var fin = function (v) { return num(v) ? at(v) + " " + tzLabel(S.tz) : "no end (held)"; };
+      row("Remaining time", bf.remaining_secs, af.remaining_secs, span);
+      row("Tokens", bf.tokens, af.tokens, tok);
+      row("Cost-equivalent", bf.cost, af.cost, money);
+      row("Finish", bf.finish, af.finish, fin, span);
+      row("Steps", bf.steps, af.steps, function (v) { return num(v) ? String(v) : "–"; });
+      tb.appendChild(body); wrap.appendChild(tb); box.appendChild(wrap);
+      var ch = (Array.isArray(d.steps) ? d.steps : []).filter(function (s) { return s && s.before !== s.after; });
+      box.appendChild(el("h4", "det-sub", ch.length ? "Rung changes (" + ch.length + ")" : "No step changes rung"));
+      if (ch.length) {
+        var ul2 = el("ul", "ctl-whatif-steps");
+        ch.slice(0, 40).forEach(function (s) { ul2.appendChild(el("li", null, s.id + ": " + rungText(s.before) + " → " + rungText(s.after))); });
+        if (ch.length > 40) ul2.appendChild(el("li", "muted", "… and " + (ch.length - 40) + " more"));
+        box.appendChild(ul2);
+      }
+      (Array.isArray(d.waits) ? d.waits : []).forEach(function (w) {
+        if (!w) return;
+        var t = w.kind === "window" ? "Waits for the run window: next start " + (num(w.next_start) ? at(w.next_start) + " " + tzLabel(S.tz) : "unknown")
+          : w.kind === "hold" ? "Held by the owner " + (num(w.until) ? "until " + at(w.until) + " " + tzLabel(S.tz) : "until released")
+          : "Wait: " + String(w.kind || "?");
+        box.appendChild(el("p", "st-warn", "◐ " + t));
+      });
+      (Array.isArray(d.warnings) ? d.warnings : []).forEach(function (w) { box.appendChild(el("p", "st-warn", "⚠ " + String(w))); });
+      if (!ek.length) { ready = true; okBtn.disabled = false; okBtn.focus(); }
+    });
+  }
+  // The last overlay change no later undo reverted (mirrors controls.py `undo`; the audit list is the last 50 lines).
+  function undoTarget(d) {
+    var a = Array.isArray(d.audit) ? d.audit : [], done = {};
+    a.forEach(function (e) { if (e && e.kind === "undo" && e.result === "ok" && e.undoes !== undefined) done[e.undoes] = 1; });
+    for (var i = a.length - 1; i >= 0; i--) {
+      var e = a[i];
+      if (e && ["set", "unset", "reset", "preset"].indexOf(e.kind) >= 0 && e.result === "ok" && !done[e.t]) return e;
+    }
+    return null;
+  }
+  function undoProposal(d, e) {
+    if (e.kind === "set" || e.kind === "unset") {
+      if (e.old === null || e.old === undefined) return { unset: [e.key] };
+      var v = {}; v[e.key] = String(e.old); return { values: v };
+    }
+    var old = e.old && typeof e.old === "object" ? e.old : {}, vals = {};
+    Object.keys(old).forEach(function (k) { vals[k] = String(old[k]); });
+    return { values: vals, unset: overlayKeys(d).filter(function (k) { return !(k in old); }) };
+  }
+  function undoDialog() {
+    var d = C.data || {}, e = undoTarget(d);
+    if (!e) { H.msg = { text: "✗ Nothing to undo in the last " + ((d.audit || []).length) + " history lines", ok: false }; renderControls(); return; }
+    var what = e.kind + (e.key ? " " + e.key : "") + " at " + at(e.t) + " " + tzLabel(S.tz);
+    whatifDialog("Undo: " + what, "Restores the overlay as it was before this change.", undoProposal(d, e), function () {
+      hAct("Undo " + e.kind + (e.key ? " " + e.key : ""), "/api/control", { op: "undo" });
+    });
+  }
+  function resetDialog() {
+    var keys = overlayKeys(C.data);
+    whatifDialog("Reset the overlay", "Removes every overlay value (" + (keys.join(", ") || "none") + "). Rung overrides stay.",
+      { unset: keys }, function () { hAct("Reset overlay", "/api/control", { op: "reset" }); });
+  }
+  function presetApplyDialog(name) {
+    whatifDialog("Apply preset " + name, "Merges the preset into the overlay in one change (Undo restores it).", { preset: name },
+      function () { hAct("Preset " + name, "/api/control", { op: "preset", verb: "apply", name: name }); });
+  }
+  function presetSaveDialog() {
+    var inp, msg;
+    dialog("Save the overlay as a preset", function (b) {
+      b.appendChild(el("p", "muted", "Stores the current overlay values (" + (overlayKeys(C.data).join(", ") || "none") + ") under a name, machine-wide."));
+      var lb = el("label", null, "Name "); inp = el("input"); inp.type = "text"; inp.id = "ctl-preset-name"; inp.maxLength = 40;
+      inp.autocomplete = "off"; lb.htmlFor = inp.id; lb.appendChild(inp); b.appendChild(lb);
+      msg = el("p", "ctl-err"); b.appendChild(msg);
+    }, "Save", function () {
+      var n = inp.value.trim();
+      if (!/^[A-Za-z0-9 _-]{1,40}$/.test(n)) { msg.textContent = "Use 1–40 letters, digits, spaces, _ or -."; return false; }
+      hAct("Save preset " + n, "/api/control", { op: "preset", verb: "save", name: n });
+    });
+  }
+  function presetDeleteDialog(name) {
+    dialog("Delete preset " + name + "?", function (b) {
+      b.appendChild(el("p", null, "The owner preset “" + name + "” is removed for every project on this machine."));
+    }, "Delete", function () { hAct("Delete preset " + name, "/api/control", { op: "preset", verb: "delete", name: name }); });
+  }
+  function saveDefaultsDialog() {
+    var v = (C.data && C.data.values) || {}, keys = overlayKeys(C.data);
+    dialog("Save the overlay as defaults", function (b) {
+      b.appendChild(el("p", null, "These values are written into loop/models.conf and committed (chore(loop): owner save-defaults); they then leave the overlay. The runner applies the request between steps."));
+      var ul = el("ul");
+      keys.forEach(function (k) { ul.appendChild(el("li", null, k + "=" + valueText(v[k].value))); });
+      if (!keys.length) ul.appendChild(el("li", "muted", "(the overlay is empty)"));
+      b.appendChild(ul);
+    }, "Save as defaults", function () {
+      hAct("Save as defaults", "/api/action", { action: "save-defaults", args: {}, confirm: null });
+    });
+  }
+  function rotateDialog() {
+    dialog("Rotate the write token?", function (b) {
+      b.appendChild(el("p", "st-warn", "⚠ Other open tabs lose write access at once and show Locked. This tab keeps the new token."));
+      b.appendChild(el("p", "muted", "To unlock another tab, run “loop web token” (loop_web.py --token) for the new URL, or paste the new token there."));
+    }, "Rotate", function () {
+      hAct("Rotate token", "/api/token/rotate", {}, function (r) {
+        var t = r.data && r.data.token;
+        if (t) { tokenSet(String(t)); renderLock(); }
+      });
+    });
+  }
+  function renderPresets(root, d) {
+    if (!(d.capabilities || {}).full) return;
+    var pr = d.presets || {}, bi = Array.isArray(pr.builtin) ? pr.builtin : [], ow = Array.isArray(pr.owner) ? pr.owner : [];
+    var p = ctlPanel(root, "presets", "Presets (" + (bi.length + ow.length) + ")", false), why = ctlReason();
+    if (why) line(p, "card-sub ctl-why-off", "Disabled: " + why);
+    hMsg(p);
+    function pRow(name, owner) {
+      var row = el("div", "ctl-inline");
+      row.appendChild(el("span", "lbl", name));
+      row.appendChild(el("span", "badge", owner ? "owner" : "built-in"));
+      var a = el("button", "chip small", "Apply…"); a.type = "button"; a.setAttribute("aria-label", "Preview and apply preset " + name);
+      if (why || H.busy) { a.disabled = true; a.title = why || "busy"; } else a.addEventListener("click", function () { presetApplyDialog(name); });
+      row.appendChild(a);
+      if (owner) {
+        var x = el("button", "chip small", "Delete…"); x.type = "button"; x.setAttribute("aria-label", "Delete preset " + name);
+        if (why || H.busy) { x.disabled = true; x.title = why || "busy"; } else x.addEventListener("click", function () { presetDeleteDialog(name); });
+        row.appendChild(x);
+      }
+      p.appendChild(row);
+    }
+    bi.forEach(function (n) { pRow(String(n), false); });
+    ow.forEach(function (n) { pRow(String(n), true); });
+    var bar = el("div", "ctl-btns"), n = overlayKeys(d).length;
+    var sv = el("button", "chip", "Save current as…"); sv.type = "button";
+    var swhy = why || (n ? null : "the overlay is empty");
+    if (swhy || H.busy) { sv.disabled = true; sv.title = swhy || "busy"; } else sv.addEventListener("click", presetSaveDialog);
+    bar.appendChild(sv); p.appendChild(bar);
+    if (!why && !n) line(p, "card-sub ctl-why-off", "Save current as… needs overlay values.");
+  }
+  function auditVal(v) {
+    if (v === null || v === undefined) return "–";
+    var t = valueText(v);
+    return t.length > 120 ? t.slice(0, 119) + "…" : t;
+  }
+  function renderHistory(root, d) {
+    if (!(d.capabilities || {}).full) return;
+    var a = Array.isArray(d.audit) ? d.audit : [], why = ctlReason();
+    var p = ctlPanel(root, "history", "History (" + a.length + ")", false);
+    hMsg(p);
+    var n = overlayKeys(d).length, ut = undoTarget(d), bar = el("div", "ctl-btns");
+    [["Undo…", undoDialog, ut ? null : "nothing to undo"], ["Reset overlay…", resetDialog, n ? null : "the overlay is empty"],
+     ["Save as defaults…", saveDefaultsDialog, n ? null : "the overlay is empty"]].forEach(function (b) {
+      var x = el("button", "chip", b[0]); x.type = "button";
+      var w = why || b[2];
+      if (w || H.busy) { x.disabled = true; x.title = w || "busy"; x.setAttribute("aria-label", b[0].replace("…", "") + " (" + (w || "busy") + ")"); }
+      else x.addEventListener("click", b[1]);
+      bar.appendChild(x);
+    });
+    p.appendChild(bar);
+    if (why) line(p, "card-sub ctl-why-off", "Disabled: " + why);
+    else if (ut) line(p, "card-sub muted", "Undo reverts: " + ut.kind + (ut.key ? " " + ut.key : "") + " at " + at(ut.t) + ".");
+    if (!a.length) { line(p, "muted", "No control change recorded yet."); return; }
+    var undone = {};
+    a.forEach(function (e) { if (e && e.kind === "undo" && e.result === "ok") undone[e.undoes] = 1; });
+    var wrap = el("div", "tablewrap"), tb = el("table", "fin ctl-hist"), th = el("tr");
+    ["Time (" + tzLabel(S.tz) + ")", "Kind", "Key / action", "Old → new", "Result", "By"].forEach(function (h) { th.appendChild(el("th", null, h)); });
+    var thead = el("thead"); thead.appendChild(th); tb.appendChild(thead);
+    var body = el("tbody");
+    a.slice().reverse().forEach(function (e) {
+      if (!e) return;
+      var tr = el("tr");
+      tr.appendChild(el("td", "num", at(e.t)));
+      var kc = el("td", null, String(e.kind || "?"));
+      if (undone[e.t]) kc.appendChild(el("span", "badge", "undone"));
+      tr.appendChild(kc);
+      tr.appendChild(el("td", "ctl-val", String(e.key || "–")));
+      tr.appendChild(el("td", "ctl-val", auditVal(e.old) + " → " + auditVal(e.new)));
+      var res = String(e.result || "ok");
+      tr.appendChild(el("td", res === "ok" ? "st-ok" : res === "pending" ? "st-warn" : "st-bad", res));
+      tr.appendChild(el("td", "small", (e.src || "?") + (e.actor ? " · " + e.actor : "")));
+      body.appendChild(tr);
+    });
+    tb.appendChild(body); wrap.appendChild(tb); p.appendChild(wrap);
+  }
+  function renderToken(root) {
+    if (readOnly()) return;
+    var p = ctlPanel(root, "token", "Write token", false);
+    line(p, "muted", "The token lives only in this tab (sessionStorage). Rotating it locks every other tab.");
+    if (!(C.data && C.data.capabilities && C.data.capabilities.full)) hMsg(p);
+    var bar = el("div", "ctl-btns"), x = el("button", "chip", "Rotate token…"); x.type = "button";
+    if (!unlocked() || H.busy) { x.disabled = true; x.title = unlocked() ? "busy" : "Unlock to change"; }
+    else x.addEventListener("click", rotateDialog);
+    bar.appendChild(x); p.appendChild(bar);
+    if (!unlocked()) line(p, "card-sub ctl-why-off", "Disabled: Unlock to change");
+  }
+
+  // ---------- Machine policy panel (CONTROLS § 5, § 9.4, § 10.2 item 8, S028) ----------
+  // The policy is machine-wide (`~/.claude/loop-kit/policy.json`): its write route needs the token but
+  // no platform, so a platform's old kit does not disable it. Old-kit platforms are shown "not bound".
+  var P = { data: null, error: null, fetching: false, again: false, timer: null, v: {}, msg: null, busy: false };
+  function fetchPolicy() {
+    if (P.fetching) { P.again = true; return; }
+    P.fetching = true; P.again = false;
+    api("/api/policy").then(function (d) { P.data = d; P.error = null; }, function (e) { P.data = null; P.error = e.message; }).then(function () {
+      P.fetching = false; renderControls();
+      if (P.again) fetchPolicy();
+    });
+  }
+  function schedulePolicy() { clearTimeout(P.timer); P.timer = setTimeout(fetchPolicy, 500); }
+  function policyReason() {
+    if (readOnly()) return "Server is read-only";
+    if (!P.data) return P.error ? "Policy unavailable: " + P.error : "Loading policy";
+    if (!unlocked()) return "Unlock to change";
+    return null;
+  }
+  function policySet(label, changes, after) {
+    if (P.busy) return;
+    P.busy = true; P.msg = { text: label + "…", ok: true }; renderControls();
+    post("/api/policy", { set: changes }).then(function (r) {
+      P.busy = false;
+      if (r.ok) { P.data = r.data; P.msg = { text: "✓ " + label, ok: true }; if (after) after(); }
+      else P.msg = { text: "✗ " + label + " refused: " + errText(r), ok: false };
+      renderControls();
+    });
+  }
+  function policyOrder(d) { // listed ids in policy order, then the bound platforms not listed yet
+    var prio = Array.isArray(d.policy && d.policy.priority) ? d.policy.priority.slice() : [];
+    (d.platforms || []).forEach(function (pl) { if (pl.bound && prio.indexOf(pl.id) < 0) prio.push(pl.id); });
+    return prio;
+  }
+  function policyNum(parent, id, label, value, hint) {
+    var lb = el("label", "ctl-q-lbl"), inp = el("input", "ctl-q-num");
+    inp.id = id; inp.type = "text"; inp.inputMode = "numeric"; inp.autocomplete = "off";
+    inp.value = P.v[id] !== undefined ? P.v[id] : value;
+    inp.addEventListener("input", function () { P.v[id] = inp.value; });
+    lb.appendChild(el("span", "lbl", label)); lb.appendChild(inp);
+    if (hint) lb.appendChild(el("span", "muted small", hint));
+    parent.appendChild(lb); return inp;
+  }
+  function intOrNull(v) { v = String(v === undefined || v === null ? "" : v).trim(); return v === "" ? null : /^\d+$/.test(v) ? parseInt(v, 10) : NaN; }
+  function renderPolicy(root) {
+    var p = ctlPanel(root, "policy", "Machine policy", false), d = P.data;
+    line(p, "muted small", "Applies to every project on this machine whose kit is 3.7 or newer, at its next attempt.");
+    if (!d) { line(p, "muted", P.error ? "Machine policy unavailable: " + P.error : "Loading policy…"); return; }
+    var pol = d.policy || {}, why = policyReason(), sl = d.slots || {};
+    if (!d.valid) line(p, "ctl-err", "⚠ " + (d.error || "invalid policy file") + ". A change replaces the file.");
+    if (d.path_is_default === false) line(p, "muted small", "Policy file: a test path (LOOP_POLICY), not the machine default.");
+    line(p, "card-line", sl.max ? "Machine slots: " + (sl.busy || 0) + " of " + sl.max + " busy" : "Machine slots: no limit (max active workers 0)");
+    if (P.msg) line(p, "ctl-res " + (P.msg.ok ? "st-ok" : "st-bad"), P.msg.text).setAttribute("role", "status");
+    var dis = !!why || P.busy, ro = readOnly(); // read-only: values as text lines, no form or button (§ 2.8)
+    // max active workers
+    var f1 = el("form", "ctl-q-form ctl-inline");
+    var mw = policyNum(f1, "pol-maw", "Max active workers", String(pol.max_active_workers || 0), "0–32 · 0 = no limit");
+    mw.disabled = !!why;
+    var b1 = el("button", "chip", "Apply"); b1.type = "submit"; b1.disabled = dis; if (why) b1.title = why;
+    f1.appendChild(b1);
+    f1.addEventListener("submit", function (ev) {
+      ev.preventDefault(); if (dis) return;
+      var n = intOrNull(mw.value);
+      if (n !== null && (isNaN(n) || n > 32)) { P.msg = { text: "✗ Max active workers must be a whole number 0–32", ok: false }; renderControls(); return; }
+      policySet("Max active workers " + (n || 0), { max_active_workers: n ? n : null }, function () { delete P.v["pol-maw"]; });
+    });
+    if (ro) line(p, "card-line", "Max active workers: " + (pol.max_active_workers || 0) + " (0 = no limit)"); else p.appendChild(f1);
+    // machine plan guard
+    var g = pol.plan_guard || {};
+    var f2 = el("form", "ctl-q-form ctl-inline");
+    var wk = policyNum(f2, "pol-wk", "Plan guard weekly %", String(g.weekly || 0), null);
+    var fh = policyNum(f2, "pol-fh", "5-hour %", String(g.five_hour || 0), "0–100 · 0 = off · the stricter of machine and project wins");
+    wk.disabled = fh.disabled = !!why;
+    var b2 = el("button", "chip", "Apply"); b2.type = "submit"; b2.disabled = dis; if (why) b2.title = why;
+    f2.appendChild(b2);
+    f2.addEventListener("submit", function (ev) {
+      ev.preventDefault(); if (dis) return;
+      var a = intOrNull(wk.value), b = intOrNull(fh.value);
+      if ((a !== null && (isNaN(a) || a > 100)) || (b !== null && (isNaN(b) || b > 100))) {
+        P.msg = { text: "✗ Plan guard thresholds must be whole numbers 0–100", ok: false }; renderControls(); return;
+      }
+      policySet("Machine plan guard " + (a || 0) + "% weekly, " + (b || 0) + "% 5-hour",
+        { plan_guard: { weekly: a ? a : null, five_hour: b ? b : null } }, function () { delete P.v["pol-wk"]; delete P.v["pol-fh"]; });
+    });
+    if (ro) line(p, "card-line", "Plan guard: weekly " + (g.weekly || 0) + "% · 5-hour " + (g.five_hour || 0) + "% (0 = off)"); else p.appendChild(f2);
+    // priority order
+    p.appendChild(el("h4", "ctl-sub", "Priority (first waits least for a slot)"));
+    var order = policyOrder(d), byId = {};
+    (d.platforms || []).forEach(function (pl) { byId[pl.id] = pl; });
+    var ol = el("ol", "ctl-prio");
+    order.forEach(function (id, i) {
+      var pl = byId[id], li = el("li", "ctl-q-row");
+      li.appendChild(el("span", "lbl", pl ? pl.name : id));
+      li.appendChild(el("span", "sub muted", " " + id + (pl ? " · kit " + (pl.kit_version || "?") : " · not found here")));
+      var tags = [];
+      if (pl && pl.rank === null) tags.push("not listed yet");
+      if (pl && pl.holds_slot) tags.push("holds a slot");
+      if (pl && pl.waiting) tags.push("waiting for a slot");
+      tags.forEach(function (t) { li.appendChild(el("span", "badge", t)); });
+      if (!ro) [["↑ Up", -1], ["↓ Down", 1]].forEach(function (m) {
+        var j = i + m[1], b = el("button", "chip", m[0]); b.type = "button";
+        b.setAttribute("aria-label", (m[1] < 0 ? "Move up " : "Move down ") + (pl ? pl.name : id));
+        if (dis || j < 0 || j >= order.length) { b.disabled = true; if (why) b.title = why; }
+        else b.addEventListener("click", function () {
+          var o = order.slice(), x = o[i]; o[i] = o[j]; o[j] = x;
+          policySet("Priority: " + (pl ? pl.name : id) + (m[1] < 0 ? " up" : " down"), { priority: o });
+        });
+        li.appendChild(b);
+      });
+      ol.appendChild(li);
+    });
+    if (!order.length) p.appendChild(el("p", "muted", "No project is bound by the policy."));
+    else p.appendChild(ol);
+    var old = (d.platforms || []).filter(function (pl) { return !pl.bound; });
+    if (old.length) {
+      var ul = el("ul", "ctl-prio-old");
+      old.forEach(function (pl) {
+        ul.appendChild(el("li", null, pl.name + " — not bound by policy (kit " + (pl.kit_version || "unknown") + ")"));
+      });
+      p.appendChild(ul);
+    }
+    if (why && !ro && why !== "Loading policy") line(p, "card-sub ctl-why-off", "Disabled: " + why);
+    // policy log
+    var lg = Array.isArray(d.log) ? d.log.slice(-5).reverse() : [];
+    if (lg.length) {
+      var det = el("details", "ctl-adv"); det.appendChild(el("summary", null, "Policy changes (last " + lg.length + ")"));
+      grid(det, ["Time", "Key", "Old → new", "By"], lg.map(function (e) {
+        return [at(e.t), String(e.key || ""), valueText(e.old) + " → " + valueText(e.new), (e.src || "") + " · " + (e.actor || "")];
+      }), ["num", "", "ctl-val", ""]);
+      p.appendChild(det);
+    }
+  }
+
+  // ---------- Alerts (CONTROLS § 10.6, S028) ----------
+  // In-page list plus optional desktop notifications from this tab. Nothing leaves the machine:
+  // the Notification API shows them locally; no request is sent for an alert.
+  var LS_ALERTS = "loopWebAlerts";
+  var ALERT_TYPES = [
+    ["stuck", "Step stuck or deferred", true], ["program_done", "Phase done", true], ["usage_wait", "Usage-limit wait", true],
+    ["runner_stopped", "Runner stopped", true], ["hold", "Hold, guard, budget or window wait", true],
+    ["over_time", "Step over k × expected time", true], ["env_fault", "Environment fault", true],
+    ["owner_change", "Change by another actor", false]];
+  var A = { list: [], seen: {}, cfg: null, start: Date.now() / 1000, lastPost: 0, wait: {}, audit: {}, msg: null };
+  function loadAlertCfg() {
+    var c = null; try { c = JSON.parse(load(LS_ALERTS) || "null"); } catch (e) { c = null; }
+    c = c && typeof c === "object" ? c : {};
+    var types = c.types && typeof c.types === "object" ? c.types : {};
+    ALERT_TYPES.forEach(function (t) { if (typeof types[t[0]] !== "boolean") types[t[0]] = t[2]; });
+    A.cfg = { types: types, mute: !!c.mute, desktop: !!c.desktop };
+  }
+  function saveAlertCfg() { store(LS_ALERTS, JSON.stringify(A.cfg)); }
+  function alertLabel(type) { for (var i = 0; i < ALERT_TYPES.length; i++) if (ALERT_TYPES[i][0] === type) return ALERT_TYPES[i][1]; return typeWord(type); }
+  function platName(pid) { var p = S.platforms.filter(function (x) { return x.id === pid; })[0]; return p ? (p.name || pid) : (pid || ""); }
+  function addAlert(type, step, t, text) {
+    if (!A.cfg) loadAlertCfg();
+    if (!A.cfg.types[type]) return;
+    var key = type + "|" + (step || "") + "|" + (t || 0);
+    if (A.seen[key]) return;
+    A.seen[key] = true;
+    var a = { type: type, step: step || null, t: t || now(), text: String(text || ""), plat: platName(S.pid), seen: false };
+    A.list.unshift(a); A.list = A.list.slice(0, 50);
+    if (A.cfg.desktop && !A.cfg.mute && typeof Notification !== "undefined" && Notification.permission === "granted") {
+      try { new Notification("Loop: " + alertLabel(type), { body: (a.plat ? a.plat + " · " : "") + a.text, tag: key }); } catch (e) { /* not allowed here */ }
+    }
+    renderAlertList();
+  }
+  var ALERT_OF_LOG = { stuck: "stuck", deferred: "stuck", program_archived: "program_done", usage_wait: "usage_wait", stop: "runner_stopped", env_fault: "env_fault" };
+  document.addEventListener("loopweb:log", function (ev) {
+    ((ev.detail && ev.detail.events) || []).forEach(function (e) {
+      var type = e && ALERT_OF_LOG[e.type];
+      if (!type || !(e.t >= A.start - 120)) return; // live events only, never the backlog of an old log
+      if (type === "env_fault" && /probe passed/.test(e.text || "")) return;
+      addAlert(type, e.step || e.program || null, e.t, e.text || typeWord(e.type));
+    });
+  });
+  var HOLD_KINDS = { hold: 1, guard: 1, budget: 1, window: 1 };
+  function alertsFromControls(pid, d) {
+    var st = d.state || {};
+    var w = st.runner_active ? waitInfo(st) : (st.hold ? { kind: "hold", reason: st.hold.reason || "paused by the owner", until: epochOf(st.hold.until) } : null);
+    var kind = w && HOLD_KINDS[w.kind] ? w.kind : "";
+    if (A.wait[pid] !== undefined && kind && kind !== A.wait[pid]) { // entering a hold, guard, budget or window wait
+      addAlert("hold", kind, Math.floor(now()), (WAIT_KIND[kind] || kind) + (w.reason ? ": " + w.reason : "") + (w.until ? " · until " + at(w.until) : ""));
+    }
+    A.wait[pid] = kind;
+    var aud = Array.isArray(d.audit) ? d.audit : [], last = A.audit[pid];
+    aud.forEach(function (e) {
+      if (!e || !num(e.t) || last === undefined || e.t <= last) return;
+      if (e.src === "web" && Math.abs(e.t - A.lastPost) < 15) return; // most likely this tab's own change
+      if (e.src === "runner") return;
+      addAlert("owner_change", e.key || e.kind, e.t, (e.kind || "change") + (e.key ? " " + e.key : "") + " by " + (e.src || "?") + " · " + (e.actor || "?") + ": " + valueText(e.old) + " → " + valueText(e.new));
+    });
+    var mx = last === undefined ? 0 : last;
+    aud.forEach(function (e) { if (e && num(e.t) && e.t > mx) mx = e.t; });
+    A.audit[pid] = mx;
+  }
+  function tickAlerts(t) {
+    var sc = S.snap && S.snap.current;
+    if (!sc || !sc.started || !sc.est_secs) return;
+    var v = C.data && C.data.values && C.data.values.LOOP_RELATIVE_CAP, k = parseFloat(v && v.value);
+    if (!(k > 0)) k = 2;
+    var secs = (sc.prior_secs || 0) + Math.max(0, t - sc.started);
+    if (secs > k * sc.est_secs) addAlert("over_time", sc.id, sc.started, "step " + sc.id + " has run " + mss(secs) + ", over " + k + " × its expected " + span(sc.est_secs));
+  }
+  function desktopToggle() {
+    if (typeof Notification === "undefined") { A.msg = "This browser has no desktop notifications."; renderControls(); return; }
+    if (A.cfg.desktop) { A.cfg.desktop = false; saveAlertCfg(); A.msg = "Desktop notifications off."; renderControls(); return; }
+    var done = function (perm) {
+      if (perm === "granted") { A.cfg.desktop = true; saveAlertCfg(); A.msg = "Desktop notifications on (only while this tab is open)."; }
+      else A.msg = "The browser did not allow notifications (" + perm + "). Change it in the site settings.";
+      renderControls();
+    };
+    try { // permission is asked here, on the owner's click only, never on load
+      var pr = Notification.requestPermission(done);
+      if (pr && typeof pr.then === "function") pr.then(done);
+    } catch (e) { done("error"); }
+  }
+  function renderAlertList() {
+    var box = $("alert-list"); if (!box) return;
+    clear(box);
+    var sum = $("alert-count"); if (sum) sum.textContent = A.list.length ? " (" + A.list.length + ")" : "";
+    if (!A.list.length) { box.appendChild(el("p", "muted", "No alerts since this page was opened.")); return; }
+    var ul = el("ul", "alert-ul");
+    A.list.forEach(function (a) {
+      var li = el("li", "alert-li alert-" + a.type);
+      li.appendChild(el("span", "num muted", at(a.t) + " "));
+      li.appendChild(el("span", "badge", alertLabel(a.type)));
+      li.appendChild(el("span", null, " " + (a.plat ? a.plat + " · " : "") + a.text));
+      ul.appendChild(li);
+    });
+    box.appendChild(ul);
+  }
+  function renderAlerts(root) {
+    if (!A.cfg) loadAlertCfg();
+    var det = ctlPanel(root, "alerts", "Alerts", false);
+    var cnt = el("span", null, A.list.length ? " (" + A.list.length + ")" : ""); cnt.id = "alert-count";
+    det.firstChild.appendChild(cnt);
+    line(det, "muted small", "Alerts come from this tab only and stay on this machine. Settings are kept in this browser.");
+    var fs = el("fieldset", "ctl-checks"); fs.appendChild(el("legend", "lbl", "Alert on"));
+    ALERT_TYPES.forEach(function (t) {
+      var lb = el("label", "ctl-check"), c = el("input"); c.type = "checkbox"; c.checked = !!A.cfg.types[t[0]];
+      c.addEventListener("change", function () { A.cfg.types[t[0]] = c.checked; saveAlertCfg(); });
+      lb.appendChild(c); lb.appendChild(document.createTextNode(" " + t[1])); fs.appendChild(lb);
+    });
+    det.appendChild(fs);
+    var bar = el("div", "ctl-btns");
+    var mute = el("button", "chip" + (A.cfg.mute ? " on" : ""), A.cfg.mute ? "🔕 Muted: unmute" : "🔔 Mute"); mute.type = "button";
+    mute.setAttribute("aria-pressed", A.cfg.mute ? "true" : "false");
+    mute.title = "Mute stops desktop notifications; the list still fills";
+    mute.addEventListener("click", function () { A.cfg.mute = !A.cfg.mute; saveAlertCfg(); renderControls(); });
+    var perm = typeof Notification === "undefined" ? "unsupported" : Notification.permission;
+    var dn = el("button", "chip" + (A.cfg.desktop ? " on" : ""), A.cfg.desktop ? "Disable desktop notifications" : "Enable desktop notifications"); dn.type = "button";
+    if (perm === "unsupported") { dn.disabled = true; dn.title = "This browser has no desktop notifications"; }
+    else dn.addEventListener("click", desktopToggle);
+    var cl = el("button", "chip", "Clear"); cl.type = "button";
+    cl.addEventListener("click", function () { A.list = []; renderAlertList(); });
+    bar.appendChild(mute); bar.appendChild(dn); bar.appendChild(cl); det.appendChild(bar);
+    line(det, "card-sub muted", "Desktop notifications: " + (A.cfg.desktop ? "on" : "off") + " · browser permission: " + perm + (A.cfg.mute ? " · muted" : ""));
+    if (A.msg) line(det, "ctl-res", A.msg).setAttribute("role", "status");
+    var box = el("div", "alert-box"); box.id = "alert-list"; box.setAttribute("aria-live", "polite");
+    det.appendChild(box);
+    renderAlertList();
+  }
+
+  // ---------- Controls drawer (3.9, docs/web/DRAWER.md §§ 2–4) ----------
+  // Open state and width per viewer in localStorage "loopweb.drawer"; #controls[=panel] deep link; open once
+  // after an unlock; docked (non-modal) ≥ 1200 px, overlay (page inert, focus trapped) below.
+  var LS_DRAWER = "loopweb.drawer";
+  var DW = { open: false, mode: "docked", w: 460, ready: false, openAfterUnlock: false, lastFocus: null, panel: null, panelFocus: false, drag: false };
+  var LD = window.LoopDrawer || { BREAK: 1200, W_DEF: 460, drawerMode: function (w) { return w >= 1200 ? "docked" : "overlay"; },
+    clampWidth: function () { return 460; }, parseState: function () { return { open: false, w: 460 }; },
+    serializeState: function (o) { return JSON.stringify({ open: !!o.open, w: 460 }); },
+    parseHash: function () { return { controls: false, panel: null }; }, stripControlsHash: function (h) { return h; },
+    badgeCount: function () { return 0; } };
+  function drawerSave() { store(LS_DRAWER, LD.serializeState({ open: DW.open, w: DW.w })); }
+  function pageParts() { return Array.prototype.slice.call(document.querySelectorAll("body > header.top, body > main, body > footer")); }
+  function drawerWidth() { // CSSOM custom properties only (§ 3.5)
+    var de = document.documentElement, eff = DW.mode === "docked" ? LD.clampWidth(DW.w, window.innerWidth) : DW.w;
+    de.style.setProperty("--drawer-w", DW.w + "px");
+    de.style.setProperty("--drawer-w-eff", eff + "px");
+    var h = document.querySelector("#ctl-drawer .drawer-handle"); if (h) h.setAttribute("aria-valuenow", String(DW.w));
+  }
+  function applyDrawer() {
+    var dr = $("ctl-drawer"), bd = $("ctl-backdrop"), btn = $("ctl-open"), b = document.body;
+    if (!dr) return;
+    DW.mode = LD.drawerMode(window.innerWidth);
+    var ov = DW.open && DW.mode === "overlay";
+    dr.classList.toggle("open", DW.open);
+    b.classList.toggle("drawer-docked", DW.open && DW.mode === "docked");
+    b.classList.toggle("drawer-overlay", ov);
+    if (bd) bd.hidden = !ov;
+    if (btn) btn.setAttribute("aria-expanded", DW.open ? "true" : "false");
+    if (ov) { dr.setAttribute("role", "dialog"); dr.setAttribute("aria-modal", "true"); }
+    else { dr.removeAttribute("role"); dr.removeAttribute("aria-modal"); }
+    pageParts().forEach(function (n) { n.inert = ov; if (ov) n.setAttribute("inert", ""); else n.removeAttribute("inert"); });
+    drawerWidth();
+  }
+  function typing() {
+    var a = document.activeElement;
+    return !!(a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT"));
+  }
+  function setCtlOpen(id) { // the panel is expanded on its next render too (same map as ctlPanel's toggle)
+    var m = {}; try { m = JSON.parse(load(LS_CTLOPEN) || "{}") || {}; } catch (e) { m = {}; }
+    m[id] = true; store(LS_CTLOPEN, JSON.stringify(m));
+  }
+  function showPanel(id, focus) { // expand a drawer panel, scroll it into view inside the body, focus its summary
+    var p = $("ctl-p-" + id), body = $("ctl-drawer-body");
+    DW.panel = null;
+    if (!p) return;
+    p.open = true;
+    if (body) body.scrollTop = Math.max(0, p.offsetTop - body.offsetTop - 4);
+    var sm = p.querySelector("summary"); if (focus && sm) sm.focus();
+  }
+  // Which panel acts on a step picked in the tree (§ 2.12).
+  function panelFor(sp) {
+    if (!sp) return null;
+    if (sp.state === "running") return "runner";
+    if (sp.state === "pending" || sp.state === "deferred") return overrideOf(sp.program, sp.step) ? "overrides" : "tasks";
+    if (sp.state === "done") return "history";
+    return null;
+  }
+  // opts.soft: auto-open (stored state, deep link at load, unlock) does not take focus from a field in docked mode.
+  function openDrawer(panel, opts) {
+    opts = opts || {};
+    if (!DW.open) {
+      DW.lastFocus = document.activeElement;
+      DW.open = true; applyDrawer(); drawerSave();
+    }
+    var focus = !(opts.soft && DW.mode === "docked" && (typing() || opts.load));
+    if (panel) {
+      setCtlOpen(panel);
+      if ($("ctl-p-" + panel)) showPanel(panel, focus);
+      else { DW.panel = panel; DW.panelFocus = focus; } // controls not loaded yet: renderControls finishes it
+      if ($("ctl-p-" + panel) || !focus) return;
+    }
+    if (focus) { var c = $("ctl-close"); if (c) c.focus(); }
+  }
+  function closeDrawer() {
+    if (!DW.open) return;
+    DW.open = false; DW.panel = null; applyDrawer(); drawerSave();
+    var h = location.hash || "", rest = LD.stripControlsHash(h);
+    if (rest !== h) { try { history.replaceState(null, "", location.pathname + location.search + rest); } catch (e) { /* keep the hash */ } }
+    var lf = DW.lastFocus, dr = $("ctl-drawer");
+    if (lf && lf !== document.body && document.contains(lf) && !(dr && dr.contains(lf)) && !(lf.closest && lf.closest("[inert]"))) lf.focus();
+    else { var btn = $("ctl-open"); if (btn) btn.focus(); }
+    DW.lastFocus = null;
+  }
+  function focusables(root) {
+    return Array.prototype.filter.call(root.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex]"), function (n) {
+      return !n.disabled && n.tabIndex >= 0 && n.getClientRects().length > 0;
+    });
+  }
+  function setWidth(w, save) { DW.w = LD.clampWidth(w); drawerWidth(); if (save) drawerSave(); }
+  function initResize(h) {
+    h.addEventListener("pointerdown", function (e) {
+      if (e.button !== 0) return;
+      DW.drag = true; document.body.classList.add("drawer-resizing");
+      try { h.setPointerCapture(e.pointerId); } catch (x) { /* old browser */ }
+      e.preventDefault();
+    });
+    h.addEventListener("pointermove", function (e) { if (DW.drag) setWidth(window.innerWidth - e.clientX, false); });
+    function end() { if (!DW.drag) return; DW.drag = false; document.body.classList.remove("drawer-resizing"); drawerSave(); }
+    h.addEventListener("pointerup", end); h.addEventListener("pointercancel", end); h.addEventListener("lostpointercapture", end);
+    h.addEventListener("keydown", function (e) { // the drawer is on the right: ArrowLeft widens
+      var w = { ArrowLeft: DW.w + 20, ArrowRight: DW.w - 20, Home: LD.W_MAX || 720, End: LD.W_MIN || 360 }[e.key];
+      if (w === undefined) return;
+      e.preventDefault(); setWidth(w, true);
+    });
+  }
+  function initDrawer() {
+    var btn = $("ctl-open"), c = $("ctl-close"), bd = $("ctl-backdrop"), dr = $("ctl-drawer");
+    if (!dr) return;
+    var st = LD.parseState(load(LS_DRAWER)), hs = LD.parseHash(location.hash);
+    DW.w = st.w;
+    if (btn) btn.addEventListener("click", function () { if (DW.open) closeDrawer(); else openDrawer(); });
+    if (c) c.addEventListener("click", closeDrawer);
+    if (bd) bd.addEventListener("click", closeDrawer);
+    document.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape" || !DW.open || e.defaultPrevented) return;
+      var dl = $("ctl-dialog"); if (dl && dl.open) return;
+      closeDrawer();
+    });
+    dr.addEventListener("keydown", function (e) { // overlay: Tab and Shift+Tab wrap inside the drawer
+      if (e.key !== "Tab" || !DW.open || DW.mode !== "overlay") return;
+      var f = focusables(dr); if (!f.length) return;
+      var first = f[0], last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
+    var h = dr.querySelector(".drawer-handle"); if (h) initResize(h);
+    window.addEventListener("resize", function () { if (DW.open) applyDrawer(); });
+    window.addEventListener("hashchange", function () {
+      var x = LD.parseHash(location.hash); if (x.controls) openDrawer(x.panel);
+    });
+    DW.ready = true;
+    applyDrawer();
+    var unl = DW.openAfterUnlock && unlocked(); DW.openAfterUnlock = false;
+    if (hs.controls || unl || st.open) openDrawer(hs.panel, { soft: true, load: true });
+  }
+
+  // ---------- start ----------
+  function start() {
+    initTz();
+    $("charts").classList.add("g-charts"); $("logs").classList.add("g-logs");
+    renderLogs();
+    loadChips(); applyChips(); renderChips();
+    readHashToken(); renderLock(); renderControls(); initDrawer();
+    loadAlertCfg(); fetchPolicy();
+    $("platform").addEventListener("change", function () { selectPlatform($("platform").value); });
+    renderCards();
+    api("/api/platforms").then(setPlatforms).catch(function (e) { notice(e.message); setConn("lost"); });
+    setInterval(tick, 1000);
+  }
+  window.LoopWeb = { state: S, el: el, clear: clear, at: at, span: span, clock: clock, tok: tok, pct: pct, rungText: rungText, paceWord: paceWord,
+    chips: chipOn, renderTree: renderTree, controls: C, post: post, ctlReason: ctlReason, renderControls: renderControls };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
+})();

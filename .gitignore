@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+node_modules/
+dist/
+.DS_Store
+# --- autonomous loop runtime files ---
+/loop/*.log
+/loop/*.pid
+/loop/.lock
+/loop/.lock.d/
+/loop/.pushguard
+/loop/queue/
+/loop/metrics.jsonl
+/loop/.state/
+/loop/__pycache__/

@@ -1,0 +1,244 @@
+"""Plan checker kit/engine/plan_lint.py (FEATURES § 3, S031): one fixture per rule, text and JSON forms, exit codes,
+calibration, the callers (new_program.sh, controls.py append-step) and this repository's archived programs."""
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+KIT = HERE.parent.parent
+REPO = KIT.parent
+sys.path.insert(0, str(KIT))
+sys.path.insert(0, str(KIT / "engine"))
+import plan_lint  # noqa: E402
+
+HEAD = "# Loop tasks — t\n\n## Context loading\n- none\n\n## T1 — work\n\n"
+TAG = "{rung:opus-medium est:7m tok:2M}"
+
+
+def prog(*steps, last="- [ ] **S099** {rung:sonnet-medium est:5m tok:1M} Write the record. Verify: `true`\n"):
+    return HEAD + "".join(s if s.endswith("\n") else s + "\n" for s in steps) + (last or "")
+
+
+def step(sid, text="Do it.", tag=TAG, verify="Verify: `true`", mark=" "):
+    return f"- [{mark}] **{sid}** {tag} {text} {verify}".replace("  ", " ")
+
+
+def ids(found, kind):
+    return sorted((x["id"], x["step"]) for x in found[kind])
+
+
+class Rules(unittest.TestCase):
+    def lint(self, text, **kw):
+        return plan_lint.lint(text, **kw)
+
+    def test_clean_program(self):
+        r = self.lint(prog(step("S001"), step("S002")))
+        self.assertEqual(r["errors"], [])
+        self.assertEqual(r["warnings"], [])
+
+    def test_e1_unparsable(self):
+        r = self.lint(prog("- [ ] **X1** {rung:opus-medium} x. Verify: `true`", step("S002", tag="{rung:opus-medium est:7m tok:2M")))
+        self.assertEqual([e["id"] for e in r["errors"]].count("E1"), 2)
+
+    def test_e2_duplicate(self):
+        r = self.lint(prog(step("S001"), step("S001", mark="x")))
+        self.assertIn(("E2", "S001"), ids(r, "errors"))
+
+    def test_e3_no_verify_keeps_3x_words(self):
+        r = self.lint(prog(step("S001", verify="")))
+        e = [x for x in r["errors"] if x["id"] == "E3"]
+        self.assertEqual(e[0]["step"], "S001")
+        self.assertIn("no 'Verify:' clause", e[0]["msg"])
+
+    def test_e4_untagged_and_allow(self):
+        text = prog(step("S001", tag=""))
+        self.assertIn(("E4", "S001"), ids(self.lint(text), "errors"))
+        r = self.lint(text, allow_untagged=True)
+        self.assertEqual(r["errors"], [])
+        self.assertIn(("W8", "S001"), ids(r, "warnings"))
+
+    def test_e5_unknown_rung_and_max(self):
+        r = self.lint(prog(step("S001", tag="{rung:opus-max est:7m tok:2M}"), step("S002", tag="{rung:gpt-high est:7m tok:2M}")))
+        self.assertEqual(ids(r, "errors"), [("E5", "S001"), ("E5", "S002")])
+        self.assertIn("max", r["errors"][0]["msg"])
+        r = self.lint(prog(step("S001", tag="{rung:gpt-high est:7m tok:2M}")), ladder=["gpt-high", "sonnet-medium"])
+        self.assertEqual(r["errors"], [])
+
+    def test_e6_after_forward_or_missing(self):
+        r = self.lint(prog(step("S001", tag="{rung:opus-medium est:7m tok:2M after:S002}"), step("S002"),
+                           step("S003", tag="{rung:opus-medium est:7m tok:2M after:S001,S777}")))
+        self.assertEqual(ids(r, "errors"), [("E6", "S001"), ("E6", "S003")])
+        r = self.lint(prog(step("S001"), step("S002", tag="{rung:opus-medium est:7m tok:2M after:S001}")))
+        self.assertEqual(r["errors"], [])
+
+    def test_e7_malformed_values(self):
+        r = self.lint(prog(step("S001", tag="{rung:opus-medium est:7 tok:2M}"), step("S002", tag="{rung:opus-medium est:7m tok:lots}"),
+                           step("S003", tag="{rung:opus-medium est:7m tok:2M colour:red}"),
+                           step("S004", tag="{rung:opus-medium est:7m tok:2.6M par}"),
+                           step("S005", tag="{rung:opus-medium est:90s tok:1k pin}"), step("S006", tag="{rung:opus-medium est:1h30m tok:2M}")))
+        self.assertEqual(ids(r, "errors"), [("E7", "S001"), ("E7", "S002"), ("E7", "S003")])
+
+    def test_done_steps_are_history(self):
+        r = self.lint(prog(step("S001", tag="", verify="", mark="x"), step("S002", tag="{rung:opus-max}", mark="~")))
+        self.assertEqual(r["errors"], [])
+
+    def test_w2_oversized(self):
+        r = self.lint(prog(step("S001", tag="{rung:opus-medium est:45m tok:2M}"), step("S002", text="x" * 1600)))
+        self.assertEqual(ids(r, "warnings"), [("W2", "S001"), ("W2", "S002")])
+
+    def test_w3_section_without_review(self):
+        body = [step("S00%d" % i) for i in range(1, 5)]
+        self.assertIn(("W3", None), ids(self.lint(prog(*body)), "warnings"))
+        body[3] = step("S004", text="Review the section.")
+        self.assertNotIn("W3", [w["id"] for w in self.lint(prog(*body))["warnings"]])
+
+    def test_w4_no_record_step(self):
+        r = self.lint(prog(step("S001"), last=None))
+        self.assertIn(("W4", "S001"), ids(r, "warnings"))
+
+    def test_w5_parallel_shared_files(self):
+        t = "{rung:opus-medium est:7m tok:2M par}"
+        r = self.lint(prog(step("S001", tag=t, text="A. Files: `kit/a.py`, `kit/b.py`."),
+                           step("S002", tag=t, text="B. Files: `kit/b.py`.")))
+        self.assertIn(("W5", "S002"), ids(r, "warnings"))
+        r = self.lint(prog(step("S001", tag=t, text="A. Files: `kit/a.py`."),
+                           step("S002", tag="{rung:opus-medium est:7m tok:2M par after:S001}", text="B. Files: `kit/a.py`.")))
+        self.assertNotIn("W5", [w["id"] for w in r["warnings"]])
+
+    def test_w6_par_on_inserting_step(self):
+        r = self.lint(prog(step("S001"), step("S002", tag="{rung:opus-medium est:7m tok:2M after:S001}", text="Review; may insert follow-up steps.")))
+        self.assertIn(("W6", "S002"), ids(r, "warnings"))
+
+    def test_w7_prose_verify(self):
+        r = self.lint(prog(step("S001", verify="Verify: the page looks right.")))
+        self.assertIn(("W7", "S001"), ids(r, "warnings"))
+
+    def test_w8_missing_estimates(self):
+        r = self.lint(prog(step("S001", tag="{rung:opus-medium}")))
+        self.assertIn(("W8", "S001"), ids(r, "warnings"))
+
+    def test_w1_calibration(self):
+        recs = [{"outcome": "done", "rung": "opus-medium", "secs": s * 60, "tokens_total": t}
+                for s, t in [(5, 1_000_000), (6, 1_200_000), (7, 1_500_000), (8, 1_800_000), (9, 2_000_000)]]
+        text = prog(step("S001", tag="{rung:opus-medium est:20m tok:9M}"), step("S002", tag="{rung:opus-medium est:7m tok:1.5M}"))
+        r = self.lint(text, records=recs)
+        self.assertEqual([w for w in ids(r, "warnings") if w[0] == "W1"], [("W1", "S001"), ("W1", "S001")])
+        self.assertNotIn("W1", [w["id"] for w in self.lint(text, records=recs[:4])["warnings"]])
+        kinded = [dict(r, kind="verify") for r in recs]
+        self.assertNotIn("W1", [w["id"] for w in self.lint(text, records=kinded)["warnings"]])
+
+
+class Cli(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def write(self, text):
+        p = os.path.join(self.tmp, "p.md")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+        return p
+
+    def run_cli(self, *args):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = plan_lint.main(list(args))
+        return rc, out.getvalue()
+
+    def test_text_output_and_exit(self):
+        p = self.write(prog(step("S001", verify=""), step("S002", tag="{rung:opus-medium est:45m tok:2M}")))
+        rc, out = self.run_cli("check", p)
+        self.assertEqual(rc, 65)
+        self.assertIn("plan_lint: error E3 S001: no 'Verify:' clause", out)
+        self.assertIn("plan_lint: warning W2 S002: est 45m above 30m", out)
+        self.assertTrue(out.rstrip().endswith("plan_lint: 1 errors, 1 warnings"))
+
+    def test_json_output(self):
+        p = self.write(prog(step("S001")))
+        rc, out = self.run_cli("check", p, "--json")
+        self.assertEqual(rc, 0)
+        d = json.loads(out)
+        self.assertEqual(d["errors"], [])
+        self.assertEqual(set(d), {"errors", "warnings"})
+
+    def test_usage_and_missing_file(self):
+        self.assertEqual(self.run_cli()[0], 2)
+        self.assertEqual(self.run_cli("check", os.path.join(self.tmp, "nope.md"))[0], 2)
+
+    def test_ladder_and_metrics_flags(self):
+        p = self.write(prog(step("S001", tag="{rung:gpt-high est:7m tok:2M}")))
+        self.assertEqual(self.run_cli("check", p, "--ladder", "gpt-high sonnet-medium")[0], 0)
+        m = os.path.join(self.tmp, "metrics.jsonl")
+        with open(m, "w") as f:
+            for s in (5, 6, 7, 8, 9):
+                f.write(json.dumps({"outcome": "done", "rung": "opus-medium", "secs": s * 60, "tokens_total": 2_000_000}) + "\n")
+        p = self.write(prog(step("S001", tag="{rung:opus-medium est:30m tok:2M}")))
+        rc, out = self.run_cli("check", p, "--metrics", m)
+        self.assertIn("warning W1 S001", out)
+
+
+class ArchivedPrograms(unittest.TestCase):
+    def test_archives_have_no_errors(self):
+        files = sorted((REPO / "loop" / "archive").glob("*/TASKS.md"))
+        if not files:
+            self.skipTest("no archived programs")
+        for f in files:
+            r = plan_lint.lint(f.read_text(encoding="utf-8"))
+            self.assertEqual(r["errors"], [], f"{f}: {r['errors'][:3]}")
+
+
+class Callers(unittest.TestCase):
+    """new_program.sh --check runs the checker; 3.x messages for a missing Verify: and a bad rung stay."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.loop = os.path.join(self.tmp, "loop")
+        os.makedirs(os.path.join(self.loop, "engine"))
+        for f in ("new_program.sh", "lib.sh"):
+            shutil.copy(KIT / f, self.loop)
+        for f in ("common.py", "plan_lint.py", "__init__.py"):
+            shutil.copy(KIT / "engine" / f, os.path.join(self.loop, "engine"))
+
+    def check(self, text):
+        p = os.path.join(self.tmp, "s.md")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+        r = subprocess.run(["bash", os.path.join(self.loop, "new_program.sh"), "--check", p], capture_output=True, text=True,
+                           cwd=self.tmp, timeout=60)
+        return r.returncode, r.stdout + r.stderr, p
+
+    def test_ok_and_warnings(self):
+        rc, out, p = self.check(prog(step("S001", tag="{rung:opus-medium est:45m tok:2M}")))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("plan_lint: warning W2 S001", out)
+        self.assertIn(f"ok: {p}", out)
+
+    def test_3x_messages(self):
+        rc, out, p = self.check(prog(step("S001", verify="")))
+        self.assertEqual(rc, 65)
+        self.assertIn(f"{p}: steps without a 'Verify:' clause: S001 ", out)
+        rc, out, p = self.check(prog(step("S001", tag="{rung:opus-max est:7m tok:2M}")))
+        self.assertEqual(rc, 65)
+        self.assertIn("rung(s) not on the ladder", out)
+
+    def test_lint_errors_block(self):
+        rc, out, _ = self.check(prog(step("S001", tag="{rung:opus-medium est:7m tok:2M after:S009}")))
+        self.assertEqual(rc, 65)
+        self.assertIn("plan_lint: error E6 S001", out)
+
+    def test_untagged_still_runs_with_note(self):
+        rc, out, _ = self.check(prog(step("S001", tag="")))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("note: steps without a {rung:", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

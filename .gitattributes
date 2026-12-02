@@ -1,0 +1,23 @@
+# Line ends: LF on every OS, so Git for Windows with core.autocrlf=true does not check
+# scripts or loop files out with CRLF (the PowerShell and Python readers tolerate CRLF anyway).
+* text=auto eol=lf
+*.sh text eol=lf
+*.ps1 text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+loop/** text eol=lf
+
+# Binary files
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.gz binary
+*.zip binary
+
+# Not needed in release bundles (git archive)
+.github/ export-ignore
+tools/screenshots/ export-ignore
+.claude-plugin/ export-ignore
+commands/ export-ignore

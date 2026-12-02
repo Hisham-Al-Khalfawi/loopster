@@ -1,0 +1,2091 @@
+#Requires -Version 7.2
+# Autonomous loop, PowerShell runner (kit 4.0, WINDOWS.md 2.3): one fresh `claude -p` worker session per step of
+# loop/TASKS.md. The counterpart of loop/run_loop.sh: same iteration order, same log lines (WINDOWS.md 4.2), same
+# loop/.state files (4.5), the same loop_metrics.py and controls.py calls, same exit codes (1 error, 3
+# MAX_ITERATIONS, 5 lock held, 7 stop).
+#
+# Each iteration runs loop/PROMPT.md in a fresh session for exactly one step. The prompt goes to the worker on
+# stdin (WINDOWS.md 3.6); stdout (stream-json) is copied byte for byte into a temp file, stderr appended after
+# exit (3.4). A worker that passes SOFT_LIMIT (15m) is not killed: the runner logs it and waits. Only a hung
+# session is killed, at the safety cap ITERATION_TIMEOUT (60m): the whole process tree (a Job Object on Windows,
+# 3.3), rc 124. Every finished step logs a "step done:" line; every attempt is one line in loop/metrics.jsonl.
+# When the active program has no unchecked step left it is archived to loop/archive/ and the next program
+# waiting in loop/queue/ starts. Graceful stop: the stop flag <git dir>/loop-stop (3.5), checked between
+# attempts. While the runner holds the loop lock, `git push` is disabled for every remote.
+#
+# Usage: pwsh -NoProfile -File loop/run_loop.ps1   (normally started hidden by loop/start.ps1)
+# Tunables (env, as run_loop.sh): SOFT_LIMIT, ITERATION_TIMEOUT, MAX_ITERATIONS, STALL_LIMIT, PAUSE_SECONDS,
+# LIMIT_FALLBACK_WAIT, LIMIT_MAX_WAITS, FABLE_FALLBACK_WAIT, ENV_BACKOFF_MAX, LOOP_MIN_FREE_MB; Windows only:
+# LOOP_PROMPT_STDIN=0 passes the prompt as an argument instead of stdin. Model ladder settings: loop/models.conf
+# (read as data, never run).
+#
+# WARNING: workers run with --dangerously-skip-permissions: every tool call runs without asking.
+# ASCII only. Values read from loop files are data, never code (no Invoke-Expression).
+#
+# -StartEnv: set by start.ps1 only. A runner started through CIM does not inherit the caller's environment, so
+# it imports loop/.state/start-env (written by start.ps1, WINDOWS.md 3.1). A runner started by hand keeps its
+# own environment, as `bash loop/run_loop.sh` does (S025: the file stays behind after every start).
+param([switch]$StartEnv)
+
+Set-StrictMode -Version 3.0
+$ErrorActionPreference = 'Stop'
+
+# loop/.state/start-env: KEY=value lines; nothing is evaluated.
+$startEnvFile = [System.IO.Path]::Combine($PSScriptRoot, '.state', 'start-env')
+if ($StartEnv -and [System.IO.File]::Exists($startEnvFile)) {
+    foreach ($l in [System.IO.File]::ReadAllLines($startEnvFile)) {
+        if ($l -cmatch '^([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2]) }
+    }
+}
+$env:LOOP_DIR = $PSScriptRoot
+. ([System.IO.Path]::Combine($PSScriptRoot, 'lib.ps1'))
+
+function envv { param([string]$Name, [string]$Default = '') $v = [Environment]::GetEnvironmentVariable($Name); if ($v) { return $v }; return $Default }
+function Set-Ctl { param([string]$Name, [AllowEmptyString()][string]$Value) Set-Variable -Name $Name -Value $Value -Scope Script }
+function Get-Ctl { param([string]$Name) return [string](Get-Variable -Name $Name -Scope Script -ValueOnly) }
+function int_of { param([AllowEmptyString()][string]$V, [long]$Default = 0) $n = 0L; if ([long]::TryParse("$V".Trim(), [ref]$n)) { return $n }; return $Default }
+function now_s { return [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+
+# Controls (kit 3.7, CONTROLS 1.1): catalogue keys set in the start environment, written to .state/env-defaults
+# once the loop lock is held, so `controls.py env` layers env < models.conf < overlay.
+$script:START_ENV_LINES = ''
+foreach ($k in @([Environment]::GetEnvironmentVariables().Keys | Sort-Object)) {
+    if ($k -cnotmatch '^(SOFT_LIMIT|ITERATION_TIMEOUT|PAUSE_SECONDS|MAX_ITERATIONS|STALL_LIMIT|LIMIT_.*|FABLE_FALLBACK_WAIT|ENV_BACKOFF_MAX|LOOP_.*)$') { continue }
+    $v = [Environment]::GetEnvironmentVariable($k)
+    if (-not $v -and $k -cne 'LOOP_RUNG_TRIAL_PIN_RE') { continue }
+    $script:START_ENV_LINES += "$k=$($v -replace "`r?`n", ' ')`n"
+}
+
+$runnerDefaults = [ordered]@{
+    SOFT_LIMIT = '15m'; ITERATION_TIMEOUT = '60m'; PAUSE_SECONDS = '2'; STALL_LIMIT = '3'; MAX_ITERATIONS = '0'
+    LIMIT_FALLBACK_WAIT = '30m'; LIMIT_MAX_WAITS = '0'; FABLE_FALLBACK_WAIT = '5h'; ENV_BACKOFF_MAX = '30m'; LOOP_MIN_FREE_MB = '2048'
+    LOOP_LADDER = 'haiku-low sonnet-medium sonnet-high sonnet-xhigh opus-medium opus-high opus-xhigh fable-high'
+    LOOP_DEFAULT_RUNG = 'opus-medium'; LOOP_FLOOR_RUNG = ''; LOOP_ESCALATE = '1'; LOOP_FABLE_FALLBACK = 'opus-xhigh'; LOOP_MODEL_SELECTION = '1'
+    LOOP_RUN_WINDOWS = ''; LOOP_RUN_TZ = ''; LOOP_DIAGNOSE = '1'
+    LOOP_PROGRAM_TOKEN_BUDGET = '0'; LOOP_PROGRAM_COST_BUDGET = '0'; LOOP_DAY_TOKEN_CAP = '0'; LOOP_DAY_COST_CAP = '0'
+    LOOP_GUARD_WEEKLY = '0'; LOOP_GUARD_5H = '0'; LOOP_GUARD_MAX_AGE = '30m'
+    LOOP_RELATIVE_CAP = '0'; LOOP_RELATIVE_CAP_FLOOR = '20m'; LOOP_STEP_TOKEN_CAP = '0'
+}
+# run_loop.sh takes the ladder keys from its own defaults (not the environment) before models.conf.
+$ladderKeys = 'LOOP_LADDER', 'LOOP_DEFAULT_RUNG', 'LOOP_FLOOR_RUNG', 'LOOP_ESCALATE', 'LOOP_FABLE_FALLBACK', 'LOOP_MODEL_SELECTION'
+foreach ($k in $runnerDefaults.Keys) {
+    if ($ladderKeys -ccontains $k) { Set-Ctl $k $runnerDefaults[$k] } else { Set-Ctl $k (envv $k $runnerDefaults[$k]) }
+}
+$script:TOKEN_CAP_EVERY = envv 'LOOP_TOKEN_CAP_EVERY' '30'
+$script:RUNNER_KEYS = @($runnerDefaults.Keys)
+$script:TRIAL_PIN_RE_DEFAULT = '(^|[^a-z])(recon|plan|design|expand|review|audit|verif|record|release|migrat|secur|secret|credential|auth|permission|crypt|diagnos)'
+$pin = [Environment]::GetEnvironmentVariable('LOOP_RUNG_TRIAL_PIN_RE')
+$workerDefaults = [ordered]@{
+    LOOP_WORKER_LEAN = (envv 'LOOP_WORKER_LEAN' '0'); LOOP_WORKER_MCP = (envv 'LOOP_WORKER_MCP' ''); LOOP_WORKER_CLAUDEAI = (envv 'LOOP_WORKER_CLAUDEAI' '1')
+    LOOP_WORKER_MEMORY = (envv 'LOOP_WORKER_MEMORY' '1'); LOOP_WORKER_HOOKS = (envv 'LOOP_WORKER_HOOKS' '1'); LOOP_WORKER_PLUGINS_DROP = (envv 'LOOP_WORKER_PLUGINS_DROP' '')
+    LOOP_TURN_BUDGET = (envv 'LOOP_TURN_BUDGET' '50'); LOOP_MAX_CONTINUES = (envv 'LOOP_MAX_CONTINUES' '4'); LOOP_RUNG_TRIAL = (envv 'LOOP_RUNG_TRIAL' 'off')
+    LOOP_RUNG_TRIAL_FLOOR = (envv 'LOOP_RUNG_TRIAL_FLOOR' 'sonnet-medium')
+    LOOP_RUNG_TRIAL_PIN_RE = $(if ($null -ne $pin) { $pin } else { $script:TRIAL_PIN_RE_DEFAULT })
+    LOOP_SANDBOX = (envv 'LOOP_SANDBOX' 'off'); LOOP_VERIFY = (envv 'LOOP_VERIFY' 'off')
+}
+$script:WORKER_KEYS = @($workerDefaults.Keys)
+$script:CONTROL_KEYS = @($script:RUNNER_KEYS + $script:WORKER_KEYS)
+# CONTROL_BASE: kit default < environment, the fallback when controls.py env fails (models.conf read on top).
+$script:CONTROL_BASE = [ordered]@{}
+foreach ($k in $workerDefaults.Keys) { $script:CONTROL_BASE[$k] = $workerDefaults[$k]; Set-Ctl $k $workerDefaults[$k] }
+foreach ($k in $script:RUNNER_KEYS) { $script:CONTROL_BASE[$k] = (Get-Ctl $k) -replace "`r?`n", ' ' }
+$script:MODELS_CONF = [System.IO.Path]::Combine($script:LOOP_DIR, 'models.conf')
+$mc = Read-ModelsConf $script:MODELS_CONF $script:CONTROL_KEYS
+foreach ($k in $mc.Keys) { Set-Ctl $k $mc[$k] }
+
+$script:RESUME_PROMPT = 'The model running this loop step hit its usage limit part-way through. Continue the SAME step from where it stopped, following the loop worker contract you were given at the start of this session (loop/PROMPT.md): finish the step, verify it, tick it, append the PROGRESS entry, commit, and print the marker on its own line.'
+$script:CURRENT_FILE = [System.IO.Path]::Combine($script:STATE_DIR, 'current')
+$script:ATTEMPTS_FILE = [System.IO.Path]::Combine($script:STATE_DIR, 'attempts')
+$script:RESUME_NOTE = [System.IO.Path]::Combine($script:STATE_DIR, 'resume-note')
+$script:KILL_FILE = [System.IO.Path]::Combine($script:STATE_DIR, 'owner_kill')
+$script:KILL_REASON_FILE = [System.IO.Path]::Combine($script:STATE_DIR, 'kill-reason')
+
+function die { param([string]$Message) loop_log "ERROR: $Message"; exit 1 }
+
+# ---- small helpers -----------------------------------------------------------------------------
+function to_seconds {
+    param([string]$V)
+    if ("$V".Trim() -cmatch '^([0-9]+)([dhms]?)$') {
+        $n = [long]$Matches[1]
+        switch ($Matches[2]) { 'd' { return $n * 86400 } 'h' { return $n * 3600 } 'm' { return $n * 60 } default { return $n } }
+    }
+    return 0
+}
+function head_sha { $r = Invoke-Git @('rev-parse', 'HEAD'); if ($r.Code -eq 0) { return $r.Out.Trim() }; return 'none' }
+# kv <key> <file>: the last value of key=... in the file ('' when none).
+function kv {
+    param([string]$Key, [string]$Path)
+    $v = ''
+    foreach ($l in (Read-LoopLines $Path)) { if ($l.StartsWith("$Key=")) { $v = $l.Substring($Key.Length + 1) } }
+    return $v
+}
+function first_unchecked_id {
+    foreach ($l in (Read-LoopLines $script:TASKS_FILE)) {
+        if ($l -cmatch '^- \[ \]') { if ($l -cmatch '\*\*(S[0-9a-z]*)\*\*') { return $Matches[1] }; return '' }
+    }
+    return ''
+}
+function step_line_is {
+    # step_line_is <id> <box regex>: a TASKS.md line `- [<box>] **<id>**` exists.
+    param([string]$Id, [string]$Box)
+    $re = '^- \[' + $Box + '\] \*\*' + [regex]::Escape($Id) + '\*\*'
+    foreach ($l in (Read-LoopLines $script:TASKS_FILE)) { if ($l -cmatch $re) { return $true } }
+    return $false
+}
+
+# ---- claude (WINDOWS.md 3.6) ---------------------------------------------------------------------
+# Resolve-ClaudeCommand: the command as an array (exe, args...), never through cmd.exe; empty when not found.
+# LOOP_CLAUDE_BIN (a path or a name) -> claude.exe -> the npm shim (claude.cmd / claude.ps1) as node + cli.js.
+# A .py names a test stub (run with Python), a .ps1 that is not an npm shim runs with pwsh -File.
+function Resolve-ClaudeCommand {
+    $bin = loop_config_get 'LOOP_CLAUDE_BIN' 'claude'
+    $path = $null
+    if ($bin -and [System.IO.File]::Exists($bin)) { $path = [System.IO.Path]::GetFullPath($bin) }
+    else {
+        $names = if ($IsWindows -and $bin -eq 'claude') { @('claude.exe', 'claude.cmd', 'claude.ps1') } else { @($bin) }
+        foreach ($n in $names) {
+            $c = @(Get-Command $n -CommandType Application, ExternalScript -ErrorAction SilentlyContinue)
+            if ($c.Count) { $path = $c[0].Source; break }
+        }
+    }
+    if (-not $path) { return , @() }
+    $ext = [System.IO.Path]::GetExtension($path).ToLowerInvariant()
+    if ($ext -eq '.py') { $py = Get-Python; if (-not $py.Count) { return , @() }; return , @($py + @($path)) }
+    if ($ext -in '.cmd', '.bat', '.ps1') {
+        $dir = Split-Path -Parent $path
+        $cli = [System.IO.Path]::Combine($dir, 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js')
+        if ([System.IO.File]::Exists($cli)) {
+            $node = [System.IO.Path]::Combine($dir, 'node.exe')
+            if (-not [System.IO.File]::Exists($node)) {
+                $nc = @(Get-Command node -CommandType Application -ErrorAction SilentlyContinue)
+                if (-not $nc.Count) { return , @() }
+                $node = $nc[0].Source
+            }
+            return , @($node, $cli)
+        }
+        if ($ext -eq '.ps1') { return , @((Get-Process -Id $PID).Path, '-NoProfile', '-NonInteractive', '-File', $path) }
+        return , @()   # a .cmd/.bat that is not the npm shim: never through cmd.exe
+    }
+    return , @($path)
+}
+# Git Bash for Claude Code on Windows when bash.exe is not on PATH (WINDOWS.md 3.6).
+function Find-GitBash {
+    if (-not $IsWindows -or $env:CLAUDE_CODE_GIT_BASH_PATH) { return '' }
+    if (@(Get-Command bash.exe -CommandType Application -ErrorAction SilentlyContinue).Count) { return '' }
+    $g = @(Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue)
+    if (-not $g.Count) { return '' }
+    $d = Split-Path -Parent $g[0].Source
+    foreach ($c in @((Join-Path $d '..\bin\bash.exe'), (Join-Path $d 'bash.exe'), (Join-Path $d '..\usr\bin\bash.exe'))) {
+        if ([System.IO.File]::Exists($c)) { return [System.IO.Path]::GetFullPath($c) }
+    }
+    return ''
+}
+
+# ---- preflight -----------------------------------------------------------------------------------
+$script:CLAUDE_BIN = loop_config_get 'LOOP_CLAUDE_BIN' 'claude'
+$script:CLAUDE_CMD = Resolve-ClaudeCommand
+if (-not $script:CLAUDE_CMD.Count) { die "$($script:CLAUDE_BIN) not found on PATH" }
+if (-not @(Get-Command git -CommandType Application -ErrorAction SilentlyContinue).Count) { die 'git not found on PATH' }
+if (-not [System.IO.File]::Exists($script:PROMPT_FILE)) { die "missing $($script:PROMPT_FILE)" }
+Set-Location -LiteralPath $script:REPO_ROOT
+[void][System.IO.Directory]::CreateDirectory($script:QUEUE_DIR)
+[void][System.IO.Directory]::CreateDirectory($script:STATE_DIR)
+if (-not [System.IO.File]::Exists($script:LOG_FILE)) { [System.IO.File]::WriteAllBytes($script:LOG_FILE, [byte[]]@()) }
+$script:HAVE_PY = [bool]((Get-Python).Count -and [System.IO.File]::Exists([System.IO.Path]::Combine($script:LOOP_DIR, 'loop_metrics.py')))
+$script:LOOP_METRICS = [System.IO.Path]::Combine($script:LOOP_DIR, 'loop_metrics.py')
+$script:CONTROLS_PY = [System.IO.Path]::Combine($script:LOOP_DIR, 'controls.py')
+
+if (-not (loop_lock_acquire)) { [Console]::Error.WriteLine("another loop/run_loop.sh is already running in $($script:REPO_ROOT)"); exit 5 }
+
+# ---- attempts file ------------------------------------------------------------------------------
+# "<program> <step> <counted> <last rung> <noprog> <waits> <continues>"; a missing field reads 0.
+function attempt_get {
+    param([string]$Program, [string]$Step)
+    foreach ($l in (Read-LoopLines $script:ATTEMPTS_FILE)) {
+        $f = @($l -split '\s+' | Where-Object { $_ -ne '' })
+        if ($f.Count -ge 2 -and $f[0] -ceq $Program -and $f[1] -ceq $Step) {
+            $g = { param($i, $d) if ($f.Count -gt $i -and $f[$i] -ne '') { $f[$i] } else { $d } }
+            return [pscustomobject]@{ Counted = (int_of (& $g 2 '0')); Last = (& $g 3 '-'); NoProg = (int_of (& $g 4 '0')); Waits = (int_of (& $g 5 '0')); Conts = (int_of (& $g 6 '0')) }
+        }
+    }
+    return [pscustomobject]@{ Counted = 0; Last = '-'; NoProg = 0; Waits = 0; Conts = 0 }
+}
+function attempt_put {
+    # <program> <step> <counted> <last rung> [<noprog> <waits> <continues>]; all 0 = forget the step
+    param([string]$Program, [string]$Step, [long]$Counted, [string]$Last, [long]$NoProg = 0, [long]$Waits = 0, [long]$Conts = 0)
+    $sb = [System.Text.StringBuilder]::new()
+    foreach ($l in (Read-LoopLines $script:ATTEMPTS_FILE)) { if (-not $l.StartsWith("$Program $Step ")) { [void]$sb.Append("$l`n") } }
+    if ($Counted -gt 0 -or $NoProg -gt 0 -or $Waits -gt 0 -or $Conts -gt 0) { [void]$sb.Append("$Program $Step $Counted $Last $NoProg $Waits $Conts`n") }
+    Write-LoopFile $script:ATTEMPTS_FILE $sb.ToString()
+}
+
+# ---- model choice (run_loop.sh choose_rung, with the rung trial) ---------------------------------------
+function policy_query {
+    param([string[]]$Arguments)
+    if (-not $script:HAVE_CONTROLS) { return $null }
+    $r = Invoke-Py $script:CONTROLS_PY (@('--loop-dir', $script:LOOP_DIR, 'rung') + $Arguments)
+    if ($r.Code -ne 0) { return $null }
+    return $r.Out
+}
+function kv_text { param([AllowNull()][string]$Text, [string]$Key) foreach ($l in ("$Text" -split "`n")) { if ($l.StartsWith("$Key=")) { return $l.Substring($Key.Length + 1).TrimEnd("`r") } }; return '' }
+function top_rung {
+    $r = kv_text (policy_query @('--tag', (rung_at 0))) 'top'
+    if ($r -and (rung_valid $r)) { return $r }
+    return @(Get-LadderRungs)[-1]
+}
+function policy_up {
+    param([string]$Rung)
+    $r = kv_text (policy_query @('--tag', $Rung, '--up', $Rung)) 'up'
+    if ($r -and (rung_valid $r)) { return $r }
+    return (rung_up $Rung)
+}
+function fable_blocked {
+    $u = int_of ((Read-LoopLines ([System.IO.Path]::Combine($script:STATE_DIR, 'fable-blocked-until')) | Select-Object -First 1)) 0
+    return ((now_s) -lt $u)
+}
+function diagnosed { param([string]$Step) return (step_line_is "${Step}dx" 'x') }
+function policy_fail {
+    if (-not $script:POLICY_FAILED) { loop_log 'rung policy: controls.py rung failed; using the 3.6 rung rules until it works again' }
+    $script:POLICY_FAILED = $true
+}
+# policy_read <controls.py rung output>: Base, Planned, Rung, Fallback, Log (every rung valid), else $null.
+function policy_read {
+    param([AllowNull()][string]$Out)
+    if ($null -eq $Out) { return $null }
+    $r = [pscustomobject]@{ Base = (kv_text $Out 'base'); Planned = (kv_text $Out 'planned'); Rung = (kv_text $Out 'rung'); Fallback = (kv_text $Out 'fallback'); Log = @() }
+    if (-not ((rung_valid $r.Base) -and (rung_valid $r.Planned) -and (rung_valid $r.Rung) -and (rung_valid $r.Fallback))) { return $null }
+    $r.Log = @(foreach ($l in ("$Out" -split "`n")) { if ($l.StartsWith('log=')) { $l.Substring(4).TrimEnd("`r") } })
+    return $r
+}
+function choose_rung {
+    $step = $script:next_step
+    $script:STEP_LINE = ''
+    $re = '^- \[ \] \*\*' + [regex]::Escape($step) + '\*\*'
+    foreach ($l in (Read-LoopLines $script:TASKS_FILE)) { if ($l -cmatch $re) { $script:STEP_LINE = $l; break } }
+    $tag = step_tag_rung $script:STEP_LINE
+    $script:BASE_RUNG = if ($tag) { $tag } else { $script:LOOP_DEFAULT_RUNG }
+    if (-not (rung_valid $script:BASE_RUNG)) {
+        loop_log "unknown rung '$($script:BASE_RUNG)' on step $step; using $($script:LOOP_DEFAULT_RUNG)"
+        $script:BASE_RUNG = $script:LOOP_DEFAULT_RUNG
+    }
+    $a = attempt_get $script:program $step
+    $dx = if (diagnosed $step) { '1' } else { '0' }
+    $fb = if (fable_blocked) { '1' } else { '0' }
+    $script:FABLE_FALLBACK_RUNG = $script:LOOP_FABLE_FALLBACK
+    $script:TRIAL_ARM = 'off'
+    $q = @('--program', $script:program, '--step', $step, '--tag', $script:BASE_RUNG, '--counted', "$($a.Counted)", '--last', $a.Last, '--diagnosed', $dx, '--fable-blocked', $fb)
+    $out = policy_query $q
+    $p = policy_read $out
+    if ($p) {
+        $script:BASE_RUNG = $p.Base
+        trial_arm $a.Counted $a.Conts
+        $p2 = $null
+        if ($script:TRIAL_ARM -eq 'shifted' -and $a.Counted -eq 0) { $p2 = policy_read (policy_query ($q + @('--trial', 'shifted'))) }
+        if ($script:TRIAL_ARM -eq 'shifted' -and $a.Counted -eq 0 -and -not $p2) {
+            policy_fail   # 3.6 shift: one ladder rung below the base
+            $sh = rung_at ((rung_index $script:BASE_RUNG) - 1); if (-not $sh) { $sh = $script:BASE_RUNG }
+            $p = [pscustomobject]@{ Base = $script:BASE_RUNG; Planned = $sh; Rung = $sh; Fallback = $script:LOOP_FABLE_FALLBACK; Log = @() }
+        } else {
+            if ($p2) { $p = $p2 }
+            foreach ($l in $p.Log) { if ($l) { loop_log "rung policy: $l" } }
+            if ($script:POLICY_FAILED) { loop_log 'rung policy: controls.py rung works again' }
+            $script:POLICY_FAILED = $false
+        }
+        $script:PLANNED_RUNG = $p.Planned; $script:RUNG = $p.Rung; $script:FABLE_FALLBACK_RUNG = $p.Fallback
+        $script:ATTEMPT = $a.Counted + 1
+        return
+    }
+    if ($script:HAVE_CONTROLS) { policy_fail }
+    if ($script:LOOP_FLOOR_RUNG -and (rung_valid $script:LOOP_FLOOR_RUNG)) { $script:BASE_RUNG = rung_max $script:BASE_RUNG $script:LOOP_FLOOR_RUNG }
+    trial_arm $a.Counted $a.Conts
+    $r = $script:BASE_RUNG
+    # a shifted step runs one rung below its tag until a counted failure (continues keep the shifted rung)
+    if ($script:TRIAL_ARM -eq 'shifted' -and $a.Counted -eq 0) { $r = rung_at ((rung_index $script:BASE_RUNG) - 1); if (-not $r) { $r = $script:BASE_RUNG } }
+    if ($a.Counted -gt 0 -and $script:LOOP_ESCALATE -eq '1' -and (rung_valid $a.Last)) { $r = rung_max (rung_up $a.Last) $script:BASE_RUNG }
+    if ($dx -eq '1') { $r = top_rung }
+    $script:PLANNED_RUNG = $r
+    if ($r.StartsWith('fable-') -and $fb -eq '1') { $r = $script:LOOP_FABLE_FALLBACK }
+    $script:RUNG = $r
+    $script:ATTEMPT = $a.Counted + 1
+}
+
+# ---- controls (kit 3.7) ---------------------------------------------------------------------------
+# load_controls: every catalogue key from `controls.py env` (kit default < environment < models.conf < overlay);
+# when that fails, CONTROL_BASE with loop/models.conf read on top. Only CONTROL_KEYS names are assigned.
+function load_controls {
+    $out = $null
+    $errFile = [System.IO.Path]::Combine($script:STATE_DIR, 'controls-env.err')
+    if ($script:HAVE_CONTROLS) {
+        $r = Invoke-Py $script:CONTROLS_PY @('--loop-dir', $script:LOOP_DIR, 'env')
+        [System.IO.File]::WriteAllText($errFile, $r.Err, $script:Utf8NoBom)
+        if ($r.Code -ne 0 -or -not $r.Out) {
+            if (-not $script:CONTROLS_FAILED) {
+                $e = $r.Err; if ($e.Length -gt 300) { $e = $e.Substring(0, 300) }
+                loop_log "controls: controls.py env failed (rc $($r.Code): $($e -replace "`n", ' ')); using environment < models.conf until it works again"
+            }
+            $script:CONTROLS_FAILED = $true
+        } else {
+            if ($script:CONTROLS_FAILED) { loop_log 'controls: controls.py env works again' }
+            $script:CONTROLS_FAILED = $false
+            $e = $r.Err; if ($e.Length -gt 600) { $e = $e.Substring(0, 600) }
+            $e = $e -replace "`n", ' '
+            if ($e -cne $script:CONTROLS_ERR) { if ($e) { loop_log "controls: $e" }; $script:CONTROLS_ERR = $e }
+            $out = [ordered]@{}
+            foreach ($l in ($r.Out -split "`n")) {
+                $i = $l.IndexOf('=')
+                if ($i -gt 0) { $out[$l.Substring(0, $i)] = $l.Substring($i + 1).TrimEnd("`r") }
+            }
+        }
+    }
+    if ($null -eq $out) {
+        $out = [ordered]@{}
+        foreach ($k in $script:CONTROL_BASE.Keys) { $out[$k] = $script:CONTROL_BASE[$k] }
+        $mc = Read-ModelsConf $script:MODELS_CONF $script:CONTROL_KEYS
+        foreach ($k in $mc.Keys) { $out[$k] = $mc[$k] -replace "`r?`n", ' ' }
+    }
+    foreach ($k in $out.Keys) { if ($script:CONTROL_KEYS -ccontains $k) { Set-Ctl $k $out[$k] } }
+    if ($script:LOOP_TURN_BUDGET -cnotmatch '^[0-9]+$') { $script:LOOP_TURN_BUDGET = '50' }
+    if ($script:LOOP_MAX_CONTINUES -cnotmatch '^[0-9]+$') { $script:LOOP_MAX_CONTINUES = '4' }
+    if ($script:LOOP_RUNG_TRIAL -cnotin 'off', 'alternate', 'all') { $script:LOOP_RUNG_TRIAL = 'off' }
+    $script:TIMEOUT_SECS = to_seconds $script:ITERATION_TIMEOUT
+    $script:SOFT_SECS = to_seconds $script:SOFT_LIMIT
+}
+
+# ---- worker ----------------------------------------------------------------------------------------
+function lean_log_once {
+    # lean_log_once <message>: logs a lean-worker message only the first time this runner sees it (run_loop.sh twin).
+    param([string]$Message)
+    if ($script:LEAN_LOGGED.Contains("|$Message|")) { return }
+    $script:LEAN_LOGGED += "|$Message|"; loop_log $Message
+}
+# lean_plugin_list: sets LEAN_PLUGIN_FILE to the CLI's installed plugins (`claude plugin list --json`) in
+# loop/.state/plugin-list.json, fetched once per runner (60 s at most) and only when LOOP_WORKER_PLUGINS_DROP is set.
+function lean_plugin_list {
+    if ($script:LEAN_PLUGIN_FILE) { return }
+    $script:LEAN_PLUGIN_FILE = [System.IO.Path]::Combine($script:STATE_DIR, 'plugin-list.json')
+    $out = ''
+    $cmd = $script:CLAUDE_CMD
+    $psi = [System.Diagnostics.ProcessStartInfo]::new($cmd[0])
+    foreach ($x in @(@($cmd | Select-Object -Skip 1) + @('plugin', 'list', '--json'))) { $psi.ArgumentList.Add($x) }
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $script:Utf8NoBom
+    $psi.WorkingDirectory = $script:REPO_ROOT
+    try {
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $p.StandardInput.Close()
+        $o = $p.StandardOutput.ReadToEndAsync(); [void]$p.StandardError.ReadToEndAsync()
+        if ($p.WaitForExit(60000)) { $p.WaitForExit(); if ($p.ExitCode -eq 0) { $out = $o.Result } }
+        else { try { $p.Kill($true) } catch { } }
+        $p.Dispose()
+    } catch { $out = '' }
+    [System.IO.File]::WriteAllText($script:LEAN_PLUGIN_FILE, $out, $script:Utf8NoBom)
+}
+# worker_launch_prep [<resume>]: WORKER_ARGS and WORKER_ENV as run_loop.sh decides them (docs/lean-workers.md
+# § Turn budget, § Launch recipe). The turn-budget hook is loop/turn_budget.ps1, registered with
+# "shell": "powershell" and pwsh named explicitly (WINDOWS.md § 1). LOOP_WORKER_LEAN=1: the settings file comes
+# from loop/lean_settings.py, the writer run_loop.sh uses too.
+function worker_launch_prep {
+    param([string]$Resume = '')
+    $settings = [System.IO.Path]::Combine($script:STATE_DIR, 'worker-settings.json')
+    $mcpfile = [System.IO.Path]::Combine($script:STATE_DIR, 'worker-mcp.json')
+    $hook = [System.IO.Path]::Combine($script:LOOP_DIR, 'turn_budget.ps1')
+    $leanPy = [System.IO.Path]::Combine($script:LOOP_DIR, 'lean_settings.py')
+    $budget = int_of $script:LOOP_TURN_BUDGET 50
+    $script:WORKER_ARGS = [System.Collections.Generic.List[string]]::new()
+    $script:WORKER_ENV = [ordered]@{}
+    if (-not $Resume) { Remove-Item -LiteralPath ([System.IO.Path]::Combine($script:STATE_DIR, 'turn-budget')) -Force -ErrorAction SilentlyContinue }
+    if ($budget -gt 0 -and -not [System.IO.File]::Exists($hook)) {
+        if (-not $script:WORKER_HOOK_MISSING_LOGGED) { loop_log "turn budget: $hook missing or not executable; running without the budget (re-run install.sh)" }
+        $script:WORKER_HOOK_MISSING_LOGGED = $true; $budget = 0
+    }
+    $lean = $false
+    if ($script:LOOP_WORKER_LEAN -eq '1') {
+        if ((Get-Python).Count -and [System.IO.File]::Exists($leanPy)) { $lean = $true }
+        else { lean_log_once 'lean worker needs python3 and loop/lean_settings.py; running without it' }
+    }
+    $hookcmd = ''
+    if ($budget -gt 0) {
+        $q = { param($t) "'" + ($t -replace "'", "''") + "'" }
+        $hookcmd = '& ' + (& $q (Get-Process -Id $PID).Path) + ' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + (& $q $hook)
+    }
+    if ($lean) {
+        $plist = ''
+        if ($script:LOOP_WORKER_PLUGINS_DROP) { lean_plugin_list; $plist = $script:LEAN_PLUGIN_FILE }
+        $hookShell = if ($hookcmd) { 'powershell' } else { '' }
+        $r = Invoke-Py $leanPy @($settings, $script:REPO_ROOT, $hookcmd, "$($script:LOOP_WORKER_CLAUDEAI)", "$($script:LOOP_WORKER_HOOKS)",
+            "$($script:LOOP_WORKER_PLUGINS_DROP)", $plist, $mcpfile, "$($script:LOOP_WORKER_MCP)", $hookShell)
+        foreach ($m in ($r.Out -split "`r?`n")) { if ($m) { lean_log_once $m } }
+        if ($script:LOOP_WORKER_HOOKS -eq '0') { $script:WORKER_ARGS.Add('--setting-sources'); $script:WORKER_ARGS.Add('') }
+        $script:WORKER_ARGS.Add('--settings'); $script:WORKER_ARGS.Add($settings)
+        if ($script:LOOP_WORKER_CLAUDEAI -eq '0') { foreach ($x in '--strict-mcp-config', '--mcp-config', $mcpfile) { $script:WORKER_ARGS.Add($x) } }
+        if ($script:LOOP_WORKER_MEMORY -eq '0') { $script:WORKER_ENV['CLAUDE_CODE_DISABLE_AUTO_MEMORY'] = '1' }
+    }
+    elseif ($budget -gt 0) {
+        $obj = @{ hooks = @{ PostToolUse = @(@{ matcher = '*'; hooks = @([ordered]@{ type = 'command'; command = $hookcmd; shell = 'powershell' }) }) } }
+        [System.IO.File]::WriteAllText($settings, (($obj | ConvertTo-Json -Depth 8 -Compress) + "`n"), $script:Utf8NoBom)
+        $script:WORKER_ARGS.Add('--settings'); $script:WORKER_ARGS.Add($settings)
+    }
+    if ($budget -gt 0) {
+        $script:WORKER_ENV['LOOP_TURN_BUDGET'] = "$budget"
+        $script:WORKER_ENV['LOOP_TURN_STATE'] = [System.IO.Path]::Combine($script:STATE_DIR, 'turn-budget')
+        $script:WORKER_ENV['LOOP_STEP_ID'] = "$($script:next_step)"
+    }
+    $script:WORKER_SKIP = $true; $script:WORKER_WRAP = @(); $script:SANDBOX_BIN = ''; $script:SANDBOX_LAUNCH_FAIL = ''
+    if ($script:LOOP_SANDBOX -ne 'off') { [void](sandbox_launch_prep $settings ($lean -or $budget -gt 0)) }
+}
+
+# ---- sandboxed workers (kit 4.0, FEATURES § 1), the run_loop.sh twins ----------------------------------
+# With LOOP_SANDBOX=off nothing here runs: the worker argv stays the 3.x one. Native Windows supports only
+# `container` (sandbox.py says why for the other modes). Any failure fails closed (SANDBOX_LAUNCH_FAIL).
+function sandbox_launch_prep {
+    param([string]$Settings, [bool]$HaveSettings)
+    $sb = [System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'sandbox.py')
+    if (-not (Get-Python).Count -or -not [System.IO.File]::Exists($sb)) { $script:SANDBOX_LAUNCH_FAIL = 'needs python3 and loop/engine/sandbox.py'; return $false }
+    if (-not $HaveSettings) {
+        [System.IO.File]::WriteAllText($Settings, "{}`n", $script:Utf8NoBom)
+        $script:WORKER_ARGS.Add('--settings'); $script:WORKER_ARGS.Add($Settings)
+    }
+    $r = Invoke-Py $sb @('argv', '--mode', $script:LOOP_SANDBOX, '--loop-dir', $script:LOOP_DIR, '--workdir', $script:REPO_ROOT, '--settings-out', $Settings, '--json')
+    $j = $null
+    try { $j = $r.Out | ConvertFrom-Json -ErrorAction Stop } catch { $j = $null }
+    if ($null -eq $j) { $script:SANDBOX_LAUNCH_FAIL = "sandbox.py argv failed: $("$($r.Err)".Trim() -replace "`r?`n", ' ')"; return $false }
+    if (-not $j.ok) { $script:SANDBOX_LAUNCH_FAIL = $(if ($j.reason) { "$($j.reason)" } else { 'sandbox.py argv refused' }); return $false }
+    if (@($j.drop) -contains '--dangerously-skip-permissions') { $script:WORKER_SKIP = $false }
+    foreach ($x in @($j.add)) { if ($null -ne $x) { $script:WORKER_ARGS.Add("$x") } }
+    $script:WORKER_WRAP = @($j.wrap | Where-Object { $null -ne $_ } | ForEach-Object { "$_" })
+    if ($j.PSObject.Properties['env'] -and $j.env) { foreach ($pr in $j.env.PSObject.Properties) { $script:WORKER_ENV[$pr.Name] = "$($pr.Value)" } }
+    if ($j.PSObject.Properties['bin'] -and $j.bin) { $script:SANDBOX_BIN = "$($j.bin)" }
+    # container on Windows: host paths of the repository become container paths in the worker's arguments
+    if ($j.PSObject.Properties['path_map'] -and $j.path_map) {
+        foreach ($pr in $j.path_map.PSObject.Properties) {
+            $from = ($pr.Name -replace '\\', '/'); $to = "$($pr.Value)"
+            for ($i = 0; $i -lt $script:WORKER_ARGS.Count; $i++) {
+                $v = $script:WORKER_ARGS[$i] -replace '\\', '/'
+                if ($from -ne $to -and $v.StartsWith($from, [System.StringComparison]::OrdinalIgnoreCase)) { $script:WORKER_ARGS[$i] = $to + $v.Substring($from.Length) }
+            }
+        }
+    }
+    return $true
+}
+# sandbox_check: as run_loop.sh's (FEATURES § 1.4): runs when the mode changes and after a failed check; logs
+# `sandbox: <mode>`, or `sandbox: unavailable (<reason>); waiting` plus one owner-queue line, and fails.
+$script:SANDBOX_OK = 'off'; $script:SANDBOX_FAIL = ''
+function sandbox_check {
+    if ($script:LOOP_SANDBOX -ceq $script:SANDBOX_OK) { return $true }
+    if ($script:LOOP_SANDBOX -eq 'off') { loop_log 'sandbox: off'; $script:SANDBOX_OK = 'off'; $script:SANDBOX_FAIL = ''; return $true }
+    $sb = [System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'sandbox.py')
+    $reason = ''
+    if (-not (Get-Python).Count -or -not [System.IO.File]::Exists($sb)) { $reason = 'needs python3 and loop/engine/sandbox.py' }
+    else {
+        $r = Invoke-Py $sb @('check', '--mode', $script:LOOP_SANDBOX, '--loop-dir', $script:LOOP_DIR, '--json')
+        if ($r.Code -eq 0) {
+            $script:SANDBOX_OK = $script:LOOP_SANDBOX; $script:SANDBOX_FAIL = ''
+            loop_log "sandbox: $($script:LOOP_SANDBOX)"
+            return $true
+        }
+        try { $reason = "$(($r.Out | ConvertFrom-Json -ErrorAction Stop).reason)" } catch { $reason = '' }
+        if (-not $reason) { $reason = "sandbox.py check exited $($r.Code)" }
+    }
+    $script:SANDBOX_OK = ''
+    $script:ENV_KIND = 'sandbox'; $script:ENV_DETAIL = $reason
+    if ($script:SANDBOX_FAIL -cne "$($script:LOOP_SANDBOX) $reason") {
+        loop_log "sandbox: unavailable ($reason); waiting"
+        $md = [char]0xB7
+        $key = "$md sandbox $($script:LOOP_SANDBOX) unavailable: $reason $md $($script:program) $md"
+        $q = [System.IO.Path]::Combine($script:REPO_ROOT, $script:LOOP_OWNER_QUEUE)
+        $have = $false
+        if ([System.IO.File]::Exists($q)) { $have = ([System.IO.File]::ReadAllText($q)).Contains($key) }
+        if (-not $have) {
+            $line = "- $([DateTime]::UtcNow.ToString('yyyy-MM-dd')) $md sandbox $($script:LOOP_SANDBOX) unavailable: $reason $md $($script:program) $md owner: install what is missing or set LOOP_SANDBOX=off $md meanwhile: nothing runs"
+            $msg = "chore(loop): sandbox $($script:LOOP_SANDBOX) unavailable [$($script:program)]"
+            runner_commit_begin $msg @($script:LOOP_OWNER_QUEUE)
+            if (-not (owner_queue_add $line)) { loop_log "could not write the owner queue $($script:LOOP_OWNER_QUEUE)" }
+            if (loop_commit $msg @($script:LOOP_OWNER_QUEUE)) { runner_commit_end }
+            else { loop_log "could not commit the sandbox owner-queue line; it stays in the working tree (the next start commits it)" }
+        }
+        $script:SANDBOX_FAIL = "$($script:LOOP_SANDBOX) $reason"
+    }
+    return $false
+}
+
+# ---- runner verification (kit 4.0, FEATURES § 2; run_loop.sh verify_after_done) ------------------------
+# verify_after_done <start sha> [own]: after an attempt that ticked its step ([x], or a worker-written [~]), with
+# LOOP_VERIFY != off, re-check the step with loop/engine/verify.py (the clause from the attempt's start commit).
+# Sets VERIFY_REC (record_attempt extras) and VERIFY_REOPENED when a failed check reopened the step: one runner
+# commit `chore(loop): verifier reopened <id> [<id>]` unticks it, adds the `Note from verifier` and a FAILED
+# PROGRESS entry. `error` never reopens. Steps other than the attempt's own that were open at the start commit
+# and are ticked after it (S035b, verify.py's `others`) are unticked in the same commit (or in their own
+# `chore(loop): verifier reopened <ids> [<id>]` when the step itself stays done). -Own $false (an attempt that
+# ended unticked): only that check. With LOOP_VERIFY=off nothing runs and nothing is logged (3.x).
+$script:VERIFY_REC = @(); $script:VERIFY_REOPENED = $false; $script:VERIFY_PY_ERR = $false
+function verify_after_done {
+    param([string]$StartSha, [bool]$Own = $true)
+    $script:VERIFY_REC = @(); $script:VERIFY_REOPENED = $false
+    if ("$($script:LOOP_VERIFY)" -in @('', 'off')) { return }
+    $id = $script:next_step
+    if (-not $id) { return }
+    if ($Own -and -not (step_line_is $id '[x~]')) { return }
+    $vp = [System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'verify.py')
+    if (-not $script:HAVE_PY -or -not [System.IO.File]::Exists($vp)) {
+        if (-not $script:VERIFY_PY_ERR) { loop_log 'verify: needs python3 and loop/engine/verify.py; off' }
+        $script:VERIFY_PY_ERR = $true; return
+    }
+    $script:VERIFY_PY_ERR = $false
+    $r = Invoke-Py $vp @('run', '--step', $id, '--loop-dir', $script:LOOP_DIR, '--start-sha', $StartSha,
+        '--mode', $(if ($Own) { $script:LOOP_VERIFY } else { 'off' }), '--total-timeout', $script:ITERATION_TIMEOUT, '--tsv')
+    $outLines = @(("$($r.Out)" -split "`r?`n") | Where-Object { $_ -ne '' })
+    $p = $(if ($outLines.Count) { $outLines[0] } else { '' }).Split("`t")
+    $g = { param($i) if ($i -lt $p.Count) { $p[$i] } else { '' } }
+    $res = & $g 0; $n = & $g 1; $secs = & $g 2; $unch = & $g 3; $changed = & $g 4; $reason = & $g 5
+    $vrung = & $g 6; $vtok = & $g 7; $vcost = & $g 8; $vsecs = & $g 9; $vres = & $g 10; $others = & $g 11
+    if ($r.Code -gt 1 -or -not $res) {
+        $err = ("$($r.Err)" -replace "`r?`n", ' ')
+        if ($err.Length -gt 200) { $err = $err.Substring(0, 200) }
+        $res = 'error'; $n = '0'; $secs = '0'; $unch = '0'; $changed = '0'; $vrung = ''; $others = ''
+        $reason = "verify.py exited $($r.Code): $err"
+    }
+    $secs = ($secs -split '\.')[0]; if (-not $secs) { $secs = '0' }
+    if (-not $n) { $n = '0' }
+    if (-not $Own -or $res -eq 'skipped') { verify_reopen_others $vp $others; return }
+    $script:VERIFY_REC = @("verify=$res", "verify_secs=$secs", "verify_checks=$n")
+    if ($vrung) {
+        $mf = [ordered]@{ kind = 'verify'; program = $script:program; step = $id; rung = $vrung
+            tokens_total = $(if ($vtok) { $vtok } else { '0' }); cost_usd = $vcost; secs = ($vsecs -split '\.')[0]; result = $vres }
+        [void](metrics_record '-' $mf)
+    }
+    $md = [char]0xB7; $q = ''; $qf = $script:LOOP_OWNER_QUEUE
+    if ($changed -eq '1') {
+        loop_log "verify: $id wording changed by the worker; the original wording is used"
+        $key = "$md $id Verify: wording changed by the worker $md $($script:program) $id $md"
+        $qp = [System.IO.Path]::Combine($script:REPO_ROOT, $qf)
+        $have = [System.IO.File]::Exists($qp) -and ([System.IO.File]::ReadAllText($qp)).Contains($key)
+        if (-not $have) {
+            $q = "- $([DateTime]::UtcNow.ToString('yyyy-MM-dd')) $md $id Verify: wording changed by the worker $md $($script:program) $id $md owner: check the step's wording in loop/TASKS.md $md meanwhile: verified against the original wording"
+            if (-not (owner_queue_add $q)) { loop_log "could not write the owner queue $qf" }
+        }
+    }
+    $paths = @('loop/TASKS.md', 'loop/PROGRESS.md') + @(if ($q) { $qf })
+    switch ($res) {
+        { $_ -in 'pass', 'unchecked' } {
+            loop_log "verify passed: $id $($script:EM) $n checks, ${secs}s$(if ($res -eq 'unchecked') { ", $(if ($unch) { $unch } else { '0' }) unchecked" })"
+        }
+        'fail' {
+            $msg = "chore(loop): verifier reopened $id [$id]"
+            runner_commit_begin $msg $paths
+            $ro = Invoke-Py $vp @('reopen', '--step', $id, '--loop-dir', $script:LOOP_DIR, '--reason', $reason,
+                '--others', $others)
+            if ($ro.Code -eq 0) {
+                if (loop_commit $msg $paths) { runner_commit_end }
+                else { loop_log "could not commit the reopening of $id; it stays in the working tree (the next start commits it)" }
+                $q = ''
+                $script:VERIFY_REOPENED = $true
+                loop_log "verify failed: $id $($script:EM) $reason; reopened"
+                if ($others) { loop_log "verify: $($others -replace ',', ' ') ticked by $id's worker; reopened" }
+                $others = ''
+            } else {
+                runner_commit_end
+                loop_log "verify error: $id $($script:EM) could not reopen the step ($reason)"
+                $script:VERIFY_REC = @('verify=error', "verify_secs=$secs", "verify_checks=$n")
+            }
+        }
+        default {
+            loop_log "verify error: $id $($script:EM) $(if ($reason) { $reason } else { 'unknown' })"
+            $script:VERIFY_REC = @('verify=error', "verify_secs=$secs", "verify_checks=$n")
+        }
+    }
+    verify_reopen_others $vp $others
+    if ($q) {
+        if (-not (loop_commit "chore(loop): verify wording changed $id [$($script:program)]" @($qf))) {
+            loop_log 'could not commit the owner-queue line; it stays in the working tree (the next start commits it)'
+        }
+    }
+}
+
+# verify_reopen_others <verify.py> <ids>: S035b. Untick the comma-separated steps another step's worker ticked
+# during the attempt of next_step (one runner commit `chore(loop): verifier reopened <ids> [<id>]`).
+function verify_reopen_others {
+    param([string]$Vp, [string]$Ids)
+    if (-not $Ids) { return }
+    $id = $script:next_step; $list = $Ids -replace ',', ' '
+    $msg = "chore(loop): verifier reopened $list [$id]"
+    runner_commit_begin $msg @('loop/TASKS.md')
+    $ro = Invoke-Py $Vp @('reopen', '--step', $id, '--loop-dir', $script:LOOP_DIR, '--others', $Ids, '--others-only')
+    if ($ro.Code -eq 0) {
+        if (loop_commit $msg @('loop/TASKS.md')) { runner_commit_end }
+        else { loop_log "could not commit the reopening of $list; it stays in the working tree (the next start commits it)" }
+        loop_log "verify: $list ticked by $id's worker; reopened"
+    } else {
+        runner_commit_end
+        loop_log "verify error: could not reopen $list (ticked by $id's worker)"
+    }
+}
+
+# run_worker <output file> <model> <effort> [<resume session id>] -> exit status (124 = safety cap).
+# One process per attempt (WINDOWS.md 3.3-3.6): arguments through ArgumentList, the prompt on stdin, stdout
+# copied raw into the output file (stream-json), stderr appended after exit; one poll loop logs the soft limit
+# and kills the whole tree at the safety cap.
+function run_worker {
+    param([string]$Out, [string]$Model, [string]$Effort, [string]$Resume = '')
+    $a = [System.Collections.Generic.List[string]]::new()
+    if ($Resume) { $promptBytes = $script:Utf8NoBom.GetBytes($script:RESUME_PROMPT); $a.Add('--resume'); $a.Add($Resume) }
+    else { $promptBytes = [System.IO.File]::ReadAllBytes($script:PROMPT_FILE) }
+    if ($script:HAVE_PY) { $a.Add('--output-format'); $a.Add('stream-json'); $a.Add('--verbose') }
+    Add-LoopText $script:CURRENT_FILE "out=$Out`n"
+    if ($script:LOOP_MODEL_SELECTION -eq '1' -and $Model) {
+        $a.Add('--model'); $a.Add($Model)
+        if ($Effort) { $a.Add('--effort'); $a.Add($Effort) }
+    }
+    worker_launch_prep $Resume
+    if ($script:SANDBOX_LAUNCH_FAIL) { [System.IO.File]::WriteAllText($Out, "sandbox: $($script:SANDBOX_LAUNCH_FAIL)`n", $script:Utf8NoBom); return 125 }
+    foreach ($x in $script:WORKER_ARGS) { $a.Add($x) }
+
+    $cmd = $script:CLAUDE_CMD
+    if ($script:SANDBOX_BIN) { $cmd = @($script:SANDBOX_BIN) }
+    if ($script:WORKER_WRAP.Count) { $cmd = @($script:WORKER_WRAP) + @($cmd) }
+    $psi = [System.Diagnostics.ProcessStartInfo]::new($cmd[0])
+    foreach ($x in @($cmd | Select-Object -Skip 1)) { $psi.ArgumentList.Add($x) }
+    $psi.ArgumentList.Add('-p')
+    $useStdin = (envv 'LOOP_PROMPT_STDIN' '1') -ne '0'
+    if (-not $useStdin) { $psi.ArgumentList.Add($script:Utf8NoBom.GetString($promptBytes).TrimEnd("`n", "`r")) }
+    if ($script:WORKER_SKIP) { $psi.ArgumentList.Add('--dangerously-skip-permissions') }
+    foreach ($x in $a) { $psi.ArgumentList.Add($x) }
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.WorkingDirectory = $script:REPO_ROOT
+    foreach ($k in $script:WORKER_ENV.Keys) { $psi.Environment[$k] = $script:WORKER_ENV[$k] }
+    if ($IsWindows) {
+        $psi.Environment['PYTHONUTF8'] = '1'
+        $gb = Find-GitBash; if ($gb) { $psi.Environment['CLAUDE_CODE_GIT_BASH_PATH'] = $gb }
+    }
+
+    $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+    $fsOut = [System.IO.FileStream]::new($Out, 'Create', 'Write', $share, 1)
+    $fsErr = [System.IO.FileStream]::new("$Out.err", 'Create', 'Write', $share, 1)
+    $job = $null
+    try {
+        try { $p = [System.Diagnostics.Process]::Start($psi) }
+        catch {
+            $b = $script:Utf8NoBom.GetBytes("run_loop.ps1: cannot start $($cmd[0]): $($_.Exception.Message)`n")
+            $fsErr.Write($b, 0, $b.Length)
+            return 127
+        }
+        if ($IsWindows) {
+            $job = New-WorkerJob
+            if (-not (Add-WorkerToJob $job $p)) {
+                if (-not $script:JOB_WARNED) { loop_log "kill: no Job Object ($($script:JobError)); using taskkill"; $script:JOB_WARNED = $true }
+                Close-WorkerJob $job; $job = $null
+            }
+        }
+        Add-LoopText $script:CURRENT_FILE "worker_pid=$($p.Id)`n"
+        $tOut = $p.StandardOutput.BaseStream.CopyToAsync($fsOut)
+        $tErr = $p.StandardError.BaseStream.CopyToAsync($fsErr)
+        $stdin = $p.StandardInput.BaseStream
+        $tIn = $null
+        if ($useStdin) { try { $tIn = $stdin.WriteAsync($promptBytes, 0, $promptBytes.Length) } catch { $tIn = $null } }
+        $inOpen = $true
+        $close_in = { if ($inOpen) { try { $stdin.Close() } catch { }; Set-Variable -Name inOpen -Value $false -Scope 1 } }
+        if ($null -eq $tIn) { & $close_in }
+        else { try { if ($tIn.Wait(2000)) { & $close_in } } catch { & $close_in } }
+
+        $t0 = [DateTime]::UtcNow
+        $soft = $false; $capped = $false
+        $script:WATCH_NEXT_TOK = $script:start + (int_of $script:TOKEN_CAP_EVERY 30); $script:WATCH_BAD = ''
+        $watchOn = [System.IO.File]::Exists($script:KILL_FILE) -or $script:WATCH_REL -gt 0 -or $script:WATCH_TOK -gt 0
+        while ($true) {
+            $el = ([DateTime]::UtcNow - $t0).TotalSeconds
+            $next = 2.0
+            if (-not $soft -and $script:SOFT_SECS -gt 0) { $next = [Math]::Min($next, $script:SOFT_SECS - $el) }
+            if ($script:TIMEOUT_SECS -gt 0) { $next = [Math]::Min($next, $script:TIMEOUT_SECS - $el) }
+            if ($p.WaitForExit([int][Math]::Max(50, [Math]::Ceiling($next * 1000)))) { break }
+            if ($inOpen -and ($null -eq $tIn -or $tIn.IsCompleted)) { & $close_in }
+            $el = ([DateTime]::UtcNow - $t0).TotalSeconds
+            if (-not $soft -and $script:SOFT_SECS -gt 0 -and $el -ge $script:SOFT_SECS) {
+                $soft = $true
+                loop_log "step $(if ($script:next_step) { $script:next_step } else { '?' }) still running after $($script:SOFT_LIMIT); letting it finish (safety cap $($script:ITERATION_TIMEOUT))"
+            }
+            if ($script:TIMEOUT_SECS -gt 0 -and $el -ge $script:TIMEOUT_SECS) {
+                Stop-WorkerTree $p $job
+                $capped = $true
+                break
+            }
+            # attempt watchdog (run_loop.sh attempt_watchdog): owner kill, relative cap, token cap
+            if ($watchOn -or [System.IO.File]::Exists($script:KILL_FILE)) {
+                if (watch_check $Out $p.Id) { Stop-WorkerTree $p $job; break }
+            }
+        }
+        $p.WaitForExit()
+        $rc = if ($capped) { 124 } else { $p.ExitCode }
+        & $close_in
+        Close-WorkerJob $job; $job = $null   # KILL_ON_JOB_CLOSE: whatever the worker left running ends with it
+        # a process the worker left running (no job: Linux/macOS) may still hold the pipes: wait a little, then go on
+        try { [void][System.Threading.Tasks.Task]::WaitAll(@($tOut, $tErr), 10000) } catch { }
+        $p.Dispose()
+        return $rc
+    } finally {
+        Close-WorkerJob $job
+        $fsOut.Dispose(); $fsErr.Dispose()
+        # stderr after stdout (bash merges 2>&1; the tail then holds the error text as on Linux)
+        $errPath = "$Out.err"
+        if ([System.IO.File]::Exists($errPath)) {
+            $eb = [System.IO.File]::ReadAllBytes($errPath)
+            if ($eb.Length) { $fs = [System.IO.FileStream]::new($Out, 'Append', 'Write', $share); try { $fs.Write($eb, 0, $eb.Length) } finally { $fs.Dispose() } }
+            Remove-Item -LiteralPath $errPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# record_attempt <outcome> [extra k=v ...]: one line in loop/metrics.jsonl (Python only).
+function record_attempt {
+    param([string]$Outcome, [string[]]$Extra = @())
+    if (-not $script:HAVE_PY) { return }
+    $st = if ($script:next_step) { $script:next_step } else { '?' }
+    $k = attempt_get $script:program $st
+    $f = [ordered]@{
+        program = $script:program; step = $st; rung = $script:RUNG; base_rung = $script:BASE_RUNG
+        model = $script:RUNG.Split('-')[0]; effort = $script:RUNG.Substring($script:RUNG.IndexOf('-') + 1)
+        attempt = $script:ATTEMPT; resumed = $script:resume_used; rc = $script:rc; started = $script:start; ended = (now_s); secs = $script:elapsed
+        est_secs = $script:est_secs; est_tokens = $script:est_tokens; est_source = $script:est_src; outcome = $Outcome; continues = $k.Conts
+        tag_rung = $script:BASE_RUNG; trial_arm = $(if ($script:TRIAL_ARM) { $script:TRIAL_ARM } else { 'off' })
+    }
+    if ($script:LOOP_SANDBOX -and $script:LOOP_SANDBOX -ne 'off') { $f['sandbox'] = $script:LOOP_SANDBOX }
+    $info = if ($script:info) { $script:info } else { '-' }
+    [void](metrics_record $info $f $Extra)
+}
+
+# ---- program archive and queue (run_loop.sh/lib.sh advance_program; controls come with S019) ----------
+# advance_program: 0 = an active program has unchecked steps, 1 = nothing left, 2 = stop after the program
+# just archived (.state/owner_stop_after_program).
+$script:STOPPED_AFTER = ''; $script:STOPPED_STAY = ''
+function advance_program {
+    if ([System.IO.File]::Exists($script:TASKS_FILE) -and (unchecked_in $script:TASKS_FILE) -gt 0) { return 0 }
+    $f = [System.IO.Path]::Combine($script:STATE_DIR, 'owner_stop_after_program')
+    if ([System.IO.File]::Exists($script:TASKS_FILE)) {
+        $doneSlug = program_slug $script:TASKS_FILE
+        archive_active_program
+        if ([System.IO.File]::Exists($f)) {
+            $want = kv 'program' $f
+            if ($want -eq 'current' -or ($want -and $want -eq $doneSlug)) {
+                if (@(Read-LoopLines $f) -ccontains 'stay=1') { stop_flag_set; $script:STOPPED_STAY = '1' }
+                Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+                $script:STOPPED_AFTER = $doneSlug
+                return 2
+            }
+        }
+    }
+    $next = next_queued
+    if (-not $next) { return 1 }
+    if (install_program $next) { Remove-Item -LiteralPath $next -Force; return 0 }
+    return 1
+}
+
+# ---- tick bookkeeping ----------------------------------------------------------------------------
+function head_has_tick {
+    param([string]$Step)
+    $r = Invoke-Git @('show', 'HEAD:loop/TASKS.md')
+    if ($r.Code -ne 0) { return $false }
+    $re = '^- \[x\] \*\*' + [regex]::Escape($Step) + '\*\*'
+    foreach ($l in ($r.Out -split "`n")) { if ($l.TrimEnd("`r") -cmatch $re) { return $true } }
+    return $false
+}
+function untick_uncommitted {
+    param([string]$Step)
+    if (-not (step_line_is $Step 'x')) { return }
+    if (head_has_tick $Step) { return }
+    $re = '^- \[x\] \*\*' + [regex]::Escape($Step) + '\*\*'
+    $sb = [System.Text.StringBuilder]::new()
+    foreach ($l in (Read-LoopLines $script:TASKS_FILE)) {
+        if ($l -cmatch $re) { $l = '- [ ]' + $l.Substring(5) }
+        [void]$sb.Append("$l`n")
+    }
+    Write-LoopFile $script:TASKS_FILE $sb.ToString()
+    loop_log "un-ticked ${Step}: its tick was never committed"
+}
+function step_text_marker {
+    # step_text_marker <text> <marker regex>: a line that holds only the marker (surrounding blanks allowed).
+    param([string]$Text, [string]$Re)
+    foreach ($l in ($Text -split "`n")) { if ($l.TrimEnd("`r") -cmatch "^\s*$Re\s*$") { return $true } }
+    return $false
+}
+function New-RawFile {
+    $tmp = [System.IO.Path]::GetTempPath()
+    $chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+    for ($i = 0; $i -lt 100; $i++) {
+        $n = -join (1..6 | ForEach-Object { $chars[[System.Security.Cryptography.RandomNumberGenerator]::GetInt32($chars.Length)] })
+        $p = [System.IO.Path]::Combine($tmp, "claude-loop-iter.$n")
+        try { $fs = [System.IO.FileStream]::new($p, 'CreateNew', 'Write'); $fs.Dispose(); return $p } catch [System.IO.IOException] { }
+    }
+    die 'cannot create a temp file for the worker output'
+}
+function drop_raw {
+    param([string]$Raw)
+    if ([System.IO.Path]::GetFileName($Raw).StartsWith('claude-loop-iter.')) {
+        foreach ($x in $Raw, "$Raw.txt", "$Raw.info", "$Raw.err") { Remove-Item -LiteralPath $x -Force -ErrorAction SilentlyContinue }
+    }
+}
+function dirty_list_text {
+    # git status --porcelain=v1 entries (renames: the new path only), one per line (dirty_list).
+    $r = Invoke-Git @('status', '--porcelain=v1', '-z', '--untracked-files=all')
+    if ($r.Code -ne 0) { return '' }
+    $sb = [System.Text.StringBuilder]::new(); $skip = $false
+    foreach ($e in ($r.Out -split "`0")) {
+        if ($skip) { $skip = $false; continue }
+        if ($e.Length -lt 3) { continue }
+        if ($e.Substring(0, 2) -cmatch '^(R.|C.|.R|.C)$') { $skip = $true }
+        if ($e.Contains("`n")) { continue }
+        [void]$sb.Append("$e`n")
+    }
+    return $sb.ToString()
+}
+
+# ---- part 2: outcomes and recovery (run_loop.sh / lib.sh, S018) ----------------------------------------
+$script:EM = [string][char]0x2014
+$script:MD = [string][char]0x00B7
+$script:BASELINE_FILE = [System.IO.Path]::Combine($script:STATE_DIR, 'baseline.dirty')
+$script:INTERRUPTS_FILE = [System.IO.Path]::Combine($script:STATE_DIR, 'interrupts')
+$script:WAIT_FILE = [System.IO.Path]::Combine($script:STATE_DIR, 'wait')
+$script:ENV_FAULT_RE = 'API Error|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|fetch failed|socket hang up|[Oo]verloaded|(HTTP|status|API Error:?) ?5[0-9][0-9]'
+function tail_lines {
+    param([string]$Path, [int]$N = 5)
+    $l = @(Read-LoopLines $Path)
+    if ($l.Count -le $N) { return $l }
+    return $l[($l.Count - $N)..($l.Count - 1)]
+}
+function hhmm_utc { param([long]$Epoch) return [DateTimeOffset]::FromUnixTimeSeconds($Epoch).UtcDateTime.ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture) + ' UTC' }
+function utc_of {
+    param([string]$Epoch)
+    $n = 0L
+    if (-not [long]::TryParse($Epoch, [ref]$n)) { return $Epoch }
+    return [DateTimeOffset]::FromUnixTimeSeconds($n).UtcDateTime.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture) + ' UTC'
+}
+function wait_state_set {
+    # wait_state_set <kind> <until epoch|0> <reason>: .state/wait for status.py, the dashboard and the page.
+    param([string]$Kind, [string]$Until, [string]$Reason)
+    $since = ''
+    if ((kv 'kind' $script:WAIT_FILE) -ceq $Kind) { $since = kv 'since' $script:WAIT_FILE }
+    if (-not $since) { $since = now_s }
+    Write-LoopFile $script:WAIT_FILE "kind=$Kind`nuntil=$Until`nreason=$Reason`nsince=$since`n"
+}
+function wait_state_clear { Remove-Item -LiteralPath $script:WAIT_FILE -Force -ErrorAction SilentlyContinue }
+
+# usage_limit_hit <worker text>: the session ended on an account usage / rate limit (last 5 lines).
+function usage_limit_hit {
+    param([string]$Txt)
+    foreach ($l in (tail_lines $Txt 5)) { if ($l -match '(hit|reached|exceeded) your .*limit|usage limit|rate limit') { return $true } }
+    return $false
+}
+# limit_reset_seconds <worker text>: seconds until the reset the message names (+60 s, at most 6 h); '' when no
+# reset time can be read. Reads the forms GNU date reads in these messages: "3pm", "3:30 pm", "15:00", optionally
+# after a month and day ("Dec 3 5am"; with a comma GNU date fails, so this does too); the zone in parentheses
+# (IANA name), else UTC. Other forms give '' (the fallback wait), as in run_loop.sh.
+function limit_reset_seconds {
+    param([string]$Txt)
+    $line = ''
+    foreach ($l in (tail_lines $Txt 5)) { foreach ($m in [regex]::Matches($l, '(?i)resets? (at )?[^\u00B7]*')) { $line = $m.Value } }
+    if (-not $line) { return '' }
+    $when = [regex]::Replace($line, '^[Rr]esets? (at )?', '')
+    $when = ([regex]::new('\([^)]*\)')).Replace($when, '', 1).TrimEnd()
+    $tz = ''; $tm = [regex]::Match($line, '^.*\(([^)]*)\).*$'); if ($tm.Success) { $tz = $tm.Groups[1].Value }
+    $zone = [TimeZoneInfo]::Utc
+    if ($tz) { try { $zone = [TimeZoneInfo]::FindSystemTimeZoneById($tz) } catch { $zone = [TimeZoneInfo]::Utc } }
+    $m = [regex]::Match($when, '^(?i)(?:([a-z]{3,9})\s+(\d{1,2})\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$')
+    if (-not $m.Success) { return '' }
+    $h = [int]$m.Groups[3].Value; $mi = if ($m.Groups[4].Success) { [int]$m.Groups[4].Value } else { 0 }
+    if ($m.Groups[5].Success) {
+        if ($h -lt 1 -or $h -gt 12) { return '' }
+        $pm = $m.Groups[5].Value -ieq 'pm'
+        if ($h -eq 12) { $h = 0 }; if ($pm) { $h += 12 }
+    }
+    if ($h -gt 23 -or $mi -gt 59) { return '' }
+    $local = [TimeZoneInfo]::ConvertTimeFromUtc([DateTime]::UtcNow, $zone)
+    $day = $local.Date
+    try {
+        if ($m.Groups[1].Success) {
+            $mon = [DateTime]::ParseExact($m.Groups[1].Value.Substring(0, 3), 'MMM', [Globalization.CultureInfo]::InvariantCulture).Month
+            $day = [DateTime]::new($local.Year, $mon, [int]$m.Groups[2].Value)
+        }
+        $wall = [DateTime]::SpecifyKind($day.AddHours($h).AddMinutes($mi), [DateTimeKind]::Unspecified)
+        $target = [DateTimeOffset]::new([TimeZoneInfo]::ConvertTimeToUtc($wall, $zone)).ToUnixTimeSeconds()
+    } catch { return '' }
+    $now = now_s
+    while ($target -le $now) { $target += 86400 }
+    $s = $target - $now + 60
+    if ($s -gt 21600) { $s = 21600 }
+    return "$s"
+}
+function limit_wait_seconds { param([string]$Txt) $s = limit_reset_seconds $Txt; if ($s) { return [long]$s }; return (to_seconds $script:LIMIT_FALLBACK_WAIT) }
+# env_fault_text <worker text>: the error line when the last 5 lines show an API or network fault (blanks
+# squeezed, the line end kept as one blank, at most 160 characters; as lib.sh prints it).
+function env_fault_text {
+    param([string]$Txt)
+    foreach ($l in (tail_lines $Txt 5)) {
+        if ($l -cmatch $script:ENV_FAULT_RE) {
+            $t = [regex]::Replace("$l`n", '\s+', ' ')
+            if ($t.Length -gt 160) { $t = $t.Substring(0, 160) }
+            return $t
+        }
+    }
+    return ''
+}
+# sandbox_start_fault <worker output>: the error line when Claude Code refused to start without its sandbox
+# (last 5 lines, "Error: " dropped, blanks squeezed, at most 160 characters; as run_loop.sh prints it).
+$script:SANDBOX_START_RE = 'sandbox required but unavailable|Refusing to start without a working sandbox'
+function sandbox_start_fault {
+    param([string]$Path)
+    foreach ($l in (tail_lines $Path 5)) {
+        if ($l -cmatch $script:SANDBOX_START_RE) {
+            $t = [regex]::Replace(($l -creplace '^Error: ', '') + "`n", '\s+', ' ')
+            if ($t.Length -gt 160) { $t = $t.Substring(0, 160) }
+            return $t
+        }
+    }
+    return ''
+}
+# env_probe_of <step>: the "- Probe: `<cmd>`" line of the step's last PROGRESS entry when it is an ENV_FAULT one.
+function env_probe_of {
+    param([string]$Step)
+    $h = "### $Step $($script:EM) "; $on = $false; $p = ''
+    foreach ($l in (Read-LoopLines $script:PROGRESS_FILE)) {
+        if ($l.StartsWith($h)) { $on = $l.Contains(" $($script:EM) ENV_FAULT $($script:EM) "); $p = ''; continue }
+        if ($l.StartsWith('### ')) { $on = $false; continue }
+        if ($on -and $l -cmatch '^- Probe: `(.*)`\s*$') { $p = $Matches[1] }
+    }
+    return $p
+}
+function free_mb {
+    param([string]$Dir)
+    try { return [string][long][math]::Floor(([System.IO.DriveInfo]::new($Dir)).AvailableFreeSpace / 1048576) } catch { return '' }
+}
+# Invoke-Probe <command>: runs a worker's probe with bash (Git Bash on Windows) in the repository root, stdin
+# closed, output discarded, at most 60 s (124 after that); 127 when no bash is found.
+function Invoke-Probe {
+    param([string]$Cmd)
+    $bash = ''
+    if ($IsWindows) { $bash = Find-GitBash }
+    if (-not $bash) {
+        $c = @(Get-Command bash -CommandType Application -ErrorAction SilentlyContinue)
+        if ($c.Count -and -not ($IsWindows -and $c[0].Source -like '*\System32\*')) { $bash = $c[0].Source }
+    }
+    if (-not $bash) { return 127 }
+    $psi = [System.Diagnostics.ProcessStartInfo]::new($bash)
+    $psi.ArgumentList.Add('-c'); $psi.ArgumentList.Add($Cmd)
+    $psi.UseShellExecute = $false; $psi.WorkingDirectory = $script:REPO_ROOT
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    try { $p = [System.Diagnostics.Process]::Start($psi) } catch { return 127 }
+    $p.StandardInput.Close()
+    [void]$p.StandardOutput.ReadToEndAsync(); [void]$p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit(60000)) { try { $p.Kill($true) } catch { }; return 124 }
+    return $p.ExitCode
+}
+# env_precheck: the environment is fit to start a worker (enough free disk; the pending probe of a worker's
+# ENV_FAULT entry passes). Otherwise sets ENV_KIND/ENV_DETAIL and returns $false.
+function env_precheck {
+    $mb = free_mb $script:REPO_ROOT
+    $min = int_of $script:LOOP_MIN_FREE_MB 0
+    if ($mb -and $min -gt 0 -and (int_of $mb 0) -lt $min) { $script:ENV_KIND = 'disk'; $script:ENV_DETAIL = "$mb MB free, below $($script:LOOP_MIN_FREE_MB) MB"; return $false }
+    if ($script:LOOP_SANDBOX -ne 'off' -or $script:SANDBOX_OK -ne 'off') { if (-not (sandbox_check)) { return $false } }
+    if ($script:ENV_PROBE -and $script:ENV_PROBE_STEP -ceq $script:next_step) {
+        $prc = Invoke-Probe $script:ENV_PROBE
+        if ($prc -ne 0) { $script:ENV_KIND = 'probe'; $script:ENV_DETAIL = "$($script:ENV_PROBE) exited $prc"; return $false }
+        loop_log "environment probe passed for step $($script:next_step): $($script:ENV_PROBE)"
+    }
+    $script:ENV_PROBE = ''; $script:ENV_PROBE_STEP = ''
+    return $true
+}
+function env_fault_wait {
+    param([string]$Kind, [string]$Detail)
+    $script:env_waits++
+    $s = env_backoff_secs $script:env_waits (to_seconds $script:ENV_BACKOFF_MAX)
+    $end = (now_s) + $s
+    $st = if ($script:next_step) { $script:next_step } else { '?' }
+    loop_log "environment fault (${Kind}: $Detail); waiting $([long][math]::Floor(($s + 59) / 60)) min (until $(hhmm_utc $end)), then retrying step $st on $($script:RUNG) (wait $($script:env_waits))."
+    wait_state_set 'env' "$end" "environment fault ($Kind)"
+    while (-not (stop_requested)) {
+        $rem = $end - (now_s)
+        if ($rem -le 0) { break }
+        Start-Sleep -Seconds ([math]::Min($rem, 15))
+    }
+    wait_state_clear
+}
+
+# ---- stuck steps, diagnose steps, deferral (kit 3.0) ------------------------------------------------
+function tasks_lines { return @(Read-LoopLines $script:TASKS_FILE) }
+function write_tasks { param([System.Collections.Generic.List[string]]$Lines) Write-LoopFile $script:TASKS_FILE ((($Lines -join "`n")) + "`n") }
+function count_lines { param([string]$Re) return @(tasks_lines | Where-Object { $_ -cmatch $Re }).Count }
+# stuck_reason <counted|waiting> <step> <planned rung> <counted> <noprog> <waits> <LOOP_STUCK 0|1>
+function stuck_reason {
+    param([string]$Kind, [string]$Step, [string]$Planned, [long]$Cnt, [long]$NoProg, [long]$Waits, [string]$Mark)
+    if ($Kind -eq 'waiting') { if ($Waits -gt 8) { return "$Waits WAITING outcomes" }; return '' }
+    $stall = int_of $script:STALL_LIMIT 3
+    if ($Mark -eq '1') { return 'worker printed LOOP_STUCK' }
+    if ($Planned -ceq (top_rung)) { return "failed on the top rung $Planned" }
+    if (($script:LOOP_ESCALATE -ne '1' -or $script:LOOP_MODEL_SELECTION -ne '1') -and $Cnt -ge $stall) { return "$Cnt attempts and escalation is off" }
+    if ($NoProg -ge $stall) { return "$NoProg attempts without progress" }
+    if ($Step.EndsWith('dx')) { return 'the diagnosis failed' }
+    if (diagnosed $Step) { return 'failed again after its diagnosis' }
+    return ''
+}
+# insert_diagnose_step <id> <top rung>: the <id>dx line before <id>'s unchecked line; $false when <id>dx
+# exists already or <id> has no unchecked line.
+function insert_diagnose_step {
+    param([string]$Id, [string]$Top)
+    if (step_line_is "${Id}dx" '.') { return $false }
+    if (-not (step_line_is $Id ' ')) { return $false }
+    $line = "- [ ] **${Id}dx** {rung:$Top est:30m tok:4M} Diagnose and fix why $Id keeps failing: read every PROGRESS entry and loop.log excerpt for $Id; find the root cause; fix it (code, environment, wrong assumption in the plan) or record why it cannot be fixed; add a `"Note from ${Id}dx`" under $Id; add an indented `"  - Dependents: <ids>|none`" line under $Id naming the later steps that cannot succeed without it. Verify: the root cause is named in PROGRESS and the Dependents line exists."
+    $out = [System.Collections.Generic.List[string]]::new(); $d = $false
+    foreach ($l in (tasks_lines)) { if (-not $d -and $l.StartsWith("- [ ] **$Id**")) { $out.Add($line); $d = $true }; $out.Add($l) }
+    write_tasks $out
+    return $true
+}
+# step_dependents <id>: the ids on <id>'s indented "  - Dependents: <ids>|none" line, space-separated.
+function step_dependents {
+    param([string]$Id)
+    $on = $false; $ids = [System.Collections.Generic.List[string]]::new()
+    foreach ($l in (tasks_lines)) {
+        if ($l.StartsWith('- [')) { $on = ($l.IndexOf("] **$Id**") -eq 4); continue }
+        if ($on -and $l -cmatch '^[ \t]+[^ \t]') {
+            if ($l.StartsWith('  - Dependents:')) { foreach ($m in [regex]::Matches($l.Substring(15), 'S[0-9]+[a-z0-9]*')) { if (-not $ids.Contains($m.Value)) { $ids.Add($m.Value) } } }
+            continue
+        }
+        $on = $false
+    }
+    return ($ids -join ' ')
+}
+# defer_steps <date> <reason> <ids>: the still-unchecked ones become `- [~]` with "  - Deferred <date>: <reason>"
+# after each one's indented block.
+function defer_steps {
+    param([string]$Date, [string]$Reason, [string[]]$Ids)
+    $note = "  - Deferred ${Date}: $Reason"; $set = " $($Ids -join ' ') "
+    $out = [System.Collections.Generic.List[string]]::new(); $pending = $false
+    foreach ($l in (tasks_lines)) {
+        if ($pending -and $l -cnotmatch '^[ \t]+[^ \t]') { $out.Add($note); $pending = $false }
+        if ($l -cmatch '^- \[ \] \*\*(S[0-9a-z]*)\*\*' -and $set.Contains(" $($Matches[1]) ")) { $out.Add('- [~]' + $l.Substring(5)); $pending = $true; continue }
+        $out.Add($l)
+    }
+    if ($pending) { $out.Add($note) }
+    write_tasks $out
+}
+# step_text <id>: the step's text without its id and tags, first 80 characters.
+function step_text {
+    param([string]$Id)
+    foreach ($l in (tasks_lines)) {
+        if ($l -cmatch ('^- \[.\] \*\*' + [regex]::Escape($Id) + '\*\* *(.*)$')) {
+            $t = [regex]::Replace([regex]::Replace($Matches[1], '\{[^}]*\}', ''), '\s+', ' ')
+            if ($t.StartsWith(' ')) { $t = $t.Substring(1) }
+            if ($t.Length -gt 80) { $t = $t.Substring(0, 80) }
+            if ($t.EndsWith(' ')) { $t = $t.Substring(0, $t.Length - 1) }
+            return $t
+        }
+    }
+    return ''
+}
+function interrupts_get {
+    param([string]$Program, [string]$Step)
+    $n = 0
+    foreach ($l in (Read-LoopLines $script:INTERRUPTS_FILE)) { $f = @($l -split '\s+'); if ($f.Count -ge 3 -and $f[0] -ceq $Program -and $f[1] -ceq $Step) { $n = int_of $f[2] 0 } }
+    return $n
+}
+function interrupts_put {
+    param([string]$Program, [string]$Step, [long]$N)
+    $sb = [System.Text.StringBuilder]::new()
+    foreach ($l in (Read-LoopLines $script:INTERRUPTS_FILE)) { if (-not $l.StartsWith("$Program $Step ")) { [void]$sb.Append("$l`n") } }
+    if ($N -gt 0) { [void]$sb.Append("$Program $Step $N`n") }
+    Write-LoopFile $script:INTERRUPTS_FILE $sb.ToString()
+}
+# defer_step <id> <reason> <why> [<extra>]: <id>, an unfinished <id>dx and every still-unchecked id on <id>'s
+# Dependents line become `- [~]`; one owner-queue line; committed as "chore(loop): defer <id>".
+function defer_step {
+    param([string]$Id, [string]$Reason, [string]$Why, [string]$Extra = '')
+    $today = [DateTime]::UtcNow.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    $depOk = @()
+    foreach ($d in @((step_dependents $Id) -split ' ' | Where-Object { $_ })) {
+        if (step_line_is $d ' ') { $depOk += $d }
+        elseif (-not (step_line_is $d '.')) { loop_log "Dependents of ${Id}: no step $d in loop/TASKS.md; ignored" }
+    }
+    $own = @()
+    if (step_line_is $Id ' ') { $own += $Id }
+    if (step_line_is "${Id}dx" ' ') { $own += "${Id}dx" }
+    if (-not ($own.Count + $depOk.Count)) { loop_log "step $Id stuck ($Why); nothing left to defer"; return }
+    $text = step_text $Id
+    $msg = "chore(loop): defer $Id"
+    runner_commit_begin $msg @('loop/TASKS.md', $script:LOOP_OWNER_QUEUE)
+    if ($own.Count) { defer_steps $today $Reason $own }
+    if ($depOk.Count) { defer_steps $today "depends on deferred $Id" $depOk }
+    $doneN = count_lines '^- \[x\]'; $total = count_lines '^- \[( |x|~)\]'
+    $deps = if ($depOk.Count) { $depOk -join ' ' } else { 'none' }
+    $ex = if ($Extra) { "; $Extra" } else { '' }
+    $md = $script:MD
+    $line = "- $today $md $(if ($text) { $text } else { $Id }) $md $($script:program) $Id $md owner: review the deferred step, its diagnosis ${Id}dx and dependents $deps$ex $md meanwhile: $doneN/$total steps of $($script:program) completed; the runner moved on"
+    if (-not (owner_queue_add $line)) { loop_log "could not write the owner queue $($script:LOOP_OWNER_QUEUE)" }
+    if (loop_commit $msg @('loop/TASKS.md', $script:LOOP_OWNER_QUEUE)) { runner_commit_end }
+    else { loop_log "could not commit the deferral of $Id; it stays in the working tree (the next start commits it)" }
+    attempt_put $script:program $Id 0 '-'; attempt_put $script:program "${Id}dx" 0 '-'
+    interrupts_put $script:program $Id 0; interrupts_put $script:program "${Id}dx" 0
+    Remove-Item -LiteralPath $script:BASELINE_FILE -Force -ErrorAction SilentlyContinue
+    loop_log "step $Id stuck ($Why): $Reason"
+    loop_log "deferred: $($own -join ' ')$(if ($depOk.Count) { ' ' + ($depOk -join ' ') })"
+}
+# step_stuck <step> <reason>: insert the diagnose step <step>dx (top rung) before <step> and commit it; a
+# stuck diagnose step, or a step stuck after its diagnosis, is deferred.
+function step_stuck {
+    param([string]$Id, [string]$Why)
+    if ($Id.EndsWith('dx')) { $base = $Id.Substring(0, $Id.Length - 2); defer_step $base "diagnosis $Id stuck" $Why; return }
+    if (diagnosed $Id) { defer_step $Id "stuck after diagnosis (${Id}dx)" $Why; return }
+    if ($script:LOOP_DIAGNOSE -and $script:LOOP_DIAGNOSE -ne '1') { defer_step $Id 'stuck, diagnose step off (LOOP_DIAGNOSE=0)' $Why; return }
+    $hadMarker = [System.IO.File]::Exists($script:RUNNER_COMMIT_FILE)
+    $msg = "chore(loop): diagnose $Id"
+    runner_commit_begin $msg @('loop/TASKS.md')
+    if (-not (insert_diagnose_step $Id (top_rung))) {
+        if (-not $hadMarker) { runner_commit_end }
+        loop_log "step $Id stuck ($Why); ${Id}dx not inserted (it exists already or $Id is not unchecked)"
+        return
+    }
+    $a = attempt_get $script:program $Id
+    attempt_put $script:program $Id $a.Counted $a.Last 0 0
+    if (loop_commit $msg @('loop/TASKS.md')) { runner_commit_end }
+    else { loop_log "could not commit the diagnose step ${Id}dx; it stays in loop/TASKS.md (the next start commits it)" }
+    loop_log "step $Id stuck ($Why); inserted ${Id}dx before it"
+}
+
+# ---- rung trial (kit 3.6, docs/lean-workers.md) --------------------------------------------------------
+function trial_pinned {
+    $step = $script:next_step
+    if ($step.EndsWith('dx')) { return $true }
+    $tm = [regex]::Match($script:STEP_LINE, '^.*(\{[^}]*rung:[^}]*\}).*$')
+    $tagtxt = if ($tm.Success) { $tm.Groups[1].Value } else { '' }
+    if ($tagtxt -cmatch '[{\s]pin(\s|}|$)') { return $true }
+    if (-not $script:LOOP_RUNG_TRIAL_PIN_RE) { return $false }
+    $text = $script:STEP_LINE; $k = $text.IndexOf("**$step**"); if ($k -ge 0) { $text = $text.Substring($k + $step.Length + 4) }
+    if ($tagtxt) { $k = $text.IndexOf($tagtxt); if ($k -ge 0) { $text = $text.Remove($k, $tagtxt.Length) } }
+    $k = $text.IndexOf(' Verify:'); if ($k -ge 0) { $text = $text.Substring(0, $k) }
+    try { return [regex]::IsMatch($text, $script:LOOP_RUNG_TRIAL_PIN_RE, 'IgnoreCase') } catch { return $true }
+}
+# trial_arm <counted> <continues>: TRIAL_ARM (shifted|control|pinned|off), decided at the step's first attempt
+# and kept in .state/trial ("<program> <step> <arm> <tag rung>"); alternate counter .state/trial-seq.
+function trial_arm {
+    param([long]$Cnt, [long]$Conts)
+    $tf = [System.IO.Path]::Combine($script:STATE_DIR, 'trial'); $sf = [System.IO.Path]::Combine($script:STATE_DIR, 'trial-seq')
+    $stored = ''
+    foreach ($l in (Read-LoopLines $tf)) { $f = @($l -split '\s+'); if ($f.Count -ge 3 -and $f[0] -ceq $script:program -and $f[1] -ceq $script:next_step) { $stored = $f[2] } }
+    if ($stored) { $script:TRIAL_ARM = $stored; return }
+    $script:TRIAL_ARM = 'off'
+    if ($script:LOOP_RUNG_TRIAL -eq 'off' -or $Cnt -ne 0 -or $Conts -ne 0) { return }
+    $floor = $script:LOOP_RUNG_TRIAL_FLOOR; if (-not (rung_valid $floor)) { $floor = rung_at 0 }
+    if ($script:LOOP_FLOOR_RUNG -and (rung_valid $script:LOOP_FLOOR_RUNG)) { $floor = rung_max $floor $script:LOOP_FLOOR_RUNG }
+    if ((rung_index $script:BASE_RUNG) - 1 -lt (rung_index $floor)) { $script:TRIAL_ARM = 'off' }
+    elseif (trial_pinned) { $script:TRIAL_ARM = 'pinned' }
+    elseif ($script:LOOP_RUNG_TRIAL -eq 'all') { $script:TRIAL_ARM = 'shifted' }
+    else {
+        $seq = int_of (@(Read-LoopLines $sf) | Select-Object -First 1) 0
+        $script:TRIAL_ARM = if ($seq % 2 -eq 0) { 'shifted' } else { 'control' }
+        Write-LoopFile $sf "$($seq + 1)`n"
+    }
+    Add-LoopText $tf "$($script:program) $($script:next_step) $($script:TRIAL_ARM) $($script:BASE_RUNG)`n"
+    if ($script:TRIAL_ARM -eq 'shifted') { loop_log "trial: $($script:next_step) shifted $($script:BASE_RUNG) -> $(rung_at ((rung_index $script:BASE_RUNG) - 1))" }
+}
+# trial_safety_check: after a `step done:` with the trial on, `loop_metrics.py trial-check` may stop it:
+# LOOP_RUNG_TRIAL="off" in loop/models.conf, one owner-queue line, one runner commit, log "trial stopped: <why>".
+function trial_safety_check {
+    if (-not $script:HAVE_PY -or $script:LOOP_RUNG_TRIAL -eq 'off') { return }
+    $r = Invoke-Py $script:LOOP_METRICS @('trial-check', $script:LOOP_DIR, $script:LOOP_RUNG_TRIAL)
+    if ($r.Code -ne 0) { return }
+    $out = "$($r.Out)".Trim()
+    if (-not $out.StartsWith('stop ')) { return }
+    $why = $out.Substring(5)
+    $msg = 'chore(loop): stop rung trial'
+    runner_commit_begin $msg @('loop/models.conf', $script:LOOP_OWNER_QUEUE)
+    $lines = [System.Collections.Generic.List[string]]::new(); $hit = $false
+    foreach ($l in (Read-LoopLines $script:MODELS_CONF)) { if ($l -cmatch '^\s*(export\s+)?LOOP_RUNG_TRIAL=') { $lines.Add('LOOP_RUNG_TRIAL="off"'); $hit = $true } else { $lines.Add($l) } }
+    if (-not $hit) { $lines.Add('LOOP_RUNG_TRIAL="off"') }
+    Write-LoopFile $script:MODELS_CONF (($lines -join "`n") + "`n")
+    $script:LOOP_RUNG_TRIAL = 'off'
+    $md = $script:MD
+    $today = [DateTime]::UtcNow.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    if (-not (owner_queue_add "- $today $md rung trial stopped $md $($script:program) $md owner: $why; review the Quality and Trial tables, set LOOP_RUNG_TRIAL in loop/models.conf to resume $md meanwhile: every step runs on its tagged rung")) {
+        loop_log "could not write the owner queue $($script:LOOP_OWNER_QUEUE)"
+    }
+    if (loop_commit $msg @('loop/models.conf', $script:LOOP_OWNER_QUEUE)) { runner_commit_end }
+    else { loop_log 'could not commit the rung trial stop; it stays in the working tree (the next start commits it)' }
+    loop_log "trial stopped: $why"
+}
+
+# ---- resume of an interrupted attempt (kit 3.0) ------------------------------------------------------
+# Loop-owned paths (TASKS, PROGRESS, archive, owner queue) are never in a step's baseline, never attempt files.
+function loop_owned { param([string]$P) return ($P -ceq 'loop/TASKS.md' -or $P -ceq 'loop/PROGRESS.md' -or $P.StartsWith('loop/archive/') -or $P -ceq $script:LOOP_OWNER_QUEUE) }
+function step_dirty_lines { foreach ($l in ((dirty_list_text) -split "`n")) { if ($l -and -not (loop_owned $l.Substring(3))) { $l } } }
+function loop_dirty_lines { foreach ($l in ((dirty_list_text) -split "`n")) { if ($l -and (loop_owned $l.Substring(3))) { $l } } }
+function hash_of { param([string]$P) $r = Invoke-Git @('hash-object', '--', $P); if ($r.Code -eq 0 -and $r.Out.Trim()) { return $r.Out.Trim() }; return '-' }
+function baseline_ensure {
+    param([string]$Program, [string]$Step)
+    if ((@(Read-LoopLines $script:BASELINE_FILE) | Select-Object -First 1) -ceq "# program=$Program step=$Step") { return }
+    $sb = [System.Text.StringBuilder]::new("# program=$Program step=$Step`n# started=$(now_s)`n")
+    foreach ($l in (step_dirty_lines)) { [void]$sb.Append("$(hash_of $l.Substring(3)) $l`n") }
+    Write-LoopFile $script:BASELINE_FILE $sb.ToString()
+}
+function baseline_lines {
+    foreach ($l in (Read-LoopLines $script:BASELINE_FILE)) {
+        if ($l.StartsWith('#')) { continue }
+        $x = [regex]::Replace($l, '^[^ ]* ', '')
+        if ($x.Length -ge 3 -and -not (loop_owned $x.Substring(3))) { $x }
+    }
+}
+function attempt_files {
+    if (-not [System.IO.File]::Exists($script:BASELINE_FILE)) { return }
+    $seen = @{}
+    foreach ($l in (Read-LoopLines $script:BASELINE_FILE)) { if (-not $l.StartsWith('#')) { $seen[[regex]::Replace($l, '^[^ ]* .. ', '')] = 1 } }
+    foreach ($l in (step_dirty_lines)) { if (-not $seen.ContainsKey($l.Substring(3))) { $l } }
+}
+function foreign_changed {
+    foreach ($l in (Read-LoopLines $script:BASELINE_FILE)) {
+        if ($l.StartsWith('#')) { continue }
+        $i = $l.IndexOf(' '); if ($i -lt 0) { continue }
+        $p = $l.Substring($i + 1); if ($p.Length -lt 3) { continue }; $p = $p.Substring(3)
+        if (loop_owned $p) { continue }
+        if ((hash_of $p) -cne $l.Substring(0, $i)) { $p }
+    }
+}
+# write_resume_note: loop/.state/resume-note for the worker (loop/PROMPT.md step 5).
+function write_resume_note {
+    $af = @(attempt_files); $lf = @(loop_dirty_lines)
+    $step = $script:next_step
+    if ($step -cne $script:RESUME_STEP -and -not $af.Count -and -not $lf.Count) { Remove-Item -LiteralPath $script:RESUME_NOTE -Force -ErrorAction SilentlyContinue; return }
+    $sb = [System.Text.StringBuilder]::new("step=$step`nprogram=$($script:program)`n")
+    if ($step -ceq $script:RESUME_STEP) {
+        [void]$sb.Append("reason=interrupted (the runner or the machine stopped during the attempt)`n")
+        [void]$sb.Append("started=$($script:RESUME_STARTED) ($(utc_of $script:RESUME_STARTED))`n")
+        [void]$sb.Append("detected=$($script:RESUME_DETECTED) ($(utc_of $script:RESUME_DETECTED))`n")
+        [void]$sb.Append("rung=$($script:RESUME_OF_RUNG)`n")
+    } else {
+        if ($af.Count -and $step -ceq $script:KILL_NOTE_STEP) { [void]$sb.Append("reason=$($script:KILL_NOTE_REASON)`n") }
+        elseif ($af.Count) {
+            if ($step.EndsWith('dx')) { [void]$sb.Append("reason=attempts of $($step.Substring(0, $step.Length - 2)) (the step this one diagnoses) left changes`n") }
+            else { [void]$sb.Append("reason=an earlier attempt of this step left changes`n") }
+        }
+        if (-not $af.Count) { [void]$sb.Append("reason=the loop's own files have uncommitted changes`n") }
+    }
+    [void]$sb.Append("dirty before the step (not the loop's; never touch):`n")
+    foreach ($l in (baseline_lines)) { [void]$sb.Append("$l`n") }
+    [void]$sb.Append("dirty now (loop files not included):`n")
+    foreach ($l in (step_dirty_lines)) { [void]$sb.Append("$l`n") }
+    [void]$sb.Append("loop files (the loop's own; keep their changes and commit them with your step):`n")
+    foreach ($l in $lf) { [void]$sb.Append("$l`n") }
+    [void]$sb.Append("attempt files (dirty now, not dirty before; finish or discard only these, and only those this step's work explains: the owner may have changed others meanwhile):`n")
+    foreach ($l in $af) { [void]$sb.Append("$l`n") }
+    [void]$sb.Append("foreign files changed during the attempt (dirty before, content changed since; never discard; mention in PROGRESS):`n")
+    foreach ($l in (foreign_changed)) { [void]$sb.Append("$l`n") }
+    Write-LoopFile $script:RESUME_NOTE $sb.ToString()
+}
+# kill_orphan_worker <pid> <boot id> <step>: a worker still running after its runner died (same boot, still a
+# loop worker's command line). On Windows the Job Object closed with the runner has normally killed it already.
+function kill_orphan_worker {
+    param([string]$WorkerPid, [string]$Boot, [string]$Step)
+    $n = 0
+    if (-not [int]::TryParse($WorkerPid, [ref]$n) -or $Boot -cne (boot_id)) { return }
+    $p = Get-Process -Id $n -ErrorAction SilentlyContinue
+    if (-not $p) { return }
+    $cl = ''; try { $cl = [string]$p.CommandLine } catch { }
+    $exe = [System.IO.Path]::GetFileName([string]$script:CLAUDE_CMD[-1])
+    if (-not $cl -or -not $cl.Contains(' -p ') -or -not $cl.Contains($exe)) { return }
+    try { $p.Kill($true) } catch { }
+    loop_log "killed orphan worker $n of step $Step"
+}
+# remove_stale_git_locks [<from> <to>]: git locks older than 60 s; with an epoch span also younger locks last
+# modified inside it (a killed attempt's start and kill time). The owner's git elsewhere is safe.
+function remove_stale_git_locks {
+    param([long]$From = 0, [long]$To = 0)
+    $r = Invoke-Git @('rev-parse', '--absolute-git-dir')
+    if ($r.Code -ne 0) { return }
+    $gd = $r.Out.Trim()
+    $files = @("$gd/index.lock", "$gd/HEAD.lock") + @(Get-ChildItem -LiteralPath "$gd/refs/heads" -Recurse -File -Filter '*.lock' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    foreach ($f in $files) {
+        if (-not [System.IO.File]::Exists($f)) { continue }
+        $m = [DateTimeOffset]::new([System.IO.File]::GetLastWriteTimeUtc($f)).ToUnixTimeSeconds()
+        $age = (now_s) - $m
+        if ($age -le 60) { if (-not $From) { continue }; if ($m -lt $From -or $m -gt $To) { continue } }
+        try { Remove-Item -LiteralPath $f -Force -ErrorAction Stop } catch { continue }
+        loop_log "removed stale git lock $([System.IO.Path]::GetRelativePath($gd, $f).Replace('\', '/')) (${age}s old)"
+    }
+}
+# complete_runner_commit: a leftover .state/runner-commit means the runner died between its own edit and the
+# commit: commit exactly the marker's paths (an uncommitted tick of the interrupted worker's step undone first).
+function complete_runner_commit {
+    if (-not [System.IO.File]::Exists($script:RUNNER_COMMIT_FILE)) { return }
+    $msg = kv 'msg' $script:RUNNER_COMMIT_FILE
+    $add = @(); $com = @()
+    foreach ($l in (Read-LoopLines $script:RUNNER_COMMIT_FILE)) {
+        if (-not $l.StartsWith('path=')) { continue }
+        $p = $l.Substring(5); if (-not $p) { continue }
+        if ((Test-Path -LiteralPath $p) -or (Invoke-Git @('ls-files', '--error-unmatch', '--', $p)).Code -eq 0) { $add += $p; $com += $p }
+        elseif ((Invoke-Git @('cat-file', '-e', "HEAD:$p")).Code -eq 0) { $com += $p }
+    }
+    $cs = kv 'step' $script:CURRENT_FILE; if ($cs) { untick_uncommitted $cs }
+    if (-not $com.Count -or -not (Invoke-Git (@('status', '--porcelain', '--') + $com)).Out.Trim()) {
+        loop_log "runner-commit marker ($msg): nothing left to commit; dropped"
+        runner_commit_end; return
+    }
+    remove_stale_git_locks
+    $ok = (-not $add.Count) -or (Invoke-Git (@('add', '--') + $add)).Code -eq 0
+    if ($ok) { $ok = (Invoke-Git (@('commit', '-q', '-m', "chore(loop): complete interrupted runner commit ($msg)", '--') + $com)).Code -eq 0 }
+    if ($ok) { loop_log "completed an interrupted runner commit ($msg): $($com -join ' ')"; runner_commit_end }
+    else { loop_log "could not complete the interrupted runner commit ($msg); loop/.state/runner-commit kept for the next start" }
+}
+# record_attempt_of <current file> <outcome>: a metrics line for an attempt this runner did not see to its end
+# (the bash runner's subshell with the attempt's values).
+function record_attempt_of {
+    param([string]$Cur, [string]$Outcome)
+    $save = @{}
+    foreach ($k in 'program', 'next_step', 'RUNG', 'BASE_RUNG', 'TRIAL_ARM', 'ATTEMPT', 'rc', 'start', 'elapsed', 'info', 'resume_used', 'est_secs', 'est_tokens', 'est_src') { $save[$k] = Get-Variable -Name $k -Scope Script -ValueOnly -ErrorAction SilentlyContinue }
+    try {
+        $script:program = kv 'program' $Cur; $script:next_step = kv 'step' $Cur; $script:RUNG = kv 'rung' $Cur
+        $script:BASE_RUNG = kv 'base_rung' $Cur; $script:TRIAL_ARM = kv 'trial_arm' $Cur; $script:ATTEMPT = kv 'attempt' $Cur
+        $script:rc = ''; $script:start = kv 'started' $Cur; $script:elapsed = (now_s) - (int_of $script:start 0)
+        $script:info = ''; $raw = kv 'out' $Cur
+        if ($script:HAVE_PY -and $raw -and [System.IO.File]::Exists($raw)) {
+            if ((Invoke-Py $script:LOOP_METRICS @('extract', $raw, "$raw.txt", "$raw.info")).Code -eq 0) { $script:info = "$raw.info" }
+        }
+        $script:resume_used = 0; $script:est_secs = ''; $script:est_tokens = ''; $script:est_src = ''
+        record_attempt $Outcome
+    } finally { foreach ($k in $save.Keys) { Set-Variable -Name $k -Scope Script -Value $save[$k] } }
+}
+# recover_interrupted: a leftover .state/current is an attempt this runner did not see to its end. Sets
+# RESUME_STEP/RESUME_RUNG/RESUME_STARTED/RESUME_DETECTED/RESUME_OF_RUNG for the step's next attempt.
+function recover_interrupted {
+    $cur = $script:CURRENT_FILE
+    if (-not [System.IO.File]::Exists($cur)) { return }
+    $cProg = kv 'program' $cur; $cStep = kv 'step' $cur; $cRung = kv 'rung' $cur
+    if (-not [System.IO.File]::Exists($script:TASKS_FILE) -or -not $cStep -or $cProg -cne (program_slug $script:TASKS_FILE)) {
+        loop_log "dropping the record of an interrupted attempt ($cProg $(if ($cStep) { $cStep } else { '?' })): not the active program"
+        Remove-Item -LiteralPath $cur -Force -ErrorAction SilentlyContinue; return
+    }
+    if (-not (kv 'recovered' $cur)) {
+        kill_orphan_worker (kv 'worker_pid' $cur) (kv 'boot_id' $cur) $cStep
+        remove_stale_git_locks
+    }
+    if (head_has_tick $cStep) {
+        loop_log "interrupted attempt of $cStep had finished"
+        record_attempt_of $cur 'done_orphan'
+        drop_raw (kv 'out' $cur)
+        attempt_put $cProg $cStep 0 '-'; interrupts_put $cProg $cStep 0
+        Remove-Item -LiteralPath $script:RESUME_NOTE, $cur -Force -ErrorAction SilentlyContinue
+        if (-not $cStep.EndsWith('dx')) { Remove-Item -LiteralPath $script:BASELINE_FILE -Force -ErrorAction SilentlyContinue }
+        return
+    }
+    untick_uncommitted $cStep
+    $bStep = if ($cStep.EndsWith('dx')) { $cStep.Substring(0, $cStep.Length - 2) } else { $cStep }
+    $cd = [System.IO.Path]::Combine($script:STATE_DIR, 'current.dirty')
+    if ((@(Read-LoopLines $script:BASELINE_FILE) | Select-Object -First 1) -cne "# program=$cProg step=$bStep" -and [System.IO.File]::Exists($cd)) {
+        $sb = [System.Text.StringBuilder]::new("# program=$cProg step=$bStep`n# started=$(kv 'started' $cur)`n")
+        foreach ($l in (Read-LoopLines $cd)) { if ($l.Length -ge 3 -and -not (loop_owned $l.Substring(3))) { [void]$sb.Append("$(hash_of $l.Substring(3)) $l`n") } }
+        Write-LoopFile $script:BASELINE_FILE $sb.ToString()
+    }
+    if (-not (kv 'recovered' $cur)) {
+        $n = (interrupts_get $cProg $cStep) + 1; interrupts_put $cProg $cStep $n
+        Add-LoopText $cur "recovered=$(now_s)`ninterruptions=$n`n"
+        if ($n -ge 2) {
+            $a = attempt_get $cProg $cStep
+            $cnt = $a.Counted + 1; $np = $a.NoProg + 1
+            attempt_put $cProg $cStep $cnt $cRung $np $a.Waits $a.Conts
+            record_attempt_of $cur 'interrupted'
+            $pr = kv 'planned_rung' $cur; if (-not $pr) { $pr = $cRung }
+            $saveProg = $script:program; $script:program = $cProg
+            try {
+                $why = stuck_reason 'counted' $cStep $pr $cnt $np $a.Waits '0'
+                $esc = ''
+                if (-not $why -and $script:LOOP_ESCALATE -eq '1' -and $script:LOOP_MODEL_SELECTION -eq '1' -and (rung_valid $cRung)) { $esc = "; next attempt escalates to $(policy_up $cRung)" }
+                loop_log "step $cStep interrupted $n times: this interruption counts as a failed attempt$esc."
+                if ($why) { step_stuck $cStep $why }
+            } finally { $script:program = $saveProg }
+        }
+        drop_raw (kv 'out' $cur)
+    }
+    if (-not (step_line_is $cStep ' ')) {
+        loop_log "interrupted step $cStep is no longer unchecked; not resuming it"
+        Remove-Item -LiteralPath $cur, $script:RESUME_NOTE -Force -ErrorAction SilentlyContinue; return
+    }
+    $script:RESUME_STEP = $cStep; $script:RESUME_STARTED = kv 'started' $cur; $script:RESUME_DETECTED = kv 'recovered' $cur; $script:RESUME_OF_RUNG = $cRung
+    if ((int_of (kv 'interruptions' $cur) 99) -le 1) { $script:RESUME_RUNG = $cRung }
+    loop_log "resuming step $cStep (interrupted at $(utc_of $script:RESUME_STARTED))"
+}
+
+# ---- owner requests and the upgrade hand-over (kit 3.7, CONTROLS 1.4, 4) -------------------------------
+# apply_owner_requests: between attempts the runner applies the owner's pending requests
+# (loop/.state/requests/*.json) through `controls.py apply --as-runner` and logs each output line.
+function apply_owner_requests {
+    if (-not $script:HAVE_CONTROLS) { return }
+    $rd = [System.IO.Path]::Combine($script:STATE_DIR, 'requests')
+    if (-not @(Get-ChildItem -LiteralPath $rd -Filter '*.json' -File -ErrorAction SilentlyContinue).Count) { return }
+    $r = Invoke-Py $script:CONTROLS_PY @('--loop-dir', $script:LOOP_DIR, 'apply', '--as-runner')
+    foreach ($l in (("$($r.Out)`n$($r.Err)") -split "`r?`n")) { if ($l) { loop_log "controls: $l" } }
+}
+# upgrade_check: loop/.state/owner_upgrade (at=step|program) hands over to a copy of loop/upgrade_helper.ps1
+# (loop/.state/upgrade_helper.run.ps1, started detached: CIM on Windows, setsid elsewhere), then exit 9.
+$script:UPGRADE_REQ = [System.IO.Path]::Combine($script:STATE_DIR, 'owner_upgrade')
+function first_line_of { param([string]$Path) $l = @(Read-LoopLines $Path); if ($l.Count) { return ($l[0] -replace '\s', '') }; return '' }
+function upgrade_check {
+    if (-not [System.IO.File]::Exists($script:UPGRADE_REQ)) { return }
+    $helper = [System.IO.Path]::Combine($script:LOOP_DIR, 'upgrade_helper.ps1')
+    $run = [System.IO.Path]::Combine($script:STATE_DIR, 'upgrade_helper.run.ps1')
+    $at = kv 'at' $script:UPGRADE_REQ
+    if ($at -ceq 'program') { if ((unchecked_in $script:TASKS_FILE) -ne 0) { return } }
+    elseif ($at -cne 'step') {
+        loop_log "upgrade request ignored and removed: at='$at' (step or program)"
+        Remove-Item -LiteralPath $script:UPGRADE_REQ -Force -ErrorAction SilentlyContinue; return
+    }
+    $from = first_line_of ([System.IO.Path]::Combine($script:LOOP_DIR, 'KIT_VERSION')); if (-not $from) { $from = 'unknown' }
+    $to = first_line_of ([System.IO.Path]::Combine((loop_kit_home), 'VERSION')); if (-not $to) { $to = 'unknown' }
+    if (-not [System.IO.File]::Exists($helper)) {
+        loop_log "upgrade requested at $at boundary, but loop/upgrade_helper.ps1 is missing; request removed (run $([System.IO.Path]::Combine((loop_kit_home), 'install.ps1')) by hand while the runner is stopped)"
+        Remove-Item -LiteralPath $script:UPGRADE_REQ -Force -ErrorAction SilentlyContinue; return
+    }
+    loop_log "upgrade requested at $at boundary: $from -> $to; handing over to the upgrade helper"
+    $slug = ''; try { $slug = program_slug $script:TASKS_FILE } catch { }
+    Write-LoopFile $script:UPGRADE_PENDING "from=$from`nto=$to`nt=$(now_s)`nat=$at`nprogram=$slug`nqueue=$($script:LOOP_OWNER_QUEUE)`nrunner=$PID`n"
+    Remove-Item -LiteralPath $script:UPGRADE_REQ -Force -ErrorAction SilentlyContinue
+    try { Copy-Item -LiteralPath $helper -Destination $run -Force } catch {
+        loop_log "upgrade: could not copy the helper to $run; not upgrading, carrying on"
+        Remove-Item -LiteralPath $script:UPGRADE_PENDING -Force -ErrorAction SilentlyContinue; return
+    }
+    $pw = (Get-Process -Id $PID).Path
+    if (-not (Start-Detached $pw @('-NoProfile', '-NonInteractive', '-File', $run, $script:REPO_ROOT, "$PID") $script:LOG_FILE)) {
+        loop_log "upgrade: could not start the helper $run; not upgrading, carrying on"
+        Remove-Item -LiteralPath $script:UPGRADE_PENDING -Force -ErrorAction SilentlyContinue; return
+    }
+    wait_state_clear
+    loop_log 'upgrade: runner exits (code 9) for the upgrade; the helper restarts it'
+    loop_log '=== loop end ==='
+    exit 9
+}
+
+# ---- owner holds, run windows, budget guards, machine policy and slots (kit 3.7, CONTROLS 1.5, 2.2, 5) ---
+$script:HOLD_FILE = [System.IO.Path]::Combine($script:STATE_DIR, 'owner_hold')
+$script:GATE_SIG = ''; $script:GATE_ERR = ''; $script:GATE_KIND = ''; $script:GATE_UNTIL = 0; $script:GATE_REASON = ''; $script:GATE_LINE = ''
+function gate_err_once { param([string]$M) if ($script:GATE_ERR -cne $M) { loop_log $M }; $script:GATE_ERR = $M }
+function cut_text { param([string]$S, [int]$N) $S = $S -replace "`r?`n", ' '; if ($S.Length -gt $N) { return $S.Substring(0, $N) }; return $S }
+# window_start: 0 when a new attempt may start now (inside a run window, or none set), else the epoch of the
+# next window start (controls.py window-next). Fails open, with one log line, when it cannot tell.
+function window_start {
+    if (-not $script:LOOP_RUN_WINDOWS) { return 0 }
+    if (-not $script:HAVE_CONTROLS) { gate_err_once 'run windows set but python3 or loop/controls.py missing; windows ignored'; return 0 }
+    $r = Invoke-Py $script:CONTROLS_PY @('--loop-dir', $script:LOOP_DIR, 'window-next', '--windows', $script:LOOP_RUN_WINDOWS, '--tz', $script:LOOP_RUN_TZ)
+    $o = "$($r.Out)".Trim()
+    if ($r.Code -ne 0 -or $o -cnotmatch '^[0-9]+$') { gate_err_once "run windows ignored: $(cut_text ("$($r.Out)$($r.Err)".Trim()) 200)"; return 0 }
+    return [long]$o
+}
+$script:GUARD_FILE = [System.IO.Path]::Combine($script:STATE_DIR, 'guard-tripped'); $script:GUARD_WARN = ''
+function plan_usage_file { return (loop_config_get 'LOOP_PLAN_USAGE' ([System.IO.Path]::Combine((loop_kit_home), 'plan-usage.json'))).Trim() }
+function guard_clear {
+    if (-not [System.IO.File]::Exists($script:GUARD_FILE)) { return }
+    loop_log "guard: $(kv 'key' $script:GUARD_FILE) cleared; resuming"
+    Remove-Item -LiteralPath $script:GUARD_FILE -Force -ErrorAction SilentlyContinue
+}
+function guard_trip {
+    param([string]$Key, [string]$Reason, [long]$Until)
+    if ((kv 'key' $script:GUARD_FILE) -ceq $Key) { return }
+    $msg = "chore(loop): guard $Key tripped"; $meanwhile = 'the runner holds before the next step'
+    if ($Until -gt 0) { $meanwhile += " until $(utc_of "$Until")" }
+    Write-LoopFile $script:GUARD_FILE "key=$Key`nt=$(now_s)`nreason=$Reason`n"
+    runner_commit_begin $msg @($script:LOOP_OWNER_QUEUE)
+    $how = "raise or clear $Key (loop/controls.py set|unset $Key, or the web page)"
+    if ($Key.StartsWith('policy:')) { $pk = $Key.Substring(7); $how = "raise or clear the machine policy's $pk (loop/controls.py policy set|unset $pk, or the web page)" }
+    $day = [DateTime]::UtcNow.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    if (-not (owner_queue_add "- $day $([char]0xB7) $Reason $([char]0xB7) $($script:program) $([char]0xB7) owner: $how to resume $([char]0xB7) meanwhile: $meanwhile")) { loop_log "could not write the owner queue $($script:LOOP_OWNER_QUEUE)" }
+    if (loop_commit $msg @($script:LOOP_OWNER_QUEUE)) { runner_commit_end }
+    else { loop_log 'could not commit the guard owner-queue line; it stays in the working tree (the next start commits it)' }
+}
+function pct_stricter {
+    param([string]$A, [string]$B)
+    $a = 0.0; $b = 0.0; $ic = [Globalization.CultureInfo]::InvariantCulture
+    [void][double]::TryParse($A, [Globalization.NumberStyles]::Float, $ic, [ref]$a); [void][double]::TryParse($B, [Globalization.NumberStyles]::Float, $ic, [ref]$b)
+    if ($b -gt 0 -and ($a -le 0 -or $b -lt $a)) { return 'b' }; return 'a'
+}
+function is_zero_setting { param([string]$V) return ($V -ceq '' -or $V -ceq '0' -or $V -ceq '0.0' -or $V -ceq '0.00') }
+# budget_guard: $true = no guard tripped (or none set); $false = GATE_* set (kind budget or guard).
+function budget_guard {
+    $gw = $script:LOOP_GUARD_WEEKLY; $g5 = $script:LOOP_GUARD_5H; $gws = $false; $g5s = $false
+    if ($script:POL_WEEKLY -ne '0' -and (pct_stricter $gw $script:POL_WEEKLY) -eq 'b') { $gw = $script:POL_WEEKLY; $gws = $true }
+    if ($script:POL_5H -ne '0' -and (pct_stricter $g5 $script:POL_5H) -eq 'b') { $g5 = $script:POL_5H; $g5s = $true }
+    $on = $false
+    foreach ($v in $script:LOOP_PROGRAM_TOKEN_BUDGET, $script:LOOP_PROGRAM_COST_BUDGET, $script:LOOP_DAY_TOKEN_CAP, $script:LOOP_DAY_COST_CAP, $gw, $g5) { if (-not (is_zero_setting $v)) { $on = $true } }
+    if (-not $on) { $script:GUARD_WARN = ''; guard_clear; return $true }
+    if (-not $script:HAVE_PY) { gate_err_once 'budget guards set but python3 or loop/loop_metrics.py missing; guards ignored'; return $true }
+    $r = Invoke-Py $script:LOOP_METRICS @('guard', $script:LOOP_DIR, $script:program,
+        "LOOP_PROGRAM_TOKEN_BUDGET=$($script:LOOP_PROGRAM_TOKEN_BUDGET)", "LOOP_PROGRAM_COST_BUDGET=$($script:LOOP_PROGRAM_COST_BUDGET)",
+        "LOOP_DAY_TOKEN_CAP=$($script:LOOP_DAY_TOKEN_CAP)", "LOOP_DAY_COST_CAP=$($script:LOOP_DAY_COST_CAP)", "LOOP_GUARD_WEEKLY=$gw",
+        "LOOP_GUARD_5H=$g5", "LOOP_GUARD_MAX_AGE=$($script:LOOP_GUARD_MAX_AGE)", "usage=$(plan_usage_file)")
+    $all = "$($r.Out)$($r.Err)"
+    if ($r.Code -ne 0) { $ll = @(($all.TrimEnd() -split "`r?`n")); gate_err_once "budget guards ignored: $(cut_text $ll[-1] 200)"; return $true }
+    $wc = ''; $wt = ''; $hit = ''
+    foreach ($line in ($all -split "`r?`n")) {
+        if ($line.StartsWith('warn ')) {
+            $w = $line.Substring(5); $sp = $w.IndexOf(' ')
+            $cls = if ($sp -ge 0) { $w.Substring(0, $sp) } else { $w }; $txt = if ($sp -ge 0) { $w.Substring($sp + 1) } else { $w }
+            $wc = if ($wc) { "$wc $cls" } else { $cls }; $wt = if ($wt) { "$wt; $txt" } else { $txt }
+        } elseif ($line.StartsWith('wait ')) { $hit = $line.Substring(5) }
+    }
+    if ($wc -and $script:GUARD_WARN -cne $wc) { loop_log $wt }
+    $script:GUARD_WARN = $wc
+    if (-not $hit) { guard_clear; return $true }
+    $f = @($hit -split ' ', 4)
+    $kind = $f[0]; $until = if ($f.Count -gt 1) { int_of $f[1] 0 } else { 0 }; $key = if ($f.Count -gt 2) { $f[2] } else { '' }; $reason = if ($f.Count -gt 3) { $f[3] } else { '' }
+    if ($key -ceq 'LOOP_GUARD_WEEKLY' -and $gws) { $key = 'policy:plan_guard.weekly'; $reason = $reason.Replace('(LOOP_GUARD_WEEKLY)', '(machine policy plan_guard.weekly)') }
+    if ($key -ceq 'LOOP_GUARD_5H' -and $g5s) { $key = 'policy:plan_guard.five_hour'; $reason = $reason.Replace('(LOOP_GUARD_5H)', '(machine policy plan_guard.five_hour)') }
+    $script:GATE_KIND = $kind; $script:GATE_UNTIL = $until; $script:GATE_REASON = $reason
+    if ($until -gt 0) { $script:GATE_LINE = "guard: $reason; waiting until $(utc_of "$until")" }
+    else { $script:GATE_LINE = "guard: $reason; waiting until the owner raises or clears $key" }
+    guard_trip $key $reason $until
+    return $false
+}
+$script:POLICY_FILE = loop_config_get 'LOOP_POLICY' ([System.IO.Path]::Combine((loop_kit_home), 'policy.json'))
+$script:SLOTS_DIR = [System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($script:POLICY_FILE), 'slots')
+$script:PLATFORM_ID = platform_id $script:REPO_ROOT
+$script:POLICY_SIG = 'unread'; $script:POL_MAX = '0'; $script:POL_RANK = '0'; $script:POL_WEEKLY = '0'; $script:POL_5H = '0'
+$script:SLOT_HELD = $null; $script:SLOT_INDEX = ''; $script:SLOT_SINCE = ''
+# file_sig: changes on every write or replace (Windows has no inode: creation time + write time + size)
+function file_sig {
+    param([string]$Path)
+    if (-not [System.IO.File]::Exists($Path)) { return 'none' }
+    $fi = [System.IO.FileInfo]::new($Path)
+    return "$($fi.CreationTimeUtc.Ticks) $($fi.LastWriteTimeUtc.Ticks) $($fi.Length)"
+}
+function policy_load {
+    $sig = file_sig $script:POLICY_FILE
+    if ($sig -ceq $script:POLICY_SIG) { return }
+    $script:POLICY_SIG = $sig; $script:POL_MAX = '0'; $script:POL_RANK = '0'; $script:POL_WEEKLY = '0'; $script:POL_5H = '0'
+    if (-not $script:HAVE_CONTROLS) { loop_log 'machine policy: python3 or loop/controls.py missing; no machine limits'; return }
+    $r = Invoke-Py $script:CONTROLS_PY @('--loop-dir', $script:LOOP_DIR, 'policy', 'runner', '--platform', $script:PLATFORM_ID)
+    if ($r.Code -ne 0) { $ll = @(("$($r.Out)$($r.Err)".TrimEnd() -split "`r?`n")); loop_log "machine policy: $($script:POLICY_FILE) unreadable ($(cut_text $ll[-1] 200)); no machine limits"; return }
+    $valid = ''; $err = ''; $mx = '0'; $rk = '0'; $wk = '0'; $fh = '0'
+    foreach ($line in ("$($r.Out)" -split "`r?`n")) {
+        if ($line -cmatch '^(valid|error|max|rank|weekly|five_hour)=(.*)$') {
+            switch -CaseSensitive ($Matches[1]) { 'valid' { $valid = $Matches[2] } 'error' { $err = $Matches[2] } 'max' { $mx = $Matches[2] } 'rank' { $rk = $Matches[2] } 'weekly' { $wk = $Matches[2] } 'five_hour' { $fh = $Matches[2] } }
+        }
+    }
+    foreach ($v in $mx, $rk, $wk, $fh) { if ($v -cnotmatch '^[0-9]+$') { $valid = '0'; $err = 'unexpected output from controls.py policy runner' } }
+    if ($valid -ceq '1') {
+        $script:POL_MAX = $mx; $script:POL_RANK = $rk; $script:POL_WEEKLY = $wk; $script:POL_5H = $fh
+        loop_log "machine policy: max_active_workers=$mx, rank $rk ($($script:PLATFORM_ID)), plan_guard weekly=$wk 5h=$fh ($($script:POLICY_FILE))"
+    } elseif ($valid -ceq 'none') { loop_log "machine policy: none ($($script:POLICY_FILE)); no machine limits" }
+    else { loop_log "machine policy: $($script:POLICY_FILE) $(if ($err) { $err } else { 'invalid' }); no machine limits" }
+}
+# pid_runs <pid> <pattern>: the process is alive and its command line holds the pattern
+function pid_runs {
+    param([string]$ProcId, [string]$Pattern)
+    $n = 0; if (-not [int]::TryParse($ProcId, [ref]$n) -or $n -le 0) { return $false }
+    if ($IsWindows) {
+        try { $p = Get-CimInstance Win32_Process -Filter "ProcessId=$n" -ErrorAction Stop; return ($null -ne $p) -and "$($p.CommandLine)".Contains($Pattern) } catch { return $false }
+    }
+    $f = "/proc/$n/cmdline"
+    if ([System.IO.File]::Exists($f)) { try { return ([System.IO.File]::ReadAllText($f) -replace "`0", ' ').Contains($Pattern) } catch { return $false } }
+    $r = Invoke-Native 'ps' @('-o', 'args=', '-p', "$n")
+    return ($r.Code -eq 0 -and "$($r.Out)".Contains($Pattern))
+}
+function slot_hb { return [System.IO.Path]::Combine($script:SLOTS_DIR, 'waiting', $script:PLATFORM_ID) }
+function slot_unwait { if (-not $script:SLOT_SINCE) { return }; Remove-Item -LiteralPath (slot_hb) -Force -ErrorAction SilentlyContinue; $script:SLOT_SINCE = '' }
+function slot_release {
+    if ($null -eq $script:SLOT_HELD) { return }
+    $script:SLOT_HELD.Dispose()
+    loop_log "machine slot $($script:SLOT_INDEX) released"
+    $script:SLOT_HELD = $null; $script:SLOT_INDEX = ''
+}
+# slot_better_waiter <my since>: the id of a fresh waiting heartbeat ranked better than this runner (lower
+# rank; equal rank and earlier since); stale (> 2 min) or dead ones are ignored.
+function slot_better_waiter {
+    param([long]$Since)
+    $now = [DateTime]::UtcNow
+    foreach ($f in @(Get-ChildItem -LiteralPath ([System.IO.Path]::Combine($script:SLOTS_DIR, 'waiting')) -File -ErrorAction SilentlyContinue)) {
+        $id = $f.Name
+        if ($id -ceq $script:PLATFORM_ID -or $id.EndsWith('.tmp')) { continue }
+        if (($now - $f.LastWriteTimeUtc).TotalSeconds -ge 120) { continue }
+        $r = kv 'rank' $f.FullName; $s = kv 'since' $f.FullName; $p = kv 'pid' $f.FullName
+        if ($r -cnotmatch '^[0-9]+$' -or $s -cnotmatch '^[0-9]+$') { continue }
+        if (-not (pid_runs $p 'run_loop')) { continue }
+        if ([long]$r -lt [long]$script:POL_RANK -or ([long]$r -eq [long]$script:POL_RANK -and [long]$s -lt $Since)) { return $id }
+    }
+    return ''
+}
+# slot_take: $true = no limit, or a slot is held now; $false = GATE_* set (kind slot).
+function slot_take {
+    $n = int_of $script:POL_MAX 0
+    if ($n -le 0) { slot_unwait; return $true }
+    if ($null -ne $script:SLOT_HELD) { return $true }
+    try { [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::Combine($script:SLOTS_DIR, 'waiting')) }
+    catch { gate_err_once "machine policy: cannot create $($script:SLOTS_DIR); no machine slot taken"; return $true }
+    if (-not $script:SLOT_SINCE) { $script:SLOT_SINCE = "$(now_s)" }
+    $who = slot_better_waiter ([long]$script:SLOT_SINCE)
+    if ($who) { $script:GATE_REASON = "waiting for a machine slot ($who ranks higher)" }
+    else {
+        for ($i = 0; $i -lt $n; $i++) {
+            $h = Lock-LoopFile ([System.IO.Path]::Combine($script:SLOTS_DIR, "slot-$i.lock")) 0
+            if ($null -ne $h) {
+                $script:SLOT_HELD = $h; $script:SLOT_INDEX = "$i"
+                $after = if ($script:GATE_KIND -ceq 'slot') { " after waiting $((now_s) - [long]$script:SLOT_SINCE)s" } else { '' }
+                loop_log "machine slot $i of $n taken$after"
+                slot_unwait; return $true
+            }
+        }
+        $script:GATE_REASON = "waiting for a machine slot ($n of $n busy)"
+    }
+    try { Write-LoopFile (slot_hb) "pid=$PID`nrepo=$($script:REPO_ROOT)`nsince=$($script:SLOT_SINCE)`nrank=$($script:POL_RANK)`n" } catch { }
+    $script:GATE_KIND = 'slot'; $script:GATE_UNTIL = 0
+    $script:GATE_LINE = "$($script:GATE_REASON); rank $($script:POL_RANK) in the machine policy"
+    return $false
+}
+# pre_attempt_gate: an owner hold, a run window, a budget guard or a machine slot keeps the next attempt from
+# starting ($false, GATE_* set); the running attempt is never stopped. Same order as run_loop.sh.
+function pre_attempt_gate {
+    $now = now_s; $kind = $script:GATE_KIND; $script:GATE_KIND = ''
+    if ([System.IO.File]::Exists($script:HOLD_FILE)) {
+        $u = kv 'until' $script:HOLD_FILE
+        if ($u -cnotmatch '^[0-9]+$') { gate_err_once "owner hold file has no valid until= ($($script:HOLD_FILE)); ignored" }
+        elseif ([long]$u -eq 0 -or $now -lt [long]$u) {
+            $r = cut_text ((kv 'reason' $script:HOLD_FILE) -replace "`r", '') 120
+            $script:GATE_KIND = 'hold'; $script:GATE_UNTIL = [long]$u; $script:GATE_REASON = "owner hold$(if ($r) { " ($r)" })"
+            $script:GATE_LINE = if ([long]$u -eq 0) { "$($script:GATE_REASON) until released" } else { "$($script:GATE_REASON) until $(utc_of $u)" }
+            return $false
+        } else {
+            Remove-Item -LiteralPath $script:HOLD_FILE -Force -ErrorAction SilentlyContinue
+            loop_log "owner hold expired ($(utc_of $u)); removed"
+        }
+    }
+    $nx = window_start
+    if ($nx -ne 0) {
+        $script:GATE_KIND = 'window'; $script:GATE_UNTIL = $nx; $script:GATE_REASON = 'outside run window'
+        $script:GATE_LINE = "outside run window, next start $(utc_of "$nx") (windows $($script:LOOP_RUN_WINDOWS)$(if ($script:LOOP_RUN_TZ) { ", zone $($script:LOOP_RUN_TZ)" }))"
+        return $false
+    }
+    policy_load
+    if (-not (budget_guard)) { return $false }
+    $script:GATE_KIND = $kind   # slot_take tells a wait that went on from a fresh take
+    if (-not (slot_take)) { return $false }
+    return $true
+}
+# owner_sig: changes when the owner changes the overlay, the hold, models.conf, the stop-after-program flag or
+# the policy (a plan-usage guard wait also wakes on plan-usage.json), so a wait ends early.
+function owner_sig {
+    $fs = @([System.IO.Path]::Combine($script:STATE_DIR, 'controls.json'), $script:HOLD_FILE, $script:MODELS_CONF,
+        [System.IO.Path]::Combine($script:STATE_DIR, 'owner_stop_after_program'), $script:POLICY_FILE)
+    if ($script:GATE_KIND -ceq 'guard') { $pu = plan_usage_file; if ($pu) { $fs += $pu } }
+    return (($fs | ForEach-Object { "$_ $(file_sig $_)" }) -join ' ')
+}
+# gate_wait: one wait round of at most 15 s (a slot wait: LOOP_SLOT_POLL, 5 s); ends early on the stop flag,
+# the until time or an owner change. The caller then re-runs the loop top.
+function gate_wait {
+    $n = 15; if ($script:GATE_KIND -ceq 'slot') { $n = int_of (envv 'LOOP_SLOT_POLL' '5') 5 }
+    $sig0 = owner_sig
+    for ($i = 0; $i -lt $n; $i++) {
+        if (stop_requested) { return }
+        if ($script:GATE_UNTIL -gt 0 -and (now_s) -ge $script:GATE_UNTIL) { return }
+        if ((owner_sig) -cne $sig0) { return }
+        Start-Sleep -Seconds 1
+    }
+}
+
+# ---- attempt watchdog (kit 3.7, CONTROLS 3): checked in run_worker's poll loop ----------------------------
+$script:WATCH_REL = 0; $script:WATCH_TOK = 0; $script:WATCH_REL_TXT = ''; $script:WATCH_NOEST_LOGGED = $false
+function is_ratio {
+    param([string]$V)
+    if ($V -cnotmatch '^[0-9.]+$' -or $V -cmatch '\..*\.' -or $V -ceq '.') { return $false }
+    $d = 0.0; [void][double]::TryParse($V, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$d)
+    return $d -gt 0
+}
+function ratio_of { param([string]$V) $d = 0.0; [void][double]::TryParse($V, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$d); return $d }
+# watch_caps: the caps of the attempt about to start: WATCH_REL = max(floor, k x est_secs), never above the
+# safety cap; WATCH_TOK = N x est_tokens (0 = off).
+function watch_caps {
+    $script:WATCH_REL = 0; $script:WATCH_TOK = 0; $script:WATCH_REL_TXT = ''
+    $st = if ($script:next_step) { $script:next_step } else { '?' }
+    if (is_ratio $script:LOOP_RELATIVE_CAP) {
+        $e = int_of $script:est_secs 0
+        if ($e -gt 0) {
+            $s = (ratio_of $script:LOOP_RELATIVE_CAP) * $e
+            $fl = to_seconds $script:LOOP_RELATIVE_CAP_FLOOR
+            if ($s -lt $fl) { $s = $fl }
+            if ($s -gt $script:TIMEOUT_SECS) { $s = $script:TIMEOUT_SECS }
+            $script:WATCH_REL = [long][Math]::Truncate($s)
+            $script:WATCH_REL_TXT = "$($script:LOOP_RELATIVE_CAP) $([char]0xD7) est $($script:est_secs)s, floor $($script:LOOP_RELATIVE_CAP_FLOOR)"
+        } elseif (-not $script:WATCH_NOEST_LOGGED) {
+            loop_log "relative cap: step $st has no time estimate; the cap is off for its attempt"; $script:WATCH_NOEST_LOGGED = $true
+        }
+    }
+    if (is_ratio $script:LOOP_STEP_TOKEN_CAP) {
+        $t = int_of $script:est_tokens 0
+        if ($script:HAVE_PY -and $t -gt 0) { $script:WATCH_TOK = [long][Math]::Truncate((ratio_of $script:LOOP_STEP_TOKEN_CAP) * $t) }
+        elseif (-not $script:WATCH_NOEST_LOGGED) {
+            loop_log "token cap: step $st has no token estimate or no live token count (python3); the cap is off for its attempt"; $script:WATCH_NOEST_LOGGED = $true
+        }
+    }
+}
+# watch_check <raw output file> <worker pid>: one watchdog round; the kill line when the attempt must end
+# (kill-reason written), else ''. State between rounds: $script:WATCH_NEXT_TOK, $script:WATCH_BAD.
+function watch_check {
+    param([string]$Out, [int]$WorkerPid)
+    $now = now_s; $why = ''; $line = ''
+    if ([System.IO.File]::Exists($script:KILL_FILE) -and (kv 'program' $script:KILL_FILE) -ceq $script:program -and
+        (kv 'step' $script:KILL_FILE) -ceq $script:next_step -and (kv 'started' $script:KILL_FILE) -ceq "$($script:start)") {
+        $mode = kv 'mode' $script:KILL_FILE
+        if ($mode -cin 'retry', 'escalate', 'defer', 'stop') { $why = "owner_kill $mode"; $line = "owner kill (mode $mode, by $(kv 'by' $script:KILL_FILE))" }
+        else {
+            if ($script:WATCH_BAD -cne "bad mode $mode") { loop_log "attempt watchdog: owner_kill with unknown mode '$mode' ignored" }
+            $script:WATCH_BAD = "bad mode $mode"
+        }
+    }
+    if (-not $why -and $script:WATCH_REL -gt 0 -and ($now - $script:start) -ge $script:WATCH_REL) {
+        $why = 'relative_cap'; $line = "relative cap $($script:WATCH_REL)s reached ($($script:WATCH_REL_TXT))"
+    }
+    if (-not $why -and $script:WATCH_TOK -gt 0 -and $now -ge $script:WATCH_NEXT_TOK) {
+        $script:WATCH_NEXT_TOK = $now + (int_of $script:TOKEN_CAP_EVERY 30)
+        $r = Invoke-Py $script:LOOP_METRICS @('live', $Out)
+        $tok = int_of (@("$($r.Out)".Trim() -split '\s+')[0]) 0
+        if ($tok -ge $script:WATCH_TOK) { $why = 'token_cap'; $line = "token cap $($script:WATCH_TOK) reached ($tok tokens so far)" }
+    }
+    if (-not $why) { return '' }
+    Write-LoopFile $script:KILL_REASON_FILE "$why`n"
+    loop_log "attempt watchdog: $line; killing step $(if ($script:next_step) { $script:next_step } else { '?' }) (worker $WorkerPid and its processes)"
+    return $line
+}
+function kill_reason_text {
+    param([string]$R)
+    if ($R.StartsWith('owner_kill ')) { return "killed by the owner (mode $($R.Substring(11)))" }
+    switch -CaseSensitive ($R) {
+        'relative_cap' { return "killed at the relative cap (k $([char]0xD7) the step's expected time)" }
+        'token_cap' { return "killed at the token cap (N $([char]0xD7) the step's expected tokens)" }
+    }
+    return "killed ($R)"
+}
+
+# ---- push guard, controls state, main loop ---------------------------------------------------------
+try {
+    block_push
+    Write-LoopFile ([System.IO.Path]::Combine($script:STATE_DIR, 'env-defaults')) $script:START_ENV_LINES
+    $script:HAVE_CONTROLS = $false
+    $script:POLICY_FAILED = $false; $script:CONTROLS_FAILED = $false; $script:CONTROLS_ERR = ''
+    $script:LEAN_LOGGED = ''; $script:LEAN_PLUGIN_FILE = ''; $script:WORKER_HOOK_MISSING_LOGGED = $false; $script:JOB_WARNED = $false
+    if (-not (Get-Python).Count) { loop_log 'controls: python3 missing; overlay ignored' }
+    elseif (-not [System.IO.File]::Exists($script:CONTROLS_PY)) { loop_log 'controls: loop/controls.py missing; overlay ignored' }
+    else { $script:HAVE_CONTROLS = $true }
+    load_controls
+
+    $timeoutImpl = if ($IsWindows) { if (Initialize-WorkerJob) { 'job object' } else { 'taskkill' } } else { 'process tree kill' }
+    $ladderTxt = 'off'; if ($script:LOOP_MODEL_SELECTION -eq '1') { $ladderTxt = "on, default $($script:LOOP_DEFAULT_RUNG)" }
+    $metricsTxt = if ($script:HAVE_PY) { 'on' } else { 'off (no python3)' }
+    loop_log "=== loop start: repo=$($script:REPO_ROOT) soft limit=$($script:SOFT_LIMIT), safety cap=$($script:ITERATION_TIMEOUT) ($timeoutImpl) push disabled while running; model ladder $ladderTxt; metrics $metricsTxt ==="
+    if ((Invoke-Git @('status', '--short')).Out.Trim()) { loop_log 'note: working tree is not clean at start; the first worker will inspect it' }
+    $script:RESUME_STEP = ''; $script:RESUME_RUNG = ''; $script:RESUME_STARTED = ''; $script:RESUME_DETECTED = ''; $script:RESUME_OF_RUNG = ''
+    $script:KILL_NOTE_STEP = ''; $script:KILL_NOTE_REASON = ''
+    $script:next_step = ''; $script:RUNG = ''; $script:BASE_RUNG = ''; $script:TRIAL_ARM = 'off'; $script:ATTEMPT = 1
+    $script:rc = 0; $script:start = 0; $script:elapsed = 0; $script:resume_used = 0; $script:info = ''
+    $script:est_secs = ''; $script:est_tokens = ''; $script:est_src = ''
+    complete_runner_commit
+    recover_interrupted
+
+    $stalls = 0
+    $iteration = 0
+    $script:program = ''
+    $script:FORCE_RUNG = ''; $script:RESUME_SID = ''
+    $script:next_step = ''; $script:RUNG = ''; $script:BASE_RUNG = ''; $script:PLANNED_RUNG = ''; $script:ATTEMPT = 1; $script:TRIAL_ARM = 'off'
+    $script:rc = 0; $script:start = 0; $script:elapsed = 0; $script:resume_used = 0; $script:info = ''
+    $script:est_secs = ''; $script:est_tokens = ''; $script:est_src = ''
+    $script:limit_waits = 0; $script:env_waits = 0
+    $script:ENV_PROBE = ''; $script:ENV_PROBE_STEP = ''; $script:ENV_KIND = ''; $script:ENV_DETAIL = ''
+    wait_state_clear
+    while ($true) {
+        apply_owner_requests
+        if (stop_check) { exit 7 }
+        upgrade_check
+        $arc = advance_program
+        if ($arc -eq 2) {
+            if ($script:STOPPED_STAY) {
+                loop_log "stop after program $($script:STOPPED_AFTER): archived; owner asked to stop after it; the stop flag is set, so the runner stays stopped (the next queued program starts on the next loop/start.sh)."
+            } else {
+                loop_log "stop after program $($script:STOPPED_AFTER): archived; owner asked to stop after it (the next queued program starts on the next loop/start.sh)."
+            }
+            loop_log '=== loop end ==='
+            exit 7
+        }
+        if ($arc -ne 0) { loop_log 'No unchecked steps and no queued program. Stopping.'; break }
+        $current = program_slug $script:TASKS_FILE
+        if ($current -cne $script:program) { $script:program = $current; $stalls = 0; $script:FORCE_RUNG = ''; $script:RESUME_SID = ''; loop_log "active program: $($script:program)" }
+        load_controls
+
+        $maxIt = int_of $script:MAX_ITERATIONS 0
+        if ($maxIt -gt 0 -and $iteration -ge $maxIt) { loop_log "MAX_ITERATIONS=$maxIt reached; stopping."; exit 3 }
+        # Owner hold, outside the run windows, a budget guard or no machine slot: wait without starting an
+        # attempt (not an iteration).
+        if (-not (pre_attempt_gate)) {
+            if ($script:GATE_KIND -cne 'slot') { slot_unwait }
+            $gs = "$($script:GATE_KIND):$($script:GATE_UNTIL):$($script:GATE_REASON)"
+            if ($gs -cne $script:GATE_SIG) { loop_log $script:GATE_LINE; $script:GATE_SIG = $gs }
+            wait_state_set $script:GATE_KIND "$($script:GATE_UNTIL)" $script:GATE_REASON
+            gate_wait
+            continue
+        }
+        if ($script:GATE_SIG) { $script:GATE_SIG = ''; wait_state_clear }
+        $iteration++
+
+        $remaining = unchecked_in $script:TASKS_FILE
+        $script:next_step = first_unchecked_id
+        choose_rung
+        $script:resume_used = 0
+        # the first interruption is not counted: the resumed attempt keeps the interrupted attempt's rung
+        if ($script:next_step -ceq $script:RESUME_STEP -and $script:RESUME_RUNG -and (rung_valid $script:RESUME_RUNG)) { $script:RUNG = $script:RESUME_RUNG }
+        if ($script:FORCE_RUNG) { $script:RUNG = $script:FORCE_RUNG }
+        # Environment fault before a worker starts (low disk, failing probe): wait, then check again.
+        if (-not (env_precheck)) {
+            slot_release
+            $iteration--
+            env_fault_wait $script:ENV_KIND $script:ENV_DETAIL
+            continue
+        }
+        $resume = $script:RESUME_SID; if ($resume) { $script:resume_used = 1 }
+        $script:FORCE_RUNG = ''; $script:RESUME_SID = ''
+        $script:est_secs = ''; $script:est_tokens = ''; $script:est_src = ''
+        if ($script:HAVE_PY) {
+            $er = Invoke-Py $script:LOOP_METRICS @('estimate', $script:LOOP_DIR, $script:BASE_RUNG, $script:STEP_LINE)
+            $ef = @("$($er.Out)".Trim() -split '\s+')
+            if ($er.Code -eq 0 -and $ef.Count -ge 1) { $script:est_secs = $ef[0]; if ($ef.Count -ge 2) { $script:est_tokens = $ef[1] }; if ($ef.Count -ge 3) { $script:est_src = $ef[2] } }
+        }
+        $beforeSha = head_sha
+        $out = New-RawFile; $txt = "$out.txt"; $script:info = "$out.info"
+
+        Write-LoopFile ([System.IO.Path]::Combine($script:STATE_DIR, 'current.dirty')) (dirty_list_text)
+        # a diagnose step <id>dx works on <id>'s baseline
+        baseline_ensure $script:program $(if ($script:next_step.EndsWith('dx')) { $script:next_step.Substring(0, $script:next_step.Length - 2) } else { $script:next_step })
+        write_resume_note; $script:KILL_NOTE_STEP = ''
+        Remove-Item -LiteralPath $script:KILL_FILE, $script:KILL_REASON_FILE -Force -ErrorAction SilentlyContinue
+        $script:start = now_s
+        $cur = "program=$($script:program)`nstep=$($script:next_step)`nrung=$($script:RUNG)`nbase_rung=$($script:BASE_RUNG)`nattempt=$($script:ATTEMPT)`nresumed=$($script:resume_used)`nstarted=$($script:start)`nest_secs=$($script:est_secs)`nest_tokens=$($script:est_tokens)`nest_source=$($script:est_src)`nboot_id=$(boot_id)`nplanned_rung=$($script:PLANNED_RUNG)`ntrial_arm=$($script:TRIAL_ARM)`n"
+        Write-LoopFile $script:CURRENT_FILE $cur
+        $ladderNote = ''
+        if ($script:LOOP_MODEL_SELECTION -eq '1') { $ladderNote = " on $($script:RUNG), attempt $($script:ATTEMPT)$(if ($resume) { ', resumed' })" }
+        $stepTxt = if ($script:next_step) { $script:next_step } else { '?' }
+        loop_log "--- iteration $iteration [$($script:program)]: step $stepTxt ($remaining unchecked)$ladderNote ---"
+        $i = $script:RUNG.IndexOf('-')
+        $model = if ($i -ge 0) { $script:RUNG.Substring(0, $i) } else { $script:RUNG }
+        $effort = if ($i -ge 0) { $script:RUNG.Substring($i + 1) } else { $script:RUNG }
+        watch_caps
+        $script:rc = run_worker $out $model $effort $resume
+        slot_release   # before the post-attempt work: a long apply or commit never holds a machine slot
+        $script:elapsed = (now_s) - $script:start
+        $killReason = ''; $l = @(Read-LoopLines $script:KILL_REASON_FILE); if ($l.Count) { $killReason = $l[0] }
+        $killOutcome = ''; $killMode = ''
+
+        $extracted = $false
+        if ($script:HAVE_PY) { $extracted = (Invoke-Py $script:LOOP_METRICS @('extract', $out, $txt, $script:info)).Code -eq 0 }
+        if (-not $extracted) { Copy-Item -LiteralPath $out -Destination $txt -Force; [System.IO.File]::WriteAllBytes($script:info, [byte[]]@()) }
+        $sessionId = kv_text ([string]::Join("`n", @(Read-LoopLines $script:info))) 'session_id'
+        $failed = ($script:rc -ne 0) -or ((kv_text ([string]::Join("`n", @(Read-LoopLines $script:info))) 'is_error') -eq '1')
+        $txtText = [System.IO.File]::ReadAllText($txt, $script:Utf8NoBom)
+        Add-LoopText $script:LOG_FILE ("----- worker output (iteration $iteration, exit $($script:rc), $($script:elapsed)s) -----`n" + $txtText + "----- end worker output -----`n")
+        if (-not $script:LOOP_LOG_QUIET) { @(Read-LoopLines $txt) | Select-Object -Last 3 | ForEach-Object { Write-Host $_ } }
+
+        if ($killReason) { loop_log "iteration ${iteration}: worker killed by the attempt watchdog ($killReason) after $($script:elapsed)s." }
+        elseif ($script:rc -eq 124) { loop_log "iteration $iteration hit the $($script:ITERATION_TIMEOUT) limit (safety cap; session killed) after $($script:elapsed)s." }
+        elseif ($script:rc -ne 0) { loop_log "iteration ${iteration}: claude exited with status $($script:rc) after $($script:elapsed)s." }
+        else { loop_log "iteration $iteration finished in $($script:elapsed)s." }
+        if ($script:next_step) { untick_uncommitted $script:next_step }
+
+        # Attempt watchdog kill (kit 3.7, CONTROLS 3). The runner reads .state/kill-reason, never the rc. A step
+        # committed as finished before the kill took effect is simply done. Retry: same step, same rung, not
+        # counted. Stop: not counted, stop flag set. Defer: the step is deferred, the runner moves on. Escalate
+        # and the caps are counted below like a safety-cap kill (the next attempt escalates).
+        if ($killReason) {
+            Remove-Item -LiteralPath $script:KILL_REASON_FILE, $script:KILL_FILE -Force -ErrorAction SilentlyContinue
+            if ($script:next_step -and (step_line_is $script:next_step '[x~]')) {
+                loop_log "step $($script:next_step) was finished before the kill took effect ($killReason); counted as done."
+            } else {
+                remove_stale_git_locks $script:start (now_s)
+                if ($killReason.StartsWith('owner_kill ')) { $killOutcome = 'owner_kill'; $killMode = $killReason.Substring(11) } else { $killOutcome = $killReason }
+                $script:KILL_NOTE_STEP = $script:next_step; $script:KILL_NOTE_REASON = kill_reason_text $killReason
+            }
+        }
+        if ($killMode -cin 'retry', 'stop', 'defer') {
+            record_attempt 'owner_kill' @("kill_mode=$killMode")
+            drop_raw $out
+            Remove-Item -LiteralPath $script:CURRENT_FILE, $script:RESUME_NOTE -Force -ErrorAction SilentlyContinue
+            $script:RESUME_STEP = ''; $script:RESUME_RUNG = ''
+            if ($killMode -ceq 'retry') {
+                $script:FORCE_RUNG = $script:RUNG; $iteration--
+                loop_log "owner kill (mode retry): step $($script:next_step) runs again on $($script:RUNG) (not counted)."
+                continue
+            }
+            if ($killMode -ceq 'stop') {
+                stop_flag_set
+                loop_log "owner kill (mode stop): step $($script:next_step) not counted; stop flag set (loop/start.sh runs it again on $($script:RUNG))."
+                loop_log '=== loop end ==='
+                exit 7
+            }
+            $kf = (@(attempt_files) | ForEach-Object { $_.Substring(3) }) -join ' '   # before defer_step drops the baseline
+            $ds = $script:next_step; if ($ds.EndsWith('dx')) { $ds = $ds.Substring(0, $ds.Length - 2) }
+            defer_step $ds 'deferred by the owner (killed)' 'owner kill, mode defer' "attempt files left in the tree: $(if ($kf) { $kf } else { 'none' })"
+            continue
+        }
+        # (A runner stopped by a signal leaves .state/current behind; recover_interrupted resumes the step on
+        # the next start: ps1 has no signal trap.)
+        Remove-Item -LiteralPath $script:CURRENT_FILE, $script:RESUME_NOTE -Force -ErrorAction SilentlyContinue
+        $script:RESUME_STEP = ''; $script:RESUME_RUNG = ''
+
+        # Fable hit its usage limit: resume the same session on the fallback rung at once (no wait); Fable is
+        # skipped until its reset. If the fallback also hits a limit, the plain wait below applies.
+        if (-not $killOutcome -and $failed -and $script:RUNG.Split('-')[0] -ceq 'fable' -and (usage_limit_hit $txt)) {
+            $fs = limit_reset_seconds $txt
+            $fsN = if ($fs) { [long]$fs } else { to_seconds $script:FABLE_FALLBACK_WAIT }
+            Write-LoopFile ([System.IO.Path]::Combine($script:STATE_DIR, 'fable-blocked-until')) "$((now_s) + $fsN)`n"
+            record_attempt 'limit_fable'
+            drop_raw $out
+            $script:FORCE_RUNG = if ($script:FABLE_FALLBACK_RUNG) { $script:FABLE_FALLBACK_RUNG } else { $script:LOOP_FABLE_FALLBACK }
+            $script:RESUME_SID = $sessionId
+            $iteration--
+            loop_log "Fable usage limit reached at step $stepTxt; continuing $(if ($sessionId) { 'the same session ' })on $($script:FORCE_RUNG) now (Fable skipped for $([long][math]::Floor(($fsN + 59) / 60)) min)."
+            continue
+        }
+
+        # Account usage limit: not the step's fault and not a stall. Wait for the reset, retry the same step.
+        if (-not $killOutcome -and $failed -and (usage_limit_hit $txt)) {
+            $script:limit_waits++
+            $lmw = int_of $script:LIMIT_MAX_WAITS 0
+            if ($lmw -gt 0 -and $script:limit_waits -gt $lmw) {
+                record_attempt 'limit'
+                drop_raw $out
+                loop_log "usage limit still in force after $($script:LIMIT_MAX_WAITS) waits; stopping."
+                exit 6
+            }
+            $waitS = [long](limit_wait_seconds $txt)
+            record_attempt 'limit' @("wait_secs=$waitS")
+            drop_raw $out
+            $iteration--
+            $waitOf = if ($lmw -gt 0) { "$($script:limit_waits)/$lmw" } else { "$($script:limit_waits)" }
+            loop_log "account usage limit reached; waiting $([long][math]::Floor(($waitS + 59) / 60)) min (until $(hhmm_utc ((now_s) + $waitS))), then retrying step $stepTxt (wait $waitOf)."
+            $waitEnd = (now_s) + $waitS
+            wait_state_set 'usage' "$waitEnd" 'usage limit'
+            while ((now_s) -lt $waitEnd) {
+                if (stop_requested) { break }
+                Start-Sleep -Seconds ([math]::Max(1, [math]::Min($waitEnd - (now_s), 15)))
+            }
+            wait_state_clear
+            continue
+        }
+        $script:limit_waits = 0
+
+        # Environment fault (database down, network, API overloaded, claude missing): not the step's fault.
+        # Wait with back-off and retry the same step on the same rung; never escalate, count or stall.
+        $script:ENV_KIND = ''
+        if (-not $killOutcome -and -not (step_line_is $script:next_step 'x')) {
+            if (step_text_marker $txtText 'LOOP_ENV_FAULT') {
+                $script:ENV_KIND = 'worker'; $script:ENV_DETAIL = 'worker reported LOOP_ENV_FAULT, see loop/PROGRESS.md'
+                $script:ENV_PROBE = env_probe_of $script:next_step; $script:ENV_PROBE_STEP = $script:next_step
+            } elseif ($script:rc -eq 125 -and $script:SANDBOX_LAUNCH_FAIL) {
+                $script:ENV_KIND = 'sandbox'; $script:ENV_DETAIL = $script:SANDBOX_LAUNCH_FAIL; $script:SANDBOX_OK = ''
+            } elseif ($failed -and $script:rc -ne 124 -and ($sft = sandbox_start_fault $out)) {
+                # Claude Code refused to start its own sandbox (sandbox.failIfUnavailable, FEATURES § 1.9): the
+                # host, not the step. Forget the cached check so sandbox_check runs again before the next attempt.
+                $script:ENV_KIND = 'sandbox'; $script:ENV_DETAIL = $sft; $script:SANDBOX_OK = ''
+            } elseif ($script:rc -eq 126 -or $script:rc -eq 127) {
+                $script:ENV_KIND = 'claude'; $script:ENV_DETAIL = "exit $($script:rc), $($script:CLAUDE_BIN) missing or not runnable"
+            } elseif ($failed -and $script:rc -ne 124) {
+                $eft = env_fault_text $txt
+                if ($eft) { $script:ENV_KIND = 'api'; $script:ENV_DETAIL = $eft }
+            }
+        }
+        if ($script:ENV_KIND) {
+            record_attempt 'env_fault' @("env_kind=$($script:ENV_KIND)")
+            drop_raw $out
+            $script:FORCE_RUNG = $script:RUNG
+            $iteration--
+            env_fault_wait $script:ENV_KIND $script:ENV_DETAIL
+            continue
+        }
+        $script:env_waits = 0; $script:ENV_PROBE = ''; $script:ENV_PROBE_STEP = ''
+
+        # Markers must stand on their own line (mentions inside sentences are ignored). A legacy LOOP_BLOCKED
+        # (a worker on a pre-3.0 PROMPT) is a failed attempt: it escalates and feeds the stuck-step path.
+        $legacyBlocked = $false
+        if (step_text_marker $txtText 'LOOP_BLOCKED') {
+            $legacyBlocked = $true
+            loop_log "Worker printed legacy LOOP_BLOCKED at $($script:program) step ${stepTxt}; counted as a failed attempt (never a stop). See loop/PROGRESS.md."
+        }
+        if (step_text_marker $txtText 'ALL_TASKS_COMPLETE') {
+            $left = unchecked_in $script:TASKS_FILE
+            if ($left -ne 0) { loop_log "Worker printed ALL_TASKS_COMPLETE but $left step(s) are still unchecked; continuing with them." }
+            else { loop_log "ALL_TASKS_COMPLETE for program $($script:program)." }
+        }
+
+        # The step is done when its own line is ticked (or deferred) after the attempt, whatever the count.
+        $afterRemaining = unchecked_in $script:TASKS_FILE
+        $stepFinished = $false
+        if ($script:next_step) { $stepFinished = step_line_is $script:next_step '[x~]' }
+        elseif ($afterRemaining -lt $remaining) { $stepFinished = $true }
+        $script:VERIFY_REC = @(); $script:VERIFY_REOPENED = $false
+        if ($stepFinished) { verify_after_done $beforeSha; if ($script:VERIFY_REOPENED) { $stepFinished = $false } }
+        else { verify_after_done $beforeSha $false }
+        $a = attempt_get $script:program $script:next_step
+        if ($stepFinished) {
+            record_attempt 'done' $script:VERIFY_REC
+            attempt_put $script:program $script:next_step 0 '-'; interrupts_put $script:program $script:next_step 0
+            if (-not $script:next_step.EndsWith('dx')) { Remove-Item -LiteralPath $script:BASELINE_FILE -Force -ErrorAction SilentlyContinue }
+            loop_log "step done: $stepTxt [$($script:program)] $([char]0x2014) $(progress_of $script:TASKS_FILE), $($script:elapsed)s; next: $(first_unchecked_id)"
+            trial_safety_check
+        } else {
+            # Not ticked: a WAITING handoff (background job) keeps the rung; a turn-budget CONTINUE the worker was
+            # told to make (hook state told=1, below LOOP_MAX_CONTINUES) gets a fresh session on the same rung
+            # without counting; anything else escalates next time. A stuck step gets a diagnose step: step_stuck.
+            $stuckMark = if (step_text_marker $txtText 'LOOP_STUCK') { '1' } else { '0' }
+            $latest = ''; $hdr = "### $($script:next_step) $($script:EM) "
+            foreach ($l in (Read-LoopLines $script:PROGRESS_FILE)) { if ($l.StartsWith($hdr)) { $latest = $l } }
+            $tbFile = [System.IO.Path]::Combine($script:STATE_DIR, 'turn-budget')
+            $contClaim = $false; $contTold = $false
+            if (-not $script:VERIFY_REOPENED -and -not $killOutcome -and $stuckMark -eq '0' -and -not $legacyBlocked -and -not $failed -and $script:next_step) {
+                if ((step_text_marker $txtText ('STEP_CONTINUE\s+' + [regex]::Escape($script:next_step))) -or $latest.Contains(" $($script:EM) CONTINUE $($script:EM) ")) {
+                    $contClaim = $true
+                    if (@(Read-LoopLines $tbFile) -ccontains 'told=1') { $contTold = $true }
+                }
+            }
+            $why = ''
+            if (-not $script:VERIFY_REOPENED -and -not $killOutcome -and $stuckMark -eq '0' -and -not $legacyBlocked -and $latest.Contains(" $($script:EM) WAITING $($script:EM) ")) {
+                record_attempt 'waiting'
+                $waits = $a.Waits + 1
+                attempt_put $script:program $script:next_step $a.Counted $a.Last $a.NoProg $waits $a.Conts
+                $why = stuck_reason 'waiting' $script:next_step $script:PLANNED_RUNG $a.Counted $a.NoProg $waits '0'
+            } elseif ($contTold -and $a.Conts -lt (int_of $script:LOOP_MAX_CONTINUES 4)) {
+                $turns = kv 'num_turns' $script:info
+                if ($turns -cnotmatch '^[0-9]+$' -or $turns -eq '0') { $turns = kv 'turns' $tbFile }
+                record_attempt 'continue' @("turns=$turns")
+                attempt_put $script:program $script:next_step $a.Counted $a.Last $a.NoProg $a.Waits ($a.Conts + 1)
+                $script:FORCE_RUNG = $script:RUNG
+                loop_log "continue: $($script:next_step) after $(if ($turns) { $turns } else { '?' }) turns $($script:EM) fresh session on $($script:RUNG)"
+            } else {
+                if ($contTold) { loop_log "continue: $($script:next_step) limit LOOP_MAX_CONTINUES=$($script:LOOP_MAX_CONTINUES) reached; counted as INCOMPLETE" }
+                elseif ($contClaim) { loop_log "continue: $($script:next_step) claimed without a turn-budget message; counted as INCOMPLETE" }
+                if ($script:VERIFY_REOPENED) { record_attempt 'verify_failed' $script:VERIFY_REC }
+                elseif ($killOutcome) { record_attempt $killOutcome @(if ($killMode) { "kill_mode=$killMode" }) }
+                elseif ($script:rc -eq 124) { record_attempt 'killed' }
+                elseif ($legacyBlocked) { record_attempt 'blocked' }
+                elseif ((head_sha) -ne $beforeSha) { record_attempt 'handoff' }
+                else { record_attempt 'no_progress' }
+                $cnt = $a.Counted + 1
+                $noprog = if ((head_sha) -ne $beforeSha) { 0 } else { $a.NoProg + 1 }
+                attempt_put $script:program $script:next_step $cnt $script:RUNG $noprog $a.Waits $a.Conts
+                $why = stuck_reason 'counted' $script:next_step $script:PLANNED_RUNG $cnt $noprog $a.Waits $stuckMark
+                if (-not $why -and $script:LOOP_ESCALATE -eq '1' -and $script:LOOP_MODEL_SELECTION -eq '1') {
+                    $up = policy_up $script:RUNG
+                    if ($up -ne $script:RUNG) { loop_log "step $stepTxt not finished on $($script:RUNG); next attempt escalates to $up." }
+                }
+            }
+            if ($why) { step_stuck $script:next_step $why }
+        }
+        drop_raw $out
+        # Information only: stalls feed the stuck-step path above; nothing exits on them.
+        if ($stepFinished -or (head_sha) -ne $beforeSha) { $stalls = 0 }
+        else { $stalls++; loop_log "no progress this iteration (no step ticked, no commit): $stalls in a row" }
+
+        if (stop_check) { exit 7 }
+        Start-Sleep -Seconds (int_of $script:PAUSE_SECONDS 2)
+    }
+    loop_log '=== loop end ==='
+} finally {
+    restore_push
+    try { if ($null -ne $script:SLOT_HELD) { $script:SLOT_HELD.Dispose() }; slot_unwait } catch { }
+    loop_lock_release
+}

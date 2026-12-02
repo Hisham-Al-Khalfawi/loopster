@@ -1,0 +1,261 @@
+"""HTTP server tests (S007): routes, method and Host guards, static whitelist, ETag 304, security headers.
+
+Starts loop_web's server on a free port of 127.0.0.1 against a fixture platform (a temp git repository with a
+loop/ folder built from test_model's fixture programs)."""
+import gzip
+import http.client
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, HERE)
+import loop_web  # noqa: E402
+from test_model import ALPHA, BETA, GAMMA, rec, write  # noqa: E402
+
+
+def git(root, *args):
+    subprocess.run(["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "-c", "commit.gpgsign=false"] + list(args), check=True, capture_output=True)
+
+
+class ServerTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="loop-web-server-")
+        root = cls.root = os.path.join(cls.tmp, "plat")
+        lp = os.path.join(root, "loop")
+        write(os.path.join(lp, "run_loop.sh"), "#!/bin/bash\n")
+        write(os.path.join(lp, "archive", "20261101-1000-x-alpha", "TASKS.md"), ALPHA)
+        write(os.path.join(lp, "TASKS.md"), BETA.replace(
+            "Beta one. Verify: ok.\n", "Beta one. Verify: ok.\n  - Note from S000: mind the gap.\n"))
+        write(os.path.join(lp, "metrics.jsonl"), json.dumps(rec("x-beta", "S001", "done", 120, 50, "haiku-low")) + "\n")
+        write(os.path.join(lp, "PROGRESS.md"), "# Loop progress log\n\n---\n\n"
+              "### S001 — DONE — 2026-11-02 10:00 UTC\n- Did: beta one.\n- Commit: this commit\n")
+        write(os.path.join(lp, "queue", "20261102110000-x-gamma.md"), GAMMA)
+        write(os.path.join(lp, "loop.log"), "[2026-11-02 09:00:00 UTC] --- iteration 1 [x-beta]: step S001\n"
+              "[2026-11-02 10:00:00 UTC] step done: S001 [x-beta]\n")
+        write(os.path.join(lp, "OWNER_QUEUE.md"), "# Owner queue\n\n- 2026-11-02 \u00b7 pick a colour\n")
+        write(os.path.join(root, ".env"), "SECRET=do-not-serve\n")
+        git(root, "init", "-q")
+        git(root, "add", "loop")
+        git(root, "commit", "-q", "-m", "chore(loop): start program x-beta")
+        write(os.path.join(lp, "work.txt"), "x\n")
+        git(root, "add", "loop/work.txt")
+        git(root, "commit", "-q", "-m", "feat: beta one [S001]")
+        cls.listing = cls.files(root)
+        cls.httpd = loop_web.make_server(0, roots=[root])
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.pid = loop_web.platform_id(os.path.realpath(root))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        shutil.rmtree(cls.tmp)
+
+    @staticmethod
+    def files(root):
+        out = []
+        for d, dirs, fs in os.walk(root):
+            dirs[:] = [x for x in dirs if x != ".git"]
+            out += [os.path.relpath(os.path.join(d, f), root) for f in fs]
+        return sorted(out)
+
+    def req(self, method, path, host=None, headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        h = {"Host": host or "127.0.0.1:%d" % self.port}
+        h.update(headers or {})
+        c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+        for k, v in h.items():
+            c.putheader(k, v)
+        c.endheaders()
+        r = c.getresponse()
+        body = r.read()
+        c.close()
+        if r.getheader("Content-Encoding") == "gzip":
+            body = gzip.decompress(body)
+        return r, body
+
+    def get_json(self, path):
+        r, body = self.req("GET", path)
+        self.assertEqual(r.status, 200, body[:300])
+        self.assertEqual(r.getheader("Cache-Control"), "no-store")
+        return json.loads(body)
+
+    def test_bind_is_loopback_only(self):
+        self.assertEqual(self.httpd.server_address[0], "127.0.0.1")
+
+    def test_static_routes_and_security_headers(self):
+        for path, ctype in (("/", "text/html"), ("/charts.js", "text/javascript"), ("/app.js", "text/javascript"),
+                            ("/app.css", "text/css")):
+            r, body = self.req("GET", path)
+            self.assertEqual(r.status, 200, path)
+            self.assertTrue(r.getheader("Content-Type").startswith(ctype), path)
+            self.assertIn("default-src 'self'", r.getheader("Content-Security-Policy"))
+            self.assertEqual(r.getheader("X-Content-Type-Options"), "nosniff")
+            self.assertEqual(r.getheader("X-Frame-Options"), "DENY")
+            self.assertIsNone(r.getheader("Access-Control-Allow-Origin"))
+            self.assertTrue(body)
+        r, body = self.req("HEAD", "/")
+        self.assertEqual((r.status, body), (200, b""))
+
+    def test_methods_other_than_get_head_get_405(self):
+        for m in ("POST", "PUT", "DELETE", "PATCH", "OPTIONS"):
+            r, _ = self.req(m, "/api/platforms")
+            self.assertEqual(r.status, 405, m)
+            self.assertEqual(r.getheader("Allow"), "GET, HEAD")
+        for m in ("PROPFIND", "FOO", "TRACE"):  # methods with no do_* handler too (S010)
+            r, body = self.req(m, "/api/platforms")
+            self.assertEqual(r.status, 405, m)
+            self.assertEqual(r.getheader("Allow"), "GET, HEAD")
+            self.assertEqual(r.getheader("X-Content-Type-Options"), "nosniff")
+
+    def test_bad_host_gets_403(self):
+        for host in ("evil.example:%d" % self.port, "127.0.0.1:1", "localhost", "127.0.0.1.nip.io:%d" % self.port):
+            r, _ = self.req("GET", "/api/platforms", host=host)
+            self.assertEqual(r.status, 403, host)
+        r, _ = self.req("GET", "/api/platforms", host="localhost:%d" % self.port)
+        self.assertEqual(r.status, 200)
+
+    def test_duplicate_host_or_foreign_absolute_target_gets_403(self):  # S010
+        good = "127.0.0.1:%d" % self.port
+        for first, second in ((good, "evil.example:1"), ("evil.example:1", good), (good, good)):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+            c.putrequest("GET", "/api/platforms", skip_host=True, skip_accept_encoding=True)
+            c.putheader("Host", first)
+            c.putheader("Host", second)
+            c.endheaders()
+            r = c.getresponse()
+            r.read()
+            c.close()
+            self.assertEqual(r.status, 403, (first, second))
+        r, _ = self.req("GET", "http://evil.example/api/platforms")
+        self.assertEqual(r.status, 403)
+        r, _ = self.req("GET", "http://%s/api/platforms" % good)
+        self.assertEqual(r.status, 200)
+
+    def test_paths_outside_whitelist_get_404(self):
+        for path in ("/../", "/../.env", "/%2e%2e/.env", "/.env", "/index.html", "/loop_web.py", "//etc/passwd",
+                     "/app.js/", "/api/", "/api/nope", "/events/../app.js"):
+            r, body = self.req("GET", path)
+            self.assertEqual(r.status, 404, path)
+            self.assertNotIn(b"do-not-serve", body)
+
+    def test_config_gives_the_display_zone(self):
+        with mock.patch.dict(os.environ, {"LOOP_TZ": "+05:30"}):
+            cfg = self.get_json("/api/config")
+        self.assertEqual(cfg["display_tz"], {"mode": "fixed", "offset_min": 330, "label": "GMT+5:30"})
+
+    def test_platforms(self):
+        plats = self.get_json("/api/platforms")
+        self.assertEqual(len(plats), 1)
+        p = plats[0]
+        self.assertEqual(p["id"], self.pid)
+        self.assertEqual(p["name"], "plat")
+        self.assertEqual(p["program"], "x-beta")
+        self.assertEqual((p["steps_done"], p["steps_total"]), (1, 4))
+        self.assertIs(p["runner_active"], False)
+
+    def test_snapshot(self):
+        s = self.get_json("/api/snapshot?p=" + self.pid)
+        self.assertEqual(s["program"], "x-beta")
+        self.assertEqual((s["steps_done"], s["steps_total"]), (1, 4))
+        self.assertIn("tree_version", s)
+        self.assertIn("log_offset", s)
+        self.assertNotIn("done_steps", s)
+        self.assertNotIn("programs", s["build"])
+
+    def test_every_collect_key_reaches_snapshot_or_tree(self):  # S013
+        import status as S
+        st = S.collect(os.path.join(self.root, "loop"), runner_active=False)
+        snap = self.get_json("/api/snapshot?p=" + self.pid)
+        tree = self.get_json("/api/tree?p=" + self.pid)
+        missing = [k for k in st if k not in snap and k not in tree["status"]]
+        self.assertEqual(missing, [])
+
+    def test_snapshot_tokens_panel(self):  # S013: kit/dashboard.py TOKENS figures
+        t = self.get_json("/api/snapshot?p=" + self.pid)["tokens"]
+        self.assertEqual((t["spent"], t["sessions"]), (50, 1))
+        self.assertAlmostEqual(t["cost"], 1.0)
+        for k in ("week_tokens", "week_cost", "week_start", "week_known", "expected_build", "expected_left",
+                  "projected_left", "efficiency", "finished", "last_hour", "day_rate", "median_step", "mix", "models",
+                  "live"):
+            self.assertIn(k, t)
+
+    def test_unknown_platform_404_and_bad_params_400(self):
+        r, _ = self.req("GET", "/api/snapshot?p=nope-000000")
+        self.assertEqual(r.status, 404)
+        r, _ = self.req("GET", "/api/snapshot?p=" + self.root)
+        self.assertEqual(r.status, 404)
+        r, _ = self.req("GET", "/api/snapshot")
+        self.assertEqual(r.status, 400)
+        r, _ = self.req("GET", "/api/log?p=%s&n=abc" % self.pid)
+        self.assertEqual(r.status, 400)
+        r, _ = self.req("GET", "/api/step?p=%s&program=active:x-beta&step=../x" % self.pid)
+        self.assertEqual(r.status, 400)
+        r, _ = self.req("GET", "/api/step?p=%s&program=/etc&step=S001" % self.pid)
+        self.assertEqual(r.status, 400)
+        r, _ = self.req("GET", "/api/step?p=%s&program=active:x-beta&step=S099" % self.pid)
+        self.assertEqual(r.status, 404)
+
+    def test_tree_etag_304(self):
+        r, body = self.req("GET", "/api/tree?p=" + self.pid, headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(r.status, 200)
+        etag = r.getheader("ETag")
+        self.assertTrue(etag and etag.startswith('"'))
+        t = json.loads(body)
+        self.assertEqual([p["key"] for p in t["programs"]],
+                         ["a:20261101-1000-x-alpha", "active:x-beta", "q:20261102110000-x-gamma"])
+        self.assertIn("step_fields", t)
+        row = t["programs"][1]["phases"][0]["steps"][0]
+        self.assertEqual(row[t["step_fields"].index("id")], "S001")
+        self.assertIn("done_steps", t["status"])
+        self.assertIn("running", t["aggregates"])
+        self.assertEqual('"%s"' % t["version"], etag)
+        r, body = self.req("GET", "/api/tree?p=" + self.pid, headers={"If-None-Match": etag})
+        self.assertEqual((r.status, body), (304, b""))
+        self.assertEqual(r.getheader("ETag"), etag)
+        r, _ = self.req("GET", "/api/tree?p=" + self.pid, headers={"If-None-Match": '"other"'})
+        self.assertEqual(r.status, 200)
+
+    def test_log(self):
+        d = self.get_json("/api/log?p=%s&n=5000" % self.pid)
+        self.assertEqual([e["type"] for e in d["events"]], ["iteration_start", "step_done"])
+        self.assertEqual(d["offset"], os.path.getsize(os.path.join(self.root, "loop", "loop.log")))
+        d = self.get_json("/api/log?p=%s&n=1" % self.pid)
+        self.assertEqual([e["type"] for e in d["events"]], ["step_done"])
+
+    def test_tree_has_owner_queue_lines(self):
+        d = self.get_json("/api/tree?p=%s" % self.pid)
+        self.assertEqual(d["owner_queue"], ["- 2026-11-02 \u00b7 pick a colour"])
+
+    def test_step(self):
+        d = self.get_json("/api/step?p=%s&program=active:x-beta&step=S001" % self.pid)
+        self.assertIn("Beta one", d["text"])
+        self.assertIn("Note from S000: mind the gap.", d["text"])
+        self.assertEqual([e["status"] for e in d["progress"]], ["DONE"])
+        self.assertEqual([c["subject"] for c in d["commits"]], ["feat: beta one [S001]"])
+        d = self.get_json("/api/step?p=%s&program=q:20261102110000-x-gamma&step=S001" % self.pid)
+        self.assertIn("Gamma one", d["text"])
+        self.assertEqual((d["progress"], d["commits"]), ([], []))
+
+    def test_platform_folder_unchanged(self):
+        for path in ("/api/platforms", "/api/snapshot?p=" + self.pid, "/api/tree?p=" + self.pid,
+                     "/api/log?p=" + self.pid, "/api/step?p=%s&program=active:x-beta&step=S001" % self.pid):
+            self.req("GET", path)
+        self.assertEqual(self.files(self.root), self.listing)
+
+
+if __name__ == "__main__":
+    unittest.main()

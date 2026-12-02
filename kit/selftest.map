@@ -1,0 +1,75 @@
+# Which sections of the self-tests a changed file touches (selftest.sh --changed, win/selftest.ps1 -Changed,
+# win/tests/run.ps1 -Changed; names from selftest.sh --list, selftest.ps1 -List, run.ps1 -List).
+#
+#   <path pattern>   <selftest.sh sections>   [<selftest.ps1 sections>   [<run.ps1 test files>]]
+#
+# Each list is comma separated, or `all` (everything), or `-` (nothing: that suite does not test the file).
+# A missing 3rd or 4th column takes the 2nd one when that is `all` or `-`, and `all` otherwise.
+# Paths are relative to the kit's source repository. The first matching line wins; `*` also matches `/`.
+# A changed path that no line matches runs everything, so a new file is always tested until it gets a line here.
+
+# The self-test itself, and what every section runs (each one installs a repository and starts the runner)
+kit/selftest.sh             all   -   -
+kit/selftest.map            -
+kit/lib.sh                  all   -   all
+kit/install.sh              all   -   all
+kit/new_program.sh          all   -   all
+kit/models.conf.template    all
+kit/controls.py             all
+kit/loop_metrics.py         all
+kit/loop_os.py              all
+kit/loop_config.py          all
+kit/start.sh                all   -   all
+kit/engine/plan_lint.py     all
+kit/engine/common.py        all
+kit/engine/__init__.py      all
+
+# The runner: every section that runs run_loop.sh
+kit/run_loop.sh             install,runner,escalation,lean,sandbox,metrics,watchdog,resume,faults,stuck,status,markers,controls,kill,upgrade,policy,web-server,verification   -   run_loop,runner_outcomes,runner_queue_controls,shared_outputs
+kit/status.py               install,runner,escalation,lean,sandbox,metrics,watchdog,resume,faults,stuck,status,markers,status-data,texts,web,controls,kill,upgrade,policy,web-server,verification
+kit/detach.sh               runner,watchdog,resume,kill,upgrade,controls,policy,web-server   -   all
+kit/waitpid.sh              runner,watchdog,resume,kill,upgrade,controls,policy,web-server   -   all
+
+# One feature each
+kit/engine/sandbox.py       sandbox
+kit/engine/container/*      -
+kit/engine/verify.py        install,verification
+kit/engine/plan_review.py   install
+kit/engine/*                all
+kit/lean_settings.py        lean,sandbox
+kit/turn_budget.sh          escalation,lean,texts   -   all
+kit/watchdog.sh             runner,watchdog,autostart,controls,kill,upgrade,policy   -   all
+kit/autostart.sh            autostart,status,status-data   -   all
+kit/upgrade_helper.sh       upgrade   -   all
+kit/dashboard.py            metrics,status,status-data,web   -   shared_outputs
+kit/statusline.py           metrics   -   -
+kit/config.env.example      config   -   -
+kit/web/*                   web,web-server,policy   -   shared_outputs
+
+# Texts the checks read
+kit/PROMPT.md               texts,resume,status,verification
+kit/VERIFY_PROMPT.md        verification
+kit/RULES.template.md       texts,install
+kit/TASKS.template.md       texts,install,metrics
+kit/PROGRESS.template.md    texts,status,install
+skills/*                    texts   -   -
+VERSION                     install,config
+setup.sh                    config   -   -
+claude-md/*                 config   -   -
+
+# The PowerShell kit: its own self-test and tests
+kit/win/tests/*             -   -   all
+kit/win/selftest.ps1        -   all   -
+kit/win/selftest_map.ps1    -
+kit/win/*                   -   all   all
+
+# Not tested by any of the three
+kit/README.md               -
+kit/make_bootstrap.sh       -
+make_bundle.sh              -
+uninstall.sh                -
+uninstall.ps1               -
+docs/*                      -
+tools/*                     -
+loop/*                      -
+*.md                        -

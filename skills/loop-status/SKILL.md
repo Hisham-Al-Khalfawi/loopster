@@ -1,0 +1,174 @@
+---
+name: loop-status
+description: Show the autonomous loop's progress for this repository's loop, in two views, each once or after every step in THIS session only. Short view ("steps status", "steps watch"): steps finished, the running step, the remaining steps. Detailed view ("loop status", "/loop-status", "watch the loop", "/loop-status watch", "update me after every step"): the full status table (steps done and %, actual vs expected time, pace, tokens, % per model · effort, current step, remaining steps). Stop with "steps stop", "stop loop updates" or "/loop-status stop". Also the browser dashboard of every loop on this machine ("loop web", "loop web token", "loop web --read-only", "loop web stop", "loop web status") and loop controls ("loop controls": show or change a loop's settings, pause, resume, kill, queue). Not for loop worker sessions.
+---
+
+# Loop status (opt-in)
+
+Rule: loop progress shows only in the session where the user asks for it. Never arm a watch unasked, in another session, or for another platform.
+
+Two views, both only on command:
+
+| User says | Does |
+|---|---|
+| `steps status` (`/loop-status steps`) | short view once: steps finished, the running step, the remaining steps |
+| `steps watch` (`/loop-status steps watch`) | short view after every finished step |
+| `loop status` (`/loop-status`, `/loop-status once`) | detailed table once |
+| `watch the loop` (`/loop-status watch`) | detailed table after every finished step |
+| `steps stop`, `stop loop updates` (`/loop-status stop`) | stop this session's watch, whichever view |
+| `loop dashboard`, `live monitor` (`/loop-status dashboard`) | give the command for the live terminal dashboard (below); post one frame only if asked |
+| `loop web` (`/loop-status web`) | start the web dashboard of every loop on this machine; reply with the token URL and the SSH tunnel command (below) |
+| `loop web --read-only` | start it with no write route and no token |
+| `loop web token` | print the token URL of the running server again |
+| `loop web stop` / `loop web status` | stop it / say whether it runs |
+| `loop controls`, or a request to change how a loop runs (pause, model ceiling, budget, queue …) | show or change this repository's loop controls (below) |
+
+`--all-steps`: every remaining step in the short view, every done step in the detailed table; add it when the user asks for every step ("steps status all").
+
+## Every OS (Linux, macOS, Windows)
+
+Every `loop/` holds both script sets (`.sh` and `.ps1`). Commands below are written in the Linux/macOS form; on Windows use the Windows form from this table.
+
+- **Detect Windows** before the first command. Bash tool: `uname -s` prints `MINGW…`, `MSYS…` or `CYGWIN…` (Git Bash), or `echo "$OS"` prints `Windows_NT`. PowerShell tool: `$IsWindows` is `True`. Anything else is Linux/macOS.
+- **Claude Code on Windows** runs shell commands through Git Bash when Git for Windows is installed (or `CLAUDE_CODE_GIT_BASH_PATH` names its `bash.exe`); without Git Bash it uses its PowerShell tool. The Windows forms work unchanged in both shells: `pwsh` and `py`, with forward slashes, which Windows accepts.
+- `.ps1` scripts run as `pwsh -NoProfile -File <script> <args>` (add `-ExecutionPolicy Bypass` after `-NoProfile` if PowerShell refuses the script; this process only). Python is `py -3` (else `python`, or `LOOP_PYTHON` from `<home>/.claude/loop-kit/config.env`; never `python3`, which may be the Microsoft Store stub). Python scripts take the same arguments on every OS.
+- `<home>` = the absolute home folder (on Windows `%USERPROFILE%` with forward slashes, e.g. `C:/Users/<you>`); `CLAUDE_CONFIG_DIR`, when set, replaces `<home>/.claude`. Set `$LOOP` to the absolute loop folder: bash `LOOP=/abs/repo/loop`, PowerShell `$LOOP = 'C:/abs/repo/loop'`; `"$LOOP/…"` then expands in both.
+- `whoami` works on every OS; `sudo -u <user>` is Linux/macOS only (on Windows the user runs it in their own terminal).
+
+| Action | Linux / macOS | Windows (Git Bash or PowerShell) |
+|---|---|---|
+| Short view | `python3 "$LOOP/status.py" --steps` or `$LOOP/start.sh --steps` | `py -3 "$LOOP/status.py" --steps` or `pwsh -NoProfile -File "$LOOP/start.ps1" -Steps` |
+| Detailed table | `python3 "$LOOP/status.py"` (`--program <slug>`, `--all-steps`, `--json`) or `$LOOP/start.sh --table` | `py -3 "$LOOP/status.py"` (same options) or `pwsh -NoProfile -File "$LOOP/start.ps1" -Table` |
+| Status (runner, stop flag, waits, deferred, owner queue) | `$LOOP/start.sh --status` | `pwsh -NoProfile -File "$LOOP/start.ps1" -Status` |
+| Stop after the current step | `<repo>/loop/start.sh --stop` | `pwsh -NoProfile -File <repo>/loop/start.ps1 -Stop` |
+| Resume | `<repo>/loop/start.sh` | `pwsh -NoProfile -File <repo>/loop/start.ps1` |
+| Loop controls | `<repo>/loop/start.sh --controls` or `python3 <repo>/loop/controls.py show` (any verb) | `pwsh -NoProfile -File <repo>/loop/start.ps1 -Controls` or `py -3 <repo>/loop/controls.py show` (same verbs) |
+| Autostart | `<repo>/loop/autostart.sh enable` (`disable`, `status`; crontab) | `pwsh -NoProfile -File <repo>/loop/autostart.ps1 enable` (`disable`, `status`; Task Scheduler) |
+| Upgrade a platform's kit (no runner active) | `~/.claude/loop-kit/install.sh <repo>` | `pwsh -NoProfile -File <home>/.claude/loop-kit/install.ps1 <repo>` |
+| Install the kit machine-wide (kit source folder) | `./setup.sh` | `pwsh -NoProfile -File setup.ps1` |
+| Live dashboard | `python3 /abs/repo/loop/dashboard.py` (`--once`, `--pending`, `--tz`) | `py -3 C:/abs/repo/loop/dashboard.py` (same options) |
+| Live dashboard, kit older than 3.3 | `python3 <home>/.claude/loop-kit/dashboard.py --repo /abs/repo` | `py -3 <home>/.claude/loop-kit/dashboard.py --repo C:/abs/repo` |
+| Web dashboard | `python3 <home>/.claude/loop-kit/web/loop_web.py --start` (`--read-only`, `--token`, `--stop`, `--status`, `--port N`) | `py -3 <home>/.claude/loop-kit/web/loop_web.py --start` (same options) |
+| Plan-usage status line | `python3 ~/.claude/loop-kit/statusline.py` | `py -3 <home>/.claude/loop-kit/statusline.py` |
+| Does `status.py` know `--steps`? | `grep -q -- '--steps' "$LOOP/status.py"` | Git Bash: the same; PowerShell: `Select-String -Quiet -SimpleMatch -Pattern '--steps' "$LOOP/status.py"` |
+| Monitor command of a watch | `tail -n 0 -F "$LOOP/loop.log" \| grep --line-buffered -E '<pattern>'` | Git Bash: the same; PowerShell: `Get-Content -Path "$LOOP/loop.log" -Tail 0 -Wait \| Select-String -CaseSensitive -Pattern '<pattern>'` |
+
+`<pattern>` is the regular expression given in "Steps watch" or "Watch"; it means the same in `grep -E` and `Select-String`.
+
+## Find the loop
+
+- Repository = `git rev-parse --show-toplevel` of the current directory, or the project the user names. The loop is `<repo>/loop/`. Use absolute paths below (`$LOOP`).
+- `$LOOP/run_loop.sh` missing → say there is no loop in this repository. Stop.
+- `$LOOP/status.py` missing → the kit is older than 2.0: show `$LOOP/start.sh --status`, say the table needs the 2.0 kit (`~/.claude/loop-kit/install.sh <repo>` while no runner is active). Stop.
+
+## Steps (short view)
+
+1. Run `python3 "$LOOP/status.py" --steps` (same as `$LOOP/start.sh --steps`; an archived program: `--program <slug>`). It prints: steps finished of the program's total, the running step (id, name, model · effort, attempt, elapsed of expected time) or none, and the remaining steps after it (the first 10 with their model · effort and expected time; `--all-steps` lists every one), plus deferred steps and queued programs when there are any.
+2. Post its output as it is. Add nothing else: no table, no `Next:` line (the remaining list starts with the next step).
+3. If `$LOOP/status.py` has no `--steps` (kit older than 3.2: `grep -q -- '--steps' "$LOOP/status.py"` fails), build the same three lines from `python3 "$LOOP/status.py" --json` (`steps_done`, `steps_total`, `current`, `next_steps`) and say the full list needs the 3.2 kit (`~/.claude/loop-kit/install.sh <repo>` while no runner is active).
+
+## Steps watch
+
+1. One watch per repository per session. A short-view watch is already on: say so. A detailed watch is on: stop it (TaskStop), then go on, and say the view changed.
+2. Arm ONE Monitor (persistent) with:
+   `tail -n 0 -F "$LOOP/loop.log" | grep --line-buffered -E 'step done:|stop flag|stop requested|=== loop end'`
+3. Post the short view once now (as in "Steps"), then say in one line that steps watch is on.
+4. On each event:
+   - `step done:` → post the short view, nothing else.
+   - `stop flag`, `stop requested`, `=== loop end` → check `$LOOP/start.sh --status`. Runner stopped (stop flag, or no work left): post the short view, one line saying which of the two, `No further updates`, then TaskStop. Runner still active: post nothing.
+5. Ends like a detailed watch (below): runner stopped with nothing queued, the user says stop, or the session ends.
+
+## Live dashboard (kit 3.3)
+
+A full-screen monitor the user runs in their own terminal, outside Claude. It redraws every second and only reads the loop. It shows the program (#n of the build), its wall-clock and working time, expected time and completion; the step, its time counter and expected time; the build's working time, time to finish (expected, at pace, finish date with countdown), wall time since it began and completion by programs; runner state, stop flag, waits. Times are in the display zone (`LOOP_TZ`; `--tz` overrides), muted colours (`NO_COLOR=1` for none), `q` or Ctrl-C quits.
+
+1. Give the command with absolute paths, never `~` (the user's shell may be another user or machine, where `~` is a different home): `$LOOP/dashboard.py` exists → `python3 /abs/repo/loop/dashboard.py`; otherwise (kit older than 3.3) → `python3 <home>/.claude/loop-kit/dashboard.py --repo /abs/repo` (needs the 3.2 `status.py`). Say it runs on this machine as the user who owns the repository (`whoami`); for root add `sudo -u <user> `.
+2. Never start it in a Claude tool call without `--once`: it holds the screen until quit. To show the user a frame in chat, run it with `--once` and post the output as a code block.
+3. It is not a watch: no Monitor, no reports after steps.
+4. Pending steps (kit 3.5): the running program's steps after the current one, in run order under their `##` phase headings, each with model, effort, expected time and expected tokens; totals on top. The dashboard shows as many as the terminal has room for; `p` switches to the full list (`j`/`k`, arrows, space/`b`, PgDn/PgUp scroll; `g` top; `p` back); `--once --pending` prints it. With a `status.py` older than 3.5 it reads the tags from `loop/TASKS.md` and the repository's `loop_metrics.py` estimate.
+5. Tokens panel: spent (total, this week), plan limits left (week, 5-hour), expected tokens, efficiency (spent ÷ expected), burn rate, mix. Plan limits come from `~/.claude/loop-kit/plan-usage.json`, written by the kit's status line (`python3 ~/.claude/loop-kit/statusline.py` as `statusLine` in `~/.claude/settings.json`, `refreshInterval` 60; the user adds it, Claude does not edit settings). They are percentages and reset times only (no plan publishes token caps) and refresh only while an interactive session is open. Without the status line those two rows say "not available".
+
+## Web dashboard (kit 3.6; controls since 3.7; Controls drawer since 3.9)
+
+A page in the browser showing every platform's loop on this machine. It serves `127.0.0.1:8765` only, runs in tmux session `loop-web` (Windows: a detached background process, no tmux), and starts only when asked (no autostart). It is machine-wide, so no repository or loop is needed in the current directory ("Find the loop" does not apply). Viewing needs no token. Every change needs the token of this server start.
+
+1. Use the absolute path of `<home>/.claude/loop-kit/web/loop_web.py`, never `~`. The commands below are the Linux/macOS form; on Windows replace `python3` with `py -3` (§ Every OS). File missing → the kit is older than 3.6: say so (`./setup.sh` in the kit repository installs it). Stop.
+2. Run it as the user who owns the repository (`whoami`; for root add `sudo -u <user> `):
+   - `loop web` → `python3 <home>/.claude/loop-kit/web/loop_web.py --start` (`--port N` for another port)
+   - `loop web --read-only` → the same with `--start --read-only`: no write route, no token
+   - `loop web token` → same path with `--token` (exit 3 = stopped, exit 1 = read-only; neither is a fault)
+   - `loop web stop` → same path with `--stop` (also removes the token)
+   - `loop web status` → same path with `--status` (exit 3 = stopped, not an error)
+3. Post what it prints. After `loop web` the reply must give the URL it printed (`http://127.0.0.1:8765/#token=<t>`; no `#token=` part when read-only) and the SSH tunnel command (`ssh -L 8765:127.0.0.1:8765 <user>@<host>`, for another machine).
+4. It is not a watch: no Monitor, no reports after steps.
+
+Charts (kit 3.8): under the statistics cards, a live progress line graph (levels Projects, Phases, Topics, Steps) and overview charts; a chart in each details panel; Timeline and Activity sections. "Show numbers" swaps a chart for its table ("Show chart" swaps back; remembered per chart in that browser). "Export SVG" and "Export CSV" save the chart as a file from the browser; nothing is sent anywhere.
+
+Controls drawer (kit 3.9): all write controls and settings are in the "⚙ Controls" drawer, not in the page body. Open it with the "⚙ Controls" button in the top bar, or add `#controls` to the URL (also with `#token=…`: `…/#token=<t>&controls`). It also opens once after an unlock. Without a token the lock button reads "Locked" (top bar and drawer head): click it and paste the token. The unlock holds for that browser tab only. A read-only server shows values only.
+
+The token:
+
+- Whoever holds it can append steps and queue programs that workers then run, so it equals running code on this machine. Say so plainly when you hand it out.
+- Give the `#token=` URL once. Never repeat it in a summary, a file, a commit or memory: what you print stays in the Claude transcript. `loop web token` prints it again when the user asks.
+- A running server keeps its token (`--start` again prints the same URL). Each new server start makes a new one. To replace it while running, use "Rotate token" on the page (or restart with `--stop`, `--start`). There is no CLI flag for rotation.
+- If `--start` says it is already running and the user wanted the other mode (read-only or not), say so; restart only when asked.
+
+## Loop controls (kit 3.7)
+
+Settings of one platform's loop: from the page above, or on the command line when the user asks. Act on this repository's loop ("Find the loop"). Never change another platform's loop unasked.
+
+- Show: `python3 <repo>/loop/controls.py show` (every setting with its value and source; same as `<repo>/loop/start.sh --controls`). Also `get <KEY>` and `log` (audit lines). Showing changes nothing; change something only when the user asks for that change.
+- **Version gate.** Full controls need kit 3.7: `<repo>/loop/controls.py` exists. Without it the only controls are `<repo>/loop/start.sh --stop` (stop after the current step), `<repo>/loop/start.sh` (resume) and `<repo>/loop/autostart.sh enable|disable`. Say that the rest needs kit 3.7 (the installed version) and that upgrading that platform's kit is the user's call.
+- Settings are validated, apply from the next attempt (no restart) and are not committed (only `request save-defaults` commits them): `set <KEY> <value>`, `unset <KEY>`, `reset`, `undo`, `preset list|apply|save|delete <name>`, `override set --program <slug> --target <step or phase id> --rung <rung>`, `override clear`. Keys and ranges: `show` lists them.
+- Runner actions: `pause --until <ISO time with zone | epoch> | --hours <h> | --indefinite [--reason <text>]`, `release`, `stop-after-program [--program <slug>|current] [--stay] [--cancel]`, `kill --mode retry|escalate|defer|stop --step <running step id>`, `upgrade --at step|program` (or `--cancel`), `resume` (then run `<repo>/loop/start.sh`; refused during a kit upgrade). Stop after the current step: `<repo>/loop/start.sh --stop`.
+- Task and queue requests: `request <action>`, where the action is `note` (`--step <id>` or `--context`), `append-step`, `defer --step <id> [--reason <text>]`, `undefer --step <id>`, `queue-reorder --order <entry> …`, `queue-hold|queue-release|queue-remove|queue-restore --entry <file>`, `queue-program --slug <slug>`, `save-defaults [--keys <KEY> …]`. Free text goes in `--text-file <file>` or stdin. With a runner active it applies the request between attempts and commits it; with none the request applies at once. `apply` applies what is still pending; `request-cancel --id <id>` cancels one. Never edit `loop/TASKS.md` or `loop/queue/` by hand instead.
+- `<repo>/loop/controls.py` takes `--source` and `--actor` before the verb; the defaults (`cli`, the OS user) are right here.
+- Exit 3 means a state conflict (for example no step is running). Post the message as it is.
+- Report what changed (key or action, old and new value) and when it takes effect. `undo` reverts the last settings change.
+- Machine-wide limits (workers at once, platform priority, plan guard) bind every 3.7 loop on this machine: `policy show`, `policy set <key> <value>`. Change them only when the user asks for a machine-wide limit.
+
+## Once
+
+1. Run `python3 "$LOOP/status.py"` (an archived program: `--program <slug>`).
+2. Post its Markdown output as it is: tables, notes and all. Do not round, re-compute or drop rows. Add nothing in front except, when relevant, one line naming the last finished step and its commit subject (`git -C <repo> log -1 --format=%s --grep='\[<step id>\]'`).
+3. End with `Next: <step id> — <what it does>` (the first unchecked step of `$LOOP/TASKS.md`, its text shortened), or `No further updates` when the runner has stopped with nothing left.
+
+## Watch
+
+1. One watch per repository per session. A detailed watch is already on: say so. A steps watch is on: stop it (TaskStop), then go on, and say the view changed.
+2. Arm ONE Monitor (persistent) with:
+   `tail -n 0 -F "$LOOP/loop.log" | grep --line-buffered -E 'step done:|still running after|escalates to|Fable usage limit|deferred:|stuck \(|environment fault|resuming step|usage limit|safety cap|stop flag|stop requested|started program|archived program|=== loop end'`
+3. Post the table once now (as in "Once"), then say watching is on, in one line.
+4. On each event:
+   - `step done:` → post the table (as in "Once"), led by one line: `<step id> done — <commit subject>`.
+   - `escalates to`, `Fable usage limit`, `still running after`, `usage limit`, `safety cap`, `stuck (`, `deferred:`, `environment fault`, `resuming step`, `started program`, `archived program` → one line with what happened and why, then `Next: …`.
+   - `stop flag`, `stop requested`, `=== loop end` → check `$LOOP/start.sh --status`. If the runner is stopped (stop flag, or no work left): post the final table, say which of the two it was, give the deferred steps and the owner-queue line count, end with `No further updates`, and stop the Monitor (TaskStop). Otherwise one line, then `Next: …`.
+5. Watching ends when the runner stops with nothing queued, the user says stop, or this session ends. A new session never re-arms by itself.
+
+## Stop
+
+Stop this session's loop-status Monitor, whichever view (TaskStop). Say in one line that updates are off; `steps status` and `loop status` still work on demand.
+
+## Also report
+
+With every detailed report (the short view already lists deferred steps), when present: deferred steps (ids), the current wait (usage limit or environment fault, until when), and the owner-queue line count. `$LOOP/start.sh --status` prints all three.
+
+## Reading the table (to answer questions)
+
+Sections, in this order:
+
+- **Build** (only when the build has more than one program): the archived programs sharing the active slug's prefix (up to its first `-`), the active program and every queued program; programs and steps done, expected and projected time and tokens left, projected finish, one row per program. `--build <prefix>` picks other archived programs, `--build ''` none. Steps inserted at run time make the totals grow.
+- **Done**: steps done and % by steps, % by expected time, actual vs expected time, pace, tokens vs expected, cost-eq., retries · escalations · Fable fallbacks, usage-limit waits, environment-fault waits, deferred steps, stop flag, autostart, owner queue, and a current wait or interrupted step.
+- **Done by model · effort**: every rung of the platform's ladder (zero rows too): attempts, steps done, time, tokens, cost-eq.
+- **Done steps**: one row per done or deferred step, the last 15; `--all-steps` prints every row.
+- **Current step**: topic, title, rung and attempt, elapsed vs expected time, tokens so far vs expected, rungs tried, models, projected time, tokens and end.
+- **Remaining**: steps left, expected and projected time and tokens (also as % of the whole program), projected finish, the next steps.
+- **Remaining by model · effort**: every ladder rung. It counts the current step in full; the Remaining totals count only its rest.
+
+Definitions:
+
+- Progress by expected time: done steps counted at their expected time ÷ expected time of all steps, so unfinished steps are measured in the same unit.
+- Pace = expected time of done steps ÷ the actual time they took (all attempts, usage-limit waits excluded). Above 1 is faster than expected.
+- Tokens = input + output + cache writes + cache reads over every model the session used. Cost-eq. = the CLI's list-price figure, a common unit for how much allowance different models use, not a bill.
+- Expected values come from the step's `{est:… tok:…}` tag, else the median of 5+ finished attempts on that rung in this platform's history, else a default guess. The table's last line says which.
+- Done steps without metrics finished before the 2.0 kit; they count in steps, not in time or token ratios.

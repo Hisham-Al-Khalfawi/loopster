@@ -1,0 +1,93 @@
+"""Controls drawer page skeleton (docs/web/DRAWER.md §§ 2.7, 3.1, 3.5; S002).
+
+The page served at "/" (loop_web.STATIC) holds the drawer, its top-bar button and the drawer.js route, and still
+has no inline script or style (CSP: default-src 'self'; style-src 'self')."""
+import os
+import re
+import sys
+import unittest
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+WEB = os.path.join(HERE, "..")
+sys.path.insert(0, WEB)
+import loop_web  # noqa: E402
+
+
+def read(name):
+    with open(os.path.join(WEB, name), encoding="utf-8") as f:
+        return f.read()
+
+
+class DrawerPageTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = read(loop_web.STATIC["/"][0])
+
+    def test_drawer_and_parts(self):
+        for part in ('id="ctl-drawer"', 'id="ctl-drawer-body"', 'id="ctl-backdrop"', 'id="ctl-close"',
+                     'id="ctl-drawer-title"', 'id="ctl-drawer-lock"', 'id="ctl-drawer-quick"',
+                     'class="drawer-handle"', 'role="separator"'):
+            self.assertIn(part, self.html)
+        self.assertRegex(self.html, r'<aside id="ctl-drawer"[^>]*aria-labelledby="ctl-drawer-title"')
+
+    def test_top_bar_button(self):
+        m = re.search(r'<button id="ctl-open"[^>]*>', self.html)
+        self.assertIsNotNone(m)
+        self.assertIn('aria-controls="ctl-drawer"', m.group(0))
+        self.assertIn('aria-expanded="false"', m.group(0))
+        top = self.html[self.html.index('<header class="top">'):self.html.index("</header>")]
+        self.assertIn('id="ctl-open"', top)
+        self.assertIn("⚙ Controls", top)
+
+    def test_drawer_outside_main(self):
+        self.assertGreater(self.html.index('id="ctl-drawer"'), self.html.index("</main>"))
+
+    def test_drawer_js_route_and_order(self):
+        self.assertEqual(loop_web.STATIC["/drawer.js"][0], "drawer.js")
+        self.assertTrue(os.path.isfile(os.path.join(WEB, "drawer.js")))
+        self.assertLess(self.html.index('src="/drawer.js"'), self.html.index('src="/app.js"'))
+
+    def test_no_inline_script_or_style(self):
+        self.assertNotIn("style=", self.html)
+        self.assertNotRegex(self.html, r"<style[\s>]")
+        for tag in re.findall(r"<script\b[^>]*>", self.html):
+            self.assertIn("src=", tag)
+        self.assertNotRegex(self.html, r"<script\b[^>]*>[^<]+</script>")
+        self.assertNotRegex(self.html, r"\son[a-z]+=")
+
+
+class DrawerMoveTest(unittest.TestCase):
+    """S003: the controls render into the drawer; the page-body Controls section and its chip are gone."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = read("app.js")
+        cls.css = read("app.css")
+
+    def test_no_controls_section(self):
+        self.assertNotIn('section("controls"', self.js)
+        self.assertNotIn("g-controls", self.js)
+
+    def test_no_controls_chip(self):
+        m = re.search(r"var CHIPS = \[([^\]]*)\]", self.js)
+        self.assertIsNotNone(m)
+        self.assertNotIn('"controls"', m.group(1))
+        self.assertNotIn("hide-controls", self.css)
+        self.assertNotIn("g-controls", self.css)
+
+    def test_render_controls_targets_drawer(self):
+        i = self.js.index("function renderControls()")
+        body = self.js[i:self.js.index("\n  }\n", i)]
+        self.assertIn('$("ctl-drawer-body")', body)
+        self.assertIn("renderDrawerHead", self.js)
+
+    def test_all_settings_panel_and_lock_copies(self):
+        self.assertRegex(self.js, r'ctlPanel\(root, "all", "All settings')
+        self.assertIn('"ctl-p-" + id', self.js)
+        self.assertIn('"ctl-drawer-lock"', self.js)
+        self.assertIn('"dlock"', self.js)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,23 @@
+name: CI setup
+description: >-
+  Puts a fake `claude` first on PATH (prints "real claude called" and exits 99, so any
+  accidental call to the real Claude Code fails the job) and sets a throw-away git identity.
+  No secrets are used anywhere in CI; the tests bring their own `claude` stand-ins.
+runs:
+  using: composite
+  steps:
+    - name: Fake claude first on PATH
+      shell: bash
+      run: |
+        d="$RUNNER_TEMP/fakebin"
+        mkdir -p "$d"
+        printf '#!/bin/sh\necho "real claude called" >&2\nexit 99\n' >"$d/claude"
+        chmod +x "$d/claude"
+        printf '@echo real claude called 1>&2\r\n@exit /b 99\r\n' >"$d/claude.cmd"
+        echo "$d" >>"$GITHUB_PATH"
+    - name: Git identity for test repositories
+      shell: bash
+      run: |
+        git config --global user.name "ci"
+        git config --global user.email "ci@example.invalid"
+        git config --global init.defaultBranch main

@@ -1,0 +1,1089 @@
+#!/usr/bin/env python3
+"""Loop status table (kit 3.0). Prints Markdown for the active program of this platform's loop.
+
+  python3 loop/status.py                 active program (or the last archived one when nothing is active)
+  python3 loop/status.py --program SLUG  an archived program
+  python3 loop/status.py --json          the same numbers as JSON
+  python3 loop/status.py --build PREFIX  the build: archived programs whose slug starts with PREFIX (default: the
+                                         active slug up to and including its first "-"; '' = none), the active
+                                         program and every queued program
+  python3 loop/status.py --all-steps      every done step (default: the last 15 rows)
+  python3 loop/status.py --steps         the short view: steps finished, the running step, the remaining steps
+                                         (first 10; with --all-steps every one)
+  python3 loop/status.py --calibration   measured minutes, tokens and turns per finished step by rung (median,
+                                         75th percentile) over this loop's whole history; with --json a list
+  python3 loop/status.py --loop DIR      read the loop folder DIR instead of this script's own folder (read-only)
+
+From Python: collect(loop_dir, program=None, build_prefix=None, now=None) returns the dict --json prints.
+
+Markdown sections, in order: Build (only with more than one program), Done, Done by model · effort, Done
+steps, Current step, Remaining, Remaining by model · effort, Quality; then the estimate sources. A step is shown by its
+name (its text up to the first ": ", else the first sentence), never cut.
+
+Definitions
+- Expected time / tokens of a step: its {est:… tok:…} tag, else the median of finished attempts on its
+  planned rung (calibrated after 5 samples), else the kit's default guess for that rung.
+- Progress by expected time: done steps counted at their EXPECTED time, divided by the expected time of
+  all steps (so unfinished work is measured in the same unit).
+- Pace = expected time of done steps / actual time they took (all attempts, waits excluded).
+  1.25x means 25% faster than expected.
+- Quality (active and archived programs): per rung that finished steps, retry rate = attempts of those steps
+  that did not finish them (no_progress, handoff, killed, blocked) / done steps; Critical and Important
+  defects (PROGRESS `- Defect:` lines) per 10 done steps, counted against the named step's finishing rung.
+- Trial (rung trial, same sources): per arm of the step's done row (shifted, control, pinned, off; rows from
+  before the trial count as off): done steps, retry rate, Critical+Important per 10, median tokens and cost-eq.
+  per step (summed over all the step's attempts).
+- Tokens = all tokens processed (input + output + cache writes + cache reads, every model in the session).
+  Cost-eq. = the CLI's list-price figure: a common unit for how much allowance different models use.
+"""
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.dont_write_bytecode = True  # never leave loop/__pycache__ behind: workers treat untracked files as a dirty tree
+sys.path.insert(0, HERE)
+import loop_metrics as lm  # noqa: E402
+import loop_os  # noqa: E402  (OS seams, WINDOWS § 5)
+
+HEADER_SECTIONS = {"context loading", "project rules", "step format", "owner decisions", "decisions",
+                   "conventions", "adopted concepts"}
+
+
+def num(v):
+    """A record's number, or 0 for a missing or damaged value (a bad line never fails the report)."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+
+def to_int(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return 0
+
+
+# outcomes that finished the step: "done_orphan" = an attempt the runner did not see end, found done on restart
+DONE_OUTCOMES = ("done", "done_orphan")
+
+# records that are not an attempt at the step: waits for a limit or the environment, the Fable fallback
+NOT_ATTEMPTS = ("limit", "limit_fable", "env_fault")
+
+DONE_ROWS = 15  # done steps shown without --all-steps
+
+
+# ---- formatting -------------------------------------------------------------------------------------
+def fdur(s):
+    if s is None:
+        return "n/a"
+    s = int(round(s))
+    h, rem = divmod(abs(s), 3600)
+    m = rem // 60
+    sign = "-" if s < 0 else ""
+    if h:
+        return "%s%dh %02dm" % (sign, h, m)
+    if m:
+        return "%s%dm" % (sign, m)
+    return "%s%ds" % (sign, abs(s))
+
+
+def fctx(n):
+    """A base-context median: ftok, or – when no fresh session recorded one."""
+    return "–" if n is None else ftok(n)
+
+
+def base_ctx_median(rs):
+    """Median base_context over the non-resumed rows (a Fable --resume re-sends the whole history)."""
+    vals = [r["base_context"] for r in rs if isinstance(r.get("base_context"), int)
+            and not isinstance(r.get("base_context"), bool) and str(r.get("resumed") or "0") != "1"]
+    return int(statistics.median(vals)) if vals else None
+
+
+def ftok(n):
+    if n is None:
+        return "n/a"
+    n = float(n)
+    if n >= 1e9:
+        return "%.2fB" % (n / 1e9)
+    if n >= 1e6:
+        return "%.1fM" % (n / 1e6)
+    if n >= 1e3:
+        return "%.0fk" % (n / 1e3)
+    return "%d" % n
+
+
+def fpct(x, digits=1):
+    return "n/a" if x is None else ("%." + str(digits) + "f%%") % (x * 100)
+
+
+def fcost(c):
+    return "n/a" if c is None else "$%.2f" % c
+
+
+def utc(ts):
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts))
+
+
+# ---- inputs ------------------------------------------------------------------------------------------
+def _conf(loop_dir, key):
+    try:
+        with open(os.path.join(loop_dir, "models.conf"), encoding="utf-8", errors="replace") as f:
+            m = re.search(r'^\s*%s="?([^"\n]*)"?' % key, f.read(), re.M)
+        return m.group(1).strip() if m else None
+    except OSError:
+        return None
+
+
+def max_continues(loop_dir):
+    """LOOP_MAX_CONTINUES as the runner reads it: environment, then loop/models.conf, else 4."""
+    for v in (_conf(loop_dir, "LOOP_MAX_CONTINUES"), os.environ.get("LOOP_MAX_CONTINUES")):
+        m = re.match(r"\d+", v or "")
+        if m:
+            return int(m.group())
+    return 4
+
+
+def continues_of(loop_dir, program, step):
+    """The step's CONTINUE handoffs so far: 7th field of loop/.state/attempts (missing = 0)."""
+    try:
+        with open(os.path.join(loop_dir, ".state", "attempts"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                p = line.split()
+                if p[:2] == [program, step]:
+                    return (to_int(p[6]) or 0) if len(p) > 6 else 0
+    except OSError:
+        pass
+    return 0
+
+
+def default_rung(loop_dir):
+    r = _conf(loop_dir, "LOOP_DEFAULT_RUNG")
+    return r if r and re.match(r"^[a-z]+-[a-z]+$", r) else "opus-medium"
+
+
+def ladder(loop_dir):
+    """The platform's LOOP_LADDER (models.conf), else the kit's default ladder."""
+    rungs = (_conf(loop_dir, "LOOP_LADDER") or "").split()
+    return rungs or list(lm.LADDER)
+
+
+def step_name(text):
+    """A step's name: its text after the tag, up to the first ": " (else the first ". "), never cut with "…".
+    The "Files:" / "Verify:" trailers are not part of it; a ": " inside `code` does not end it."""
+    body = re.sub(r"^\s*(?:(?:\[[^\]]*\]|\{[^{}]*\})\s*)+", "", text).strip()
+    body = re.split(r"\s(?:Files|Verify):\s", body, maxsplit=1)[0]
+    for sep in (": ", ". "):
+        for m in re.finditer(re.escape(sep), body):
+            if body.count("`", 0, m.start()) % 2 == 0:
+                return body[:m.start()].strip()
+    return body.rstrip(".").strip()
+
+
+def parse_tasks(path):
+    steps, section, program = [], "", None
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None, []
+    for line in lines:
+        m = re.match(r"^<!-- program: ([a-z0-9-]+) -->$", line)
+        if m:
+            program = m.group(1)
+            continue
+        h = re.match(r"^##\s+(.*)$", line)
+        if h and h.group(1).strip().lower() not in HEADER_SECTIONS:
+            section = h.group(1).strip()
+            continue
+        s = re.match(r"^- \[( |x|~)\] \*\*(S[0-9a-z]+)\*\*\s*(.*)$", line)
+        if s:
+            rest = s.group(3)
+            tag = lm.parse_tag(rest)
+            title = re.sub(r"\{[^{}]*\}", "", rest)
+            title = re.sub(r"^\s*(\[[^\]]*\]\s*)+", "", title).strip()
+            full = re.split(r"(?<=[a-z0-9)`])\.\s", title, maxsplit=1)[0]
+            title = full[:67].rstrip() + "…" if len(full) > 70 else full
+            steps.append({"id": s.group(2), "done": s.group(1) == "x", "deferred": s.group(1) == "~", "title": title,
+                          "full_title": full, "name": step_name(rest), "section": section, "tag": tag})
+    return program, steps
+
+
+def lib_env(loop_dir):
+    """Environment for a lib.sh call on `loop_dir`. The CLI default (this folder) keeps the caller's
+    environment as it is; another loop gets LOOP_DIR, and lib.sh derives REPO_ROOT, the lock, the stop
+    flag and the owner queue from it (the caller's REPO_ROOT / LOOP_OWNER_QUEUE belong to another repo)."""
+    if os.path.realpath(loop_dir) == os.path.realpath(HERE):
+        return None
+    env = {k: v for k, v in os.environ.items() if k not in ("REPO_ROOT", "LOOP_OWNER_QUEUE")}
+    env["LOOP_DIR"] = os.path.abspath(loop_dir)
+    return env
+
+
+def _python_facts():
+    """WINDOWS § 5.4: status facts come from loop_os on Windows and where bash is missing, else lib.sh."""
+    return loop_os.IS_WINDOWS or shutil.which("bash") is None
+
+
+def runner_active(loop_dir):
+    if _python_facts():
+        return loop_os.runner_active(loop_dir, env=lib_env(loop_dir) or os.environ)
+    try:
+        r = subprocess.run(["bash", "-c", '. "$1/lib.sh"; loop_runner_active', "_", HERE],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, env=lib_env(loop_dir))
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def read_kv(path):
+    d = {}
+    try:
+        for line in open(path, encoding="utf-8"):
+            k, _, v = line.rstrip("\n").partition("=")
+            d[k] = v
+    except OSError:
+        return None
+    return d
+
+
+def status_facts(loop_dir):
+    """lib.sh status_facts (shared with start.sh --status) as a dict of its "key: value" lines."""
+    if _python_facts():
+        import io
+        buf = io.StringIO()
+        try:
+            loop_os.status_facts(loop_dir, env=lib_env(loop_dir) or os.environ, out=buf)
+        except Exception:
+            return {}
+        return dict(line.split(": ", 1) for line in buf.getvalue().splitlines() if ": " in line)
+    try:
+        r = subprocess.run(["bash", "-c", '. "$1/lib.sh"; status_facts', "_", HERE],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, env=lib_env(loop_dir))
+    except Exception:
+        return {}
+    return dict(line.split(": ", 1) for line in r.stdout.splitlines() if ": " in line)
+
+
+def _json_file(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _epoch(v):
+    v = to_int(v)
+    return v if v and v > 0 else None
+
+
+def controls_facts(loop_dir, program=None, waiting=None):
+    """Owner controls of kit 3.7 (docs/web/CONTROLS.md § 1.5), read from loop/.state without a lock: the
+    active wait (`.state/wait`, only while `waiting` says the runner waits), the owner hold, stop after the
+    program, the overlay (values and this program's overrides), pending requests and the last audit entry.
+    Empty on a loop that never used a control, so the 3.6 figures stay as they were."""
+    st = os.path.join(loop_dir, ".state")
+    out = {"wait": None, "hold": None, "stop_after_program": None, "overlay": {}, "overlay_count": 0,
+           "overlay_error": None, "overrides": {}, "pending": [], "pending_count": 0, "last_change": None}
+    w = read_kv(os.path.join(st, "wait")) if waiting else None
+    if w and w.get("kind"):
+        out["wait"] = {"kind": w.get("kind"), "until": _epoch(w.get("until")), "reason": w.get("reason") or None,
+                       "since": _epoch(w.get("since")), "text": waiting}
+    h = read_kv(os.path.join(st, "owner_hold"))
+    if h is not None:
+        u = to_int(h.get("until")) if (h.get("until") or "").isdigit() else None   # runner ignores a bad until
+        if u is not None and (u == 0 or u > time.time()):
+            reason = (h.get("reason") or "").strip()[:120]
+            label = "owner hold" + (" (%s)" % reason if reason else "")
+            out["hold"] = {"until": u or None, "reason": reason or None, "by": h.get("by") or None,
+                           "text": label + (" until " + utc(u) if u else " until released")}
+    sp = read_kv(os.path.join(st, "owner_stop_after_program"))
+    if sp is not None:
+        out["stop_after_program"] = sp.get("program") or None
+    if os.path.exists(os.path.join(st, "controls.json")):
+        ov = _json_file(os.path.join(st, "controls.json"))
+        if not isinstance(ov, dict) or not isinstance(ov.get("values", {}), dict):
+            out["overlay_error"] = "controls.json unreadable or invalid (ignored by the runner)"
+        else:
+            out["overlay"] = {k: v for k, v in sorted(ov.get("values", {}).items())}
+            ovr = ov.get("overrides") if isinstance(ov.get("overrides"), dict) else {}
+            mine = ovr.get(program) if program else None
+            out["overrides"] = dict(sorted(mine.items())) if isinstance(mine, dict) else {}
+    out["overlay_count"] = len(out["overlay"])
+    rq = os.path.join(st, "requests")
+    for name in sorted(os.listdir(rq)) if os.path.isdir(rq) else []:
+        if name.endswith(".json"):
+            r = _json_file(os.path.join(rq, name))
+            r = r if isinstance(r, dict) else {}
+            out["pending"].append({"id": r.get("id") or name[:-5], "action": r.get("action") or "?",
+                                   "source": r.get("source"), "created": r.get("created")})
+    out["pending_count"] = len(out["pending"])
+    try:
+        with open(os.path.join(st, "controls.log"), "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        lines = []
+    for line in reversed(lines):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and "kind" in e:
+            out["last_change"] = {k: e.get(k) for k in ("t", "src", "actor", "kind", "key", "old", "new", "result")}
+            break
+    return out
+
+
+def controls_lines(c):
+    """'key: value' lines for start.sh --status and the status table; none for an unused control set."""
+    out = []
+    if c.get("hold"):
+        out.append("hold: %s" % c["hold"]["text"])
+    if c.get("stop_after_program"):
+        out.append("stop after program: %s" % c["stop_after_program"])
+    if c.get("overlay_count"):
+        out.append("controls: %d set (%s)" % (c["overlay_count"], ", ".join("%s=%s" % kv for kv in c["overlay"].items())))
+    if c.get("overlay_error"):
+        out.append("controls: %s" % c["overlay_error"])
+    if c.get("overrides"):
+        out.append("overrides: %s" % " ".join("%s=%s" % kv for kv in c["overrides"].items()))
+    if c.get("pending_count"):
+        acts = sorted({p["action"] for p in c["pending"]})
+        out.append("requests pending: %d (%s)" % (c["pending_count"], ", ".join(acts)))
+    e = c.get("last_change")
+    if e:
+        val = "" if e.get("kind") in ("unset", "reset", "undo") or e.get("new") is None else "=%s" % e.get("new")
+        out.append("last control change: %s · %s %s%s via %s · %s" % (
+            utc(to_int(e.get("t")) or 0), e.get("kind"), e.get("key") or "", val, e.get("src") or "?", e.get("result") or "?"))
+    return out
+
+
+# ---- computation ------------------------------------------------------------------------------------
+def annotate(loop_dir, steps, recs, cal, drung):
+    """Adds planned rung, expected secs/tokens and the attempt totals of `recs` (one program) to each step."""
+    by_step = {}
+    for r in recs:
+        by_step.setdefault(r.get("step"), []).append(r)
+    for st in steps:
+        rung = st["tag"].get("rung") or drung
+        st["rung"] = rung
+        rs = by_step.get(st["id"], [])
+        first = rs[0] if rs else None
+        if first and first.get("est_secs"):
+            st["est_secs"], st["est_tokens"], st["est_src"] = first["est_secs"], first.get("est_tokens"), first.get("est_source") or "recorded"
+        else:
+            st["est_secs"], st["est_tokens"], st["est_src"] = lm.estimate(loop_dir, rung, st["tag"], cal)
+        st["attempts"] = len([r for r in rs if r.get("outcome") not in NOT_ATTEMPTS])
+        st["secs"] = sum(num(r.get("secs")) for r in rs) if rs else None
+        toks = [r.get("tokens_total") for r in rs if isinstance(r.get("tokens_total"), int)]
+        st["tokens"] = sum(toks) if toks else None
+        costs = [r.get("cost_usd") for r in rs if isinstance(r.get("cost_usd"), (int, float))]
+        st["cost"] = sum(costs) if costs else None
+        st["tracked"] = bool(rs)
+        tries = [r for r in rs if r.get("outcome") not in NOT_ATTEMPTS]
+        st["rungs_tried"] = list(dict.fromkeys(r.get("rung") for r in tries if r.get("rung")))
+        fin = [r for r in tries if r.get("outcome") in DONE_OUTCOMES]
+        st["final_rung"] = (fin or tries)[-1].get("rung") if (fin or tries) else None
+        st["base_context_median"] = base_ctx_median(rs)
+        st["continues"] = sum(1 for r in rs if r.get("outcome") == "continue")
+        st["verify"] = lm.verify_marks(rs)
+
+
+def pace_of(steps):
+    """(expected secs, actual secs, expected tokens, actual tokens) of the done steps that have metrics."""
+    tracked = [s for s in steps if s["done"] and s["tracked"]]
+    tok = [s for s in tracked if s["tokens"] is not None]
+    return (sum(s["est_secs"] for s in tracked), sum(s["secs"] or 0 for s in tracked),
+            sum((s["est_tokens"] or 0) for s in tok), sum(s["tokens"] for s in tok))
+
+
+def archive_slug(d, program):
+    return program or re.sub(r"^\d{8}-\d{4}-", "", os.path.basename(d))
+
+
+def build_data(loop_dir, program, steps, archived, arch_dir, remaining, prefix, cal, drung, now):
+    """The whole build: archived programs sharing the prefix, the active program, every queued program."""
+    if prefix is None:
+        prefix = program.split("-", 1)[0] + "-" if program and "-" in program else ""
+    progs = []
+    arch = os.path.join(loop_dir, "archive")
+    for name in sorted(os.listdir(arch)) if os.path.isdir(arch) else []:
+        d = os.path.join(arch, name)
+        if not os.path.isdir(d):
+            continue
+        slug, st = parse_tasks(os.path.join(d, "TASKS.md"))
+        slug = archive_slug(d, slug)
+        if not (d == arch_dir or (prefix and slug.startswith(prefix))):
+            continue
+        recs = [r for r in lm.load_records([os.path.join(d, "metrics.jsonl")]) if r.get("program") == slug]
+        annotate(loop_dir, st, recs, cal, drung)
+        progs.append({"slug": slug, "state": "done", "steps": st})
+    if not archived:
+        progs.append({"slug": program, "state": "active", "steps": steps, "remaining": remaining})
+    qdir = os.path.join(loop_dir, "queue")
+    for name in sorted(os.listdir(qdir)) if os.path.isdir(qdir) else []:
+        if not name.endswith(".md"):
+            continue
+        slug, st = parse_tasks(os.path.join(qdir, name))
+        annotate(loop_dir, st, [], cal, drung)
+        progs.append({"slug": slug or re.sub(r"^\d{14}-|\.md$", "", name), "state": "queued", "steps": st})
+    secs_left = toks_left = 0
+    e_s = a_s = e_t = a_t = 0
+    rows = []
+    for p in progs:
+        st = p["steps"]
+        left = [s for s in st if not s["done"] and not s.get("deferred")]
+        if p.get("remaining"):
+            ls, lt = p["remaining"]["expected_secs"], p["remaining"]["expected_tokens"]
+        else:
+            ls, lt = sum(s["est_secs"] for s in left), sum((s["est_tokens"] or 0) for s in left)
+        secs_left += ls
+        toks_left += lt
+        a, b, c, e = pace_of(st)
+        e_s, a_s, e_t, a_t = e_s + a, a_s + b, e_t + c, a_t + e
+        rows.append({"slug": p["slug"], "state": p["state"], "steps_total": len(st),
+                     "steps_done": sum(1 for s in st if s["done"]), "steps_deferred": sum(1 for s in st if s.get("deferred")),
+                     "steps_left": len(left), "expected_secs_left": ls, "expected_tokens_left": lt})
+    pace = (e_s / a_s) if a_s else None
+    tok_ratio = (a_t / e_t) if e_t else None
+    proj = secs_left / pace if pace else secs_left
+    count = lambda state: sum(1 for r in rows if r["state"] == state)
+    return {
+        "prefix": prefix, "programs": rows, "programs_done": count("done"), "programs_active": count("active"),
+        "programs_queued": count("queued"), "programs_total": len(rows),
+        "steps_done": sum(r["steps_done"] for r in rows), "steps_total": sum(r["steps_total"] for r in rows),
+        "steps_deferred": sum(r["steps_deferred"] for r in rows), "steps_left": sum(r["steps_left"] for r in rows),
+        "expected_secs_left": secs_left, "expected_tokens_left": toks_left, "pace": pace, "token_ratio": tok_ratio,
+        "projected_secs_left": proj, "projected_tokens_left": toks_left * tok_ratio if tok_ratio else toks_left,
+        "projected_finish": now + int(round(proj)) if secs_left else None,
+        "note": "Totals cover the steps written so far; steps inserted at run time (expansion, review follow-ups) make them grow.",
+    }
+
+
+def compute(program_arg=None, build=None):
+    """collect() on this folder's loop (kept for callers of kit 3.5 and older)."""
+    return collect(HERE, program_arg, build)
+
+
+def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=None, facts=None):
+    """Every status figure of the loop in `loop_dir`: the dict `status.py --json` prints (None when there is
+    no active or archived program). `program`: an archived program's slug; `build_prefix`: the build's
+    program prefix (None = the active program's, "" = no archived program); `now`: the one timestamp every
+    time figure uses. `runner_active` (bool) and `facts` (a status_facts dict) let a caller that already
+    knows them skip the lib.sh calls."""
+    program_arg, build = program, build_prefix
+    now = int(time.time()) if now is None else int(now)
+    tasks_path = os.path.join(loop_dir, "TASKS.md")
+    metrics_paths = [os.path.join(loop_dir, "metrics.jsonl")]
+    archived = False
+    arch_dir = None
+    program, steps = parse_tasks(tasks_path)
+    if program_arg or not steps:
+        arch = os.path.join(loop_dir, "archive")
+        cands = sorted(d for d in (os.listdir(arch) if os.path.isdir(arch) else [])
+                       if not program_arg or d.endswith("-" + program_arg))
+        if not cands:
+            return None
+        d = arch_dir = os.path.join(arch, cands[-1])
+        program, steps = parse_tasks(os.path.join(d, "TASKS.md"))
+        program = program or program_arg or cands[-1]
+        metrics_paths = [os.path.join(d, "metrics.jsonl")]
+        archived = True
+    all_hist = lm.load_records(lm.history_files(loop_dir))
+    cal = lm.calibration(loop_dir, all_hist)
+    recs = [r for r in lm.load_records(metrics_paths) if r.get("program") == program]
+    drung = default_rung(loop_dir)
+    order = ladder(loop_dir)
+
+    annotate(loop_dir, steps, recs, cal, drung)
+
+    done = [s for s in steps if s["done"]]
+    left = [s for s in steps if not s["done"] and not s.get("deferred")]  # deferred steps do not run
+    tracked = [s for s in done if s["tracked"]]
+    tot_est = sum(s["est_secs"] for s in steps) or 0
+    done_est = sum(s["est_secs"] for s in done)
+    t_est = sum(s["est_secs"] for s in tracked)
+    t_act = sum(s["secs"] or 0 for s in tracked)
+    tok_done = [s for s in tracked if s["tokens"] is not None]
+    t_tok = sum(s["tokens"] for s in tok_done)
+    t_tok_est = sum((s["est_tokens"] or 0) for s in tok_done)
+    pace = (t_est / t_act) if t_act else None
+    tok_ratio = (t_tok / t_tok_est) if t_tok_est else None
+
+    # rung breakdown over every attempt of the program: every ladder rung in ladder order (zero rows
+    # included), then any other rung seen in the records; each with the remaining part (unchecked steps
+    # planned on that rung: tag or default rung)
+    rungs = {k: {"attempts": 0, "done": 0, "secs": 0, "tokens": 0, "cost": 0.0} for k in order}
+    for r in recs:
+        k = r.get("rung") or "?"
+        g = rungs.setdefault(k, {"attempts": 0, "done": 0, "secs": 0, "tokens": 0, "cost": 0.0})
+        if r.get("outcome") not in NOT_ATTEMPTS:
+            g["attempts"] += 1
+        g["done"] += 1 if r.get("outcome") in DONE_OUTCOMES else 0
+        g["secs"] += num(r.get("secs"))
+        g["tokens"] += num(r.get("tokens_total"))
+        g["cost"] += num(r.get("cost_usd"))
+    # the verifier sessions (kind: verify, FEATURES § 2.5): tokens and cost in the totals and the per-rung
+    # share under their own rung, never in attempts, time, pace or calibration
+    vrecs = [r for r in lm.load_spend(metrics_paths) if r.get("kind") and r.get("program") == program]
+    for r in vrecs:
+        g = rungs.setdefault(r.get("rung") or "?", {"attempts": 0, "done": 0, "secs": 0, "tokens": 0, "cost": 0.0})
+        g["tokens"] += num(r.get("tokens_total"))
+        g["cost"] += num(r.get("cost_usd"))
+    verify_tokens = sum(num(r.get("tokens_total")) for r in vrecs)
+    verify_cost = sum(num(r.get("cost_usd")) for r in vrecs)
+    for k, g in rungs.items():
+        g["base_context_median"] = base_ctx_median([r for r in recs if (r.get("rung") or "?") == k])
+    tok_all = sum(g["tokens"] for g in rungs.values()) or 0
+    cost_all = sum(g["cost"] for g in rungs.values()) or 0.0
+    for s in left:
+        rungs.setdefault(s["rung"], {"attempts": 0, "done": 0, "secs": 0, "tokens": 0, "cost": 0.0, "base_context_median": None})
+    left_tok_all = sum((s["est_tokens"] or 0) for s in left)
+    for k, g in rungs.items():
+        g["pct_tokens"] = (g["tokens"] / tok_all) if tok_all else None
+        g["pct_cost"] = (g["cost"] / cost_all) if cost_all else None
+        mine = [s for s in left if s["rung"] == k]
+        etok = sum((s["est_tokens"] or 0) for s in mine)
+        g["remaining"] = {"steps": len(mine), "expected_secs": sum(s["est_secs"] or 0 for s in mine),
+                          "expected_tokens": etok, "pct_tokens": (etok / left_tok_all) if left_tok_all else 0}
+
+    # one row per finished step (done or deferred) in file order
+    def ratio(a, b):
+        return (a / b) if a and b else None
+    done_steps = [{
+        "id": s["id"], "topic": s["section"], "title": s["full_title"], "name": s["name"], "rung": s["final_rung"],
+        "rungs_tried": s["rungs_tried"], "attempts": s["attempts"], "secs": s["secs"], "est_secs": s["est_secs"],
+        "pace": ratio(s["est_secs"], s["secs"]), "tokens": s["tokens"], "est_tokens": s["est_tokens"],
+        "token_ratio": ratio(s["tokens"], s["est_tokens"]), "cost": s["cost"],
+        "base_context_median": s["base_context_median"], "continues": s["continues"],
+        "outcome": "done" if s["done"] else "deferred",
+        "verify": s.get("verify") or ""} for s in steps if s["done"] or s.get("deferred")]
+
+    retries = sum(1 for r in recs if r.get("outcome") in lm.RETRY_OUTCOMES)
+    continues = sum(1 for r in recs if r.get("outcome") == "continue")
+    # an escalation = an attempt run higher on the ladder than its planned rung (the tag; one rung below it
+    # for a rung-trial shifted step, so the retry back on the tag counts); waits (limit, env fault) and the
+    # Fable fallback's resumed session (resumed=1, counted under Fable fallbacks) are not attempts of their own
+
+    def escalated(r):
+        rung, base = r.get("rung"), r.get("base_rung")
+        if not rung or not base:
+            return False
+        if rung not in order or base not in order:
+            return rung != base
+        planned = order.index(base)
+        if r.get("trial_arm") == "shifted":
+            planned -= 1
+        return order.index(rung) > planned
+    escalations = sum(1 for r in recs if escalated(r) and r.get("outcome") not in NOT_ATTEMPTS
+                      and str(r.get("resumed") or "0") != "1")
+    fable_fb = sum(1 for r in recs if r.get("outcome") == "limit_fable")
+    waits = [r for r in recs if r.get("outcome") == "limit"]
+    wait_secs = sum(num(r.get("wait_secs")) for r in waits)
+    env_faults = sum(1 for r in recs if r.get("outcome") == "env_fault")
+    busy_secs = sum(num(r.get("secs")) for r in recs)
+
+    # current attempt
+    cur = None
+    probe = globals()["runner_active"]  # the module function; the argument of the same name overrides it
+    active = False if archived else (bool(runner_active) if runner_active is not None else probe(loop_dir))
+    # a leftover .state/current without a runner is an interrupted attempt, not a running step
+    cur_kv = read_kv(os.path.join(loop_dir, ".state", "current")) if active else None
+    if cur_kv and cur_kv.get("program") == program:
+        sid = cur_kv.get("step")
+        st = next((s for s in steps if s["id"] == sid), None)
+        started = to_int(cur_kv.get("started"))
+        elapsed = now - started if started else None
+        est = st["est_secs"] if st else None
+        cur = {"id": sid, "title": st["title"] if st else "", "section": st["section"] if st else "",
+               "rung": cur_kv.get("rung"), "base_rung": cur_kv.get("base_rung"), "attempt": cur_kv.get("attempt"),
+               "resumed": cur_kv.get("resumed") == "1", "started": started, "elapsed": elapsed, "est_secs": est,
+               "est_tokens": st["est_tokens"] if st else None, "est_src": st["est_src"] if st else None,
+               "prior_secs": st["secs"] if st else None, "prior_tokens": st["tokens"] if st else None,
+               "topic": st["section"] if st else "", "full_title": st["full_title"] if st else "",
+               "name": st["name"] if st else "",
+               "continues": continues_of(loop_dir, program, sid), "max_continues": max_continues(loop_dir)}
+        tried = list(st["rungs_tried"]) if st else []
+        if cur["rung"] and cur["rung"] not in tried:
+            tried.append(cur["rung"])
+        cur["rungs_tried"] = tried
+        # tokens of the running attempt so far, from its stream-json output (gone or half-written → 0)
+        live = lm.live_usage(cur_kv["out"]) if cur_kv.get("out") else None
+        cur["tokens_so_far"] = live["totals"]["total"] if live else None
+        cur["models_so_far"] = live["models"] if live else []
+        cur["pct_expected_tokens"] = (cur["tokens_so_far"] / cur["est_tokens"]) if live and cur["est_tokens"] else None
+        # this attempt projected at the program's time pace and token ratio, from its start
+        cur["projected_secs"] = (est / pace if pace else est) if est else None
+        cur["projected_tokens"] = (cur["est_tokens"] * tok_ratio if tok_ratio else cur["est_tokens"]) if cur["est_tokens"] else None
+        now_ = now
+        cur["projected_end"] = max(started + int(round(cur["projected_secs"])), now_) if started and cur["projected_secs"] else None
+        cur["projected_rest_secs"] = (cur["projected_end"] - now_) if cur["projected_end"] else None
+    facts = status_facts(loop_dir) if facts is None else facts
+    wait = None if archived or cur else facts.get("waiting")
+    ctl = controls_facts(loop_dir, None if archived else program, wait)
+    # an epoch (dashboard.at(), app.js): .state/wait's until (kit 3.7: every wait kind writes it), else None
+    waiting_until = (ctl["wait"] or {}).get("until") if wait else None
+    interrupted = None if archived or "interrupted" not in facts else facts["interrupted"].split()[0]
+    deferred_ids = [s["id"] for s in steps if s.get("deferred")]
+    queue_m = re.match(r"\d+", facts.get("owner queue", ""))
+
+    # remaining: the steps after the current one in full, plus the current step's rest (expected: its
+    # expected time / tokens minus what it used so far; projected: its projection minus the same)
+    cur_st = next((s for s in left if cur and s["id"] == cur["id"]), None)
+    others = [s for s in left if s is not cur_st]
+    o_est = sum(s["est_secs"] for s in others)
+    o_tok = sum((s["est_tokens"] or 0) for s in others)
+    rem_est, rem_tok = o_est, o_tok
+    rem_proj = o_est / pace if pace else o_est
+    rem_tok_proj = o_tok * tok_ratio if tok_ratio else o_tok
+    if cur_st:
+        so_far = cur["tokens_so_far"] or 0
+        rem_est += max(cur_st["est_secs"] - (cur["elapsed"] or 0), 0)
+        rem_tok += max((cur_st["est_tokens"] or 0) - so_far, 0)
+        rem_proj += cur["projected_rest_secs"] or 0
+        rem_tok_proj += max((cur["projected_tokens"] or 0) - so_far, 0)
+    tot_tok = sum((s["est_tokens"] or 0) for s in steps)
+    remaining = {
+        "steps": len(left), "pct_steps": (len(left) / len(steps)) if steps else None,
+        "expected_secs": rem_est, "pct_expected_secs": (rem_est / tot_est) if tot_est else None,
+        "expected_tokens": rem_tok, "pct_expected_tokens": (rem_tok / tot_tok) if tot_tok else None,
+        "projected_secs": rem_proj, "projected_tokens": rem_tok_proj,
+        "projected_finish": now + int(round(rem_proj)) if left else None,
+        "by_rung": {k: g["remaining"] for k, g in rungs.items()},
+    }
+    wait_ratio = (wait_secs / busy_secs) if busy_secs else 0.0
+    left_rungs = {}
+    for s in left:
+        left_rungs[s["rung"]] = left_rungs.get(s["rung"], 0) + 1
+    srcs = sorted({s["est_src"].split("(")[0].split("+")[0] for s in steps if s.get("est_src")})
+
+    return {
+        "program": program, "archived": archived, "runner_active": active, "waiting_until": waiting_until,
+        "wait": wait, "controls": ctl, "stop_flag": facts.get("stop flag") == "set", "autostart": facts.get("autostart", "unknown"),
+        "deferred_count": len(deferred_ids), "deferred_ids": deferred_ids,
+        "owner_queue_lines": int(queue_m.group()) if queue_m else 0, "interrupted": interrupted,
+        "generated": now, "steps_total": len(steps), "steps_done": len(done),
+        "progress_steps": (len(done) / len(steps)) if steps else None,
+        "progress_time": (done_est / tot_est) if tot_est else None,
+        "done_actual_secs": t_act if tracked else None, "done_expected_secs": t_est if tracked else None,
+        "done_expected_secs_all": done_est, "pace": pace,
+        "done_tokens": t_tok if tok_done else None, "done_tokens_expected": t_tok_est if tok_done else None,
+        "token_ratio": tok_ratio, "pace_pct": ((pace - 1) * 100) if pace else None,
+        "pace_text": pace_text(pace), "tokens_pct": ((tok_ratio - 1) * 100) if tok_ratio else None,
+        "tokens_text": token_text(tok_ratio), "done_steps": done_steps, "ladder": order, "done_cost": sum(s["cost"] or 0 for s in tracked) if tracked else None,
+        "untracked_done": len(done) - len(tracked), "retries": retries, "continues": continues, "escalations": escalations,
+        "fable_fallbacks": fable_fb, "limit_waits": len(waits), "limit_wait_secs": wait_secs,
+        "env_faults": env_faults,
+        "rungs": rungs, "tokens_all": tok_all, "cost_all": cost_all,
+        "verify_sessions": len(vrecs), "verify_tokens": verify_tokens, "verify_cost": verify_cost,
+        "current": cur, "remaining_steps": len(left), "remaining_expected_secs": max(rem_est, 0),
+        "remaining_projected_secs": max(rem_proj, 0), "remaining_expected_tokens": rem_tok,
+        "remaining_projected_tokens": rem_tok_proj,
+        "eta_busy": remaining["projected_finish"],
+        "eta_wall": now + int(max(rem_proj, 0) * (1 + wait_ratio)) if left else None,
+        "wait_ratio": wait_ratio, "remaining_by_rung": left_rungs,
+        "next_steps": [{"id": s["id"], "rung": s["rung"], "est_secs": s["est_secs"], "title": s["title"],
+                        "full_title": s["full_title"], "name": s["name"]}
+                       for s in left if not cur or s["id"] != cur["id"]][:5],
+        "remaining_list": [{"id": s["id"], "rung": s["rung"], "est_secs": s["est_secs"], "est_tokens": s["est_tokens"],
+                            "name": s["name"], "section": s["section"]}
+                           for s in left if not cur or s["id"] != cur["id"]],
+        "estimate_sources": srcs, "remaining": remaining,
+        "build": build_data(loop_dir, program, steps, archived, arch_dir, remaining, build, cal, drung, now),
+        "quality": lm.quality_table(loop_dir, order),
+        "trial": lm.trial_table(loop_dir),
+    }
+
+
+# ---- rendering --------------------------------------------------------------------------------------
+def pace_text(p):
+    if p is None:
+        return "n/a (no finished step with metrics yet)"
+    d = (p - 1) * 100
+    if abs(d) < 0.5:
+        return "%.2fx (on expected pace)" % p
+    return "%.2fx (%.0f%% %s than expected)" % (p, abs(d), "faster" if d > 0 else "slower")
+
+
+def token_text(r):
+    if r is None:
+        return "n/a"
+    d = (r - 1) * 100
+    if abs(d) < 0.5:
+        return "%.0f%% of expected (on expected)" % (r * 100)
+    return "%.0f%% of expected (%.0f%% %s expected)" % (r * 100, abs(d), "under" if d < 0 else "over")
+
+
+def cell(v):
+    """A table cell: a "|" in a title or topic must not split the row."""
+    return str(v).replace("|", "\\|")
+
+
+def frung(r):
+    return r.replace("-", " · ") if r else "—"
+
+
+def frungs(rs):
+    return ", ".join(frung(r) for r in rs) or "—"
+
+
+def fratio(x):
+    return "n/a" if x is None else "%.2fx" % x
+
+
+def table(out, heads, rows):
+    out.append("| %s |" % " | ".join(heads))
+    out.append("|" + "---|" * len(heads))
+    out.extend("| %s |" % " | ".join(cell(v) for v in r) for r in rows)
+
+
+def section(out, name):
+    out.append("")
+    out.append("**%s**" % name)
+    out.append("")
+
+
+def render_build(out, d):
+    b = d["build"]
+    if b["programs_total"] <= 1:
+        return
+    section(out, "Build")
+    if not b["steps_left"]:
+        fin = "done"
+    else:
+        fin = utc(b["projected_finish"]) if b["projected_finish"] else "n/a"
+        fin += " (runner not running)" if not d["runner_active"] else ""
+    table(out, ["Build", "Value"], [
+        ["Programs: done · active · queued · total", "%d · %d · %d · %d" % (
+            b["programs_done"], b["programs_active"], b["programs_queued"], b["programs_total"])],
+        ["Steps done", "%d / %d (%s)" % (b["steps_done"], b["steps_total"],
+                                         fpct(b["steps_done"] / b["steps_total"] if b["steps_total"] else None))],
+        ["Steps left · deferred", "%d · %d" % (b["steps_left"], b["steps_deferred"])],
+        ["Expected time left", fdur(b["expected_secs_left"])],
+        ["Projected time left at the build's pace", fdur(b["projected_secs_left"])],
+        ["Build pace (expected ÷ actual)", pace_text(b["pace"])],
+        ["Build tokens vs expected", token_text(b["token_ratio"])],
+        ["Expected tokens left", ftok(b["expected_tokens_left"])],
+        ["Projected tokens left", ftok(b["projected_tokens_left"])],
+        ["Projected finish", fin],
+    ])
+    out.append("")
+    table(out, ["Program", "State", "Steps done", "Left", "Deferred", "Expected time left", "Expected tokens left"], [
+        [p["slug"], p["state"], "%d / %d" % (p["steps_done"], p["steps_total"]), p["steps_left"], p["steps_deferred"],
+         fdur(p["expected_secs_left"]), ftok(p["expected_tokens_left"])] for p in b["programs"]])
+    out.append("")
+    scope = "archived programs starting with `%s`, " % b["prefix"] if b["prefix"] else ""
+    out.append("Build = %sthe active program and every queued program. %s" % (scope, b["note"]))
+
+
+def render_done(out, d):
+    section(out, "Done")
+    rows = [
+        ["Steps done", "%d / %d (%s)" % (d["steps_done"], d["steps_total"], fpct(d["progress_steps"]))],
+        ["Progress by expected time", "%s (done steps counted at their expected time)" % fpct(d["progress_time"])],
+        ["Done steps: actual time", fdur(d["done_actual_secs"])],
+        ["Done steps: expected time", fdur(d["done_expected_secs"])],
+        ["Pace (expected ÷ actual)", pace_text(d["pace"])],
+        ["Done steps: tokens", "%s (cost-eq. %s)" % (ftok(d["done_tokens"]), fcost(d["done_cost"]))],
+        ["Done steps: expected tokens", ftok(d["done_tokens_expected"])],
+        ["Tokens vs expected", token_text(d["token_ratio"])],
+        ["Retries · escalations · Fable fallbacks", "%d · %d · %d%s" % (d["retries"], d["escalations"], d["fable_fallbacks"],
+                                                                         ", %d continues" % d["continues"] if d["continues"] else "")],
+        ["Usage-limit waits", "%d (%s)" % (d["limit_waits"], fdur(d["limit_wait_secs"]))],
+        ["Environment-fault waits", "%d" % d["env_faults"]],
+        ["Stop flag", "set" if d["stop_flag"] else "not set"],
+        ["Autostart", d["autostart"]],
+        ["Deferred steps", "%d%s" % (d["deferred_count"],
+                                     " (%s)" % " ".join(d["deferred_ids"]) if d["deferred_ids"] else "")],
+    ]
+    if d["wait"]:
+        rows.append(["Waiting", d["wait"]])
+    rows.append(["Owner queue", "%d line(s)" % d["owner_queue_lines"]])
+    for line in controls_lines(d.get("controls") or {}):
+        k, _, v = line.partition(": ")
+        rows.append(["Controls" if k == "controls" else k[:1].upper() + k[1:], line if k == "controls" else v])
+    if d["interrupted"]:
+        rows.append(["Interrupted", "%s (resumes on the next start)" % d["interrupted"]])
+    if d["untracked_done"]:
+        rows.append(["Done steps without metrics", "%d (finished before kit 2.0 metrics; counted in steps, "
+                     "not in time/token ratios)" % d["untracked_done"]])
+    table(out, ["Progress", "Value"], rows)
+
+
+def render_done_by_rung(out, d):
+    section(out, "Done by model · effort")
+    table(out, ["Model · effort", "Attempts", "Steps done", "Time", "Tokens", "% tokens", "Cost-eq.", "% cost", "Base ctx"], [
+        [frung(k), g["attempts"], g["done"], fdur(g["secs"]), ftok(g["tokens"]), fpct(g["pct_tokens"]),
+         fcost(g["cost"]), fpct(g["pct_cost"]), fctx(g.get("base_context_median"))] for k, g in d["rungs"].items()])
+
+
+def render_done_steps(out, d, all_steps):
+    section(out, "Done steps")
+    rows = d["done_steps"]
+    if not rows:
+        out.append("No finished step yet.")
+        return
+    shown = rows if all_steps else rows[-DONE_ROWS:]
+    table(out, ["Step", "Topic", "Title", "Model · effort", "Rungs tried", "Attempts", "Time", "Expected", "Pace",
+                "Tokens", "Expected tokens", "% of expected", "Cost-eq.", "Base ctx", "Outcome"], [
+        [x["id"], x["topic"] or "—", x["name"] or "—", frung(x["rung"]), frungs(x["rungs_tried"]), x["attempts"],
+         fdur(x["secs"]), fdur(x["est_secs"]), fratio(x["pace"]), ftok(x["tokens"]), ftok(x["est_tokens"]),
+         fpct(x["token_ratio"], 0), fcost(x["cost"]), fctx(x.get("base_context_median")),
+         x["outcome"] + (" " + x["verify"] if x.get("verify") else "")] for x in shown])
+    if len(shown) < len(rows):
+        out.append("")
+        out.append("Showing the last %d of %d done or deferred steps; --all-steps prints every row." % (len(shown), len(rows)))
+
+
+def render_current(out, d):
+    section(out, "Current step")
+    c = d["current"]
+    if not c:
+        out.append("No step is running%s." % (" (waiting: %s)" % d["wait"] if d["wait"] else ""))
+        return
+    rung = frung(c["rung"])
+    if c["rung"] != c["base_rung"]:
+        rung += " (planned %s)" % frung(c["base_rung"])
+    rung += ", attempt %s%s" % (c["attempt"], ", resumed" if c["resumed"] else "")
+    if c.get("continues"):
+        rung += ", continue %s/%s" % (c["continues"], c["max_continues"])
+    started = time.strftime("%H:%M UTC", time.gmtime(c["started"])) if c["started"] else "n/a"
+    table(out, ["Step", "Topic", "Title", "Model · effort", "Started", "Elapsed", "Expected time", "% of expected",
+                "Expected tokens"], [
+        [c["id"], c["topic"] or "—", c["name"] or "—", rung, started, fdur(c["elapsed"]), fdur(c["est_secs"]),
+         fpct((c["elapsed"] or 0) / c["est_secs"] if c["est_secs"] else None, 0), ftok(c["est_tokens"])]])
+    out.append("")
+    table(out, ["Tokens so far", "% of expected tokens", "Rungs tried", "Models so far", "Projected time",
+                "Projected tokens", "Projected time left", "Projected end"], [
+        [ftok(c["tokens_so_far"]), fpct(c["pct_expected_tokens"]), frungs(c["rungs_tried"]),
+         ", ".join(c["models_so_far"]) or "—", fdur(c["projected_secs"]), ftok(c["projected_tokens"]),
+         fdur(c["projected_rest_secs"]), utc(c["projected_end"]) if c["projected_end"] else "n/a"]])
+    if c["prior_secs"]:
+        out.append("")
+        out.append("Earlier attempts at this step: %s, %s tokens." % (fdur(c["prior_secs"]), ftok(c["prior_tokens"])))
+
+
+def render_remaining(out, d):
+    section(out, "Remaining")
+    r = d["remaining"]
+    if not r["steps"]:
+        fin = "done"
+    elif d["archived"]:
+        fin = "not scheduled (archived)"
+    elif d["eta_wall"] - d["eta_busy"] >= 60:
+        fin = "%s without waits; %s with usage-limit waits at the program's rate so far" % (utc(d["eta_busy"]), utc(d["eta_wall"]))
+    else:
+        fin = utc(d["eta_busy"]) + (" (runner not running)" if not d["runner_active"] else "")
+    table(out, ["Steps left", "% of steps", "Expected time", "% of expected time", "Projected time at current pace",
+                "Expected tokens", "% of expected tokens", "Projected tokens", "Projected finish"], [
+        [r["steps"], fpct(r["pct_steps"]), fdur(r["expected_secs"]), fpct(r["pct_expected_secs"]),
+         fdur(r["projected_secs"]), ftok(r["expected_tokens"]), fpct(r["pct_expected_tokens"]),
+         ftok(r["projected_tokens"]), fin]])
+    if d["next_steps"]:
+        out.append("")
+        out.append("Next: " + "; ".join("%s (%s, ~%s) %s" % (s["id"], frung(s["rung"]), fdur(s["est_secs"]),
+                                                          s["name"]) for s in d["next_steps"][:3]))
+
+
+def render_remaining_by_rung(out, d):
+    section(out, "Remaining by model · effort")
+    table(out, ["Model · effort", "Steps left", "Expected time", "Expected tokens", "% of remaining tokens"], [
+        [frung(k), g["steps"], fdur(g["expected_secs"]), ftok(g["expected_tokens"]), fpct(g["pct_tokens"])]
+        for k, g in d["remaining"]["by_rung"].items()])
+    if d["current"]:
+        out.append("")
+        out.append("Per model · effort counts the current step in full; the Remaining totals count only its rest.")
+
+
+STEPS_ROWS = 10  # remaining steps listed by --steps without --all-steps
+
+
+def run_state(d):
+    if d["archived"]:
+        return "not running (archived program; no active program)"
+    if d["wait"]:
+        return "waiting: %s" % d["wait"]
+    if d["runner_active"]:
+        return "running" + (" (stop flag set: stops after this step)" if d.get("stop_flag") else "")
+    return "not running" + (" (stop flag set)" if d.get("stop_flag") else "")
+
+
+def short_name(name, limit=80):
+    """A step name for the short view: a long name loses its first top-level " (…" aside, then is cut at limit."""
+    if len(name) > 60:
+        depth, tick = 0, False
+        for i, ch in enumerate(name):
+            if ch == "`":
+                tick = not tick
+            elif not tick and ch == "(" and i and name[i - 1] == " " and depth == 0:
+                name = name[:i - 1].rstrip(" ,;:")
+                break
+    return name if len(name) <= limit else name[:limit - 1].rstrip() + "…"
+
+
+def render_steps(d, all_steps=False):
+    """The short view (--steps): steps finished, the running step, the remaining steps."""
+    out = ["**Steps · %s** · %s · runner %s" % (d["program"], utc(d["generated"]), run_state(d)), ""]
+    b = d.get("build") or {}
+    progs = b.get("programs") or []
+    multi = len(progs) > 1
+    if multi:
+        b_done, b_total = sum(p["steps_done"] for p in progs), sum(p["steps_total"] for p in progs)
+        pos = next((i + 1 for i, p in enumerate(progs) if p["slug"] == d["program"]), None)
+        out.append("- **Finished:** %d / %d steps of the build (%s, %d programs) · this program%s: %d / %d (%s)" % (
+            b_done, b_total, fpct(b_done / b_total if b_total else None, 0), len(progs),
+            " (%d of %d)" % (pos, len(progs)) if pos else "", d["steps_done"], d["steps_total"],
+            fpct(d["progress_steps"], 0)))
+    else:
+        out.append("- **Finished:** %d / %d (%s)" % (d["steps_done"], d["steps_total"], fpct(d["progress_steps"], 0)))
+    c = d["current"]
+    if c:
+        out.append("- **Running:** %s%s · %s, attempt %s · %s of ~%s" % (
+            c["id"], " — " + short_name(c["name"]) if c["name"] else "", frung(c["rung"]), c["attempt"], fdur(c["elapsed"]),
+            fdur(c["est_secs"])))
+    else:
+        out.append("- **Running:** none" + ("; interrupted %s resumes on the next start" % d["interrupted"]
+                                            if d.get("interrupted") else ""))
+    rest = d["remaining_list"]
+    queued = [p for p in progs if p.get("state") == "queued"]
+    later = (", then %d steps in %d queued program(s); a program's expand steps add more when they run" % (
+        sum(p["steps_left"] for p in queued), len(queued))) if queued else ""
+    out.append("- **Remaining:** %d%s%s" % (len(rest), " in this program after the running step" if c and rest else
+                                            (" in this program" if multi else ""), later))
+    shown = rest if all_steps else rest[:STEPS_ROWS]
+    for s in shown:
+        out.append("  - %s — %s (%s, ~%s)" % (s["id"], short_name(s["name"]) or "—", frung(s["rung"]), fdur(s["est_secs"])))
+    if len(shown) < len(rest):
+        out.append("  - … %d more (--all-steps lists every one)" % (len(rest) - len(shown)))
+    if d.get("deferred_ids"):
+        out.append("- **Deferred:** %s" % " ".join(d["deferred_ids"]))
+    return "\n".join(out)
+
+
+def render(d, all_steps=False):
+    state = "running" if d["runner_active"] else "not running"
+    if d["archived"]:
+        state = "not running (archived program; no active program)"
+    elif d["wait"]:
+        state = "waiting: %s" % d["wait"]
+    out = ["**Loop status · %s** · %s · runner %s" % (d["program"], utc(d["generated"]), state)]
+    render_build(out, d)
+    render_done(out, d)
+    render_done_by_rung(out, d)
+    render_done_steps(out, d, all_steps)
+    render_current(out, d)
+    render_remaining(out, d)
+    render_remaining_by_rung(out, d)
+    render_quality(out, d)
+    render_trial(out, d)
+    out.append("")
+    out.append("Expected values from: %s. Tokens = input + output + cache writes + cache reads; cost-eq. = list price, a common unit across models." % (", ".join(d["estimate_sources"]) or "n/a"))
+    return "\n".join(out)
+
+
+def render_quality(out, d):
+    q = d.get("quality") or {}
+    section(out, "Quality")
+    if q.get("rows"):
+        table(out, ["Rung", "Done", "Retry rate", "Critical /10", "Important /10"],
+              [[frung(r["rung"]), r["done"], "%.1f%%" % r["retry_rate"], "%.1f" % r["critical_per_10"],
+                "%.1f" % r["important_per_10"]] for r in q["rows"]])
+    else:
+        out.append("no finished steps yet")
+    out.append("")
+    out.append("defects not attributed: %d (unknown or unfinished steps) · follow-ups inserted by reviews: %d"
+               % (q.get("defects_unattributed", 0), q.get("followups_by_reviews", 0)))
+
+
+def render_trial(out, d):
+    t = d.get("trial") or {}
+    section(out, "Trial")
+    if t.get("rows"):
+        table(out, ["Arm", "Done", "Retry rate", "Crit+Imp /10", "Median tokens / step", "Median cost-eq. / step"],
+              [[r["arm"], r["done"], "%.1f%%" % r["retry_rate"], "%.1f" % r["defects_per_10"], ftok(r["median_tokens"]),
+                fcost(r["median_cost"])] for r in t["rows"]])
+    else:
+        out.append("no finished steps yet")
+
+
+CALIBRATION_NO_DATA = "no finished steps yet: use the defaults in loop/TASKS.template.md"
+
+
+def render_calibration(rows):
+    if not rows:
+        return CALIBRATION_NO_DATA
+    out = []
+    table(out, ["Rung", "Done", "Min median", "Min p75", "Tokens median", "Tokens p75", "Turns median",
+                "Turns p75", "Note"],
+          [[frung(r["rung"]), r["done"], "%.1f" % r["minutes_median"], "%.1f" % r["minutes_p75"],
+            ftok(r["tokens_median"]), ftok(r["tokens_p75"]),
+            "n/a" if r["turns_median"] is None else r["turns_median"],
+            "n/a" if r["turns_p75"] is None else r["turns_p75"],
+            "few data" if r["few_data"] else ""] for r in rows])
+    return "\n".join(out)
+
+
+def main(argv):
+    loop_os.utf8_stdio()
+    prog = None
+    build = None
+    as_json = False
+    all_steps = False
+    calib = False
+    steps_view = False
+    facts_view = False
+    loop_dir = HERE
+    i = 1
+    while i < len(argv):
+        if argv[i] == "--loop" and i + 1 < len(argv):
+            loop_dir = os.path.abspath(argv[i + 1])
+            i += 2
+            continue
+        if argv[i] == "--program" and i + 1 < len(argv):
+            prog = argv[i + 1]
+            i += 2
+            continue
+        if argv[i] == "--build" and i + 1 < len(argv):
+            build = argv[i + 1]
+            i += 2
+            continue
+        if argv[i] == "--json":
+            as_json = True
+        if argv[i] == "--all-steps":
+            all_steps = True
+        if argv[i] == "--calibration":
+            calib = True
+        if argv[i] == "--steps":
+            steps_view = True
+        if argv[i] == "--facts":
+            facts_view = True
+        i += 1
+    if facts_view:   # start.sh --status: the owner-control lines (none while no control is in use)
+        tasks = os.path.join(loop_dir, "TASKS.md")
+        prog = parse_tasks(tasks)[0] if os.path.exists(tasks) else None
+        for line in controls_lines(controls_facts(loop_dir, prog)):
+            print(line)
+        return 0
+    if calib:
+        rows = lm.calibration_table(lm.load_records(lm.history_files(loop_dir)), ladder(loop_dir))
+        print(json.dumps(rows, indent=1) if as_json else render_calibration(rows))
+        return 0
+    d = collect(loop_dir, prog, build)
+    if d is None:
+        print("No active or archived loop program found in %s." % loop_dir)
+        return 1
+    if as_json:
+        print(json.dumps(d, indent=1, default=str))
+    else:
+        print(render_steps(d, all_steps) if steps_view else render(d, all_steps))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

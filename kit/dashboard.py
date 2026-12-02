@@ -1,0 +1,793 @@
+#!/usr/bin/env python3
+"""Live full-screen monitor of a repository's autonomous loop (kit 3.3; tokens panel 3.4; pending steps 3.5).
+
+Purpose: one still screen, redrawn every second, that shows where the loop is: the current
+program and step with running clocks, expected times and completion, and, for a build of
+several programs (same slug prefix, e.g. fp3-), the build's working time, wall time since it
+began, time left and completion; then tokens, and the running program's pending steps with
+their model, effort, expected time and expected tokens (as many as the terminal has room for).
+It only reads; it never changes the loop.
+
+Run it in a terminal, outside Claude:
+  python3 loop/dashboard.py                      (inside a repository with the kit installed)
+  python3 <kit home>/dashboard.py --repo <path to repo>
+Options: --tz Z (zone of shown times: local, a zone name, +3, +05:30 or hours; default the
+machine's LOOP_TZ, else the system zone),
+--prefix P (build prefix; default the one loop/status.py reports), --data-every 5 (seconds
+between reads), --once (print one frame and exit; --pending prints the pending-steps view),
+NO_COLOR=1. Keys: p switches between the dashboard and the full pending-steps view (j/k or the
+arrows scroll a line, space/b or PgDn/PgUp a page, g to the top); q or Ctrl-C quits.
+
+Reads `python3 loop/status.py --json` (kit 3.2 or newer) and `loop/metrics.jsonl`.
+"""
+import argparse
+import glob
+import importlib.util
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+sys.dont_write_bytecode = True  # importing the repository's loop_metrics.py must not leave loop/__pycache__ behind
+
+# One colour per figure (256-colour palette), so each of the 11 figures is easy to find.
+C = {
+    "program": 67,       # 1 program name and number (steel blue)
+    "prog_clock": 179,   # 2 program time counter (muted gold)
+    "prog_exp": 139,     # 3 program expected time (mauve)
+    "prog_pct": 71,      # 4 program completion (sage green)
+    "step": 175,         # 5 step name and number (dusty pink)
+    "step_clock": 173,   # 6 step time counter (clay orange)
+    "step_exp": 73,      # 7 step expected time (muted teal)
+    "work": 109,         # 8 build working time (grey cyan)
+    "finish": 132,       # 9 build time to finish (plum)
+    "since": 145,        # 10 build wall time since start (grey lavender)
+    "build_pct": 107,    # 11 build completion (olive)
+    "tok_total": 110,    # tokens spent in total (soft violet)
+    "tok_week": 180,     # tokens this week (tan)
+    "tok_left": 108,     # plan limits left (moss)
+    "tok_exp": 146,      # expected tokens (lilac)
+    "tok_eff": 174,      # efficiency (rose clay)
+    "tok_rate": 66,      # burn rate (slate teal)
+    "tok_mix": 103,      # token mix (grey olive)
+    "pend_model": 144,   # pending steps: model (khaki grey)
+    "pend_effort": 181,  # pending steps: effort (misty rose)
+}
+USE_COLOR = not os.environ.get("NO_COLOR")
+HEAD, OK, BAD, WARN = 250, 71, 131, 137  # headings, runner running, runner stopped / errors, waits
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import loop_config  # noqa: E402  (installed beside this file)
+
+TZ_SPEC = None  # display zone: --tz when given, else the machine's LOOP_TZ (loop_config)
+
+# Terminal layer (WINDOWS.md § 5.7): key input, ANSI output and size. termios/tty/select are POSIX only
+# and msvcrt Windows only, so they are imported where used. Tests override IS_WINDOWS, _msvcrt, _kernel32.
+IS_WINDOWS = os.name == "nt"
+# Windows console special keys arrive as "\x00" or "\xe0" plus a code; map them to the ANSI sequences POSIX sends.
+WIN_KEYS = {"H": "\x1b[A", "P": "\x1b[B", "I": "\x1b[5~", "Q": "\x1b[6~"}
+ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+
+
+
+# FEATURES § 2.5: the runner-verification result per attempt (same marks as loop_metrics.verify_marks).
+VERIFY_MARKS = {"pass": "✓", "unchecked": "?", "fail": "✗", "error": "!"}
+
+
+def verify_marks(rows):
+    out = []
+    for r in rows:
+        v = "fail" if r.get("outcome") == "verify_failed" else r.get("verify")
+        if v in VERIFY_MARKS:
+            out.append(VERIFY_MARKS[v])
+    return "".join(out)
+
+def _msvcrt():
+    import msvcrt
+    return msvcrt
+
+
+def _kernel32():
+    try:
+        import ctypes
+        return ctypes.windll.kernel32
+    except (ImportError, AttributeError, OSError):
+        return None
+
+
+class PosixKeys:
+    """cbreak mode on a tty fd; read() returns the bytes typed (one key or escape sequence) or None."""
+
+    def __init__(self, fd):
+        import termios
+        import tty
+        self.fd, self._termios = fd, termios
+        self.old = termios.tcgetattr(fd)
+        tty.setcbreak(fd)
+
+    def read(self, timeout):
+        import select
+        ready, _, _ = select.select([self.fd], [], [], timeout)
+        if not ready:
+            return None
+        return os.read(self.fd, 32).decode("utf-8", "replace")
+
+    def restore(self):
+        self._termios.tcsetattr(self.fd, self._termios.TCSADRAIN, self.old)
+
+
+class WindowsKeys:
+    """Console keys through msvcrt (no line buffering, no echo); polls kbhit until the timeout."""
+
+    def __init__(self, msvcrt):
+        self.m = msvcrt
+
+    def read(self, timeout):
+        end = time.time() + timeout
+        while not self.m.kbhit():
+            left = end - time.time()
+            if left <= 0:
+                return None
+            time.sleep(min(0.02, left))
+        ch = self.m.getwch()
+        if ch == "\x03":  # getwch reads Ctrl+C as a key
+            raise KeyboardInterrupt
+        if ch in ("\x00", "\xe0"):
+            return WIN_KEYS.get(self.m.getwch(), "")
+        return ch
+
+    def restore(self):
+        pass
+
+
+def open_keys(stdin):
+    """Key reader for an interactive stdin, else None (piped input: the screen only redraws)."""
+    try:
+        if not stdin.isatty():
+            return None
+    except (AttributeError, ValueError):
+        return None
+    if IS_WINDOWS:
+        return WindowsKeys(_msvcrt())
+    return PosixKeys(stdin.fileno())
+
+
+def enable_ansi():
+    """True when the console takes ANSI escapes. Windows Terminal has them on; conhost needs
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING set on the output handle."""
+    if not IS_WINDOWS:
+        return True
+    k = _kernel32()
+    if k is None:
+        return False
+    import ctypes
+    handle = k.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+    mode = ctypes.c_uint32()
+    if not k.GetConsoleMode(handle, ctypes.byref(mode)):
+        return False
+    if mode.value & ENABLE_VIRTUAL_TERMINAL_PROCESSING:
+        return True
+    return bool(k.SetConsoleMode(handle, mode.value | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+
+
+def term_size():
+    """(columns, lines): COLUMNS/LINES, else the terminal, else 110 x 40."""
+    return shutil.get_terminal_size((110, 40))
+
+
+def paint(text, color, bold=False):
+    """Wraps text in a 256-colour ANSI code unless colour is off."""
+    if not USE_COLOR:
+        return text
+    return "\x1b[%s38;5;%dm%s\x1b[0m" % ("1;" if bold else "", color, text)
+
+
+def dim(text):
+    return "\x1b[2m%s\x1b[0m" % text if USE_COLOR else text
+
+
+def clock(secs):
+    """Running counter: '1d 02:43:12' or '02:43:12'."""
+    secs = max(0, int(secs))
+    d, rem = divmod(secs, 86400)
+    h, rem = divmod(rem, 3600)
+    m, s = divmod(rem, 60)
+    return ("%dd %02d:%02d:%02d" % (d, h, m, s)) if d else ("%02d:%02d:%02d" % (h, m, s))
+
+
+def dhms(secs):
+    """Long form with every unit: '1d 02h 43m 12s'."""
+    secs = max(0, int(secs))
+    d, rem = divmod(secs, 86400)
+    h, rem = divmod(rem, 3600)
+    m, s = divmod(rem, 60)
+    return "%dd %02dh %02dm %02ds" % (d, h, m, s)
+
+
+def span(secs):
+    """Estimate: '44h 22m', or '31d 15h 31m' past two days."""
+    secs = max(0, int(secs))
+    d, rem = divmod(secs, 86400)
+    h, rem = divmod(rem, 3600)
+    m = rem // 60
+    if d >= 2:
+        return "%dd %02dh %02dm" % (d, h, m)
+    if d * 24 + h == 0:
+        return "%dm" % m
+    return "%dh %02dm" % (d * 24 + h, m)
+
+
+def bar(frac, width, color):
+    frac = min(1.0, max(0.0, frac))
+    full = int(round(frac * width))
+    return paint("█" * full, color, bold=False) + dim("░" * (width - full))
+
+
+def at(ts, seconds=False):
+    """Timestamp in the display zone (the machine's LOOP_TZ or --tz)."""
+    fmt = "%Y-%m-%d %H:%M:%S " if seconds else "%Y-%m-%d %H:%M "
+    off = loop_config.tz_offset(ts, value=TZ_SPEC)
+    return time.strftime(fmt, time.gmtime(ts + off)) + loop_config.label_of(off)
+
+
+def wait_text(st):
+    """The runner line's wait: reason and until (display zone) from status.py's `controls.wait` (kit 3.7:
+    hold, window, guard, budget, slot, usage, env), else the wait text as lib.sh current_wait words it."""
+    w = st.get("wait")
+    if not w:
+        return None
+    cw = (st.get("controls") or {}).get("wait") or {}
+    reason = cw.get("reason") or w.rsplit(" until ", 1)[0]
+    u = st.get("waiting_until")
+    if isinstance(u, (int, float)) and not isinstance(u, bool) and u > 0:
+        return "waiting until %s (%s)" % (at(u), reason)
+    return "waiting: %s" % w
+
+
+def title_of(slug, prefix):
+    """'fp3-t01-feature-cleanup' -> 'T01 · Feature cleanup'; other slugs -> words."""
+    rest = slug[len(prefix):] if prefix and slug.startswith(prefix) else slug
+    code, _, words = rest.partition("-")
+    if code[:1] in "tm" and code[1:2].isdigit():
+        return "%s · %s" % (code.upper(), words.replace("-", " ").capitalize())
+    return slug.replace("-", " ").capitalize()
+
+
+def tok(n):
+    """Token count: 682k, 578.5M, 6.39B."""
+    n = float(n or 0)
+    if n >= 1e9:
+        return "%.2fB" % (n / 1e9)
+    if n >= 1e6:
+        return "%.1fM" % (n / 1e6)
+    if n >= 1e3:
+        return "%.0fk" % (n / 1e3)
+    return "%d" % n
+
+
+PLAN_FILE = loop_config.get("LOOP_PLAN_USAGE")
+
+
+def read_plan_usage():
+    """Plan limits as last seen by Claude Code (written by loop-kit's status-line hook), or None.
+
+    Format: {"updated": <epoch>, "five_hour": {"used_percentage": n, "resets_at": <epoch>},
+             "seven_day": {...}}. Plans state limits as percentages and reset times, not tokens.
+    """
+    try:
+        with open(PLAN_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def token_lines(st, rows, all_rows, plan, now, lab, vrows=(), all_vrows=()):
+    """The TOKENS section: spend, plan limits, expected need, efficiency, rate and mix. `vrows`/`all_vrows`:
+    the verifier-session records (kind: verify, FEATURES § 2.5) beside `rows`/`all_rows` (attempts): counted in
+    spend, cost, week, burn rate and the model mix, never in the expected need, efficiency or median step."""
+    out = [paint("TOKENS  (loop sessions; input + output + cache writes + cache reads)", HEAD)]
+    b = st.get("build") or {}
+    cur = st.get("current") or {}
+    live = cur.get("tokens_so_far") or 0
+    spend, all_spend = list(rows) + list(vrows), list(all_rows) + list(all_vrows)
+    spent = sum((r.get("tokens_total") or 0) for r in spend) + live
+    cost = sum((r.get("cost_usd") or 0) for r in spend)
+    out.append(lab("12 Spent in total") + paint(tok(spent), C["tok_total"])
+               + dim("   cost-eq. $%.2f   %d sessions" % (cost, len(spend))))
+
+    # Week window: the plan's weekly reset when known, else the last 7 days.
+    week = (plan or {}).get("seven_day") or {}
+    if week.get("resets_at"):
+        w_start, w_label = week["resets_at"] - 7 * 86400, "plan week since " + at(week["resets_at"] - 7 * 86400)
+    else:
+        w_start, w_label = now - 7 * 86400, "last 7 days (plan week start unknown)"
+    in_week = [r for r in all_spend if (r.get("ended") or 0) >= w_start]
+    w_tok = sum((r.get("tokens_total") or 0) for r in in_week) + live
+    w_cost = sum((r.get("cost_usd") or 0) for r in in_week)
+    out.append(lab("13 Spent this week") + paint(tok(w_tok), C["tok_week"]) + dim("   cost-eq. $%.2f   %s" % (w_cost, w_label)))
+
+    # Plan limits: percentages and reset times only (no plan publishes a token cap).
+    def limit_line(label, key):
+        lim = (plan or {}).get(key) or {}
+        if lim.get("used_percentage") is None:
+            return lab(label) + dim("– not available yet (needs the status-line hook; see loop-status skill)")
+        used = float(lim["used_percentage"])
+        txt = paint("%.0f%% left" % max(0.0, 100 - used), C["tok_left"]) + dim("   %.0f%% used" % used)
+        if lim.get("resets_at"):
+            txt += dim("   resets " + at(lim["resets_at"]) + " (in " + clock(lim["resets_at"] - now) + ")")
+        return lab(label) + txt
+    out.append(limit_line("14 Left this week (plan limit)", "seven_day"))
+    out.append(limit_line("15 Left this session (5-hour limit)", "five_hour"))
+    if plan and plan.get("updated"):
+        out.append(lab("") + dim("plan figures as Claude Code last saw them, %s ago" % clock(now - plan["updated"])))
+
+    # Expected need for the whole build.
+    last = {}
+    for r in rows:
+        if r.get("outcome") == "done":
+            last[(r.get("program"), r.get("step"))] = r
+    done_exp = sum((r.get("est_tokens") or 0) for r in last.values())
+    exp_left = b.get("expected_tokens_left") or 0
+    proj_left = b.get("projected_tokens_left")
+    out.append(lab("16 Expected tokens (build)") + paint(tok(done_exp + exp_left), C["tok_exp"])
+               + dim("   left: ") + paint(tok(exp_left), C["tok_exp"], bold=False)
+               + (dim("   at measured ratio: ") + paint(tok(proj_left), C["tok_exp"], bold=False) if proj_left is not None else ""))
+
+    # Efficiency: spent on finished steps over what their estimates expected.
+    per_step = {}
+    for r in rows:
+        k = (r.get("program"), r.get("step"))
+        per_step[k] = per_step.get(k, 0) + (r.get("tokens_total") or 0)
+    done_spent = sum(per_step[k] for k in last)
+    ratio = (done_spent / done_exp) if done_exp else 0
+    if ratio:
+        verdict = "%.0f%% %s expected" % (abs(ratio - 1) * 100, "over" if ratio > 1 else "under")
+        out.append(lab("17 Efficiency (spent ÷ expected)") + paint("%.2f" % ratio, C["tok_eff"])
+                   + dim("   %s on %d finished steps" % (verdict, len(last))))
+    else:
+        out.append(lab("17 Efficiency (spent ÷ expected)") + dim("– no finished steps yet"))
+
+    # Rate and per-step figures.
+    h1 = sum((r.get("tokens_total") or 0) for r in all_spend if (r.get("ended") or 0) >= now - 3600) + live
+    d1 = [r for r in all_spend if (r.get("ended") or 0) >= now - 86400]
+    d1_tok = sum((r.get("tokens_total") or 0) for r in d1)
+    sizes = sorted(per_step[k] for k in last)
+    med = sizes[len(sizes) // 2] if sizes else 0
+    out.append(lab("18 Burn rate") + paint(tok(h1) + "/h", C["tok_rate"]) + dim("   last hour   ")
+               + paint(tok(d1_tok / 24.0) + "/h", C["tok_rate"], bold=False) + dim("   24-hour average   ")
+               + paint(tok(med), C["tok_rate"], bold=False) + dim(" median per step"))
+    if w_tok and week.get("used_percentage"):
+        est_cap = w_tok / (float(week["used_percentage"]) / 100.0)
+        out.append(lab("   weekly limit, estimated") + paint("≈ " + tok(est_cap), C["tok_left"], bold=False)
+                   + dim("   from loop spend ÷ % used (other Claude use counts too)"))
+
+    # Mix: what the tokens are, and which models spent them.
+    parts = {"cache_read": 0, "cache_write": 0, "input": 0, "output": 0}
+    models = {}
+    for r in rows:
+        t = r.get("tokens") or {}
+        for k in parts:
+            parts[k] += t.get(k) or 0
+        for name, m in (r.get("per_model") or {}).items():
+            fam = next((f for f in ("fable", "opus", "sonnet", "haiku") if f in name), name)
+            models[fam] = models.get(fam, 0) + (m.get("total") or 0)
+    for r in vrows:  # a verifier record has no per-model split: its rung's model takes its tokens
+        fam = str(r.get("rung") or "?").split("-", 1)[0]
+        models[fam] = models.get(fam, 0) + (r.get("tokens_total") or 0)
+    tot = sum(parts.values()) or 1
+    mt = sum(models.values()) or 1
+    out.append(lab("19 Token mix") + paint("cache reads %.0f%%" % (100.0 * parts["cache_read"] / tot), C["tok_mix"])
+               + dim("   cache writes %.1f%%   input %.2f%%   output %.2f%%" % (
+                   100.0 * parts["cache_write"] / tot, 100.0 * parts["input"] / tot, 100.0 * parts["output"] / tot)))
+    out.append(lab("   by model") + paint("   ".join("%s %.0f%%" % (k, 100.0 * v / mt) for k, v in sorted(models.items(), key=lambda kv: -kv[1])), C["tok_mix"], bold=False))
+    if cur:
+        est = cur.get("est_tokens") or 0
+        out.append(lab("20 Current step tokens") + paint(tok(live), C["tok_total"])
+                   + (dim("   of %s expected (%.0f%%)" % (tok(est), 100.0 * live / est)) if est else ""))
+    return out
+
+
+# TASKS.md headings that are not step sections (same set as loop/status.py).
+HEADER_SECTIONS = {"context loading", "project rules", "step format", "owner decisions", "decisions",
+                   "conventions", "adopted concepts"}
+_LM = {}
+
+
+def repo_metrics_module(loop):
+    """The repository's own loop/loop_metrics.py (imported once), or None."""
+    if loop not in _LM:
+        _LM[loop] = None
+        path = os.path.join(loop, "loop_metrics.py")
+        try:
+            spec = importlib.util.spec_from_file_location("loop_metrics_%d" % len(_LM), path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _LM[loop] = mod
+        except Exception:
+            pass
+    return _LM[loop]
+
+
+def pending_steps(repo, st):
+    """The running program's pending steps after the current one, in run order.
+
+    Each: id, rung, est_secs, est_tokens, name, section. status.py 3.5+ gives all of them in
+    `remaining_list`; an older status.py lacks est_tokens and section, so those come from
+    loop/TASKS.md (step tag and ## heading) and the repository's own loop_metrics estimate,
+    the same figures status.py uses.
+    """
+    items = [dict(x) for x in (st.get("remaining_list") or [])]
+    if all("est_tokens" in x and "section" in x for x in items):
+        return items
+    loop = os.path.join(repo, "loop")
+    tags, sections, section = {}, {}, ""
+    try:
+        with open(os.path.join(loop, "TASKS.md"), encoding="utf-8") as f:
+            for line in f:
+                h = re.match(r"^##\s+(.*)$", line)
+                if h and h.group(1).strip().lower() not in HEADER_SECTIONS:
+                    section = h.group(1).strip()
+                    continue
+                m = re.match(r"^- \[( |x|~)\] \*\*(S[0-9a-z]+)\*\*\s*(.*)$", line)
+                if m:
+                    tags[m.group(2)], sections[m.group(2)] = m.group(3), section
+    except OSError:
+        pass
+    lm = repo_metrics_module(loop)
+    cal = None
+    for x in items:
+        x.setdefault("section", sections.get(x.get("id"), ""))
+        if "est_tokens" not in x:
+            x["est_tokens"] = None
+            if lm is not None:
+                try:
+                    cal = cal if cal is not None else lm.calibration(loop)
+                    x["est_tokens"] = lm.estimate(loop, x.get("rung"), lm.parse_tag(tags.get(x.get("id"), "")), cal)[1]
+                except Exception:
+                    pass
+    return items
+
+
+def pending_lines(items, width, room, lab, skip=0, more="p: the full list"):
+    """21: the pending steps, one row each (model, effort, expected time, expected tokens, name).
+
+    room: rows the list may use, section headings and the "more" lines included (None = no limit).
+    skip: steps scrolled past at the top (the pending view).
+    """
+    out = ["", paint("PENDING STEPS  (running program, after the current step, in run order)", HEAD)]
+    if not items:
+        out.append(lab("21 Pending steps") + dim("none: the current step is the program's last"))
+        return out
+    t_secs = sum((x.get("est_secs") or 0) for x in items)
+    known = [x.get("est_tokens") for x in items if x.get("est_tokens")]
+    out.append(lab("21 Pending steps") + paint("%d steps" % len(items), C["step"])
+               + dim("   expected ") + paint(span(t_secs), C["step_exp"])
+               + dim("   tokens ") + paint(tok(sum(known)) if known else "–", C["tok_exp"])
+               + dim("   estimates from the step tags"))
+    name_w = max(10, width - 47)
+    out.append(dim("  %-7s %-7s %-7s %9s %8s  %s" % ("ID", "MODEL", "EFFORT", "EXPECTED", "TOKENS", "STEP")))
+    body, last_sec, shown = [], None, 0
+    if skip:
+        body.append(dim("  … %d earlier steps above (k or ↑ scrolls up, g to the top)" % skip))
+    for i, x in enumerate(items):
+        if i < skip:
+            continue
+        sec = x.get("section") or ""
+        need = 1 + (1 if sec and sec != last_sec else 0) + (1 if i < len(items) - 1 else 0)
+        if room is not None and len(body) + need > room:
+            break
+        if sec and sec != last_sec:
+            body.append(dim(("  ── " + sec)[:width]))
+            last_sec = sec
+        model, _, effort = (x.get("rung") or "?").partition("-")
+        t = x.get("est_tokens")
+        body.append("  " + paint("%-7s" % x.get("id", "?"), C["step"]) + " " + paint("%-7s" % model, C["pend_model"])
+                    + " " + paint("%-7s" % (effort or "–"), C["pend_effort"]) + " " + paint("%9s" % span(x.get("est_secs") or 0), C["step_exp"])
+                    + " " + paint("%8s" % (tok(t) if t else "–"), C["tok_exp"]) + "  " + (x.get("name") or "")[:name_w])
+        shown += 1
+    rest = items[skip + shown:]
+    if rest:
+        r_tok = [x.get("est_tokens") for x in rest if x.get("est_tokens")]
+        body.append(dim("  … and %d more   expected %s   tokens %s   (%s)" % (
+            len(rest), span(sum((x.get("est_secs") or 0) for x in rest)), tok(sum(r_tok)) if r_tok else "–", more)))
+    return out + body
+
+
+class Data:
+    """Latest snapshot of the loop, refreshed by a background thread so the clock never stutters."""
+
+    def __init__(self, repo, prefix):
+        self.repo, self.prefix = repo, prefix  # None: the build prefix loop/status.py reports
+        self.name = os.path.basename(os.path.abspath(repo)).upper()
+        self.build_prefix = prefix or ""
+        self.status, self.metrics, self.error, self.read_at = None, [], None, 0.0
+        self.all_metrics, self.plan, self.pending = [], None, []
+        self.verify_metrics, self.all_verify_metrics = [], []
+        self.lock = threading.Lock()
+
+    def refresh(self):
+        try:
+            out = subprocess.run(
+                [sys.executable, "-I", os.path.join(self.repo, "loop", "status.py"), "--json"],
+                cwd=self.repo, capture_output=True, text=True, timeout=60, check=True,
+            ).stdout
+            status = json.loads(out)
+            prefix = self.prefix
+            if prefix is None:
+                prefix = (status.get("build") or {}).get("prefix") or status.get("program") or ""
+            rows, all_rows, vrows, all_vrows, seen = [], [], [], [], set()
+            loop = os.path.join(self.repo, "loop")
+            # A finished program's metrics move to loop/archive/<dir>/metrics.jsonl: read both.
+            files = [os.path.join(loop, "metrics.jsonl")] + sorted(glob.glob(os.path.join(loop, "archive", "*", "metrics.jsonl")))
+            for path in files:
+                try:
+                    f = open(path, encoding="utf-8")
+                except OSError:
+                    continue
+                with f:
+                    for line in f:
+                        try:
+                            r = json.loads(line)
+                        except ValueError:
+                            continue
+                        if not isinstance(r, dict) or (r.get("kind") and r.get("kind") != "verify"):
+                            continue
+                        # a kind: verify record is the verifier session, not an attempt (FEATURES § 2.5,
+                        # § 11.2 rule 1): kept apart, counted only in token and cost totals and the model mix
+                        kind = r.get("kind")
+                        key = (kind, r.get("session_id"), r.get("step"), r.get("started"), r.get("ended") if kind else None)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        (all_vrows if kind else all_rows).append(r)
+                        if prefix and str(r.get("program", "")).startswith(prefix):
+                            (vrows if kind else rows).append(r)
+            pending = pending_steps(self.repo, status)
+            with self.lock:
+                self.status, self.metrics, self.error, self.read_at = status, rows, None, time.time()
+                self.pending = pending
+                self.build_prefix = prefix
+                self.all_metrics = all_rows
+                self.verify_metrics, self.all_verify_metrics = vrows, all_vrows
+                self.plan = read_plan_usage()
+        except Exception as e:  # keep showing the last good snapshot
+            with self.lock:
+                self.error = "%s: %s" % (type(e).__name__, str(e)[:120])
+
+    def snapshot(self):
+        with self.lock:
+            return self.status, self.metrics, self.error, self.read_at
+
+
+def footer(lines, now, read_at, err, width, keys):
+    lines.append(dim("─" * min(width, 100)))
+    foot = "data read %ds ago · counters tick every second · %s · q or Ctrl-C quits" % (now - read_at, keys)
+    if err:
+        foot = paint("last read failed: " + err, BAD) + dim("  · showing older data")
+    lines.append(dim(foot) if not err else foot)
+    return lines
+
+
+def render(data, now, width, height=None, view="main", skip=0):
+    """One frame. height: terminal rows (the pending list fills what is left), None = list every step.
+
+    view "pending": header, runner state and the whole pending list from step `skip` on.
+    """
+    st, rows, err, read_at = data.snapshot()
+    lines = []
+    hdr = "%s LOOP MONITOR" % data.name
+    lines.append(paint(hdr, HEAD) + "   " + dim(at(now, seconds=True)))
+    if st is None:
+        lines.append("")
+        lines.append(err and paint("Cannot read the loop: " + err, BAD) or dim("Reading the loop…"))
+        return lines
+
+    b = st.get("build") or {}
+    slug = st.get("program") or "?"
+    cur = st.get("current")
+    progs = b.get("programs") or []
+    total_progs = b.get("programs_total") or len(progs) or 1
+    done_progs = b.get("programs_done") or 0
+    number = done_progs + (0 if st.get("archived") else 1)
+
+    # Runner state line.
+    if st.get("runner_active"):
+        state = paint("runner running", OK)
+    else:
+        state = paint("runner stopped", BAD)
+    extras = []
+    if st.get("stop_flag"):
+        extras.append(paint("stop flag set: stops after this step", BAD))
+    wt = wait_text(st)
+    if wt:
+        extras.append(paint(wt, WARN))
+    if st.get("deferred_count"):
+        extras.append(paint("%d deferred" % st["deferred_count"], WARN))
+    lines.append(state + ("   " + "   ".join(extras) if extras else ""))
+    lines.append(dim("─" * min(width, 100)))
+
+    lab = lambda s: dim("  %-36s" % s)
+    if view == "pending":
+        cur = st.get("current") or {}
+        lines.append(lab("   Program") + paint(title_of(st.get("program") or "?", data.build_prefix), C["program"])
+                     + (dim("   running ") + paint(cur.get("id", "?"), C["step"]) if cur else ""))
+        room = None if height is None else max(4, height - 1 - len(lines) - 4 - 2)
+        lines.extend(pending_lines(data.pending, width, room, lab, skip, "j, ↓ or space scrolls down"))
+        return footer(lines, now, read_at, err, width, "p back · j/k ↑/↓ space/b scroll")
+    room = max(20, width - 40)
+
+    # Program (the user's "phase").
+    prog_rows = [r for r in rows if r.get("program") == slug]
+    prog_start = min([r["started"] for r in prog_rows if r.get("started")] + ([cur["started"]] if cur and cur.get("started") else []) or [now])
+    rem_list = st.get("remaining_list") or []
+    prog_expected = (st.get("done_expected_secs_all") or 0) + ((cur or {}).get("est_secs") or 0) + sum((r.get("est_secs") or 0) for r in rem_list)
+    pace = st.get("pace") or 0
+    sd, stot = st.get("steps_done") or 0, st.get("steps_total") or 1
+    lines.append(paint("PROGRAM", HEAD))
+    lines.append(lab("1  Program") + paint(("#%d of %d  " % (number, total_progs) + title_of(slug, data.build_prefix))[:room], C["program"]))
+    prog_work = sum((r.get("secs") or 0) for r in prog_rows) + ((now - cur["started"]) if cur and cur.get("started") else 0)
+    known = bool(prog_rows or (cur and cur.get("started")))  # no metrics yet: no start time to count from
+    if not known:
+        lines.append(lab("2  Program time (wall clock)") + dim("– (no step metrics yet)"))
+    else:
+        lines.append(lab("2  Program time (wall clock)") + paint(clock(now - prog_start), C["prog_clock"]) + dim("   started " + at(prog_start)))
+    lines.append(lab("   of which working on steps") + paint(clock(prog_work), C["prog_clock"]) + dim("   the rest is stops and gaps between steps"))
+    at_pace = (dim("   at current pace ≈ ") + paint(span(prog_expected / pace), C["prog_exp"], bold=False)) if pace else ""
+    lines.append(lab("3  Program expected time") + paint(span(prog_expected), C["prog_exp"]) + at_pace)
+    lines.append(lab("4  Program completion") + bar(sd / stot, 30, C["prog_pct"]) + " " + paint("%d / %d steps  %.1f%%" % (sd, stot, 100.0 * sd / stot), C["prog_pct"]))
+    lines.append("")
+
+    # Step.
+    lines.append(paint("STEP", HEAD))
+    if cur:
+        name = "%s · %s" % (cur.get("id", "?"), cur.get("name") or cur.get("title") or "")
+        rung = (cur.get("rung") or "").replace("-", " · ")
+        earlier = sum((r.get("secs") or 0) for r in prog_rows if r.get("step") == cur.get("id"))
+        step_secs = earlier + (now - (cur.get("started") or now))
+        est = cur.get("est_secs") or 0
+        lines.append(lab("5  Step") + paint(name[:room], C["step"]))
+        marks = verify_marks(r for r in prog_rows if r.get("step") == cur.get("id"))
+        lines.append(lab("") + dim("%s · attempt %s" % (rung, cur.get("attempt", "1"))
+                                   + ("   verify so far: " + marks if marks else "")))
+        over = est and step_secs > est
+        lines.append(lab("6  Step time") + paint(clock(step_secs), C["step_clock"]) + (dim("   over expected") if over else ""))
+        lines.append(lab("7  Step expected time") + paint(span(est), C["step_exp"]) + "  " + bar(step_secs / est if est else 0, 20, C["step_exp"]))
+    else:
+        nxt = rem_list[0] if rem_list else None
+        lines.append(lab("5  Step") + dim(("between steps" + (" — next %s · %s" % (nxt.get("id"), nxt.get("name", "")) if nxt else ""))[:room]))
+        last = prog_rows[-1] if prog_rows else None
+        marks = verify_marks([last]) if last else ""
+        if marks:
+            lines.append(lab("") + dim("last attempt %s: verify %s" % (last.get("step", "?"), marks)))
+        lines.append(lab("6  Step time") + dim("–"))
+        lines.append(lab("7  Step expected time") + (paint(span(nxt.get("est_secs") or 0), C["step_exp"]) if nxt else dim("–")))
+    lines.append("")
+
+    # Whole build.
+    build_start = min([r["started"] for r in rows if r.get("started")] or [prog_start])
+    work = sum((r.get("secs") or 0) for r in rows) + ((now - cur["started"]) if cur and cur.get("started") else 0)
+    exp_left = b.get("expected_secs_left") or 0
+    proj_left = b.get("projected_secs_left")
+    proj_finish = b.get("projected_finish")
+    lines.append(paint(("%s BUILD  (%d programs)" % (data.name, total_progs)) if total_progs > 1 else "TOTALS  (one program, no build)", HEAD))
+    lines.append(lab("8  Working time (all programs)") + paint(clock(work), C["work"]) + dim("   time spent in step sessions"))
+    lines.append(lab("9  Time to finish (expected)") + paint(span(exp_left), C["finish"]) + dim("   expected from step estimates"))
+    if proj_left is not None:
+        countdown = (proj_finish - now) if proj_finish else proj_left
+        lines.append(lab("   at current pace") + paint(span(proj_left), C["finish"], bold=False)
+                     + dim("   finish ≈ ") + paint(at(proj_finish) if proj_finish else "?", C["finish"], bold=False)
+                     + dim("   in ") + paint(clock(countdown), C["finish"], bold=False))
+    if rows or (cur and cur.get("started")):
+        lines.append(lab("10 Time since the build began") + paint(dhms(now - build_start), C["since"]) + dim("   wall clock, began " + at(build_start)))
+    else:
+        lines.append(lab("10 Time since the build began") + dim("– (no step metrics yet)"))
+    lines.append(lab("11 Build completion (programs)") + bar(done_progs / total_progs, 30, C["build_pct"]) + " "
+                 + paint("%d / %d programs  %.1f%%" % (done_progs, total_progs, 100.0 * done_progs / total_progs), C["build_pct"]))
+    bsd, bst = b.get("steps_done") or 0, b.get("steps_total") or 1
+    lines.append(lab("") + dim("steps written so far: %d / %d  (%.1f%%); expand steps add more" % (bsd, bst, 100.0 * bsd / bst)))
+    lines.append("")
+    lines.extend(token_lines(st, rows, data.all_metrics, data.plan, now, lab,
+                             data.verify_metrics, data.all_verify_metrics))
+    # Pending steps fill the rows left; the frame stays one row short of the screen so it never scrolls.
+    room = None if height is None else max(4, height - 1 - len(lines) - 4 - 2)
+    lines.extend(pending_lines(data.pending, width, room, lab))
+    return footer(lines, now, read_at, err, width, "p lists every pending step")
+
+
+def main():
+    global TZ_SPEC
+    here = os.path.dirname(os.path.abspath(__file__))
+    ap = argparse.ArgumentParser(description="Live monitor of a repository's autonomous loop.")
+    ap.add_argument("--repo", default=None, help="repository with loop/ (default: this loop/'s repository, else the current git repository)")
+    ap.add_argument("--prefix", default=None, help="build prefix (default: the one loop/status.py reports)")
+    ap.add_argument("--data-every", type=float, default=5.0, help="seconds between reads of loop/status.py")
+    ap.add_argument("--once", action="store_true", help="print one frame and exit")
+    ap.add_argument("--pending", action="store_true", help="start in (with --once: print) the pending-steps view")
+    ap.add_argument("--tz", default=None, help="zone of shown times: local, a zone name, +3, +05:30 or hours (default: the machine's LOOP_TZ, else the system zone)")
+    a = ap.parse_args()
+    if a.repo is None:
+        if os.path.basename(here) == "loop" and os.path.isfile(os.path.join(here, "status.py")):
+            a.repo = os.path.dirname(here)
+        else:
+            top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+            a.repo = top.stdout.strip() if top.returncode == 0 else os.getcwd()
+    TZ_SPEC = a.tz
+    if not os.path.isfile(os.path.join(a.repo, "loop", "status.py")):
+        sys.exit("No loop/status.py under %s (use --repo)." % a.repo)
+
+    data = Data(a.repo, a.prefix)
+    data.refresh()
+    if a.once:
+        width = term_size().columns
+        print("\n".join(render(data, time.time(), width, view="pending" if a.pending else "main")))
+        return
+
+    stop = threading.Event()
+
+    def reader():
+        while not stop.wait(a.data_every):
+            data.refresh()
+
+    threading.Thread(target=reader, daemon=True).start()
+
+    out = sys.stdout
+    enable_ansi()
+    keys = open_keys(sys.stdin)
+
+    def restore(*_):
+        stop.set()
+        if keys is not None:
+            keys.restore()
+        try:
+            out.write("\x1b[?25h\x1b[?1049l")
+            out.flush()
+        except OSError:  # output closed (e.g. piped into head): silence the exit-time flush
+            os.dup2(os.open(os.devnull, os.O_WRONLY), out.fileno())
+
+    def on_signal(*_):
+        restore()
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, on_signal)  # Windows: never delivered, harmless
+    out.write("\x1b[?1049h\x1b[?25l")  # alternate screen, hide cursor: a still screen
+    view, skip = ("pending" if a.pending else "main"), 0
+    try:
+        while True:
+            now = time.time()
+            size = term_size()
+            n = len(data.pending)
+            skip = min(skip, max(0, n - 1))
+            frame = render(data, now, size.columns, size.lines, view, skip)
+            out.write("\x1b[H" + "".join(line + "\x1b[K\n" for line in frame) + "\x1b[J")
+            out.flush()
+            wait = 1.0 - (time.time() % 1.0)  # tick on the second
+            if keys is not None:
+                key = keys.read(wait)
+                if key is None:
+                    continue
+                if key.lower() == "q":
+                    break
+                if key.lower() == "p":
+                    view, skip = ("main" if view == "pending" else "pending"), 0
+                elif view == "pending":
+                    page = max(1, size.lines - 12)
+                    step = {"j": 1, "\x1b[B": 1, "k": -1, "\x1b[A": -1, " ": page, "\x1b[6~": page,
+                            "b": -page, "\x1b[5~": -page}.get(key)
+                    if step:
+                        skip = max(0, min(max(0, n - 1), skip + step))
+                    elif key == "g":
+                        skip = 0
+            else:
+                time.sleep(wait)
+    except (KeyboardInterrupt, BrokenPipeError):
+        pass
+    finally:
+        restore()
+
+
+if __name__ == "__main__":
+    main()

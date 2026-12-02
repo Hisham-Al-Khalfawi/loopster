@@ -1,0 +1,2677 @@
+#!/usr/bin/env bash
+# Self-test of the loop kit with a stand-in for `claude` (no model calls, nothing outside a temp dir).
+#
+#   ~/.claude/loop-kit/selftest.sh [options]   prints PASS/FAIL per check, exit 0 only when all pass
+#
+#   --list                 the sections, one per line, with what they cover
+#   --only <s>[,<s>...]    run only these sections
+#   --skip <s>[,<s>...]    run every section except these
+#   --jobs N|auto          run N sections at once (default 1; auto = the CPU count, at most 4)
+#   --changed [<range>]    only the sections the changed files touch, from selftest.map (path pattern ->
+#                          sections; a path the map does not know -> every section). Without a range: the
+#                          working tree and untracked files against HEAD; with one: git diff --name-only <range>.
+#
+# Every section runs in its own process with its own temp dir, fixtures and free ports, so it can run alone and
+# sections can run in parallel; whatever the options, a section runs the same checks. Each section's output is
+# printed when it ends, with its time; the last line is "selftest: ALL PASS" or "selftest: <n> FAILED".
+set -u
+KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ST_SELF="$KIT/$(basename "${BASH_SOURCE[0]}")"
+SECTIONS="install runner escalation lean sandbox metrics watchdog autostart resume faults stuck status markers status-data texts web controls kill upgrade policy web-server config verification"
+
+st_desc() {
+  case "$1" in
+    install) echo 'install, controls.py and KIT_VERSION, new_program, queue, archive, push guard, platform segregation (1, 1b, 2, 4)' ;;
+    runner) echo 'one runner per repo, LOOP_BLOCKED, stuck, time limits, stop flag, detach, usage-limit wait (3, 3a-3c)' ;;
+    escalation) echo 'model ladder, metrics, escalation, Fable fallback, turn budget, rung trials (5, 5a, 5a2*)' ;;
+    lean) echo 'lean worker keys, MCP allow-list, lean_settings.py (5a3-5a5)' ;;
+    sandbox) echo 'sandboxed workers in run_loop.sh (5a6)' ;;
+    metrics) echo 'worker stream, metrics, calibration, rung trial tables (5b, 5c)' ;;
+    watchdog) echo 'watchdog.sh starts the runner only when needed (3d)' ;;
+    autostart) echo "autostart.sh manages only this repo's crontab lines (3e)" ;;
+    resume) echo 'resume of an interrupted attempt (3f)' ;;
+    faults) echo 'environment faults (3g)' ;;
+    stuck) echo 'stuck steps, diagnose, defer (3h)' ;;
+    status) echo 'start.sh --status and status.py facts (3i)' ;;
+    markers) echo 'runner-commit marker, tick detection (3j, 3k, 3k2)' ;;
+    status-data) echo 'status data, Markdown table, step names (3l-3o)' ;;
+    texts) echo 'turn budget hook, planner, hygiene and Defect texts, review diff base (3p-3t)' ;;
+    web) echo 'web dashboard: unit tests and a real server (3u)' ;;
+    controls) echo 'runner reads the controls, owner holds, model policy, budget guards (3.7a-3.7d)' ;;
+    kill) echo 'attempt watchdog: kill now / after the step (3.7e)' ;;
+    upgrade) echo 'upgrade at a step or program boundary (3.7f)' ;;
+    policy) echo 'machine policy and worker slots (3.7g)' ;;
+    web-server) echo 'loop_web.py server integration against fixture roots (6)' ;;
+    config) echo 'kit 4.0 machine config: parsed, never run; setup --dry-run (5 config)' ;;
+    verification) echo 'runner verification: Verify: commands, [~] and steps ticked by another worker (5b verify)' ;;
+  esac
+}
+st_die() { echo "selftest: $*" >&2; exit 64; }
+st_has() { case " $SECTIONS " in *" $1 "*) return 0 ;; esac; return 1; }
+st_split() { echo "$1" | tr ',' ' '; }
+st_check_names() { local s; for s in $(st_split "$1"); do st_has "$s" || st_die "unknown section '$s' (see --list)"; done; }
+st_in() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }   # <word> <list>
+st_cpus() { getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1; }
+
+# The sections the changed files touch (selftest.map), in the canonical order; every section when the kit is not
+# in a git work tree, the map is missing, or a changed path matches no pattern.
+st_changed() { # <git range or ''>
+  local map="$KIT/selftest.map" root files f pat secs hit sel="" s
+  root="$(git -C "$KIT" rev-parse --show-toplevel 2>/dev/null)" || root=""
+  if [ -z "$root" ] || [ ! -f "$map" ]; then
+    echo "selftest: --changed needs the kit source in a git work tree and selftest.map; running every section" >&2
+    echo "$SECTIONS"; return 0
+  fi
+  if [ -n "$1" ]; then
+    files="$(git -C "$root" diff --name-only "$1" --)" || st_die "--changed: bad git range '$1'"
+  else
+    files="$(git -C "$root" diff --name-only HEAD -- 2>/dev/null; git -C "$root" ls-files --others --exclude-standard 2>/dev/null)"
+  fi
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    hit=""
+    while read -r pat secs _; do
+      case "$pat" in ''|'#'*) continue ;; esac
+      # shellcheck disable=SC2254
+      case "$f" in $pat) hit="${secs:-all}"; break ;; esac
+    done <"$map"
+    [ -n "$hit" ] || { echo "selftest: --changed: $f is not in selftest.map; running every section" >&2; hit=all; }
+    [ "$hit" = all ] && { echo "$SECTIONS"; return 0; }
+    [ "$hit" = - ] && continue
+    for s in $(st_split "$hit"); do st_has "$s" || st_die "selftest.map: unknown section '$s'"; st_in "$s" "$sel" || sel="$sel $s"; done
+  done <<ST_FILES
+$files
+ST_FILES
+  for s in $SECTIONS; do st_in "$s" "$sel" && printf '%s ' "$s"; done; echo
+}
+
+ST_OUT=""; ST_PIDS=""
+st_cleanup() { local p; for p in $ST_PIDS; do kill "$p" 2>/dev/null; done; [ -z "$ST_OUT" ] || rm -rf "$ST_OUT"; }
+st_without() { local w="$1" x; shift; for x in "$@"; do [ "$x" = "$w" ] || printf '%s ' "$x"; done; }
+st_words() { echo $#; }
+
+# Run the sections, at most <jobs> at once, each in its own process (`selftest.sh --section <name>`).
+st_run() { # <jobs> <section>...
+  local jobs="$1"; shift
+  local pending="$*" running="" s rc np nf secs fails=0 passes=0 t0 times=""
+  ST_OUT="$(mktemp -d "${TMPDIR:-/tmp}/loopkit-selftest-run.XXXXXX")"
+  trap st_cleanup EXIT; trap 'exit 130' INT TERM
+  t0=$(date +%s)
+  echo "selftest: $# section(s), $jobs at a time: $*"
+  while [ -n "${pending// /}${running// /}" ]; do
+    while [ -n "${pending// /}" ] && [ "$(st_words $running)" -lt "$jobs" ]; do
+      set -- $pending; s="$1"; shift; pending="$*"
+      date +%s >"$ST_OUT/$s.t0"
+      ( bash "$ST_SELF" --section "$s" >"$ST_OUT/$s.out" 2>&1 </dev/null; echo "$?" >"$ST_OUT/$s.rc.t"
+        date +%s >"$ST_OUT/$s.t1"; mv "$ST_OUT/$s.rc.t" "$ST_OUT/$s.rc" ) &
+      ST_PIDS="$ST_PIDS $!"; running="$running $s"
+    done
+    for s in $running; do
+      [ -f "$ST_OUT/$s.rc" ] || continue
+      running="$(st_without "$s" $running)"
+      rc="$(cat "$ST_OUT/$s.rc")"; secs=$(( $(cat "$ST_OUT/$s.t1") - $(cat "$ST_OUT/$s.t0") ))
+      np="$(grep -c '^PASS  ' "$ST_OUT/$s.out")"; nf="$(grep -c '^FAIL  ' "$ST_OUT/$s.out")"
+      echo "== section $s"
+      grep -v '^#section-end ' "$ST_OUT/$s.out"
+      if ! grep -q "^#section-end $s " "$ST_OUT/$s.out"; then
+        echo "FAIL  section $s ended early (exit code $rc) before its last check"; nf=$((nf + 1))
+      fi
+      echo "== section $s: $np passed, $nf failed, ${secs}s"
+      passes=$((passes + np)); fails=$((fails + nf))
+      printf '%s\n' "$s ${secs}s" >>"$ST_OUT/times"
+    done
+    [ -z "${running// /}" ] || sleep 0.2
+  done
+  for s in $SECTIONS; do times="$times$(grep "^$s " "$ST_OUT/times" 2>/dev/null | sed 's/^/ /;s/ \([0-9]*s\)$/=\1/')"; done
+  echo
+  echo "selftest: section times:$times"
+  echo "selftest: $passes checks passed, $fails failed, $(( $(date +%s) - t0 ))s with $jobs at a time"
+  if [ "$fails" -eq 0 ]; then echo "selftest: ALL PASS"; else echo "selftest: $fails FAILED"; fi
+  [ "$fails" -le 255 ] || fails=255
+  exit "$fails"
+}
+
+st_main() {
+  local only="" skip="" jobs=1 changed=0 range="" sel="" s
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --list) for s in $SECTIONS; do printf '%-13s %s\n' "$s" "$(st_desc "$s")"; done; exit 0 ;;
+      --only|--skip) [ $# -ge 2 ] || st_die "$1 needs a section list (see --list)"; st_check_names "$2"
+        if [ "$1" = --only ]; then only="$only $(st_split "$2")"; else skip="$skip $(st_split "$2")"; fi; shift 2 ;;
+      --only=*) st_check_names "${1#*=}"; only="$only $(st_split "${1#*=}")"; shift ;;
+      --skip=*) st_check_names "${1#*=}"; skip="$skip $(st_split "${1#*=}")"; shift ;;
+      --jobs) [ $# -ge 2 ] || st_die "--jobs needs N or auto"; jobs="$2"; shift 2 ;;
+      --jobs=*) jobs="${1#*=}"; shift ;;
+      --changed) changed=1; if [ $# -ge 2 ] && [ "${2#-}" = "$2" ]; then range="$2"; shift; fi; shift ;;
+      --changed=*) changed=1; range="${1#*=}"; shift ;;
+      -h|--help) sed -n '2,15p' "$ST_SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      *) st_die "unknown option '$1' (see --help)" ;;
+    esac
+  done
+  case "$jobs" in
+    auto) jobs="$(st_cpus)"; case "$jobs" in ''|*[!0-9]*|0) jobs=1 ;; esac; [ "$jobs" -le 4 ] || jobs=4 ;;
+    ''|*[!0-9]*|0) st_die "--jobs needs a positive number or auto" ;;
+  esac
+  local base="$SECTIONS"
+  if [ "$changed" = 1 ]; then base="$(st_changed "$range")"; echo "selftest: --changed selects: ${base:-no section}"; fi
+  for s in $base; do
+    if [ -n "${only// /}" ] && ! st_in "$s" "$only"; then continue; fi
+    st_in "$s" "$skip" && continue
+    sel="$sel $s"
+  done
+  if [ -z "${sel// /}" ]; then echo "selftest: no section selected"; echo "selftest: ALL PASS"; exit 0; fi
+  st_run "$jobs" $sel
+}
+
+if [ "${1:-}" = --section ]; then
+  SECTION="${2:-}"; st_has "$SECTION" || { echo "selftest: unknown section '$SECTION'" >&2; exit 64; }
+else
+  st_main "$@"
+fi
+# ---- one section, in this process (the driver above starts one process per section) ----
+T="$(mktemp -d "${TMPDIR:-/tmp}/loopkit-selftest.XXXXXX")"
+fails=0
+pass() { echo "PASS  $*"; }
+fail() { echo "FAIL  $*"; fails=$((fails + 1)); }
+check() { local name="$1"; shift; if "$@" >/dev/null 2>&1; then pass "$name"; else fail "$name"; fi; }
+cleanup() { pkill -f "$T/" >/dev/null 2>&1 || true; rm -rf "$T"; }
+trap cleanup EXIT
+
+# Stand-in worker: records whether push works, ticks the first step, commits, prints the marker.
+mkdir -p "$T/bin"
+cat >"$T/bin/fake-claude" <<'EOF'
+#!/usr/bin/env bash
+git push origin HEAD >/dev/null 2>&1; echo "push_rc=$?" >>"$FAKE_LOG"
+[ -n "${FAKE_SLEEP:-}" ] && sleep "$FAKE_SLEEP"
+awk 'BEGIN{d=0} !d && /^- \[ \]/ {sub(/^- \[ \]/,"- [x]"); d=1} {print}' loop/TASKS.md >loop/TASKS.md.t && mv loop/TASKS.md.t loop/TASKS.md
+git add loop/TASKS.md && git commit -qm step
+if grep -q '^- \[ \]' loop/TASKS.md; then echo STEP_DONE; else echo ALL_TASKS_COMPLETE; fi
+EOF
+chmod +x "$T/bin/fake-claude"
+export LOOP_CLAUDE_BIN="$T/bin/fake-claude" FAKE_LOG="$T/fake.log" PAUSE_SECONDS=0
+# A loop worker running this self-test has the runner's worker keys in its environment: never inherit them.
+unset LOOP_TURN_BUDGET LOOP_MAX_CONTINUES LOOP_TURN_STATE LOOP_STEP_ID LOOP_WORKER_LEAN LOOP_WORKER_MCP LOOP_WORKER_CLAUDEAI LOOP_WORKER_MEMORY LOOP_WORKER_HOOKS LOOP_WORKER_PLUGINS_DROP
+# --status reads the crontab: never the real one (3e and later use a stand-in).
+export LOOP_CRONTAB_BIN="$T/no-crontab"
+# Every 3.7 runner reads the machine policy (CONTROLS § 5): never the real ~/.claude/loop-kit/policy.json or slots.
+export LOOP_POLICY="$T/no-policy.json"
+# Kit 4.0 machine config (GENERALIZE § 2): never the real <kit home>/config.env.
+export LOOP_CONFIG="$T/no-config.env"
+
+# Each repo pushes to a local bare remote, so a push WOULD succeed unless the runner blocks it.
+newrepo() { mkdir -p "$1" && git init -q --bare "$1.remote.git" && (cd "$1" && git init -q && git config user.email selftest@example.invalid \
+  && git config user.name selftest && git remote add origin "$1.remote.git" && echo x >f && git add f && git commit -qm init); }
+program() { printf '# Loop tasks — %s\n\n## Context loading\n- none\n\n## T1 — test\n\n- [ ] **S001** one. Verify: true\n- [ ] **S002** two. Verify: true\n' "$1" >"$T/$1.md"; }
+
+
+# ---- fixtures and helpers shared by several sections (each section process builds its own) ----
+# Stand-in tmux (no server): new-session runs its command detached, every other call fails.
+# Every start.sh test uses it, so no test ever starts a session on the real tmux server.
+mkdir -p "$T/tmuxbin"
+cat >"$T/tmuxbin/tmux" <<'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" = new-session ] || exit 1
+shift; dir=.
+while [ $# -gt 1 ]; do case "$1" in -c) dir="$2"; shift 2 ;; -s|-t) shift 2 ;; *) shift ;; esac; done
+cd "$dir" || exit 1
+nohup bash -c "$1" </dev/null >/dev/null 2>&1 &
+EOF
+chmod +x "$T/tmuxbin/tmux"
+# JSON stand-in: logs its arguments, ticks the first step, commits, prints what `claude -p --output-format
+# stream-json --verbose` prints: an init event, assistant/user events (one message in two events), the result.
+cat >"$T/bin/json-claude" <<'EOF'
+#!/usr/bin/env bash
+echo "ARGS: ${*:3}" >>"$FAKE_ARGS"
+printf '{"type":"system","subtype":"init","session_id":"sess-%s","model":"m-main"}\n' "$$"
+printf '{"type":"assistant","message":{"id":"msg_a%s","model":"m-main","content":[{"type":"text","text":"STEP_DONE"}],"usage":{"input_tokens":10,"output_tokens":1,"cache_creation_input_tokens":30,"cache_read_input_tokens":40}},"parent_tool_use_id":null}\n' "$$"
+printf '{"type":"assistant","message":{"id":"msg_a%s","model":"m-main","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{}}],"usage":{"input_tokens":10,"output_tokens":20,"cache_creation_input_tokens":30,"cache_read_input_tokens":40}},"parent_tool_use_id":null}\n' "$$"
+printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"You have hit your usage limit"}]},"parent_tool_use_id":null}\n'
+awk 'BEGIN{d=0} !d && /^- \[ \]/ {sub(/^- \[ \]/,"- [x]"); d=1} {print}' loop/TASKS.md >loop/TASKS.md.t && mv loop/TASKS.md.t loop/TASKS.md
+git add loop/TASKS.md && git commit -qm step
+if grep -q '^- \[ \]' loop/TASKS.md; then m=STEP_DONE; else m=ALL_TASKS_COMPLETE; fi
+printf '{"type":"assistant","message":{"id":"msg_b%s","model":"m-sub","content":[],"usage":{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":4,"cache_read_input_tokens":3}},"parent_tool_use_id":"tu1"}\n' "$$"
+printf '{"type":"result","subtype":"success","is_error":false,"num_turns":3,"result":"did it\\n%s","session_id":"sess-%s","total_cost_usd":0.5,"usage":{"input_tokens":10,"output_tokens":20,"cache_creation_input_tokens":30,"cache_read_input_tokens":40},"modelUsage":{"m-main":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":40,"cacheCreationInputTokens":30,"costUSD":0.4},"m-sub":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4,"costUSD":0.1}}}\n' "$m" "$$"
+EOF
+chmod +x "$T/bin/json-claude"
+mkdir -p "$T/cronbin"
+cat >"$T/cronbin/crontab" <<'EOF'
+#!/usr/bin/env bash
+[ -n "${FAKE_CRONTAB:-}" ] || { echo "stand-in crontab: FAKE_CRONTAB unset" >&2; exit 1; }
+case "${1:-}" in
+  -l) [ -f "$FAKE_CRONTAB" ] || { echo "no crontab for selftest" >&2; exit 1; }; cat "$FAKE_CRONTAB" ;;
+  -) cat >"$FAKE_CRONTAB" ;;
+  *) cat "$1" >"$FAKE_CRONTAB" ;;
+esac
+EOF
+chmod +x "$T/cronbin/crontab"
+# Stand-in: never ticks $FAKE_NEVER (with FAKE_HEALS=1: only until its dx step is ticked; FAKE_MARK is
+# printed on each failure; FAKE_WAITING=1 commits a WAITING entry instead); ticks every other step; a
+# diagnose step <id>dx also adds "  - Dependents: $FAKE_DEPS" under <id>. Logs "<step> <args>".
+cat >"$T/bin/never-claude" <<'EOF'
+#!/usr/bin/env bash
+id="$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')"
+echo "$id ${*:3}" >>"$FAKE_ARGS"
+if [ "$id" = "$FAKE_NEVER" ] && ! { [ -n "${FAKE_HEALS:-}" ] && grep -q "^- \[x\] \*\*${id}dx\*\*" loop/TASKS.md; }; then
+  if [ -n "${FAKE_WAITING:-}" ]; then
+    printf '\n### %s — WAITING — now\n- Did: started a job\n' "$id" >>loop/PROGRESS.md
+    git add loop/PROGRESS.md && git commit -qm "handoff $id" -- loop/PROGRESS.md
+  fi
+  [ -n "${FAKE_MARK:-}" ] && echo "$FAKE_MARK"
+  echo "STEP_INCOMPLETE $id"; exit 0
+fi
+awk -v id="$id" -v deps="${FAKE_DEPS:-none}" '
+  !d && index($0, "- [ ] **" id "**") == 1 { sub(/^- \[ \]/, "- [x]"); print; d = 1; if (id ~ /dx$/) dx = substr(id, 1, length(id) - 2); next }
+  dx != "" && index($0, "- [ ] **" dx "**") == 1 { print; print "  - Dependents: " deps; dx = ""; next }
+  { print }' loop/TASKS.md >loop/TASKS.md.t && mv loop/TASKS.md.t loop/TASKS.md
+git add loop/TASKS.md && git commit -qm "step $id" -- loop/TASKS.md
+echo "STEP_DONE $id"
+EOF
+chmod +x "$T/bin/never-claude"
+has() { local f="$1" l; shift; for l in "$@"; do grep -qxF -- "$l" "$f" || return 1; done; }
+js() { python3 -c "import json,sys; d=json.load(open('$T/st.json')); sys.exit(0 if ($1) else 1)"; }
+ovrepo() { newrepo "$1"; "$KIT/install.sh" "$1" >/dev/null 2>&1; (cd "$1" && sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md); }
+waitfor() { local n=$(( $1 * 5 )); shift; while [ "$n" -gt 0 ]; do "$@" && return 0; sleep 0.2; n=$((n - 1)); done; return 1; }
+kcur() { sed -n "s/^$1=//p" loop/.state/current 2>/dev/null | tail -n 1; }
+okill() { printf 'program=%s\nstep=%s\nstarted=%s\nmode=%s\nby=selftest\nt=%s\n' "$(kcur program)" "$(kcur step)" "${2:-$(kcur started)}" "$1" "$(date +%s)" >loop/.state/owner_kill.tmp && mv -f loop/.state/owner_kill.tmp loop/.state/owner_kill; }
+# Lean worker fixtures (5a3; the sandbox section reuses them): lean-claude, a fixture HOME, project settings, lean_run.
+lean_fixtures() {
+cat >"$T/bin/lean-claude" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = plugin ]; then echo x >>"$FAKE_PLIST"; echo '[{"id":"cc-plugin-extra@builtin","enabled":true},{"id":"alpha@mk","enabled":true}]'; exit 0; fi
+n=$(( $(cat "$FAKE_N" 2>/dev/null || echo 0) + 1 )); echo $n >"$FAKE_N"
+printf '<%s>' "${@:3}" >>"$FAKE_ARGS"; echo >>"$FAKE_ARGS"
+[ "$n" -le "${FAKE_SBX_FAILS:-0}" ] && { echo "Error: sandbox required but unavailable: sandbox is enabled but dependencies are missing: bubblewrap (bwrap) not installed" >&2; echo "Refusing to start without a working sandbox (see sandbox.failIfUnavailable)." >&2; exit 1; }
+echo "memory=${CLAUDE_CODE_DISABLE_AUTO_MEMORY-unset} budget=${LOOP_TURN_BUDGET-unset}" >>"$FAKE_ENV"
+prev=""; for a in "$@"; do [ "$prev" = --settings ] && cp "$a" "$FAKE_SET.$n"; [ "$prev" = --mcp-config ] && cp "$a" "$FAKE_SET.mcp.$n"; prev="$a"; done
+FAKE_ARGS=/dev/null exec "$JSON_CLAUDE" "$@"
+EOF
+chmod +x "$T/bin/lean-claude"
+LH="$T/leanhome"; mkdir -p "$LH/.claude" .claude
+printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"user-hook.sh"}]}]},"env":{"FOO":"bar"},"statusLine":{"type":"command","command":"sl.sh"},"enabledPlugins":{"alpha@mk":true,"beta@mk2":true},"permissions":{"allow":["Bash(ls)"]}}\n' >"$LH/.claude/settings.json"
+printf '{"permissions":{"allow":["Bash(git status)"]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"proj-hook.sh"}]}]}}\n' >.claude/settings.json
+git add .claude/settings.json && git commit -qm 'project settings' -- .claude/settings.json
+lean_run() { # <program> <steps> <log copy> [env …]: run a program of <steps> sonnet-high steps with lean-claude and HOME=$LH
+  { printf '# Loop tasks — %s\n\n## Context loading\n- none\n\n## T1\n\n' "$1"; for i in $(seq 1 "$2"); do printf -- '- [ ] **S00%s** {rung:sonnet-high} Step. Verify: true\n' "$i"; done; } >"$T/$1.md"
+  loop/new_program.sh "$1" "$T/$1.md" --no-start >/dev/null 2>&1
+  : >"$FAKE_ARGS"; : >"$FAKE_ENV"; : >"$FAKE_PLIST"; rm -f "$T/lean.n" "$FAKE_SET".*; local n0; n0="$(wc -l <loop/loop.log)"
+  env "${@:4}" HOME="$LH" LOOP_CLAUDE_BIN="$T/bin/lean-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/lean.n" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+  tail -n +$((n0 + 1)) loop/loop.log >"$3"
+}
+export FAKE_SET="$T/lean.set" FAKE_PLIST="$T/lean.plist"
+}
+
+# ---- per-section setup ----
+# An installed repository in $T/a/app as the working directory: in the one long script of 3.x most checks started
+# there, and several end with `cd "$T/a/app"`.
+base_repo() { newrepo "$T/a/app" && "$KIT/install.sh" "$T/a/app" >/dev/null 2>&1; cd "$T/a/app" || exit 1; }
+# The repository of the kit 2.0 checks (5) and the sections that ran in it: project specifics filled in, no S000.
+c_repo() { newrepo "$T/c/app"; "$KIT/install.sh" "$T/c/app" >/dev/null 2>&1; cd "$T/c/app" || exit 1
+  sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md; }
+# The exported environment a section starts with: what the sections before it in the one long script of 3.x had
+# exported or unset by then, so a section run alone sees what it saw there. <level>: 1 after 5a (FAKE_ARGS, FAKE_ENV),
+# 2 after 5a3, 3 after 3e (no LOOP_CRONTAB_BIN), 4 after 3f, 5 after 3g, 6 after 3i (stand-in crontab).
+section_env() {
+  [ "$1" -ge 1 ] && export FAKE_ARGS="$T/args.log" FAKE_ENV="$T/tb.env"
+  [ "$1" -ge 2 ] && export FAKE_SET="$T/lean.set" FAKE_PLIST="$T/lean.plist"
+  [ "$1" -ge 3 ] && unset LOOP_CRONTAB_BIN
+  [ "$1" -ge 4 ] && export FAKE_N="$T/rs.n" FAKE_PIDS="$T/rs.pids" FAKE_OVERLAP="$T/rs.overlap" FAKE_NOTE="$T/rs.note"
+  [ "$1" -ge 5 ] && export FAKE_CLAUDE="$T/bin/fake-claude"
+  [ "$1" -ge 6 ] && export LOOP_CRONTAB_BIN="$T/cronbin/crontab" FAKE_CRONTAB="$T/st-crontab.txt"
+  return 0
+}
+st_section() { # <name>: run one section, then print the end marker the driver looks for
+  "sec_$(echo "$1" | tr - _)"
+  cd / || true
+  echo "#section-end $1 $fails"
+  [ "$fails" -le 255 ] || fails=255
+  exit "$fails"
+}
+
+# ==== section install: install, controls.py and KIT_VERSION, new_program, queue, archive, push guard, platform segregation (1, 1b, 2, 4)
+sec_install() {
+# 1. install refuses a non-repo, installs into a repo, is idempotent
+mkdir -p "$T/nogit"
+check "install refuses a directory that is not a git repo" bash -c "! '$KIT/install.sh' '$T/nogit'"
+newrepo "$T/a/app"
+check "install into a repo" "$KIT/install.sh" "$T/a/app"
+check "install is idempotent" bash -c "'$KIT/install.sh' '$T/a/app' | grep -q 'already up to date'"
+check "rules start with project specifics pending" grep -q PROJECT-SPECIFICS-PENDING "$T/a/app/loop/RULES.md"
+
+# 1b. kit 3.7 core (CONTROLS § 1.7): controls.py and KIT_VERSION are installed and committed; the queue
+# folders and loop/.state/ are ignored; start.sh --controls lists the keys, none set by env or overlay.
+kv="$(cat "$KIT/VERSION" 2>/dev/null || cat "$KIT/../VERSION")"
+check "install ships controls.py and KIT_VERSION, committed" bash -c "cd '$T/a/app' && git ls-files --error-unmatch loop/controls.py loop/KIT_VERSION && [ \"\$(cat loop/KIT_VERSION)\" = '$kv' ] && [ -z \"\$(git status --short)\" ]"
+check "install ignores the overlay and the queue folders" bash -c "cd '$T/a/app' && git check-ignore -q loop/.state/controls.json && git check-ignore -q loop/queue/held/x.md && git check-ignore -q loop/queue/removed/x.md"
+env -i HOME="$T/a" PATH="$PATH" LOOP_CLAUDE_BIN=false "$T/a/app/loop/start.sh" --controls >"$T/controls.out" 2>&1
+check "start.sh --controls lists the keys with source default" bash -c "grep -Eq '^MAX_ITERATIONS +default ' '$T/controls.out' && grep -Eq '^PAUSE_SECONDS +default ' '$T/controls.out' && grep -Eq '^LOOP_LADDER +models\.conf ' '$T/controls.out' && ! grep -Evq '^[A-Za-z_][A-Za-z0-9_.]* +(default|models\.conf)( |\$)' '$T/controls.out'"
+
+# 2. validation, S000 insertion, queueing, running, archive, push guard
+cd "$T/a/app" || exit 1
+printf '## Context loading\n- [ ] **S001** no verify clause\n' >"$T/bad.md"
+check "new_program rejects a step without Verify" bash -c "! loop/new_program.sh bad '$T/bad.md' --no-start"
+program alpha; program beta
+# the header quotes the step format (kit/TASKS.template.md does): S000 must still be inserted
+sed -i.bak 's/^- none$/- format: `- [ ] **S000** {rung:opus-medium} What to do. Verify: true`/' "$T/alpha.md" && rm -f "$T/alpha.md.bak"
+check "new_program installs the first program" loop/new_program.sh alpha "$T/alpha.md" --no-start
+check "first program gets S000 (project specifics), even with a step-format example in its header" grep -q '^\- \[ \] \*\*S000\*\*' loop/TASKS.md
+check "second program is queued" bash -c "loop/new_program.sh beta '$T/beta.md' --no-start | grep -q queued"
+loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "runner exits 0 when everything is done (rc=$rc)" test "$rc" -eq 0
+check "both programs archived" test "$(ls loop/archive | wc -l | tr -d ' ')" -eq 2
+check "queued program started automatically" grep -q 'started program beta' loop/loop.log
+check "push was refused while the loop ran" bash -c "grep -q 'push_rc=[1-9]' '$FAKE_LOG' && ! grep -q 'push_rc=0' '$FAKE_LOG'"
+check "push setting restored after the run" bash -c "[ -z \"\$(git config --get remote.origin.pushurl)\" ]"
+check "working tree clean after the run" bash -c "[ -z \"\$(git status --short)\" ]"
+
+# 4. platform segregation: same folder name, different paths
+newrepo "$T/b/app"; "$KIT/install.sh" "$T/b/app" >/dev/null 2>&1
+na="$(bash -c ". '$T/a/app/loop/lib.sh'; path_hash '$T/a/app'")"; nb="$(bash -c ". '$T/b/app/loop/lib.sh'; path_hash '$T/b/app'")"
+check "same-named platforms get different runner ids" test "$na" != "$nb"
+check "each platform has its own rules file" bash -c "[ -f '$T/a/app/loop/RULES.md' ] && [ -f '$T/b/app/loop/RULES.md' ] && ! [ '$T/a/app/loop/RULES.md' -ef '$T/b/app/loop/RULES.md' ]"
+
+}
+
+# ==== section runner: one runner per repo, LOOP_BLOCKED, stuck, time limits, stop flag, detach, usage-limit wait (3, 3a-3c)
+sec_runner() {
+base_repo
+# 3. one runner per repo; markers
+program gamma; loop/new_program.sh gamma "$T/gamma.md" --no-start >/dev/null
+FAKE_SLEEP=4 "$PWD/loop/detach.sh" runner "$PWD/loop/run_loop.sh" >/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do bash -c '. loop/lib.sh; loop_runner_active' && break; sleep 1; done
+check "a second runner in the same repo is refused" bash -c "loop/run_loop.sh >/dev/null 2>&1; [ \$? -eq 5 ]"
+check "waitpid sees the runner finish" loop/waitpid.sh runner 60
+printf '# Loop tasks — blk\n\n## Context loading\n- none\n\n- [ ] **S001** x. Verify: true\n' >"$T/blk.md"
+loop/new_program.sh blk "$T/blk.md" --no-start >/dev/null
+# A legacy LOOP_BLOCKED (pre-3.0 worker) is a failed attempt: the next attempt escalates, nothing stops (kit 3.0).
+cat >"$T/bin/blocked-claude" <<'EOF2'
+#!/usr/bin/env bash
+echo "$*" | grep -o -- '--model [^ ]* --effort [^ ]*' >>"$T/blocked-models"
+if [ ! -f "$T/blocked-once" ]; then : >"$T/blocked-once"; echo LOOP_BLOCKED; exit 0; fi
+exec "$T/bin/fake-claude" "$@"
+EOF2
+sed -i.bak "s|\$T|$T|g" "$T/bin/blocked-claude" && rm -f "$T/bin/blocked-claude.bak"; chmod +x "$T/bin/blocked-claude"
+LOOP_CLAUDE_BIN="$T/bin/blocked-claude" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "legacy LOOP_BLOCKED is a failed attempt, never a stop: program finishes (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'legacy LOOP_BLOCKED at blk step S000; counted as a failed attempt' loop/loop.log && grep -q 'archived program blk' loop/loop.log && ! grep -q 'LOOP_BLOCKED.*Stopping' loop/loop.log"
+check "the attempt after LOOP_BLOCKED runs one rung higher" bash -c "grep -q 'step S000 not finished on .*; next attempt escalates to' loop/loop.log && [ \"\$(sed -n 1p '$T/blocked-models')\" != \"\$(sed -n 2p '$T/blocked-models')\" ]"
+printf '# Loop tasks — stk\n\n## Context loading\n- none\n\n- [ ] **S001** x. Verify: true\n' >"$T/stk.md"
+loop/new_program.sh stk "$T/stk.md" --no-start >/dev/null
+printf '#!/usr/bin/env bash\necho STEP_INCOMPLETE\n' >"$T/bin/stuck-claude"; chmod +x "$T/bin/stuck-claude"
+LOOP_CLAUDE_BIN="$T/bin/stuck-claude" STALL_LIMIT=2 loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "no progress never stops the runner: S000 stuck → S000dx → both deferred, no exit 4 (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'step S000 stuck (2 attempts without progress); inserted S000dx before it' loop/loop.log && grep -q 'step S000 stuck (.*): diagnosis S000dx stuck' loop/loop.log && grep -q 'deferred: S000 S000dx' loop/loop.log && ! grep -q Stalled loop/loop.log"
+check "a program whose steps are all deferred is archived (exit 0) with its record" bash -c "git log --format=%s | grep -qx 'chore(loop): archive program stk (deferred: S000dx S000 S001dx S001)' && grep -q '^### stk — ARCHIVED WITH DEFERRED STEPS — ' loop/archive/*-stk/PROGRESS.md && grep -q '^- \[~\] \*\*S001dx\*\*' loop/archive/*-stk/TASKS.md && [ ! -f loop/TASKS.md ]"
+check "each deferred step has one owner-queue line, committed" bash -c "[ \"\$(grep -c ' · stk S00[01] · owner: review the deferred step' loop/OWNER_QUEUE.md)\" -eq 2 ] && head -n 1 loop/OWNER_QUEUE.md | grep -qx '# Owner queue' && git ls-files --error-unmatch loop/OWNER_QUEUE.md && [ -z \"\$(git status --short)\" ]"
+printf '#!/usr/bin/env bash\nsleep 30\n' >"$T/bin/slow-claude"; chmod +x "$T/bin/slow-claude"
+printf '# Loop tasks — slow\n\n## Context loading\n- none\n\n- [ ] **S001** x. Verify: true\n' >"$T/slow.md"
+loop/new_program.sh slow "$T/slow.md" --no-start >/dev/null
+LOOP_CLAUDE_BIN="$T/bin/slow-claude" ITERATION_TIMEOUT=2s STALL_LIMIT=1 loop/run_loop.sh >/dev/null 2>&1
+check "a session over the time limit is killed" grep -q 'hit the 2s limit' loop/loop.log
+program soft; loop/new_program.sh soft "$T/soft.md" --no-start >/dev/null
+FAKE_SLEEP=3 SOFT_LIMIT=1s ITERATION_TIMEOUT=60s loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "a session past the soft limit is not killed and finishes (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'still running after 1s; letting it finish' loop/loop.log && ! grep -q 'hit the 60s limit' loop/loop.log"
+check "every finished step logs progress with a percentage" grep -qE 'step done: S00[12] \[soft\] — [0-9]+/[0-9]+ steps \([0-9]+%\)' loop/loop.log
+program halt; loop/new_program.sh halt "$T/halt.md" --no-start >/dev/null
+FAKE_SLEEP=3 "$PWD/loop/detach.sh" runner "$PWD/loop/run_loop.sh" >/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do bash -c '. loop/lib.sh; loop_runner_active' && break; sleep 1; done
+loop/start.sh --stop >/dev/null
+loop/waitpid.sh runner 60 >/dev/null
+check "graceful stop finishes the current step, then stops" bash -c "grep -q 'stop requested by stop flag: stopping after the finished step' loop/loop.log && [ \"\$(grep -c '^- \\[x\\]' loop/TASKS.md)\" -eq 1 ] && [ -z \"\$(git status --short)\" ]"
+# 3a. the stop flag persists until a hand-run loop/start.sh clears it (kit 3.0)
+SF="$(git rev-parse --absolute-git-dir)/loop-stop"
+check "the runner leaves the stop flag set" test -f "$SF"
+loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "a runner started with the flag set exits 7 before any worker runs (rc=$rc)" bash -c "[ $rc -eq 7 ] && [ \"\$(grep -c '^- \\[x\\]' loop/TASKS.md)\" -eq 1 ] && [ -f '$SF' ]"
+check "--status prints stop flag: set" bash -c "loop/start.sh --status | grep -qx 'stop flag: set'"
+program sig
+check "new_program with the flag set queues but starts nothing" bash -c "PATH='$T/tmuxbin':\$PATH loop/new_program.sh sig '$T/sig.md' | grep -q 'stop flag set: run loop/start.sh to resume' && [ -f '$SF' ] && ! bash -c '. loop/lib.sh; loop_runner_active'"
+rm -f "$SF"; n0="$(wc -l <loop/loop.log)"
+FAKE_SLEEP=3 "$PWD/loop/detach.sh" runner "$PWD/loop/run_loop.sh" >/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do bash -c '. loop/lib.sh; loop_runner_active' && break; sleep 1; done
+kill -TERM "$(cat loop/runner.pid)"
+loop/waitpid.sh runner 60 >/dev/null
+check "SIGTERM stops after the current step and sets no flag" bash -c "tail -n +$((n0 + 1)) loop/loop.log | grep -q 'stop requested by signal: stopping after the finished step' && [ \"\$(grep -c '^- \\[x\\]' loop/TASKS.md)\" -eq 2 ] && [ ! -e '$SF' ]"
+check "start.sh --stop sets the flag with no runner active" bash -c "loop/start.sh --stop | grep -q 'stop flag set: no runner active' && [ -f '$SF' ]"
+check "start.sh from the watchdog keeps the flag and starts nothing" bash -c "LOOP_FROM_WATCHDOG=1 PATH='$T/tmuxbin':\$PATH loop/start.sh | grep -q 'stop flag set' && [ -f '$SF' ] && ! bash -c '. loop/lib.sh; loop_runner_active'"
+check "start.sh clears the flag and starts a runner" bash -c "FAKE_SLEEP=2 PATH='$T/tmuxbin':\$PATH loop/start.sh | grep -q 'loop started' && [ ! -e '$SF' ]"
+for _ in $(seq 1 60); do bash -c '. loop/lib.sh; loop_runner_active' || break; sleep 1; done
+check "the started runner finishes the queued work" bash -c "! grep -q '^- \\[ \\]' loop/TASKS.md && [ -z \"\$(ls loop/queue/*.md 2>/dev/null)\" ]"
+loop/run_loop.sh >/dev/null 2>&1
+
+# 3b. detach.sh records the real job (own session), and notes under steps do not disturb the runner
+loop/detach.sh probe sleep 6 >/dev/null
+ppid_="$(cat loop/probe.pid)"
+check "detach.sh pid file names the running job itself" bash -c "ps -o args= -p '$ppid_' | grep -q 'sleep 6'"
+check "detached job runs in its own session" bash -c "[ \"\$(ps -o sid= -p '$ppid_' | tr -d ' ')\" != \"\$(ps -o sid= -p \$\$ | tr -d ' ')\" ]"
+check "waitpid reports a still-running job with 124" bash -c "loop/waitpid.sh probe 1 >/dev/null; [ \$? -eq 124 ]"
+printf '# Loop tasks — notes\n\n## Context loading\n- none\n- Note from S000: applies to all steps\n\n## T1\n\n- [ ] **S001** one. Verify: true\n  - Note from S000: do it differently\n- [ ] **S002** two. Verify: true\n' >"$T/notes.md"
+check "new_program accepts steps carrying Note lines" loop/new_program.sh notes "$T/notes.md" --no-start
+loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "runner completes a program whose steps carry Note lines (rc=$rc)" test "$rc" -eq 0
+check "Note lines are kept in the archived program" bash -c "grep -q '  - Note from S000: do it differently' loop/archive/*-notes/TASKS.md"
+
+# 3c. an account usage limit makes the runner wait and retry the same step, never a stall
+program lim; loop/new_program.sh lim "$T/lim.md" --no-start >/dev/null
+cat >"$T/bin/limited-claude" <<'EOF'
+#!/usr/bin/env bash
+n=$(( $(cat "$FAKE_LIMIT_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE_LIMIT_COUNT"
+if [ "$n" -le 3 ]; then echo "You've hit your usage limit"; exit 1; fi
+exec "$FAKE_CLAUDE" "$@"
+EOF
+chmod +x "$T/bin/limited-claude"
+LOOP_CLAUDE_BIN="$T/bin/limited-claude" FAKE_CLAUDE="$T/bin/fake-claude" FAKE_LIMIT_COUNT="$T/limit.count" \
+  STALL_LIMIT=1 LIMIT_FALLBACK_WAIT=1s loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "usage limit: runner waits, retries and finishes (rc=$rc)" test "$rc" -eq 0
+check "usage limit: waits are logged, no stall counted" bash -c "sed -n '/started program lim /,\$p' loop/loop.log >'$T/lim.log'; [ \"\$(grep -c 'account usage limit reached' '$T/lim.log')\" -ge 3 ] && ! grep -q 'no progress' '$T/lim.log'"
+program lim2; loop/new_program.sh lim2 "$T/lim2.md" --no-start >/dev/null; rm -f "$T/limit.count"
+LOOP_CLAUDE_BIN="$T/bin/limited-claude" FAKE_CLAUDE="$T/bin/fake-claude" FAKE_LIMIT_COUNT="$T/limit.count" \
+  LIMIT_FALLBACK_WAIT=0s LIMIT_MAX_WAITS=2 loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "usage limit that never lifts stops with exit 6 (rc=$rc)" test "$rc" -eq 6
+# default LIMIT_MAX_WAITS=0: no cap on waits; only the stop flag ends them (exit 7)
+printf '#!/usr/bin/env bash\necho "You'"'"'ve hit your usage limit"; exit 1\n' >"$T/bin/always-limited"; chmod +x "$T/bin/always-limited"
+n0=$(wc -l <loop/loop.log)
+( unset LIMIT_MAX_WAITS MAX_ITERATIONS; LOOP_CLAUDE_BIN="$T/bin/always-limited" LIMIT_FALLBACK_WAIT=0s loop/run_loop.sh >/dev/null 2>&1 ) & lpid=$!
+for _ in $(seq 1 300); do [ "$(tail -n +$((n0 + 1)) loop/loop.log | grep -c 'account usage limit reached')" -ge 14 ] && break; sleep 0.1; done
+touch "$SF"; wait "$lpid"; rc=$?; rm -f "$SF"
+check "usage limit, default: waits uncapped until the stop flag ends them (rc=$rc)" bash -c "[ $rc -eq 7 ] && tail -n +$((n0 + 1)) loop/loop.log >'$T/nocap.log' && [ \"\$(grep -c 'account usage limit reached' '$T/nocap.log')\" -ge 14 ] && ! grep -q 'still in force' '$T/nocap.log' && grep -q 'stop requested by stop flag' '$T/nocap.log'"
+
+}
+
+# ==== section escalation: model ladder, metrics, escalation, Fable fallback, turn budget, rung trials (5, 5a, 5a2*)
+sec_escalation() {
+base_repo
+# 5. kit 2.0: model ladder, metrics, escalation, Fable fallback, status table (new repo, no S000)
+newrepo "$T/c/app"; "$KIT/install.sh" "$T/c/app" >/dev/null 2>&1; cd "$T/c/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+check "install creates loop/models.conf and ignores runtime metrics" bash -c "[ -f loop/models.conf ] && grep -qx '/loop/metrics.jsonl' .gitignore && grep -qx '/loop/.state/' .gitignore && grep -qx '/loop/__pycache__/' .gitignore"
+export FAKE_ARGS="$T/args.log"
+printf '# Loop tasks — ladder\n\n## Context loading\n- none\n\n## T1 — Ladder area\n\n- [ ] **S001** {rung:haiku-low est:2m tok:100k} Tagged step. Verify: true\n- [ ] **S002** Untagged step. Verify: true\n' >"$T/ladder.md"
+printf '## Context loading\n- [ ] **S001** {rung:opus-max} x. Verify: true\n' >"$T/maxrung.md"
+check "new_program rejects a rung that is not on the ladder (max effort)" bash -c "! loop/new_program.sh maxrung '$T/maxrung.md' --no-start"
+check "new_program accepts tagged and untagged steps" loop/new_program.sh ladder "$T/ladder.md" --no-start
+: >"$FAKE_ARGS"; LOOP_CLAUDE_BIN="$T/bin/json-claude" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "ladder program runs to the end (rc=$rc)" test "$rc" -eq 0
+check "tagged step runs on its rung (--model haiku --effort low)" bash -c "sed -n 1p '$FAKE_ARGS' | grep -q -- '--output-format stream-json --verbose --model haiku --effort low'"
+check "untagged step runs on the default rung (opus-medium)" bash -c "sed -n 2p '$FAKE_ARGS' | grep -q -- '--model opus --effort medium'"
+check "worker stream-json is reduced to the result text for markers and the log" bash -c "grep -q '^did it$' loop/loop.log && ! grep -qE '\"type\":\"(result|system|assistant|user)\"' loop/loop.log"
+am="$(ls -d loop/archive/*-ladder)/metrics.jsonl"
+check "attempt metrics archived with the program (committed)" bash -c "[ \"\$(wc -l <'$am' | tr -d ' ')\" -eq 2 ] && git ls-files --error-unmatch '$am' && [ ! -s loop/metrics.jsonl ]"
+check "metrics: tokens summed over every model, rung and estimate recorded" python3 -c "
+import json,sys; r=[json.loads(l) for l in open('$am')]
+assert r[0]['tokens_total']==110 and r[0]['tokens_source']=='result' and r[0]['rung']=='haiku-low' and r[0]['outcome']=='done', r[0]
+assert r[0]['est_secs']==120 and r[0]['est_tokens']==100000 and r[0]['est_source']=='tag', r[0]
+assert r[1]['rung']=='opus-medium' and r[1]['est_source']=='default' and abs(r[1]['cost_usd']-0.5)<1e-9, r[1]
+assert set(r[0]['per_model'])=={'m-main','m-sub'}"
+python3 loop/status.py --program ladder >"$T/status.txt" 2>&1
+check "status table: steps, time progress, pace, per model · effort" bash -c "grep -q 'Steps done | 2 / 2 (100.0%)' '$T/status.txt' && grep -q 'Progress by expected time | 100.0%' '$T/status.txt' && grep -q 'Pace (expected' '$T/status.txt' && grep -q '^| haiku · low | 1 | 1 |' '$T/status.txt' && grep -q '^| opus · medium | 1 | 1 |' '$T/status.txt'"
+check "start.sh --table passes its options to status.py" bash -c "loop/start.sh --table --program ladder --all-steps --build '' >'$T/table.txt' && grep -qxF '**Done steps**' '$T/table.txt' && grep -q '^| S001 | T1 — Ladder area | Tagged step | haiku · low |' '$T/table.txt' && ! grep -qxF '**Build**' '$T/table.txt'"
+check "status JSON has the same numbers" python3 -c "
+import json,subprocess; d=json.loads(subprocess.check_output(['python3','loop/status.py','--program','ladder','--json']))
+assert d['steps_done']==2 and d['done_tokens']==220 and d['done_tokens_expected']==2100000 and d['remaining_steps']==0, d"
+
+# escalation: a no-progress attempt retries one rung higher
+printf '#!/usr/bin/env bash\necho "ARGS: ${*:3}" >>"$FAKE_ARGS"\nn=$(( $(cat "$FAKE_N" 2>/dev/null || echo 0) + 1 )); echo $n >"$FAKE_N"\nif [ $n -eq 1 ]; then echo STEP_INCOMPLETE; exit 0; fi\nFAKE_ARGS=/dev/null exec "$T/bin/json-claude" "$@"\n' | sed "s|\$T|$T|" >"$T/bin/esc-claude"; chmod +x "$T/bin/esc-claude"
+printf '# Loop tasks — esc\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high} Hard step. Verify: true\n' >"$T/esc.md"
+loop/new_program.sh esc "$T/esc.md" --no-start >/dev/null 2>&1
+: >"$FAKE_ARGS"; rm -f "$T/esc.n"; LOOP_CLAUDE_BIN="$T/bin/esc-claude" FAKE_N="$T/esc.n" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "escalation: retry runs one rung higher (opus-high, then opus-xhigh) (rc=$rc)" bash -c "[ $rc -eq 0 ] && sed -n 1p '$FAKE_ARGS' | grep -q -- '--model opus --effort high' && sed -n 2p '$FAKE_ARGS' | grep -q -- '--model opus --effort xhigh' && grep -q 'next attempt escalates to opus-xhigh' loop/loop.log"
+check "escalation: both attempts recorded (no_progress, then done)" python3 -c "
+import json,glob; r=[json.loads(l) for l in open(glob.glob('loop/archive/*-esc/metrics.jsonl')[0])]
+assert [x['outcome'] for x in r]==['no_progress','done'] and [x['attempt'] for x in r]==[1,2] and r[1]['base_rung']=='opus-high', r"
+printf '# Loop tasks — son\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-high} Careful step. Verify: true\n' >"$T/son.md"
+loop/new_program.sh son "$T/son.md" --no-start >/dev/null 2>&1
+: >"$FAKE_ARGS"; rm -f "$T/son.n"; LOOP_CLAUDE_BIN="$T/bin/esc-claude" FAKE_N="$T/son.n" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "escalation: sonnet-high retries on sonnet-xhigh (rc=$rc)" bash -c "[ $rc -eq 0 ] && sed -n 1p '$FAKE_ARGS' | grep -q -- '--model sonnet --effort high' && sed -n 2p '$FAKE_ARGS' | grep -q -- '--model sonnet --effort xhigh' && grep -q 'next attempt escalates to sonnet-xhigh' loop/loop.log"
+
+# Fable limit mid-step: the same session continues at once on opus-xhigh; Fable is skipped until its reset
+cat >"$T/bin/fable-claude" <<'EOF'
+#!/usr/bin/env bash
+echo "ARGS: ${*:3}" >>"$FAKE_ARGS"
+case " $* " in *" --model fable "*)
+  [ -n "${LOOP_TURN_STATE:-}" ] && printf 'turns=9\ntold=1\n' >"$LOOP_TURN_STATE"
+  printf '{"type":"system","subtype":"init","session_id":"sess-fable-1"}\n'
+  printf '{"type":"assistant","message":{"id":"msg_f1","model":"<synthetic>","content":[{"type":"text","text":"You have hit your Fable usage limit"}],"usage":{"input_tokens":5,"output_tokens":5,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}\n'
+  printf '{"type":"result","subtype":"error","is_error":true,"num_turns":5,"result":"You have hit your Fable usage limit · resets 11:59pm (UTC)","session_id":"sess-fable-1","total_cost_usd":0.2,"usage":{"input_tokens":5,"output_tokens":5,"cache_creation_input_tokens":0,"cache_read_input_tokens":0},"modelUsage":{}}\n'
+  exit 1;;
+esac
+[ -n "${FAKE_TBSTATE:-}" ] && { grep -qx 'told=1' loop/.state/turn-budget 2>/dev/null && echo told || echo fresh; } >>"$FAKE_TBSTATE"
+FAKE_ARGS=/dev/null exec "$JSON_CLAUDE" "$@"
+EOF
+chmod +x "$T/bin/fable-claude"
+printf '# Loop tasks — fab\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:fable-high} Hardest. Verify: true\n- [ ] **S002** {rung:fable-high} Hardest too. Verify: true\n' >"$T/fab.md"
+loop/new_program.sh fab "$T/fab.md" --no-start >/dev/null 2>&1
+: >"$FAKE_ARGS"; rm -f "$T/fab.tbstate"; LOOP_CLAUDE_BIN="$T/bin/fable-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_TBSTATE="$T/fab.tbstate" LIMIT_FALLBACK_WAIT=30m loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "Fable limit: runner finishes without waiting (rc=$rc)" bash -c "[ $rc -eq 0 ] && ! grep -q 'account usage limit reached' loop/loop.log"
+check "Fable limit: same session resumed on opus-xhigh" bash -c "sed -n 2p '$FAKE_ARGS' | grep -q -- '--resume sess-fable-1 --output-format stream-json --verbose --model opus --effort xhigh'"
+check "Fable limit: Fable skipped for the next step until its reset" bash -c "[ \"\$(grep -c -- '--model fable' '$FAKE_ARGS')\" -eq 1 ] && sed -n 3p '$FAKE_ARGS' | grep -q -- '--model opus --effort xhigh' && [ \"\$(cat loop/.state/fable-blocked-until)\" -gt \"\$(date +%s)\" ]"
+rm -f loop/.state/fable-blocked-until
+check "Fable limit: the resumed session keeps the same --settings (turn budget)" bash -c "s1=\$(sed -n 1p '$FAKE_ARGS' | grep -o -- '--settings [^ ]*'); [ -n \"\$s1\" ] && [ \"\$s1\" = \"\$(sed -n 2p '$FAKE_ARGS' | grep -o -- '--settings [^ ]*')\" ]"
+check "Fable limit: the resumed session keeps the told turn-budget state; the next fresh step starts without it" bash -c "[ \"\$(tr '\\n' ' ' <'$T/fab.tbstate')\" = 'told fresh ' ]"
+
+# 5a. kit 3.1 turn budget launch (S002b): the default budget registers the kit hook through --settings
+# and exports the hook's environment; budget 0 = today's command line; models.conf beats the
+# environment and is re-read every iteration; a stale state file is gone before a fresh attempt.
+cat >"$T/bin/tb-claude" <<'EOF'
+#!/usr/bin/env bash
+echo "ARGS: ${*:3}" >>"$FAKE_ARGS"
+echo "budget=${LOOP_TURN_BUDGET-unset} state=${LOOP_TURN_STATE-unset} step=${LOOP_STEP_ID-unset} stale=$([ -e loop/.state/turn-budget ] && echo yes || echo no)" >>"$FAKE_ENV"
+n=$(( $(cat "$FAKE_N" 2>/dev/null || echo 0) + 1 )); echo $n >"$FAKE_N"
+[ -n "${FAKE_CONF_LINE:-}" ] && [ $n -eq 1 ] && echo "$FAKE_CONF_LINE" >>loop/models.conf
+FAKE_ARGS=/dev/null exec "$JSON_CLAUDE" "$@"
+EOF
+chmod +x "$T/bin/tb-claude"
+printf '# Loop tasks — tb1\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-high} One. Verify: true\n' >"$T/tb1.md"
+loop/new_program.sh tb1 "$T/tb1.md" --no-start >/dev/null 2>&1
+mkdir -p loop/.state; printf 'turns=60\ntold=1\n' >loop/.state/turn-budget
+: >"$FAKE_ARGS"; export FAKE_ENV="$T/tb.env"; : >"$FAKE_ENV"; rm -f "$T/tb.n"
+LOOP_CLAUDE_BIN="$T/bin/tb-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/tb.n" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "turn budget: default budget passes --settings <loop>/.state/worker-settings.json (rc=$rc)" bash -c "[ $rc -eq 0 ] && sed -n 1p '$FAKE_ARGS' | grep -qF -- '--settings $PWD/loop/.state/worker-settings.json'"
+check "turn budget: worker settings hold a PostToolUse hook on loop/turn_budget.sh" python3 -c "
+import json; d=json.load(open('loop/.state/worker-settings.json')); h=d['hooks']['PostToolUse']
+assert any('$PWD/loop/turn_budget.sh' in c['command'] and c['type']=='command' for e in h for c in e['hooks']), d"
+check "turn budget: worker gets LOOP_TURN_BUDGET=50, LOOP_TURN_STATE, LOOP_STEP_ID" grep -qxF "budget=50 state=$PWD/loop/.state/turn-budget step=S001 stale=no" "$FAKE_ENV"
+check "turn budget: a stale loop/.state/turn-budget is removed before a fresh attempt" bash -c "grep -q 'stale=no' '$FAKE_ENV' && ! grep -q 'stale=yes' '$FAKE_ENV'"
+printf '# Loop tasks — tb2\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-high} One. Verify: true\n- [ ] **S002** {rung:sonnet-high} Two. Verify: true\n' >"$T/tb2.md"
+loop/new_program.sh tb2 "$T/tb2.md" --no-start >/dev/null 2>&1
+cp loop/models.conf "$T/models.conf.bak"
+: >"$FAKE_ARGS"; : >"$FAKE_ENV"; rm -f "$T/tb.n"
+LOOP_TURN_BUDGET=0 FAKE_CONF_LINE="LOOP_TURN_BUDGET=7" LOOP_CLAUDE_BIN="$T/bin/tb-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/tb.n" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+cp "$T/models.conf.bak" loop/models.conf
+check "turn budget: LOOP_TURN_BUDGET=0 keeps today's argv (no --settings) and env (rc=$rc)" bash -c "[ $rc -eq 0 ] && ! sed -n 1p '$FAKE_ARGS' | grep -q -- '--settings' && sed -n 1p '$FAKE_ARGS' | grep -q -- '--verbose --model sonnet --effort high\$' && sed -n 1p '$FAKE_ENV' | grep -q '^budget=0 state=unset step=unset'"
+check "turn budget: models.conf beats the environment and is re-read every iteration" bash -c "sed -n 2p '$FAKE_ARGS' | grep -q -- '--settings ' && sed -n 2p '$FAKE_ENV' | grep -q '^budget=7 .* step=S002 '"
+chmod -x loop/turn_budget.sh
+printf '# Loop tasks — tb3\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-high} One. Verify: true\n- [ ] **S002** {rung:sonnet-high} Two. Verify: true\n' >"$T/tb3.md"
+loop/new_program.sh tb3 "$T/tb3.md" --no-start >/dev/null 2>&1
+: >"$FAKE_ARGS"; : >"$FAKE_ENV"; rm -f "$T/tb.n"; n0="$(wc -l <loop/loop.log)"
+LOOP_CLAUDE_BIN="$T/bin/tb-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/tb.n" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+chmod +x loop/turn_budget.sh
+check "turn budget: hook not executable → logged once, no --settings, no budget env (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tail -n +$((n0 + 1)) loop/loop.log | grep -c 'turn budget: .*turn_budget.sh missing or not executable; running without the budget')\" -eq 1 ] && [ \"\$(wc -l <'$FAKE_ARGS')\" -eq 2 ] && ! grep -q -- '--settings' '$FAKE_ARGS' && [ \"\$(grep -c '^budget=unset state=unset step=unset' '$FAKE_ENV')\" -eq 2 ]"
+
+# 5a2. kit 3.1 turn budget outcome (S002c): a told worker's CONTINUE gets a fresh session on the same
+# rung (no escalation, no count); an untold STEP_CONTINUE escalates like INCOMPLETE; LOOP_MAX_CONTINUES caps it.
+cat >"$T/bin/cont-claude" <<'EOF'
+#!/usr/bin/env bash
+echo "ARGS: ${*:3}" >>"$FAKE_ARGS"
+n=$(( $(cat "$FAKE_N" 2>/dev/null || echo 0) + 1 )); echo $n >"$FAKE_N"
+if [ "$n" -le "${FAKE_CONTS:-1}" ]; then
+  [ "${FAKE_TOLD:-1}" = 1 ] && printf 'turns=9\ntold=1\n' >"$LOOP_TURN_STATE"
+  printf '\n### %s — %s — 2026-11-29 00:00 UTC\n- Did: half\n' "$LOOP_STEP_ID" "${FAKE_STATUS:-CONTINUE}" >>loop/PROGRESS.md
+  git add loop/PROGRESS.md && git commit -qm "chore(loop): continue $LOOP_STEP_ID"
+  printf '{"type":"system","subtype":"init","session_id":"sess-c%s"}\n' "$$"
+  printf '{"type":"result","subtype":"success","is_error":%s,"num_turns":7,"result":"handing off\\nSTEP_CONTINUE %s","session_id":"sess-c%s","total_cost_usd":0.1,"usage":{"input_tokens":1,"output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0},"modelUsage":{}}\n' "${FAKE_ISERR:-false}" "$LOOP_STEP_ID" "$$"
+  exit "${FAKE_RC:-0}"
+fi
+FAKE_ARGS=/dev/null exec "$JSON_CLAUDE" "$@"
+EOF
+chmod +x "$T/bin/cont-claude"
+cont_run() { # <program> <log copy> [env …]: one program with one sonnet-high step, run by cont-claude
+  printf '# Loop tasks — %s\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-high} Long. Verify: true\n' "$1" >"$T/$1.md"
+  loop/new_program.sh "$1" "$T/$1.md" --no-start >/dev/null 2>&1
+  : >"$FAKE_ARGS"; rm -f "$T/cont.n"; local n0; n0="$(wc -l <loop/loop.log)"
+  env "${@:3}" LOOP_CLAUDE_BIN="$T/bin/cont-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/cont.n" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+  tail -n +$((n0 + 1)) loop/loop.log >"$2"
+}
+cont_run cont1 "$T/cont1.log"
+check "continue: told worker's CONTINUE logs 'continue: S001 after 7 turns — fresh session on sonnet-high' (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'continue: S001 after 7 turns — fresh session on sonnet-high' '$T/cont1.log'"
+check "continue: both sessions on the same --model/--effort, no escalation, step done" bash -c "[ \"\$(wc -l <'$FAKE_ARGS')\" -eq 2 ] && [ \"\$(grep -c -- '--model sonnet --effort high' '$FAKE_ARGS')\" -eq 2 ] && ! grep -q escalates '$T/cont1.log' && grep -q 'step done: S001 \[cont1\]' '$T/cont1.log'"
+check "continue: metrics rows are continue, then done, both attempt 1" python3 -c "
+import json,glob; r=[json.loads(l) for l in open(glob.glob('loop/archive/*-cont1/metrics.jsonl')[0])]
+assert [x['outcome'] for x in r]==['continue','done'] and [x['attempt'] for x in r]==[1,1] and r[0]['turns']==7, r"
+check "continue: runner records continues (before the attempt) on every row: 0, then 1" python3 -c "
+import json,glob; r=[json.loads(l) for l in open(glob.glob('loop/archive/*-cont1/metrics.jsonl')[0])]
+assert [x.get('continues') for x in r]==[0,1], r"
+cont_run cont2 "$T/cont2.log" FAKE_TOLD=0
+check "continue: STEP_CONTINUE without told=1 escalates like INCOMPLETE (rc=$rc)" bash -c "[ $rc -eq 0 ] && ! grep -q 'continue: S001 after' '$T/cont2.log' && grep -q 'next attempt escalates to sonnet-xhigh' '$T/cont2.log' && sed -n 2p '$FAKE_ARGS' | grep -q -- '--model sonnet --effort xhigh'"
+cont_run cont3 "$T/cont3.log" FAKE_CONTS=2 LOOP_MAX_CONTINUES=1
+check "continue: LOOP_MAX_CONTINUES=1, second continue logs the limit and escalates (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(grep -c 'continue: S001 after' '$T/cont3.log')\" -eq 1 ] && grep -q 'continue: S001 limit LOOP_MAX_CONTINUES=1 reached; counted as INCOMPLETE' '$T/cont3.log' && grep -q 'next attempt escalates to sonnet-xhigh' '$T/cont3.log' && sed -n 2p '$FAKE_ARGS' | grep -q -- '--effort high' && sed -n 3p '$FAKE_ARGS' | grep -q -- '--effort xhigh'"
+check "continue: metrics outcomes continue, handoff, done" python3 -c "
+import json,glob; r=[json.loads(l) for l in open(glob.glob('loop/archive/*-cont3/metrics.jsonl')[0])]
+assert [x['outcome'] for x in r]==['continue','handoff','done'], r"
+cont_run cont4 "$T/cont4.log" FAKE_ISERR=true FAKE_RC=1
+check "continue: a told CONTINUE from a failed session (exit 1, is_error) is counted and escalates (rc=$rc)" bash -c "[ $rc -eq 0 ] && ! grep -q 'continue: S001 after' '$T/cont4.log' && grep -q 'next attempt escalates to sonnet-xhigh' '$T/cont4.log' && sed -n 2p '$FAKE_ARGS' | grep -q -- '--model sonnet --effort xhigh'"
+cont_run cont5 "$T/cont5.log" FAKE_STATUS=WAITING
+check "continue: a told worker's WAITING entry takes the WAITING path (same rung, no continue) (rc=$rc)" bash -c "[ $rc -eq 0 ] && ! grep -q 'continue: S001' '$T/cont5.log' && ! grep -q escalates '$T/cont5.log' && [ \"\$(grep -c -- '--model sonnet --effort high' '$FAKE_ARGS')\" -eq 2 ] && python3 -c \"
+import json,glob; r=[json.loads(l) for l in open(glob.glob('loop/archive/*-cont5/metrics.jsonl')[0])]
+assert [x['outcome'] for x in r]==['waiting','done'], r\""
+check "trial off (default): metrics rows carry tag_rung and trial_arm off, no trial state" python3 -c "
+import json,glob,os; r=[json.loads(l) for l in open(glob.glob('loop/archive/*-cont1/metrics.jsonl')[0])]
+assert all(x.get('tag_rung')=='sonnet-high' and x.get('trial_arm')=='off' for x in r), r
+assert not os.path.exists('loop/.state/trial') and not os.path.exists('loop/.state/trial-seq')"
+
+# 5a2t. kit 3.1 rung trial selection (S002m): alternate shifts every second eligible step one rung down
+# (never below the floor); pinned steps (tag word pin, default regex) keep their tag; the arm and the
+# alternate counter survive a runner restart; a failed shifted step retries on its tagged rung.
+printf '# Loop tasks — trial1\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high est:5m} Alpha. Verify: true\n- [ ] **S002** {rung:opus-high} Beta. Verify: true\n- [ ] **S003** {rung:sonnet-high pin est:5m} Gamma. Verify: true\n- [ ] **S004** {rung:opus-medium} Review of alpha. Verify: true\n- [ ] **S005** {rung:sonnet-medium} Delta. Verify: true\n- [ ] **S006** {rung:sonnet-high} Epsilon. Verify: true\n' >"$T/trial1.md"
+check "new_program accepts a tag carrying the word pin" loop/new_program.sh trial1 "$T/trial1.md" --no-start
+: >"$FAKE_ARGS"; n0="$(wc -l <loop/loop.log)"
+LOOP_RUNG_TRIAL=alternate MAX_ITERATIONS=1 LOOP_CLAUDE_BIN="$T/bin/json-claude" loop/run_loop.sh >/dev/null 2>&1; rc1=$?
+LOOP_RUNG_TRIAL=alternate LOOP_CLAUDE_BIN="$T/bin/json-claude" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/trial1.log"
+check "trial alternate: runner stopped after one step (rc=$rc1), restarted and finished (rc=$rc)" bash -c "[ $rc1 -eq 3 ] && [ $rc -eq 0 ] && grep -q 'archived program trial1' '$T/trial1.log'"
+check "trial alternate: rungs shifted, control, pinned (tag), pinned (regex), off (floor), shifted" bash -c "sed -n 's/.*--model \\([a-z]*\\) --effort \\([a-z]*\\).*/\\1-\\2/p' '$FAKE_ARGS' | tr '\\n' ' ' | grep -qx 'opus-medium opus-high sonnet-high opus-medium sonnet-medium sonnet-medium '"
+check "trial alternate: trial: log lines for the shifted steps only" bash -c "grep -q 'trial: S001 shifted opus-high -> opus-medium' '$T/trial1.log' && grep -q 'trial: S006 shifted sonnet-high -> sonnet-medium' '$T/trial1.log' && [ \"\$(grep -c 'trial: S00' '$T/trial1.log')\" -eq 2 ]"
+check "trial alternate: arms stored in loop/.state/trial, counter persisted (3 eligible steps)" bash -c "grep -qx 'trial1 S001 shifted opus-high' loop/.state/trial && grep -qx 'trial1 S002 control opus-high' loop/.state/trial && grep -qx 'trial1 S004 pinned opus-medium' loop/.state/trial && [ \"\$(cat loop/.state/trial-seq)\" = 3 ]"
+check "trial alternate: metrics rows carry tag_rung and trial_arm" python3 -c "
+import json,glob; r=[json.loads(l) for l in open(glob.glob('loop/archive/*-trial1/metrics.jsonl')[0])]
+got=[(x['step'],x['rung'],x['tag_rung'],x['trial_arm']) for x in r]
+assert got==[('S001','opus-medium','opus-high','shifted'),('S002','opus-high','opus-high','control'),('S003','sonnet-high','sonnet-high','pinned'),('S004','opus-medium','opus-medium','pinned'),('S005','sonnet-medium','sonnet-medium','off'),('S006','sonnet-medium','sonnet-high','shifted')], got"
+check "trial: status counts no escalation for shifted steps run on their shifted rung" bash -c "python3 loop/status.py trial1 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d[\"escalations\"]==0, d[\"escalations\"]'"
+cont_run trial2 "$T/trial2.log" FAKE_TOLD=0 LOOP_RUNG_TRIAL=all
+check "trial: a failed shifted step retries on its tagged rung (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'trial: S001 shifted sonnet-high -> sonnet-medium' '$T/trial2.log' && grep -q 'next attempt escalates to sonnet-high' '$T/trial2.log' && sed -n 1p '$FAKE_ARGS' | grep -q -- '--model sonnet --effort medium' && sed -n 2p '$FAKE_ARGS' | grep -q -- '--model sonnet --effort high'"
+check "trial: both attempts of the shifted step keep arm shifted" python3 -c "
+import json,glob; r=[json.loads(l) for l in open(glob.glob('loop/archive/*-trial2/metrics.jsonl')[0])]
+assert [(x['rung'],x['tag_rung'],x['trial_arm']) for x in r]==[('sonnet-medium','sonnet-high','shifted'),('sonnet-high','sonnet-high','shifted')], r"
+check "trial: status counts the retry from the shifted rung back to the tagged rung as one escalation" bash -c "python3 loop/status.py trial2 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d[\"escalations\"]==1, d[\"escalations\"]'"
+
+# 5a2s. kit 3.1 rung trial safety stop (S002o): after a `step done:` the runner runs trial-check; past the
+# threshold it sets LOOP_RUNG_TRIAL="off" in loop/models.conf, adds an owner-queue line, commits both as
+# "chore(loop): stop rung trial" and logs "trial stopped: <why>"; the next step runs on its tagged rung.
+# Fixture: an archived program "hist" with 20 shifted steps (<sd> defects) and 20 steps before the trial (2
+# defects, the control arm with mode all). Run: mode all, two opus-high steps. sd=5: after S001 (shifted)
+# 5/21 vs 2/20 -> stop. sd=3: 3/21 is not 50% over 2/20 -> nothing; both steps shifted.
+stop_run() { # <dir> <shifted defects> <models.conf line or ""> [env …]
+  local d="$1" sd="$2" line="$3"; shift 3
+  newrepo "$d" && "$KIT/install.sh" "$d" >/dev/null 2>&1
+  ( cd "$d" || exit 1
+    sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak
+    [ -n "$line" ] && echo "$line" >>loop/models.conf
+    h=loop/archive/2026-01-01-hist; mkdir -p "$h"
+    python3 - "$h" "$sd" <<'PY'
+import json, sys
+d, sd = sys.argv[1], int(sys.argv[2])
+rows = [{"program": "hist", "step": "S%d" % i, "rung": "opus-medium", "outcome": "done", "trial_arm": "shifted", "tag_rung": "opus-high"} for i in range(1, 21)]
+rows += [{"program": "hist", "step": "S%d" % i, "rung": "opus-high", "outcome": "done"} for i in range(21, 41)]
+open(d + "/metrics.jsonl", "w").write("".join(json.dumps(r) + "\n" for r in rows))
+open(d + "/TASKS.md", "w").write("<!-- program: hist -->\n# Loop tasks — hist\n\n## T1\n\n" + "".join("- [x] **S%d** {rung:opus-high} Build %d. Verify: true\n" % (i, i) for i in range(1, 41)))
+open(d + "/PROGRESS.md", "w").write("# Loop progress log\n\n" + "".join("- Defect: important in S%d — x\n" % i for i in [21, 22] + list(range(1, sd + 1))))
+PY
+    git add loop && git commit -qm fixture
+    printf '# Loop tasks — tstop\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high} Alpha. Verify: true\n- [ ] **S002** {rung:opus-high} Beta. Verify: true\n' >"$T/tstop.md"
+    loop/new_program.sh tstop "$T/tstop.md" --no-start >/dev/null 2>&1
+    : >"$d.args"
+    env "$@" FAKE_ARGS="$d.args" LOOP_CLAUDE_BIN="$T/bin/json-claude" loop/run_loop.sh >/dev/null 2>&1 )
+}
+TS="$T/tstop1"; stop_run "$TS" 5 'LOOP_RUNG_TRIAL=all'; rc=$?
+check "trial stop: runner finishes (rc=$rc), loop.log has 'trial stopped: shifted 2.4/10 vs control 1.0/10 over 21/20 steps' after S001's step done" bash -c "[ $rc -eq 0 ] && grep -A3 'step done: S001' '$TS/loop/loop.log' | grep -q 'trial stopped: shifted 2.4/10 vs control 1.0/10 over 21/20 steps' && [ \"\$(grep -c 'trial stopped:' '$TS/loop/loop.log')\" -eq 1 ]"
+check "trial stop: models.conf line replaced by LOOP_RUNG_TRIAL=\"off\" (the only uncommented one)" bash -c "grep -E '^[[:space:]]*(export[[:space:]]+)?LOOP_RUNG_TRIAL=' '$TS/loop/models.conf' | grep -qx 'LOOP_RUNG_TRIAL=\"off\"' && [ \"\$(grep -cE '^[[:space:]]*(export[[:space:]]+)?LOOP_RUNG_TRIAL=' '$TS/loop/models.conf')\" -eq 1 ] && grep -q '^# LOOP_RUNG_TRIAL=off' '$TS/loop/models.conf'"
+check "trial stop: owner-queue line" bash -c "grep -q '^- [0-9-]* · rung trial stopped · tstop · owner: shifted 2.4/10 vs control 1.0/10 over 21/20 steps; review the Quality and Trial tables, set LOOP_RUNG_TRIAL in loop/models.conf to resume · meanwhile: every step runs on its tagged rung\$' '$TS/loop/OWNER_QUEUE.md'"
+check "trial stop: one commit 'chore(loop): stop rung trial' with models.conf and the owner queue, clean tree" bash -c "cd '$TS' && [ \"\$(git log --format=%s | grep -cx 'chore(loop): stop rung trial')\" -eq 1 ] && git show --name-only --format= \"\$(git log --format=%h --grep='stop rung trial' -1)\" | LC_ALL=C sort | tr '\\n' ' ' | grep -qx 'loop/OWNER_QUEUE.md loop/models.conf ' && [ -z \"\$(git status --short)\" ] && [ ! -f loop/.state/runner-commit ]"
+check "trial stop: S001 ran shifted (opus-medium), S002 on its tagged rung (opus-high)" bash -c "sed -n 's/.*--model \\([a-z]*\\) --effort \\([a-z]*\\).*/\\1-\\2/p' '$TS.args' | tr '\\n' ' ' | grep -qx 'opus-medium opus-high '"
+TS="$T/tstop2"; stop_run "$TS" 5 '' LOOP_RUNG_TRIAL=all; rc=$?
+check "trial stop: appends LOOP_RUNG_TRIAL=\"off\" when models.conf has no uncommented line (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'trial stopped: shifted' '$TS/loop/loop.log' && tail -n 1 '$TS/loop/models.conf' | grep -qx 'LOOP_RUNG_TRIAL=\"off\"' && [ -z \"\$(cd '$TS' && git status --short)\" ]"
+TS="$T/tstop3"; stop_run "$TS" 3 'LOOP_RUNG_TRIAL=all'; rc=$?
+check "trial stop: under the threshold nothing changes (rc=$rc): no log line, no queue, no commit, both steps shifted" bash -c "[ $rc -eq 0 ] && ! grep -q 'trial stopped' '$TS/loop/loop.log' && [ ! -f '$TS/loop/OWNER_QUEUE.md' ] && ! (cd '$TS' && git log --format=%s | grep -q 'stop rung trial') && tail -n 1 '$TS/loop/models.conf' | grep -qx 'LOOP_RUNG_TRIAL=all' && sed -n 's/.*--model \\([a-z]*\\) --effort \\([a-z]*\\).*/\\1-\\2/p' '$TS.args' | tr '\\n' ' ' | grep -qx 'opus-medium opus-medium '"
+
+}
+
+# ==== section lean: lean worker keys, MCP allow-list, lean_settings.py (5a3-5a5)
+sec_lean() {
+base_repo
+section_env 1
+c_repo
+# 5a3. kit 3.1 lean worker keys except MCP (S002e): fixture HOME with a user hook, env, statusLine and
+# two enabled plugins; a project settings file. LEAN=0 changes nothing; each lean key adds its switch.
+lean_fixtures
+lean_run lean0 1 "$T/lean0.log" LOOP_WORKER_LEAN=0 LOOP_TURN_BUDGET=0 LOOP_WORKER_CLAUDEAI=0 LOOP_WORKER_MEMORY=0 LOOP_WORKER_HOOKS=0 LOOP_WORKER_PLUGINS_DROP=alpha LOOP_WORKER_MCP=alpha
+check "lean: LOOP_WORKER_LEAN=0 with the other keys set keeps today's argv and env (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -qx '<--dangerously-skip-permissions><--output-format><stream-json><--verbose><--model><sonnet><--effort><high>' '$FAKE_ARGS' && grep -qx 'memory=unset budget=0' '$FAKE_ENV' && [ ! -s '$FAKE_PLIST' ]"
+lean_run lean1 2 "$T/lean1.log" LOOP_WORKER_LEAN=1 LOOP_WORKER_CLAUDEAI=0 LOOP_WORKER_MEMORY=0 LOOP_WORKER_HOOKS=0 LOOP_WORKER_PLUGINS_DROP="alpha nosuch cc-plugin-extra"
+check "lean: CLAUDEAI=0 puts disableClaudeAiConnectors:true and syncClaudeAiSkills:false in the settings file (rc=$rc)" python3 -c "
+import json; d=json.load(open('$FAKE_SET.1'))
+assert $rc==0 and d['disableClaudeAiConnectors'] is True and d['syncClaudeAiSkills'] is False, d"
+check "lean: MEMORY=0 exports CLAUDE_CODE_DISABLE_AUTO_MEMORY=1" grep -qx 'memory=1 budget=50' "$FAKE_ENV"
+check "lean: HOOKS=0 passes --setting-sources \"\" and --settings" bash -c "[ \"\$(grep -c -- '<--setting-sources><><--settings><$PWD/loop/.state/worker-settings.json>' '$FAKE_ARGS')\" -eq 2 ]"
+check "lean: HOOKS=0 settings are user < project merged without hooks or statusLine, plus the kit hook" python3 -c "
+import json; d=json.load(open('$FAKE_SET.1')); s=json.dumps(d)
+assert 'user-hook.sh' not in s and 'proj-hook.sh' not in s and 'statusLine' not in d and 'disableAllHooks' not in d, d
+assert d['env']=={'FOO':'bar'} and d['permissions']['allow']==['Bash(ls)','Bash(git status)'], d
+h=d['hooks']['PostToolUse']; assert list(d['hooks'])==['PostToolUse'] and '$PWD/loop/turn_budget.sh' in h[0]['hooks'][0]['command'], d"
+check "lean: PLUGINS_DROP sets the named plugins false (settings and claude plugin list), keeps the others" python3 -c "
+import json; d=json.load(open('$FAKE_SET.1'))['enabledPlugins']
+assert d=={'alpha@mk':False,'beta@mk2':True,'cc-plugin-extra@builtin':False}, d"
+check "lean: an unknown plugin name is logged once; claude plugin list runs once per runner" bash -c "[ \"\$(grep -c 'lean worker: plugin nosuch not enabled; ignored' '$T/lean1.log')\" -eq 1 ] && [ \"\$(wc -l <'$FAKE_PLIST')\" -eq 1 ] && [ -s '$FAKE_SET.2' ]"
+lean_run lean2 1 "$T/lean2.log" LOOP_WORKER_LEAN=1 LOOP_WORKER_HOOKS=0 LOOP_TURN_BUDGET=0
+check "lean: HOOKS=0 with LOOP_TURN_BUDGET=0 adds disableAllHooks:true and no hooks; CLAUDEAI=1 adds nothing (rc=$rc)" python3 -c "
+import json; d=json.load(open('$FAKE_SET.1'))
+assert $rc==0 and d['disableAllHooks'] is True and 'hooks' not in d and 'disableClaudeAiConnectors' not in d and 'syncClaudeAiSkills' not in d, d"
+lean_run lean3 1 "$T/lean3.log" LOOP_WORKER_LEAN=1
+check "lean: LEAN=1 alone = the kit hook only, no --setting-sources, memory kept (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -qx '<--dangerously-skip-permissions><--output-format><stream-json><--verbose><--model><sonnet><--effort><high><--settings><$PWD/loop/.state/worker-settings.json>' '$FAKE_ARGS' && grep -qx 'memory=unset budget=50' '$FAKE_ENV' && python3 -c \"import json; d=json.load(open('$FAKE_SET.1')); assert list(d)==['hooks'], d\""
+
+# 5a4. kit 3.1 lean MCP allow-list (S002f): fixture ~/.claude.json (user alpha, beta; project entry gamma)
+# and a repo .mcp.json (delta). CLAUDEAI=0 = strict MCP config with only the kept servers; CLAUDEAI=1 =
+# deniedMcpServers for the others plus enabledMcpjsonServers for kept .mcp.json servers.
+printf '{"mcpServers":{"alpha":{"command":"a-srv"},"beta":{"command":"b-srv"}},"projects":{"%s":{"mcpServers":{"gamma":{"command":"g-srv"}}}}}\n' "$PWD" >"$LH/.claude.json"
+printf '{"mcpServers":{"delta":{"command":"d-srv","args":["x"]}}}\n' >.mcp.json
+git add .mcp.json && git commit -qm 'project mcp' -- .mcp.json
+lean_run mcp1 2 "$T/mcp1.log" LOOP_WORKER_LEAN=1 LOOP_WORKER_CLAUDEAI=0 LOOP_WORKER_MCP="alpha delta nosuch"
+check "lean mcp: CLAUDEAI=0 passes --strict-mcp-config --mcp-config worker-mcp.json with only alpha and delta (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(grep -c -- '<--strict-mcp-config><--mcp-config><$PWD/loop/.state/worker-mcp.json>' '$FAKE_ARGS')\" -eq 2 ] && python3 -c \"
+import json; d=json.load(open('$FAKE_SET.mcp.1'))
+assert d=={'mcpServers':{'alpha':{'command':'a-srv'},'delta':{'command':'d-srv','args':['x']}}}, d
+s=json.load(open('$FAKE_SET.1')); assert 'deniedMcpServers' not in s and 'enabledMcpjsonServers' not in s, s\""
+check "lean mcp: an unknown server name is logged once" bash -c "[ \"\$(grep -c 'lean worker: MCP server nosuch not configured; ignored' '$T/mcp1.log')\" -eq 1 ]"
+check "lean: worker settings and MCP config (copies of user config, may hold tokens) are mode 600 (S005)" bash -c "[ -n \"\$(find loop/.state/worker-settings.json -perm 0600)\" ] && [ -n \"\$(find loop/.state/worker-mcp.json -perm 0600)\" ]"
+lean_run mcp2 1 "$T/mcp2.log" LOOP_WORKER_LEAN=1 LOOP_WORKER_MCP="alpha delta nosuch"
+check "lean mcp: CLAUDEAI=1 denies beta and gamma, enables delta, no strict config (rc=$rc)" bash -c "[ $rc -eq 0 ] && ! grep -q -- '--strict-mcp-config' '$FAKE_ARGS' && python3 -c \"
+import json; d=json.load(open('$FAKE_SET.1'))
+assert sorted(x['serverName'] for x in d['deniedMcpServers'])==['beta','gamma'] and d['enabledMcpjsonServers']==['delta'], d\""
+lean_run mcp3 1 "$T/mcp3.log" LOOP_WORKER_LEAN=1 LOOP_WORKER_CLAUDEAI=0 LOOP_WORKER_MCP=""
+check "lean mcp: empty list with CLAUDEAI=0 gives {\"mcpServers\":{}} (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q -- '<--strict-mcp-config><--mcp-config>' '$FAKE_ARGS' && python3 -c \"import json; d=json.load(open('$FAKE_SET.mcp.1')); assert d=={'mcpServers':{}}, d\""
+lean_run mcp4 1 "$T/mcp4.log" LOOP_WORKER_LEAN=0 LOOP_TURN_BUDGET=0 LOOP_WORKER_CLAUDEAI=0 LOOP_WORKER_MCP="alpha"
+check "lean mcp: LEAN=0 adds no MCP flags (rc=$rc)" bash -c "[ $rc -eq 0 ] && ! grep -q -- 'mcp' '$FAKE_ARGS'"
+rm -f "$LH/.claude.json"; git rm -q .mcp.json && git commit -qm 'drop project mcp' -- .mcp.json
+
+# 5a5. kit 4.0 lean_settings.py (S002c): the lean worker's settings writer moved out of run_loop.sh's
+# here-doc into a file both runners call. Fixed fixture, four argument sets: settings file, MCP config
+# and messages must stay byte-identical to the here-doc's output (sha256 recorded from it before the move).
+LS="$T/lsfix"; mkdir -p "$LS/home/.claude" "$LS/cfg" "$LS/repo/.claude"
+printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"u.sh"}]}]},"env":{"A":"1"},"statusLine":{"type":"command","command":"sl"},"enabledPlugins":{"alpha@mk":true,"beta@mk2":true,"off@mk":false},"permissions":{"allow":["Bash(ls)"]},"deniedMcpServers":[{"serverName":"zeta"}]}\n' >"$LS/home/.claude/settings.json"
+printf '{"permissions":{"allow":["Bash(ls)","Bash(git status)"]},"env":{"B":"2"}}\n' >"$LS/repo/.claude/settings.json"
+printf '{"env":{"A":"3"},"enabledMcpjsonServers":["delta"],"hooks":{"PreToolUse":[]}}\n' >"$LS/repo/.claude/settings.local.json"
+printf '{"mcpServers":{"alpha":{"command":"a"},"beta":{"command":"b"}},"projects":{"%s":{"mcpServers":{"gamma":{"command":"g"},"alpha":{"command":"a2"}}}}}\n' "$LS/repo" >"$LS/home/.claude.json"
+printf '{"mcpServers":{"delta":{"command":"d","args":["x"]},"beta":{"command":"b-proj"}}}\n' >"$LS/repo/.mcp.json"
+printf '{"enabledPlugins":{"gamma@mk":true}}\n' >"$LS/cfg/settings.json"
+printf '{"mcpServers":{"omega":{"command":"o"}}}\n' >"$LS/cfg/.claude.json"
+printf '[{"id":"cc-plugin-extra@builtin","enabled":true},{"id":"alpha@other","enabled":true},{"id":"off2@mk","enabled":false}]\n' >"$LS/plist.json"
+ls_case() { # <python file> <case> <cfg dir or ''> <hook> <claudeai> <hooks> <drop> <plist> <keep>: prints the case's sha256
+  local d="$LS/out.$2"; rm -rf "$d"; mkdir -p "$d"
+  ( unset CLAUDE_CONFIG_DIR; [ -n "$3" ] && export CLAUDE_CONFIG_DIR="$3"
+    HOME="$LS/home" python3 "$1" "$d/s.json" "$LS/repo" "$4" "$5" "$6" "$7" "$8" "$d/m.json" "$9" >"$d/msg" 2>&1 )
+  { cat "$d/s.json" 2>/dev/null; echo ---; cat "$d/m.json" 2>/dev/null; echo ---; cat "$d/msg"; } | sha256sum | cut -c1-64
+}
+ls_all() { # <python file>: the four cases' hashes, one per line
+  ls_case "$1" a "" '"/k/turn_budget.sh"' 0 0 "alpha nosuch cc-plugin-extra" "$LS/plist.json" "alpha delta nosuch"
+  ls_case "$1" b "" '' 1 1 "" "" "alpha delta"
+  ls_case "$1" c "" '' 1 0 "beta off" "" ""
+  ls_case "$1" d "$LS/cfg" '"/k/turn_budget.sh"' 0 1 "gamma" "" "omega alpha"
+}
+check "lean_settings.py: four argument sets give byte-identical settings, MCP config and messages to the run_loop.sh here-doc" \
+  bash -c "[ \"\$(printf '%s\n' \$*)\" = '929cbea9a7fe158fb848ef6f302803ac5145bbb3f2d6c7478d63121f301a392a
+163364790970390faccdd1463bf8aef66273d6d4b5b45a33fa227cbdfc7e0932
+ec379c97047dcdb626a00754b8320a0f01cc7a298c34d7ba69330eec80c8a5eb
+98b276069bb302b73f34c4a817940eac68d53f649c3d5427ea3ab55829a486c8' ]" _ $(ls_all "$KIT/lean_settings.py")
+check "lean_settings.py: run_loop.sh calls the file (no here-doc left), install.sh copies it" bash -c "grep -q 'lean_settings.py' '$KIT/run_loop.sh' && ! grep -q \"<<'PY'\" '$KIT/run_loop.sh' && [ -x loop/lean_settings.py ]"
+d="$LS/out.e"; mkdir -p "$d"
+python3 "$KIT/lean_settings.py" "$d/s.json" "$LS/repo" '& pwsh -File x.ps1' 1 1 "" "" "$d/m.json" "" powershell >/dev/null 2>&1
+check "lean_settings.py: an optional 10th argument sets the hook's shell (run_loop.ps1: powershell)" python3 -c "
+import json; h=json.load(open('$d/s.json'))['hooks']['PostToolUse'][0]['hooks'][0]
+assert h=={'type':'command','command':'& pwsh -File x.ps1','shell':'powershell'}, h"
+
+}
+
+# ==== section sandbox: sandboxed workers in run_loop.sh (5a6)
+sec_sandbox() {
+base_repo
+section_env 1
+c_repo
+lean_fixtures
+# 5a6. kit 4.0 sandbox in run_loop.sh (S027, FEATURES § 1.8): off = the 3.x argv byte for byte and no sandbox.py
+# call; repo = the real loop/engine/sandbox.py (fake bwrap/socat, stand-in claude --version) drops
+# --dangerously-skip-permissions, adds --permission-mode dontAsk and merges its settings into the one --settings
+# file; a failing check logs the wait, adds one owner-queue line and starts no worker until it passes.
+mkdir -p "$T/sbin"
+printf '#!/usr/bin/env bash\nc=%q\nn=$(( $(cat "$c" 2>/dev/null || echo 0) + 1 )); echo $n >"$c"\n[ "$n" -le "${FAKE_BWRAP_FAILS:-0}" ] && { echo "bwrap: setting up uid map: Permission denied" >&2; exit 1; }\nexit 0\n' "$T/sbin/bwrap.n" >"$T/sbin/bwrap"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$T/sbin/socat"; chmod +x "$T/sbin/bwrap" "$T/sbin/socat"
+sed -i.bak 's|^if \[ "\$1" = plugin \]|[ "$1" = --version ] \&\& { echo "2.1.400 (Claude Code)"; exit 0; }\nif [ "$1" = plugin ]|' "$T/bin/lean-claude" && rm -f "$T/bin/lean-claude.bak"
+lean_run sbx0 1 "$T/sbx0.log" LOOP_SANDBOX=off LOOP_TURN_BUDGET=0
+check "sandbox off: worker argv byte-identical to 3.x, no sandbox line in the log (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -qx '<--dangerously-skip-permissions><--output-format><stream-json><--verbose><--model><sonnet><--effort><high>' '$FAKE_ARGS' && [ \"\$(wc -l <'$FAKE_ARGS')\" -eq 1 ] && ! grep -q 'sandbox' '$T/sbx0.log'"
+lean_run sbx3 1 "$T/sbx3.log" LOOP_SANDBOX=off LOOP_TURN_BUDGET=0 FAKE_SBX_FAILS=2 ENV_BACKOFF_MAX=1s
+check "sandbox start refused by Claude Code (S028a): environment fault of kind sandbox per refusal, then the step runs (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(grep -c 'environment fault (sandbox: sandbox required but unavailable: sandbox is enabled' '$T/sbx3.log')\" -eq 2 ] && [ \"\$(wc -l <'$FAKE_ARGS')\" -eq 3 ] && grep -q 'step done: S001 \\[sbx3\\]' '$T/sbx3.log'"
+check "sandbox start refused: metrics show 2 env_fault attempts of kind sandbox and no failed attempt" python3 -c "
+import glob, json
+r=[json.loads(l) for f in glob.glob('loop/archive/*-sbx3/metrics.jsonl') for l in open(f) if l.strip()]
+r=[x for x in r if x.get('step')=='S001']
+assert [x.get('env_kind') for x in r if x.get('outcome')=='env_fault']==['sandbox','sandbox'], r
+assert not [x for x in r if x.get('outcome') not in ('env_fault','done')], r"
+check "sandbox: install.sh ships loop/engine/ (sandbox.py, common.py, __init__.py)" bash -c "[ -f loop/engine/sandbox.py ] && [ -f loop/engine/common.py ] && [ -f loop/engine/__init__.py ]"
+if [ "$(uname -s)" = Linux ]; then
+  rm -f "$T/sbin/bwrap.n"
+  lean_run sbx1 1 "$T/sbx1.log" PATH="$T/sbin:$PATH" LOOP_SANDBOX=repo LOOP_SANDBOX_NET=github.com
+  check "sandbox repo: no --dangerously-skip-permissions, --permission-mode dontAsk, exactly one --settings (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(wc -l <'$FAKE_ARGS')\" -eq 1 ] && ! grep -q 'dangerously' '$FAKE_ARGS' && grep -q '<--permission-mode><dontAsk>' '$FAKE_ARGS' && [ \"\$(grep -o '<--settings>' '$FAKE_ARGS' | wc -l)\" -eq 1 ] && grep -q 'sandbox: repo\$' '$T/sbx1.log'"
+  check "sandbox repo: the --settings file holds sandbox, permissions and the turn-budget hook" python3 -c "
+import json; d=json.load(open('$FAKE_SET.1'))
+assert d['sandbox']['enabled'] is True and d['sandbox']['network']['allowedDomains']==['github.com'], d
+assert 'Bash' in d['permissions']['allow'] and 'Agent' in d['permissions']['deny'], d
+assert 'PostToolUse' in d['hooks'], d"
+  check "sandbox repo: metrics record the mode" bash -c "cat loop/archive/*-sbx1/metrics.jsonl | grep '\"step\": *\"S001\"' | grep -q '\"sandbox\": *\"repo\"'"
+  rm -f "$T/sbin/bwrap.n"
+  lean_run sbx2 1 "$T/sbx2.log" PATH="$T/sbin:$PATH" LOOP_SANDBOX=repo FAKE_BWRAP_FAILS=3 ENV_BACKOFF_MAX=1s
+  check "sandbox check failing: one 'unavailable … waiting' line, the 3.x wait line per wait, no worker until it passes (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(grep -c 'sandbox: unavailable (bubblewrap cannot start a sandbox (bwrap: setting up uid map: Permission denied; ' '$T/sbx2.log')\" -eq 1 ] && [ \"\$(grep -c 'environment fault (sandbox: bubblewrap cannot start' '$T/sbx2.log')\" -eq 3 ] && grep -A3 'wait 3)' '$T/sbx2.log' | grep -q 'sandbox: repo' && [ \"\$(wc -l <'$FAKE_ARGS')\" -eq 1 ] && grep -q 'step done: S001 \\[sbx2\\]' '$T/sbx2.log'"
+  check "sandbox check failing: one owner-queue line naming the mode and reason" bash -c "[ \"\$(grep -c '· sandbox repo unavailable: bubblewrap cannot start a sandbox .* · sbx2 · owner: install what is missing or set LOOP_SANDBOX=off · meanwhile: nothing runs\$' loop/OWNER_QUEUE.md)\" -eq 1 ]"
+  check "sandbox check failing: the runner commits the owner-queue line (clean tree)" bash -c "git log --format=%s -- loop/OWNER_QUEUE.md | grep -qx 'chore(loop): sandbox repo unavailable \\[sbx2\\]' && [ -z \"\$(git status --short -- loop/OWNER_QUEUE.md)\" ]"
+fi
+
+}
+
+# ==== section metrics: worker stream, metrics, calibration, rung trial tables (5b, 5c)
+sec_metrics() {
+base_repo
+section_env 2
+c_repo
+# 5b. kit 3.0: the worker streams (stream-json). A recorded stream of one run and the json form of the same
+# run: extract gives the same text and info; `live` sums tokens so far (deduplicated by message.id, last
+# usage wins, subagents included); a stream without a result event (killed worker) records the live sum.
+SJ="$T/sj"; mkdir -p "$SJ/m-live" "$SJ/m-res"
+RES='{"type":"result","subtype":"success","is_error":false,"num_turns":4,"result":"did it\nSTEP_DONE S001","session_id":"sess-sj","total_cost_usd":0.5,"usage":{"input_tokens":10,"output_tokens":20,"cache_creation_input_tokens":30,"cache_read_input_tokens":40},"modelUsage":{"m-main":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":40,"cacheCreationInputTokens":30,"costUSD":0.4},"m-sub":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4,"costUSD":0.1}}}'
+cat >"$SJ/events" <<'EOF'
+{"type":"system","subtype":"init","session_id":"sess-sj","model":"m-main","tools":[]}
+{"type":"assistant","message":{"id":"msg_1","model":"m-main","role":"assistant","content":[{"type":"text","text":"working"}],"usage":{"input_tokens":5,"output_tokens":1,"cache_creation_input_tokens":10,"cache_read_input_tokens":0}},"parent_tool_use_id":null,"session_id":"sess-sj"}
+{"type":"assistant","message":{"id":"msg_1","model":"m-main","role":"assistant","content":[{"type":"tool_use","id":"tu1","name":"Task","input":{}}],"usage":{"input_tokens":5,"output_tokens":7,"cache_creation_input_tokens":10,"cache_read_input_tokens":0}},"parent_tool_use_id":null,"session_id":"sess-sj"}
+{"type":"stream_event","event":{"type":"message_start"},"session_id":"sess-sj"}
+{"type":"assistant","message":{"id":"msg_2","model":"m-sub","role":"assistant","content":[{"type":"text","text":"sub"}],"usage":{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":4,"cache_read_input_tokens":3}},"parent_tool_use_id":"tu1","session_id":"sess-sj"}
+warning: a line on stderr
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"API Error: 529 overloaded. You have hit your usage limit · resets 3pm"}]},"parent_tool_use_id":null,"session_id":"sess-sj"}
+{"type":"assistant","message":{"id":"msg_3","model":"m-main","role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":2,"output_tokens":3,"cache_creation_input_tokens":0,"cache_read_input_tokens":20}},"parent_tool_use_id":null,"session_id":"sess-sj"}
+EOF
+{ cat "$SJ/events"; printf '%s\n' "$RES"; } >"$SJ/stream.raw"
+{ echo 'warning: a line on stderr'; printf '%s\n' "$RES"; } >"$SJ/json.raw"
+cp "$SJ/events" "$SJ/killed.raw"
+{ cat "$SJ/events"; printf '%s\n' "$RES" | sed -e 's/"is_error":false/"is_error":true/' -e 's/"result":"[^"]*"/"result":"You have hit your usage limit · resets 11:59pm (UTC)"/'; } >"$SJ/limit.raw"
+for f in stream json killed limit; do python3 loop/loop_metrics.py extract "$SJ/$f.raw" "$SJ/$f.txt" "$SJ/$f.info"; done
+check "stream-json: extract gives the same text and info as the json form of the same run" bash -c "cmp -s '$SJ/stream.txt' '$SJ/json.txt' && cmp -s <(grep -v '^base_context=' '$SJ/stream.info') '$SJ/json.info' && [ \"\$(cat '$SJ/stream.txt')\" = \"\$(printf 'warning: a line on stderr\\ndid it\\nSTEP_DONE S001')\" ] && grep -qx 'tokens_total=110' '$SJ/stream.info' && grep -qx 'session_id=sess-sj' '$SJ/stream.info'"
+check "stream-json: live sums tokens so far, deduplicated by message.id (last usage wins), subagents included" bash -c "[ \"\$(python3 loop/loop_metrics.py live '$SJ/stream.raw')\" = '57 m-main,m-sub' ] && [ \"\$(python3 loop/loop_metrics.py live '$SJ/killed.raw')\" = '57 m-main,m-sub' ] && [ \"\$(python3 loop/loop_metrics.py live '$SJ/json.raw')\" = '0 -' ] && [ \"\$(python3 loop/loop_metrics.py live '$SJ/missing.raw')\" = '0 -' ]"
+python3 loop/loop_metrics.py record "$SJ/m-live" "$SJ/killed.info" step=S001 outcome=killed rc=124
+python3 loop/loop_metrics.py record "$SJ/m-res" "$SJ/stream.info" step=S001 outcome=done rc=0
+check "stream-json: killed worker (no result event) → text only non-JSON lines; live sum recorded, tokens_source=live" python3 -c "
+import json; t=open('$SJ/killed.txt').read(); assert t=='warning: a line on stderr\n', repr(t)
+assert 'json=0' in open('$SJ/killed.info').read().split()
+r=json.loads(open('$SJ/m-live/metrics.jsonl').read()); assert r['tokens_total']==57 and r['tokens_source']=='live' and r['cost_usd'] is None, r
+assert r['per_model']['m-main']['total']==47 and r['per_model']['m-sub']['total']==10 and r['tokens']['cache_read']==23, r
+q=json.loads(open('$SJ/m-res/metrics.jsonl').read()); assert q['tokens_total']==110 and q['tokens_source']=='result' and q['session_id']=='sess-sj', q"
+# 5c. kit 3.1 metrics (S002g): base_context = input + cache creation + cache read of the first assistant
+# event (result and live paths; none without assistant events); record keeps base_context and continues as ints
+check "metrics: extract writes base_context of the first assistant event (5+10+0), also for a killed worker" bash -c "grep -qx 'base_context=15' '$SJ/stream.info' && grep -qx 'base_context=15' '$SJ/killed.info' && ! grep -q '^base_context=' '$SJ/json.info'"
+mkdir -p "$SJ/m-bc"; python3 loop/loop_metrics.py record "$SJ/m-bc" "$SJ/stream.info" step=S001 outcome=done continues=2
+python3 loop/loop_metrics.py record "$SJ/m-bc" "$SJ/json.info" step=S001 outcome=done continues=x
+check "metrics: record stores base_context and continues as ints (absent base_context not written)" python3 -c "
+import json; r=[json.loads(l) for l in open('$SJ/m-bc/metrics.jsonl')]
+assert r[0]['base_context']==15 and r[0]['continues']==2, r[0]
+assert 'base_context' not in r[1] and r[1]['continues'] is None, r[1]
+q=json.loads(open('$SJ/m-live/metrics.jsonl').read()); assert q['base_context']==15, q"
+check "stream-json: a usage limit in the result is still detected; limit or API-error text inside events is not" bash -c "tail -n 5 '$SJ/limit.txt' | grep -qiE '(hit|reached|exceeded) your .*limit|usage limit|rate limit' && grep -qx 'is_error=1' '$SJ/limit.info' && ! grep -qiE 'limit|API Error' '$SJ/killed.txt' '$SJ/stream.txt'"
+# end to end: the runner names the raw file in loop/.state/current (out=); a worker killed at the safety
+# cap records the live sum (tokens_source=live), the finished retry the result's (tokens_source=result)
+cat >"$T/bin/skill-claude" <<'EOF'
+#!/usr/bin/env bash
+n=$(( $(cat "$FAKE_N" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE_N"
+if [ "$n" -eq 1 ]; then
+  printf '{"type":"system","subtype":"init","session_id":"sess-k"}\n'
+  printf '{"type":"assistant","message":{"id":"msg_k1","model":"m-main","usage":{"input_tokens":1,"output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}\n'
+  printf '{"type":"assistant","message":{"id":"msg_k1","model":"m-main","usage":{"input_tokens":1,"output_tokens":9,"cache_creation_input_tokens":0,"cache_read_input_tokens":200}}}\n'
+  o="$(sed -n 's/^out=//p' loop/.state/current)"
+  { [ -f "$o" ] && echo "out=ok"; python3 loop/loop_metrics.py live "$o"; } >"$FAKE_LIVE" 2>&1
+  sleep 30
+fi
+FAKE_ARGS=/dev/null exec "$JSON_CLAUDE" "$@"
+EOF
+chmod +x "$T/bin/skill-claude"
+printf '# Loop tasks — skl\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high} Killed once. Verify: true\n' >"$T/skl.md"
+loop/new_program.sh skl "$T/skl.md" --no-start >/dev/null 2>&1; rm -f "$T/skl.n"
+LOOP_CLAUDE_BIN="$T/bin/skill-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/skl.n" FAKE_LIVE="$T/skl.live" ITERATION_TIMEOUT=3s loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "stream-json: current names the running attempt's raw file (out=); live reads it mid-run" bash -c "[ \"\$(cat '$T/skl.live')\" = \"\$(printf 'out=ok\\n210 m-main')\" ]"
+check "stream-json: safety-cap kill records the live sum, the retry the result (rc=$rc)" python3 -c "
+import json,glob; r=[json.loads(l) for l in open(glob.glob('loop/archive/*-skl/metrics.jsonl')[0])]
+assert [(x['outcome'],x['tokens_total'],x['tokens_source']) for x in r]==[('killed',210,'live'),('done',110,'result')], r"
+
+# estimates: tag beats calibration beats defaults; calibration after 5 finished samples
+mkdir -p "$T/cal"; for i in 1 2 3 4 5; do echo '{"rung":"sonnet-medium","outcome":"done","secs":100,"tokens_total":1000}' >>"$T/cal/metrics.jsonl"; done
+check "estimate: calibrated median after 5 samples" bash -c "[ \"\$(python3 loop/loop_metrics.py estimate '$T/cal' sonnet-medium)\" = '100 1000 calibrated(5)' ]"
+check "estimate: step tag overrides calibration" bash -c "[ \"\$(python3 loop/loop_metrics.py estimate '$T/cal' sonnet-medium '{rung:sonnet-medium est:3m tok:2M}')\" = '180 2000000 tag' ]"
+check "estimate: default guess for an uncalibrated rung" bash -c "python3 loop/loop_metrics.py estimate '$T/cal' opus-high | grep -q ' default$'"
+# calibration table (S002h): unit = done row + its continue rows (same program, step, attempt); other outcomes
+# ignored; active + archived metrics; p75 = statistics.quantiles inclusive; few data under 5 done steps
+CB="$T/calib/loop"; mkdir -p "$CB/archive/2026-01-01-p0"; cp loop/status.py loop/loop_metrics.py loop/loop_os.py "$CB/"
+cbrow() { printf '{"program":"%s","step":"%s","attempt":%s,"rung":"%s","outcome":"%s","secs":%s,"tokens_total":%s,"num_turns":%s}\n' "$@"; }
+{ cbrow p1 S1 1 opus-high done 600 1000000 10; cbrow p1 S1 1 opus-high continue 120 500000 5
+  cbrow p1 S2 1 opus-high done 300 2000000 20; cbrow p1 S2 2 opus-high continue 9999 9000000 99
+  cbrow p1 S3 0 opus-high failed 5000 7000000 70; cbrow p1 S3 1 opus-high done 900 3000000 30
+  cbrow p1 S4 1 opus-high done 1200 4000000 40; } >"$CB/metrics.jsonl"
+{ cbrow p0 S5 1 opus-high done 480 5000000 52; cbrow p0 S6 1 opus-high done 720 6000000 61
+  cbrow p0 S7 1 sonnet-high done 300 0 0; cbrow p0 S8 1 sonnet-high done 600 2000000 8; } >"$CB/archive/2026-01-01-p0/metrics.jsonl"
+(cd "$T/calib" && python3 loop/status.py --calibration --json >"$T/calib.json" 2>&1; python3 loop/status.py --calibration >"$T/calib.md" 2>&1)
+check "calibration JSON: medians and p75 per rung, continue joined, failed and unjoined rows ignored, few data" python3 -c "
+import json; d=json.load(open('$T/calib.json'))
+assert [r['rung'] for r in d]==['sonnet-high','opus-high'], d
+s,o=d
+assert o=={'rung':'opus-high','done':6,'minutes_median':12.0,'minutes_p75':14.25,'tokens_median':3500000,'tokens_p75':4750000,'turns_median':35,'turns_p75':49,'few_data':False}, o
+assert s=={'rung':'sonnet-high','done':2,'minutes_median':7.5,'minutes_p75':8.75,'tokens_median':2000000,'tokens_p75':2000000,'turns_median':8,'turns_p75':8,'few_data':True}, s"
+check "calibration Markdown: header columns and rows" bash -c "grep -qxF '| Rung | Done | Min median | Min p75 | Tokens median | Tokens p75 | Turns median | Turns p75 | Note |' '$T/calib.md' && grep -qxF '| opus · high | 6 | 12.0 | 14.2 | 3.5M | 4.8M | 35 | 49 |  |' '$T/calib.md' && grep -qxF '| sonnet · high | 2 | 7.5 | 8.8 | 2.0M | 2.0M | 8 | 8 | few data |' '$T/calib.md'"
+rm -f "$CB/metrics.jsonl"; rm -rf "$CB/archive"
+check "calibration without data: the no-data line" bash -c "(cd '$T/calib' && python3 loop/status.py --calibration) | grep -qxF 'no finished steps yet: use the defaults in loop/TASKS.template.md'"
+
+# Quality table (S002l, docs/lean-workers.md § Quality): active + archived PROGRESS/metrics/TASKS; a defect counts
+# against the named step of the same program, through the rung of its done row; unknown / unfinished -> totals line.
+# Hand computation: opus-high done p1 S1,S2 (retry: S1 handoff) -> 50.0%, crit 1 -> 5.0, imp 1 -> 5.0;
+# sonnet-medium done p1 S2a, p0 S1,S2 (retries: S2a killed, p0 S2 no_progress; continue/limit not) -> 66.7%,
+# crit 0 -> 0.0, imp 2 (p1 S2a, p0 S1) -> 6.7; not attributed 2 (unknown, unfinished S3); follow-ups 1 (S2a; not S4a:
+# S4 mentions review steps but its name, the text before the first ": ", is not a review).
+QB="$T/qual/loop"; mkdir -p "$QB/archive/2026-01-01-0001-p0"; cp loop/status.py loop/loop_metrics.py loop/loop_os.py "$QB/"
+qrow() { printf '{"program":"%s","step":"%s","rung":"%s","outcome":"%s","secs":60,"tokens_total":1000}\n' "$@"; }
+{ qrow p1 S1 sonnet-high handoff; qrow p1 S1 opus-high done; qrow p1 S2 opus-high done
+  qrow p1 S2a sonnet-medium killed; qrow p1 S2a sonnet-medium continue; qrow p1 S2a sonnet-medium limit
+  qrow p1 S2a sonnet-medium done; qrow p1 S3 sonnet-medium blocked; } >"$QB/metrics.jsonl"
+printf '<!-- program: p1 -->\n# Loop tasks — p1\n\n## T1 — Work\n\n- [x] **S1** {rung:opus-high} Build a. Verify: true\n- [x] **S2** {rung:opus-high} Review the a work. Verify: true\n- [x] **S2a** {rung:sonnet-medium} Fix the finding. Verify: true\n- [ ] **S3** {rung:sonnet-medium} Build c. Verify: true\n- [ ] **S4** {rung:opus-high} Design x: expand into steps, then review steps. Verify: true\n- [ ] **S4a** {rung:sonnet-high} Build x. Verify: true\n' >"$QB/TASKS.md"
+printf '# Loop progress log\n\n```\n- Defect: <critical|important> in <step id> — <one line>\n```\n\n### S2 — DONE\n- Defect: critical in S1 — wrong total\n- Defect: Important in S1 - missing check\n- Defect: important in unknown — old bug\n### S3 — INCOMPLETE\n- Defect: critical in S3 — half done\n### S2a — DONE\n- Defect: important in S2a — typo in fix\n' >"$QB/PROGRESS.md"
+{ qrow p0 S1 sonnet-medium done; qrow p0 S2 sonnet-medium no_progress; qrow p0 S2 sonnet-medium done; } >"$QB/archive/2026-01-01-0001-p0/metrics.jsonl"
+printf '<!-- program: p0 -->\n# Loop tasks — p0\n\n## T1\n\n- [x] **S1** {rung:sonnet-medium} Build b. Verify: true\n- [x] **S2** {rung:sonnet-medium} Build d. Verify: true\n' >"$QB/archive/2026-01-01-0001-p0/TASKS.md"
+printf '# Loop progress log\n\n### S2 — DONE\n- Defect: important in S1 — off by one\n' >"$QB/archive/2026-01-01-0001-p0/PROGRESS.md"
+(cd "$T/qual" && python3 loop/status.py --json >"$T/qual.json" 2>&1; python3 loop/status.py >"$T/qual.md" 2>&1)
+check "quality JSON: retry rate, Critical /10, Important /10 per rung; unattributed defects and review follow-ups" python3 -c "
+import json; q=json.load(open('$T/qual.json'))['quality']
+assert q['rows']==[{'rung':'sonnet-medium','done':3,'retries':2,'retry_rate':66.7,'critical':0,'important':2,'critical_per_10':0.0,'important_per_10':6.7},
+ {'rung':'opus-high','done':2,'retries':1,'retry_rate':50.0,'critical':1,'important':1,'critical_per_10':5.0,'important_per_10':5.0}], q
+assert q['defects_unattributed']==2 and q['followups_by_reviews']==1, q"
+check "quality Markdown: heading, rows and totals line" bash -c "grep -qxF '**Quality**' '$T/qual.md' && grep -qxF '| Rung | Done | Retry rate | Critical /10 | Important /10 |' '$T/qual.md' && grep -qxF '| sonnet · medium | 3 | 66.7% | 0.0 | 6.7 |' '$T/qual.md' && grep -qxF '| opus · high | 2 | 50.0% | 5.0 | 5.0 |' '$T/qual.md' && grep -qF 'defects not attributed: 2 (unknown or unfinished steps)' '$T/qual.md' && grep -qF 'follow-ups inserted by reviews: 1' '$T/qual.md'"
+
+# Trial table and trial check (S002n, docs/lean-workers.md § Rung trial): per arm of the step's done row (rows
+# without trial_arm = off); per-step tokens / cost = sums over all the step's rows; defects through the done row.
+# Hand computation: shifted S1..S20 (S1 = handoff 500 + done 1000 -> 1500, $0.15; Si = 1000*i, $0.1*i) -> done 20,
+# retries 1 = 5.0%, median tokens (10000+11000)/2 = 10500, median cost (1.0+1.1)/2 = 1.05; control S21..S40 (2000,
+# $0.5) -> median 2000, $0.5; off S41 (3000, $0.3). Defects: control 2 -> 1.0/10; shifted 5 -> 2.5/10 > 1.5 x 1.0 and
+# 5 - 0.1 x 20 = 3 >= 2 -> stop; shifted 3 -> 1.5/10, not more than 50% over -> nothing.
+TB="$T/trialt/loop"; mkdir -p "$TB"; cp loop/status.py loop/loop_metrics.py loop/loop_os.py "$TB/"
+python3 - "$TB" <<'PY'
+import json, sys
+d = sys.argv[1]
+rows = [{"program": "p1", "step": "S1", "rung": "sonnet-high", "outcome": "handoff", "tokens_total": 500, "cost_usd": 0.05, "trial_arm": "shifted", "tag_rung": "opus-medium"}]
+for i in range(1, 21):
+    rows.append({"program": "p1", "step": "S%d" % i, "rung": "sonnet-high", "outcome": "done", "tokens_total": 1000 * i, "cost_usd": round(0.1 * i, 2), "trial_arm": "shifted", "tag_rung": "opus-medium"})
+    rows.append({"program": "p1", "step": "S%d" % (i + 20), "rung": "opus-medium", "outcome": "done", "tokens_total": 2000, "cost_usd": 0.5, "trial_arm": "control", "tag_rung": "opus-medium"})
+rows.append({"program": "p1", "step": "S41", "rung": "opus-high", "outcome": "done", "tokens_total": 3000, "cost_usd": 0.3})
+open(d + "/metrics.jsonl", "w").write("".join(json.dumps(r) + "\n" for r in rows))
+steps = ["S%d" % i for i in range(1, 42)]
+open(d + "/TASKS.md", "w").write("<!-- program: p1 -->\n# Loop tasks — p1\n\n## T1\n\n" + "".join("- [x] **%s** {rung:opus-medium} Build %s. Verify: true\n" % (s, s) for s in steps))
+PY
+trial_progress() { { printf '# Loop progress log\n\n### S21 — DONE\n- Defect: critical in S21 — a\n- Defect: important in S22 — b\n'
+  for i in $(seq 1 "$1"); do printf -- '- Defect: important in S%s — c\n' "$i"; done; } >"$TB/PROGRESS.md"; }
+trial_progress 5
+(cd "$T/trialt" && python3 loop/status.py --json >"$T/trial.json" 2>&1; python3 loop/status.py >"$T/trial.md" 2>&1)
+check "trial JSON: per arm done, retry rate, Crit+Imp /10, median tokens and cost-eq. per step" python3 -c "
+import json; t=json.load(open('$T/trial.json'))['trial']
+assert t['rows']==[{'arm':'shifted','done':20,'retries':1,'retry_rate':5.0,'defects':5,'defects_per_10':2.5,'median_tokens':10500,'median_cost':1.05},
+ {'arm':'control','done':20,'retries':0,'retry_rate':0.0,'defects':2,'defects_per_10':1.0,'median_tokens':2000,'median_cost':0.5},
+ {'arm':'off','done':1,'retries':0,'retry_rate':0.0,'defects':0,'defects_per_10':0.0,'median_tokens':3000,'median_cost':0.3}], t"
+check "trial Markdown: heading and rows" bash -c "grep -qxF '**Trial**' '$T/trial.md' && grep -qxF '| Arm | Done | Retry rate | Crit+Imp /10 | Median tokens / step | Median cost-eq. / step |' '$T/trial.md' && grep -qxF '| shifted | 20 | 5.0% | 2.5 | 10k | \$1.05 |' '$T/trial.md' && grep -qxF '| control | 20 | 0.0% | 1.0 | 2k | \$0.50 |' '$T/trial.md'"
+check "trial-check past the threshold prints stop <why>" bash -c "[ \"\$(LOOP_RUNG_TRIAL= python3 '$TB/loop_metrics.py' trial-check '$TB' alternate)\" = 'stop shifted 2.5/10 vs control 1.0/10 over 20/20 steps' ]"
+trial_progress 3
+check "trial-check just under the threshold prints nothing" bash -c "out=\$(python3 '$TB/loop_metrics.py' trial-check '$TB' alternate) && [ -z \"\$out\" ]"
+trial_progress 5; grep -v '"step": "S40"' "$TB/metrics.jsonl" >"$TB/m2"; mv "$TB/m2" "$TB/metrics.jsonl"
+check "trial-check with fewer than 20 control steps prints nothing" bash -c "out=\$(python3 '$TB/loop_metrics.py' trial-check '$TB' alternate) && [ -z \"\$out\" ]"
+
+# current step in the table while a step runs
+printf '# Loop tasks — cur\n\n## Context loading\n- none\n\n## T7 — Current area\n\n- [ ] **S001** {rung:sonnet-medium est:10m tok:1M} First thing to do. Verify: true\n- [ ] **S002** Second. Verify: true\n' >"$T/cur.md"
+loop/new_program.sh cur "$T/cur.md" --no-start >/dev/null 2>&1
+mkdir -p loop/.state; printf 'program=cur\nstep=S001\nrung=sonnet-high\nbase_rung=sonnet-medium\nattempt=2\nresumed=0\nstarted=%s\n' $(( $(date +%s) - 300 )) >loop/.state/current
+(exec 9>loop/.lock; flock 9; exec sleep 60) & hold=$!; sleep 1
+python3 loop/status.py >"$T/cur.txt" 2>&1
+python3 loop/status.py --steps >"$T/steps.txt" 2>&1; loop/start.sh --steps --all-steps >"$T/steps-all.txt" 2>&1
+NO_COLOR=1 python3 loop/dashboard.py --once >"$T/dash.txt" 2>&1
+NO_COLOR=1 python3 loop/dashboard.py --once --pending >"$T/dash-pending.txt" 2>&1
+python3 loop/status.py --json >"$T/cur.json" 2>&1
+(cd loop && python3 -B -c "
+import dashboard as d, json, os
+st = json.load(open('$T/cur.json'))
+old = {'remaining_list': [{k: v for k, v in x.items() if k not in ('est_tokens', 'section')} for x in st['remaining_list']]}
+print(json.dumps(d.pending_steps(os.path.dirname(os.getcwd()), old)))
+" >"$T/dash-fallback.json" 2>&1)
+kill "$hold" 2>/dev/null; wait "$hold" 2>/dev/null
+check "status --steps: steps finished, the running step, the remaining steps" bash -c "grep -qE '^- \\*\\*Finished:\\*\\* (0 / 2 \\(0%\\)|[0-9]+ / [0-9]+ steps of the build .* this program \\([0-9]+ of [0-9]+\\): 0 / 2 \\(0%\\))$' '$T/steps.txt' && grep -qxF -- '- **Running:** S001 — First thing to do · sonnet · high, attempt 2 · 5m of ~10m' '$T/steps.txt' && grep -qE '^- \\*\\*Remaining:\\*\\* 1 (in this program )?after the running step' '$T/steps.txt' && grep -q '^  - S002 — Second (opus · medium, ~' '$T/steps.txt' && ! grep -qxF '**Done**' '$T/steps.txt'"
+check "dashboard --once: header, running program, running step with its clock, completion" bash -c "grep -q 'LOOP MONITOR' '$T/dash.txt' && grep -q 'runner running' '$T/dash.txt' && grep -qE '5  Step +S001 · First thing to do' '$T/dash.txt' && grep -qE '6  Step time +[0-9]{2}:[0-9]{2}:[0-9]{2}' '$T/dash.txt' && grep -qE '4  Program completion .* 0 / 2 steps' '$T/dash.txt' && grep -q '^TOKENS' '$T/dash.txt' && grep -qE '12 Spent in total' '$T/dash.txt' && ! grep -q Traceback '$T/dash.txt'"
+check "dashboard --once: panel 21 lists the pending step with model, effort, expected time, tokens and phase heading" bash -c "grep -qE '21 Pending steps +1 steps +expected [0-9]' '$T/dash.txt' && grep -qxF '  ── T7 — Current area' '$T/dash.txt' && grep -qE '^  S002 +opus +medium +[0-9hm ]+ +[0-9.]+[kMB]? +Second$' '$T/dash.txt' && grep -q 'p lists every pending step' '$T/dash.txt'"
+check "dashboard --once --pending: the pending-steps view" bash -c "grep -qE '^  S002 +opus +medium ' '$T/dash-pending.txt' && grep -q 'p back' '$T/dash-pending.txt' && ! grep -q '^TOKENS' '$T/dash-pending.txt' && ! grep -q Traceback '$T/dash-pending.txt'"
+check "status --json: remaining_list carries est_tokens and section" python3 -c "
+import json; r=json.load(open('$T/cur.json'))['remaining_list']
+assert len(r)==1 and r[0]['id']=='S002' and r[0]['est_tokens'] > 0 and r[0]['section']=='T7 — Current area', r"
+check "dashboard fallback for an older status.py: tokens and section from TASKS.md and loop_metrics" python3 -c "
+import json; r=json.load(open('$T/dash-fallback.json')); c=json.load(open('$T/cur.json'))['remaining_list']
+assert r[0]['section']=='T7 — Current area' and r[0]['est_tokens']==c[0]['est_tokens'], (r, c)"
+check "statusline.py saves rate_limits and prints the plan line" bash -c "echo '{\"rate_limits\":{\"five_hour\":{\"used_percentage\":23.5,\"resets_at\":2000000000},\"seven_day\":{\"used_percentage\":41,\"resets_at\":2000000000}}}' | LOOP_PLAN_USAGE='$T/pu.json' python3 '$KIT/statusline.py' | grep -q '5h 24% · week 41%' && grep -q '\"seven_day\"' '$T/pu.json'"
+check "start.sh --steps passes its options to status.py --steps" bash -c "diff <(sed 1d '$T/steps.txt') <(sed 1d '$T/steps-all.txt')"
+check "status table: current step with topic, title, rung, attempt, elapsed vs expected" bash -c "grep -q '^| S001 | T7 — Current area | First thing to do | sonnet · high (planned sonnet · medium), attempt 2 |' '$T/cur.txt' && grep -q '| 5m | 10m | 50% |' '$T/cur.txt'"
+check "status table: remaining steps with expected and projected time" bash -c "grep -q '^| 2 | ' '$T/cur.txt' && grep -qxF '**Remaining by model · effort**' '$T/cur.txt' && grep -q '^| sonnet · medium | 1 |' '$T/cur.txt' && grep -q '^| opus · medium | 1 |' '$T/cur.txt'"
+rm -f loop/.state/current
+check "status.py leaves no __pycache__ in loop/" test ! -e loop/__pycache__
+LOOP_CLAUDE_BIN="$T/bin/json-claude" loop/run_loop.sh >/dev/null 2>&1
+check "working tree clean after the 2.0 programs" bash -c "[ -z \"\$(git status --short)\" ]"
+cd "$T/a/app" || exit 1
+
+}
+
+# ==== section watchdog: watchdog.sh starts the runner only when needed (3d)
+sec_watchdog() {
+base_repo
+section_env 2
+# 3d. kit 3.0: loop/watchdog.sh starts this repo's runner only when there is work, no flag, no runner.
+# Always with the stand-in tmux first on PATH (never the real tmux server).
+newrepo "$T/w/app"; "$KIT/install.sh" "$T/w/app" >/dev/null 2>&1; cd "$T/w/app" || exit 1
+WP="$T/tmuxbin:$PATH"; WSF="$(git rev-parse --absolute-git-dir)/loop-stop"
+wd_active() { bash -c '. loop/lib.sh; loop_runner_active'; }
+wd_wait_idle() { for _ in $(seq 1 60); do wd_active || return 0; sleep 1; done; return 1; }
+wd_lines() { grep -c 'watchdog: started runner' loop/loop.log 2>/dev/null || true; }
+check "install copies watchdog.sh, executable" test -x loop/watchdog.sh
+PATH="$WP" loop/watchdog.sh >/dev/null 2>&1; rc=$?
+check "watchdog: no work → exit 0, no runner, nothing logged (rc=$rc)" bash -c "[ $rc -eq 0 ] && ! grep -qs watchdog: loop/loop.log && ! bash -c '. loop/lib.sh; loop_runner_active'"
+program wd1; loop/new_program.sh wd1 "$T/wd1.md" --no-start >/dev/null
+touch "$WSF"; PATH="$WP" loop/watchdog.sh >/dev/null 2>&1
+check "watchdog: stop flag set → no start, flag kept" bash -c "[ -f '$WSF' ] && ! grep -qs 'watchdog: started' loop/loop.log && ! bash -c '. loop/lib.sh; loop_runner_active'"
+rm -f "$WSF"
+FAKE_SLEEP=4 "$PWD/loop/detach.sh" runner "$PWD/loop/run_loop.sh" >/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do wd_active && break; sleep 1; done
+rpid="$(cat loop/runner.pid)"; PATH="$WP" loop/watchdog.sh >/dev/null 2>&1
+check "watchdog: runner active → no second runner, the first keeps running" bash -c "kill -0 '$rpid' && [ \"\$(grep -c 'watchdog: started runner' loop/loop.log)\" -eq 0 ]"
+loop/waitpid.sh runner 60 >/dev/null
+program wd2; loop/new_program.sh wd2 "$T/wd2.md" --no-start >/dev/null
+FAKE_SLEEP=1 PATH="$WP" loop/watchdog.sh >/dev/null 2>&1; wd_wait_idle
+check "watchdog: work → starts the runner, which finishes it" bash -c "[ \"\$(grep -c 'watchdog: started runner' loop/loop.log)\" -eq 1 ] && ! grep -q '^- \\[ \\]' loop/TASKS.md && [ -z \"\$(git status --short)\" ]"
+program wd3; loop/new_program.sh wd3 "$T/wd3.md" --no-start >/dev/null; n0="$(wd_lines)"
+FAKE_SLEEP=2 PATH="$WP" loop/watchdog.sh >/dev/null 2>&1 & w1=$!
+FAKE_SLEEP=2 PATH="$WP" loop/watchdog.sh >/dev/null 2>&1 & w2=$!
+wait "$w1" "$w2"; wd_wait_idle
+check "watchdog: two at once → one start" bash -c "[ \$(( \$(grep -c 'watchdog: started runner' loop/loop.log) - $n0 )) -eq 1 ] && [ \$(grep -c 'started program wd3' loop/loop.log) -eq 1 ] && ! grep -q '^- \\[ \\]' loop/TASKS.md"
+printf '#!/usr/bin/env bash\necho "on_boot ran ${WD_ENV_MARK:-noenv}"\necho "${WD_ENV_MARK:-noenv}" >"%s"\n' "$T/boot.marker" >loop/on_boot.sh
+chmod +x loop/on_boot.sh; git add loop/on_boot.sh && git commit -qm hook -- loop/on_boot.sh
+mkdir -p loop/.state; printf "export WD_ENV_MARK='fromenv'\n" >loop/.state/env
+PATH="$WP" loop/watchdog.sh --boot >/dev/null 2>&1
+check "watchdog --boot, no work: hook not run, one line says why" bash -c "[ ! -e '$T/boot.marker' ] && grep -q 'watchdog: boot: no work' loop/loop.log"
+program wd4; loop/new_program.sh wd4 "$T/wd4.md" --no-start >/dev/null; n0="$(wd_lines)"
+FAKE_SLEEP=1 PATH="$WP" loop/watchdog.sh --boot >/dev/null 2>&1; wd_wait_idle
+check "watchdog --boot: sources .state/env, runs the hook (output in loop.log), then starts" bash -c "[ \"\$(cat '$T/boot.marker')\" = fromenv ] && grep -q 'on_boot ran fromenv' loop/loop.log && grep -q 'watchdog: on_boot.sh exited 0' loop/loop.log && [ \$(( \$(grep -c 'watchdog: started runner' loop/loop.log) - $n0 )) -eq 1 ] && ! grep -q '^- \\[ \\]' loop/TASKS.md"
+rm -f "$T/boot.marker" loop/.state/env; chmod -x loop/on_boot.sh; git commit -qm nohook -- loop/on_boot.sh
+program wd5; loop/new_program.sh wd5 "$T/wd5.md" --no-start >/dev/null; n0="$(wd_lines)"
+FAKE_SLEEP=2 PATH="$WP" loop/watchdog.sh --boot >/dev/null 2>&1
+check "watchdog: the started runner holds neither the watchdog nor the start lock" bash -c "bash -c '. loop/lib.sh; loop_runner_active' && flock -n loop/.state/watchdog.lock true && flock -n loop/.state/start.lock true"
+wd_wait_idle
+check "watchdog --boot: a non-executable hook is not run; the runner starts" bash -c "[ ! -e '$T/boot.marker' ] && [ \$(( \$(grep -c 'watchdog: started runner' loop/loop.log) - $n0 )) -eq 1 ]"
+# S006: a plain (*/5) watchdog that runs first after a reboot runs the hook too (cron may fire it
+# before `@reboot sleep 60 && … --boot`, which then sees the runner active and skips the hook).
+chmod +x loop/on_boot.sh; git commit -qm hook2 -- loop/on_boot.sh
+program wd6; loop/new_program.sh wd6 "$T/wd6.md" --no-start >/dev/null; n0="$(wd_lines)"
+LOOP_BOOT_ID=selftest-boot-1 FAKE_SLEEP=1 PATH="$WP" loop/watchdog.sh >/dev/null 2>&1; wd_wait_idle
+check "watchdog: first plain run after a boot runs the hook, then starts" bash -c "[ -e '$T/boot.marker' ] && grep -q 'watchdog: first run since boot' loop/loop.log && [ \$(( \$(grep -c 'watchdog: started runner' loop/loop.log) - $n0 )) -eq 1 ] && ! grep -q '^- \\[ \\]' loop/TASKS.md"
+rm -f "$T/boot.marker"
+program wd7; loop/new_program.sh wd7 "$T/wd7.md" --no-start >/dev/null; n0="$(wd_lines)"
+LOOP_BOOT_ID=selftest-boot-1 FAKE_SLEEP=1 PATH="$WP" loop/watchdog.sh >/dev/null 2>&1; wd_wait_idle
+check "watchdog: later plain runs in the same boot do not rerun the hook" bash -c "[ ! -e '$T/boot.marker' ] && [ \$(( \$(grep -c 'watchdog: started runner' loop/loop.log) - $n0 )) -eq 1 ]"
+chmod -x loop/on_boot.sh; git commit -qm nohook2 -- loop/on_boot.sh
+# S006: the same with the mkdir/pid fallback for every lock (no flock): two watchdogs → one start.
+export LOOP_NO_FLOCK=1
+program wd8; loop/new_program.sh wd8 "$T/wd8.md" --no-start >/dev/null; n0="$(wd_lines)"
+FAKE_SLEEP=2 PATH="$WP" loop/watchdog.sh >/dev/null 2>&1 & w1=$!
+FAKE_SLEEP=2 PATH="$WP" loop/watchdog.sh >/dev/null 2>&1 & w2=$!
+wait "$w1" "$w2"; wd_wait_idle
+check "watchdog without flock: two at once → one start, work done, no lock dir left" bash -c "[ \$(( \$(grep -c 'watchdog: started runner' loop/loop.log) - $n0 )) -eq 1 ] && [ \$(grep -c 'started program wd8' loop/loop.log) -eq 1 ] && ! grep -q '^- \\[ \\]' loop/TASKS.md && [ ! -e loop/.lock.d ] && [ ! -e loop/.state/watchdog.lock.d ] && [ ! -e loop/.state/start.lock.d ]"
+unset LOOP_NO_FLOCK
+sleep 300 & spid=$!; mkdir -p "$T/pdl.d"; echo "$spid" >"$T/pdl.d/pid"
+check "pid-dir lock: a live pid of another program is stale (pid reuse)" bash -c ". loop/lib.sh; pid_dir_lock '$T/pdl.d' 0 watchdog.sh && [ \"\$(cat '$T/pdl.d/pid')\" = \$\$ ]"
+kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
+check "watchdog tests leave the tree clean" bash -c "[ -z \"\$(git status --short)\" ]"
+
+}
+
+# ==== section autostart: autostart.sh manages only this repo's crontab lines (3e)
+sec_autostart() {
+base_repo
+section_env 2
+# 3e. kit 3.0: loop/autostart.sh manages only this repo's crontab lines. Always with a stand-in
+# crontab first on PATH that reads/writes $FAKE_CRONTAB (never the real user crontab).
+unset LOOP_CRONTAB_BIN
+CP="$T/cronbin:$PATH"; export FAKE_CRONTAB="$T/crontab.txt"; WH="$(bash -c '. loop/lib.sh; path_hash "$REPO_ROOT"')"
+ours() { grep -c "# loop-kit $WH $PWD\$" "$FAKE_CRONTAB" 2>/dev/null || true; }
+check "install copies autostart.sh, executable" test -x loop/autostart.sh
+PATH="$CP" loop/autostart.sh status >"$T/as.out" 2>&1; rc=$?
+check "autostart status, no crontab yet: disabled (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q '^autostart: disabled' '$T/as.out'"
+printf '%s\n' 'MAILTO=""' '0 3 * * * /usr/bin/backup  # a user line' "*/5 * * * * '/elsewhere/app/loop/watchdog.sh' >/dev/null 2>&1 # loop-kit abcdef /elsewhere/app" >"$FAKE_CRONTAB"
+cp "$FAKE_CRONTAB" "$T/crontab.orig"
+PATH="$CP" loop/autostart.sh enable >/dev/null 2>&1; rc1=$?
+PATH="$CP" loop/autostart.sh enable >/dev/null 2>&1; rc2=$?
+check "autostart enable twice → exit 0, our two lines once (rc=$rc1/$rc2)" bash -c "[ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && [ \"\$(grep -c '# loop-kit $WH $PWD\$' '$FAKE_CRONTAB')\" -eq 2 ]"
+check "autostart: @reboot line runs watchdog --boot after a delay" grep -qxF "@reboot sleep 60 && '$PWD/loop/watchdog.sh' --boot >/dev/null 2>&1 # loop-kit $WH $PWD" "$FAKE_CRONTAB"
+check "autostart: */5 line runs the watchdog" grep -qxF "*/5 * * * * '$PWD/loop/watchdog.sh' >/dev/null 2>&1 # loop-kit $WH $PWD" "$FAKE_CRONTAB"
+check "autostart: the user's and another repo's lines kept byte for byte" bash -c "grep -vF '# loop-kit $WH $PWD' '$FAKE_CRONTAB' | cmp -s - '$T/crontab.orig'"
+check "autostart: .state/env holds only PATH and HOME exports" bash -c "f=loop/.state/env; [ -f \$f ] && grep -q \"^export PATH='\" \$f && grep -q \"^export HOME='\" \$f && [ \"\$(grep -v '^#' \$f | grep -cv '^export \\(PATH\\|HOME\\)=')\" -eq 0 ]"
+check "autostart: .state/env PATH has git's directory and the system dirs" bash -c ". loop/.state/env; for d in \"\$(dirname \"\$(command -v git)\")\" /usr/local/bin /usr/bin /bin; do case \":\$PATH:\" in *\":\$d:\"*) ;; *) exit 1 ;; esac; done"
+mkdir -p "$T/projtool" "$T/later"
+PATH="$CP:$T/projtool" loop/autostart.sh enable >/dev/null 2>&1
+check "autostart: .state/env keeps the enabling shell's PATH dirs (project toolchains)" bash -c "PATH=/usr/bin:/bin; . loop/.state/env; case \":\$PATH:\" in *':$T/projtool:'*) ;; *) exit 1 ;; esac"
+check "autostart: sourcing .state/env keeps the caller's own PATH dirs" bash -c "PATH='$T/later':/usr/bin:/bin; . loop/.state/env; case \":\$PATH:\" in *':$T/later:'*) ;; *) exit 1 ;; esac"
+check "autostart: .state/env never copies ANTHROPIC_API_KEY" bash -c "ANTHROPIC_API_KEY=sk-selftest-secret PATH='$CP' loop/autostart.sh enable 2>&1 | grep -q ANTHROPIC_API_KEY && ! grep -q sk-selftest-secret loop/.state/env"
+PATH="$CP" loop/autostart.sh status >"$T/as.out" 2>&1
+check "autostart status: enabled, shows our lines" bash -c "grep -q '^autostart: enabled' '$T/as.out' && [ \"\$(grep -c 'loop-kit $WH' '$T/as.out')\" -eq 2 ]"
+PATH="$CP" loop/autostart.sh disable >/dev/null 2>&1; rc=$?
+check "autostart disable removes only our lines (rc=$rc)" bash -c "[ $rc -eq 0 ] && cmp -s '$FAKE_CRONTAB' '$T/crontab.orig'"
+PATH="$CP" loop/autostart.sh status >"$T/as.out" 2>&1
+check "autostart status after disable: disabled" grep -q '^autostart: disabled' "$T/as.out"
+rm -f "$FAKE_CRONTAB"; PATH="$CP" loop/autostart.sh disable >/dev/null 2>&1; rc=$?
+check "autostart disable with no crontab at all → exit 0 (rc=$rc)" test "$rc" -eq 0
+LOOP_CRONTAB_BIN="$T/no-such-crontab" PATH="$CP" loop/autostart.sh enable >"$T/as.out" 2>&1; rc=$?
+check "autostart: crontab missing → exit 3 with guidance (rc=$rc)" bash -c "[ $rc -eq 3 ] && grep -qi 'install' '$T/as.out'"
+PATH="$CP" loop/autostart.sh bogus >/dev/null 2>&1; rc=$?
+check "autostart: unknown command → usage, non-zero (rc=$rc)" test "$rc" -ne 0
+newrepo "$T/s p/app"; "$KIT/install.sh" "$T/s p/app" >/dev/null 2>&1
+(cd "$T/s p/app" && PATH="$CP" loop/autostart.sh enable >/dev/null 2>&1); rc=$?
+check "autostart: a repo path with a space is quoted (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -qF \"*/5 * * * * '$T/s p/app/loop/watchdog.sh' >/dev/null 2>&1 # loop-kit\" '$FAKE_CRONTAB'"
+newrepo "$T/pct%x/app"; "$KIT/install.sh" "$T/pct%x/app" >/dev/null 2>&1
+cp "$FAKE_CRONTAB" "$T/crontab.before"
+(cd "$T/pct%x/app" && PATH="$CP" loop/autostart.sh enable >/dev/null 2>&1); rc=$?
+check "autostart: a repo path with % is refused, crontab untouched (rc=$rc)" bash -c "[ $rc -eq 2 ] && cmp -s '$FAKE_CRONTAB' '$T/crontab.before'"
+unset FAKE_CRONTAB
+check "autostart tests leave the tree clean" bash -c "[ -z \"\$(git status --short)\" ]"
+cd "$T/a/app" || exit 1
+
+}
+
+# ==== section resume: resume of an interrupted attempt (3f)
+sec_resume() {
+base_repo
+section_env 3
+# 3f. kit 3.0: resume of an interrupted attempt (runner and/or worker killed mid-step). A foreign dirty
+# file (the owner's work in progress, dirty before any program) must survive every case untouched.
+newrepo "$T/r/app"; "$KIT/install.sh" "$T/r/app" >/dev/null 2>&1; cd "$T/r/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+echo "owner's work in progress" >>f; cp f "$T/f.before"
+# Stand-in: runs 1..FAKE_HANG_RUNS write an attempt file and hang (the test kills them); a later run
+# copies the resume note, discards its attempt files (as a worker may), ticks, commits. Every run
+# records an overlap when an earlier run is still alive.
+cat >"$T/bin/resume-claude" <<'EOF'
+#!/usr/bin/env bash
+n=$(( $(cat "$FAKE_N" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE_N"
+for p in $(cat "$FAKE_PIDS" 2>/dev/null); do kill -0 "$p" 2>/dev/null && echo "overlap with $p" >>"$FAKE_OVERLAP"; done
+echo "$$" >>"$FAKE_PIDS"; echo "ARGS: ${*:3}" >>"$FAKE_ARGS"
+if [ "$n" -le "${FAKE_HANG_RUNS:-1}" ]; then
+  printf '{"type":"assistant","message":{"id":"msg_r%s","model":"m-main","usage":{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":3,"cache_read_input_tokens":4}}}\n' "$n"
+  echo "half $n" >"attempt-$n.txt"; trap 'exit 143' TERM; sleep 120 & wait $!; exit 1
+fi
+cp loop/.state/resume-note "$FAKE_NOTE" 2>/dev/null || echo none >"$FAKE_NOTE"
+rm -f attempt-*.txt
+awk 'BEGIN{d=0} !d && /^- \[ \]/ {sub(/^- \[ \]/,"- [x]"); d=1} {print}' loop/TASKS.md >loop/TASKS.md.t && mv loop/TASKS.md.t loop/TASKS.md
+git add loop/TASKS.md && git commit -qm step -- loop/TASKS.md
+if grep -q '^- \[ \]' loop/TASKS.md; then echo STEP_DONE; else echo ALL_TASKS_COMPLETE; fi
+EOF
+chmod +x "$T/bin/resume-claude"
+export FAKE_N="$T/rs.n" FAKE_PIDS="$T/rs.pids" FAKE_OVERLAP="$T/rs.overlap" FAKE_NOTE="$T/rs.note"
+rs_prog() { printf '# Loop tasks — %s\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high} Interrupted step. Verify: true\n' "$1" >"$T/$1.md"
+  loop/new_program.sh "$1" "$T/$1.md" --no-start >/dev/null; rm -f "$FAKE_N" "$FAKE_PIDS" "$FAKE_OVERLAP" "$FAKE_NOTE"; : >"$FAKE_ARGS"; }
+rs_start() { LOOP_CLAUDE_BIN="$T/bin/resume-claude" "$PWD/loop/detach.sh" runner "$PWD/loop/run_loop.sh" >/dev/null; }
+rs_wait_worker() { for _ in $(seq 1 100); do [ "$(wc -l 2>/dev/null <"$FAKE_PIDS" || echo 0)" -ge "$1" ] && grep -q '^worker_pid=' loop/.state/current 2>/dev/null && return 0; sleep 0.1; done; return 1; }
+rs_worker() { sed -n 's/^worker_pid=//p' loop/.state/current; }
+rs_kill_all() { local w; w="$(rs_worker)"; kill -9 -- "-$(cat loop/runner.pid)" 2>/dev/null; kill -9 -- "-$w" 2>/dev/null; loop/waitpid.sh runner 20 >/dev/null; }
+rs_run() { LOOP_CLAUDE_BIN="$T/bin/resume-claude" loop/run_loop.sh >/dev/null 2>&1; }
+foreign_ok() { cmp -s f "$T/f.before" && git diff --cached --quiet -- f && [ "$(git log --format=%h -- f | wc -l | tr -d ' ')" -eq 1 ]; }
+note_section() { awk -v h="$1" 'index($0, h) == 1 {on=1; next} /^[a-z][a-z ]*( \(.*\))?:$/ {on=0} on' "$FAKE_NOTE"; }
+# A: kill -9 of the runner and the worker; a stale index.lock from the killed git
+rs_prog rsa; rs_start; rs_wait_worker 1; rs_kill_all
+check "resume: kill -9 mid-step leaves loop/.state/current with the worker pid and boot id" bash -c "grep -q '^step=S001' loop/.state/current && grep -q '^worker_pid=[0-9]' loop/.state/current && grep -q '^boot_id=' loop/.state/current && [ -e attempt-1.txt ]"
+touch -d '2 minutes ago' "$(git rev-parse --git-dir)/index.lock"
+n0="$(wc -l <loop/loop.log)"; rs_run; rc=$?; tail -n +$((n0 + 1)) loop/loop.log >"$T/rsa.log"
+check "resume: restart logs resuming step S001 (interrupted at …), step completes (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -qE 'resuming step S001 \\(interrupted at [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC\\)' '$T/rsa.log' && grep -q 'step done: S001 \\[rsa\\]' '$T/rsa.log'"
+check "resume: a stale index.lock (older than 60 s) is removed" bash -c "grep -q 'removed stale git lock index.lock' '$T/rsa.log' && [ ! -e \"\$(git rev-parse --git-dir)/index.lock\" ]"
+note_section 'attempt files' >"$T/rsa.af"; note_section 'dirty before the step' >"$T/rsa.db"
+check "resume: the note lists the attempt file, and the foreign file as dirty before" bash -c "grep -q '^step=S001' '$FAKE_NOTE' && grep -q '^reason=interrupted' '$FAKE_NOTE' && grep -qx '?? attempt-1.txt' '$T/rsa.af' && grep -qx ' M f' '$T/rsa.db' && ! grep -q ' f\$' '$T/rsa.af'"
+check "resume: not counted — same rung (opus-high), attempt 1, no escalation" bash -c "sed -n 2p '$FAKE_ARGS' | grep -q -- '--model opus --effort high' && grep -q 'step S001 (1 unchecked) on opus-high, attempt 1' '$T/rsa.log' && ! grep -q escalates '$T/rsa.log'"
+check "resume: no resume note, current or baseline left after the step" bash -c "[ ! -e loop/.state/resume-note ] && [ ! -e loop/.state/current ] && [ ! -e loop/.state/baseline.dirty ]"
+check "resume: the foreign dirty file survives byte for byte, never staged or committed" foreign_ok
+# B: kill -9 of the runner only: the orphan worker is killed before the step runs again
+rs_prog rsb; rs_start; rs_wait_worker 1; w="$(rs_worker)"; kill -9 -- "-$(cat loop/runner.pid)"; loop/waitpid.sh runner 20 >/dev/null
+check "resume: the worker outlives a kill -9 of its runner (orphan)" kill -0 "$w"
+n0="$(wc -l <loop/loop.log)"; rs_run; rc=$?; tail -n +$((n0 + 1)) loop/loop.log >"$T/rsb.log"
+check "resume: the orphan worker is killed first; never two workers at once (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'killed orphan worker $w of step S001' '$T/rsb.log' && ! kill -0 '$w' 2>/dev/null && [ ! -s '$FAKE_OVERLAP' ] && grep -q 'step done: S001 \\[rsb\\]' '$T/rsb.log'"
+# C: the second interruption of the same step counts as a failed attempt (escalates)
+rs_prog rsc; export FAKE_HANG_RUNS=2
+rs_start; rs_wait_worker 1; rs_kill_all; rs_start; rs_wait_worker 2; rs_kill_all
+n0="$(wc -l <loop/loop.log)"; rs_run; rc=$?; tail -n +$((n0 + 1)) loop/loop.log >"$T/rsc.log"; unset FAKE_HANG_RUNS
+check "resume: first interruption free, the second counts and escalates (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'step S001 interrupted 2 times: this interruption counts as a failed attempt; next attempt escalates to opus-xhigh' '$T/rsc.log' && sed -n 2p '$FAKE_ARGS' | grep -q -- '--effort high' && sed -n 3p '$FAKE_ARGS' | grep -q -- '--model opus --effort xhigh'"
+check "resume: the counted interruption records its live tokens (tokens_source=live)" python3 -c "
+import json,glob; r=[json.loads(l) for l in open(glob.glob('loop/archive/*-rsc/metrics.jsonl')[0])]
+i=[(x['tokens_total'],x.get('tokens_source')) for x in r if x['outcome']=='interrupted']; assert i==[(10,'live')], r"
+# D: SIGTERM to the runner and the worker (shutdown) → exit 7, current kept, nothing counted; resumes
+rs_prog rsd; rs_start; rs_wait_worker 1; w="$(rs_worker)"
+n0="$(wc -l <loop/loop.log)"; kill -TERM "$(cat loop/runner.pid)"; kill -TERM -- "-$w"; loop/waitpid.sh runner 30 >/dev/null
+check "resume: SIGTERM mid-step → stop, current kept, nothing counted" bash -c "tail -n +$((n0 + 1)) loop/loop.log | grep -q 'step S001 interrupted by signal; it resumes on the next start' && [ -f loop/.state/current ] && [ ! -s loop/.state/attempts ] && ! tail -n +$((n0 + 1)) loop/loop.log | grep -q escalates"
+n0="$(wc -l <loop/loop.log)"; rs_run; rc=$?
+check "resume: after a SIGTERM stop the next start resumes on the same rung (rc=$rc)" bash -c "[ $rc -eq 0 ] && tail -n +$((n0 + 1)) loop/loop.log | grep -q 'resuming step S001' && sed -n 2p '$FAKE_ARGS' | grep -q -- '--effort high'"
+check "resume: the foreign file survives every resume case untouched" foreign_ok
+# E: a tick that was never committed (worker killed at the safety cap after ticking, a failed commit
+# hook) is not done: the runner un-ticks it and counts the attempt; the retry gets the leftovers as
+# attempt files and finishes the step.
+cat >"$T/bin/nocommit-claude" <<'EOF'
+#!/usr/bin/env bash
+n=$(( $(cat "$FAKE_N" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE_N"; echo "ARGS: ${*:3}" >>"$FAKE_ARGS"
+if [ "$n" -eq 1 ]; then
+  echo half >attempt-nc.txt
+  awk 'BEGIN{d=0} !d && /^- \[ \]/ {sub(/^- \[ \]/,"- [x]"); d=1} {print}' loop/TASKS.md >loop/TASKS.md.t && mv loop/TASKS.md.t loop/TASKS.md
+  echo "STEP_DONE S001"; exit 0
+fi
+cp loop/.state/resume-note "$FAKE_NOTE" 2>/dev/null || echo none >"$FAKE_NOTE"
+rm -f attempt-nc.txt
+awk 'BEGIN{d=0} !d && /^- \[ \]/ {sub(/^- \[ \]/,"- [x]"); d=1} {print}' loop/TASKS.md >loop/TASKS.md.t && mv loop/TASKS.md.t loop/TASKS.md
+git add loop/TASKS.md && git commit -qm step -- loop/TASKS.md
+echo ALL_TASKS_COMPLETE
+EOF
+chmod +x "$T/bin/nocommit-claude"
+rs_prog rse; n0="$(wc -l <loop/loop.log)"; LOOP_CLAUDE_BIN="$T/bin/nocommit-claude" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/rse.log"; note_section 'attempt files' >"$T/rse.af"
+check "uncommitted tick: un-ticked, counted, retried one rung up, then done once (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'un-ticked S001: its tick was never committed' '$T/rse.log' && [ \"\$(cat '$FAKE_N')\" -eq 2 ] && sed -n 2p '$FAKE_ARGS' | grep -q -- '--model opus --effort xhigh' && [ \"\$(grep -c 'step done: S001 \\[rse\\]' '$T/rse.log')\" -eq 1 ] && grep -qx '?? attempt-nc.txt' '$T/rse.af' && [ ! -e attempt-nc.txt ]"
+check "uncommitted tick: the foreign file is untouched" foreign_ok
+check "PROMPT: attempt files outside the step's own work may be the user's; never discarded" grep -q 'may be the user' "$KIT/PROMPT.md"
+# F: loop-owned files (PROGRESS, owner queue) dirty before the step are the loop's, not the owner's:
+# never in the baseline, never attempt or foreign files; the note lists them under "loop files".
+rs_prog rsf; echo "uncommitted entry" >>loop/PROGRESS.md; echo "- queued line" >>loop/OWNER_QUEUE.md
+rs_start; rs_wait_worker 1; rs_kill_all; rs_run; rc=$?
+note_section 'loop files' >"$T/rsf.lf"; note_section 'attempt files' >"$T/rsf.af"; note_section 'dirty before the step' >"$T/rsf.db"; note_section 'foreign files changed' >"$T/rsf.fc"
+check "loop files: listed only under \"loop files\", attempt file under attempt files, foreign file only dirty before (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -qx ' M loop/PROGRESS.md' '$T/rsf.lf' && grep -qx '?? loop/OWNER_QUEUE.md' '$T/rsf.lf' && [ \"\$(wc -l <'$T/rsf.lf')\" -eq 2 ] && grep -qx '?? attempt-1.txt' '$T/rsf.af' && [ \"\$(wc -l <'$T/rsf.af')\" -eq 1 ] && [ \"\$(cat '$T/rsf.db')\" = ' M f' ] && [ ! -s '$T/rsf.fc' ] && [ \"\$(grep -c 'loop/PROGRESS.md' '$FAKE_NOTE')\" -eq 1 ] && [ \"\$(grep -c 'loop/OWNER_QUEUE.md' '$FAKE_NOTE')\" -eq 1 ]"
+check "loop files: the note's header names the section" grep -q "^loop files (the loop's own; keep their changes and commit them with your step):\$" "$FAKE_NOTE"
+echo "another entry" >>loop/PROGRESS.md; echo "- another line" >>loop/OWNER_QUEUE.md
+check "loop files: loop_dirty_list holds them; step_dirty_list, attempt_files and a snapshot do not" bash -c ". loop/lib.sh; BASELINE_FILE=/dev/null; [ \"\$(loop_dirty_list | wc -l)\" -eq 2 ] && ! step_dirty_list | grep -q loop/ && ! attempt_files | grep -q loop/ && ! dirty_snapshot | grep -q loop/"
+check "PROMPT: step 5 says loop files are the loop's own and are committed with the step" grep -q 'loop files' "$KIT/PROMPT.md"
+git add loop/PROGRESS.md loop/OWNER_QUEUE.md && git commit -qm "loop files" -- loop/PROGRESS.md loop/OWNER_QUEUE.md
+git checkout -q -- f 2>/dev/null; cd "$T/a/app" || exit 1
+
+}
+
+# ==== section faults: environment faults (3g)
+sec_faults() {
+base_repo
+section_env 4
+# 3g. kit 3.0: environment faults (worker marker, API/network error, claude missing, low disk, probe)
+# are waited out with back-off and retried on the same rung: no escalation, no stall, no exit.
+newrepo "$T/e/app"; "$KIT/install.sh" "$T/e/app" >/dev/null 2>&1; cd "$T/e/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+check "env back-off: 1, 2, 4, 8, 16 min, then the 30m cap" bash -c ". loop/lib.sh; [ \"\$(for n in 1 2 3 4 5 6 7; do env_backoff_secs \$n 1800; done | tr '\\n' ' ')\" = '60 120 240 480 960 1800 1800 ' ] && [ \"\$(env_backoff_secs 40 1800)\" = 1800 ] && [ \"\$(env_backoff_secs 3 1)\" = 1 ]"
+check "free_mb reads the free space of the repo's filesystem" bash -c ". loop/lib.sh; [ \"\$(free_mb .)\" -gt 0 ]"
+# Stand-in: run n takes mode n of FAKE_MODES (env = LOOP_ENV_FAULT marker; api = API error exit 1;
+# x127 = exit 127; probe = ENV_FAULT entry with a Probe line, committed; ok = do the step).
+cat >"$T/bin/env-claude" <<'EOF'
+#!/usr/bin/env bash
+n=$(( $(cat "$FAKE_N" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE_N"
+echo "ARGS: ${*:3}" >>"$FAKE_ARGS"
+step="$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')"
+case "$(echo $FAKE_MODES | cut -d' ' -f"$n")" in
+  env) echo "database down"; echo LOOP_ENV_FAULT; exit 0 ;;
+  api) echo "working"; echo "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"; exit 1 ;;
+  x127) exit 127 ;;
+  probe) printf '\n### %s — ENV_FAULT — now\n- Error: database down\n- Probe: `%s`\n' "$step" "$FAKE_PROBE" >>loop/PROGRESS.md
+         git add loop/PROGRESS.md && git commit -qm handoff -- loop/PROGRESS.md; echo LOOP_ENV_FAULT; exit 0 ;;
+esac
+exec "$FAKE_CLAUDE" "$@"
+EOF
+chmod +x "$T/bin/env-claude"
+export FAKE_CLAUDE="$T/bin/fake-claude"
+env_prog() { printf '# Loop tasks — %s\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high} One. Verify: true\n- [ ] **S002** {rung:opus-high} Two. Verify: true\n' "$1" >"$T/$1.md"
+  loop/new_program.sh "$1" "$T/$1.md" --no-start >/dev/null; rm -f "$FAKE_N"; : >"$FAKE_ARGS"; rm -f loop/.state/attempts; }
+env_run() { LOOP_CLAUDE_BIN="$T/bin/env-claude" ENV_BACKOFF_MAX=1s STALL_LIMIT=1 FAKE_MODES="$1" loop/run_loop.sh >/dev/null 2>&1; }
+# A: marker twice, then done; then an API error once on the next step (back-off restarts at wait 1)
+env_prog enva; n0="$(wc -l <loop/loop.log)"; env_run "env env ok api ok"; rc=$?; tail -n +$((n0 + 1)) loop/loop.log >"$T/enva.log"
+check "env fault: LOOP_ENV_FAULT twice, then the step completes (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(grep -c 'environment fault (worker' '$T/enva.log')\" -eq 2 ] && grep -q 'step done: S001 \\[enva\\]' '$T/enva.log'"
+check "env fault: same rung every retry, no escalation, no stall, no attempt counted" bash -c "[ \"\$(sed -n 1,3p '$FAKE_ARGS' | sort -u | wc -l)\" -eq 1 ] && sed -n 1p '$FAKE_ARGS' | grep -q -- '--model opus --effort high' && ! grep -qE 'escalates|no progress|Stalled' '$T/enva.log' && [ ! -s loop/.state/attempts ]"
+check "env fault: one log line per wait with the shared waiting phrase" grep -qE 'environment fault \(worker: [^)]*\); waiting 1 min \(until [0-9]{2}:[0-9]{2} UTC\), then retrying step S001 on opus-high \(wait 2\)' "$T/enva.log"
+check "env fault: API error on a failed session → wait, retry, done; back-off reset (wait 1)" bash -c "grep -qE 'environment fault \\(api: .*Overloaded.*\\); waiting 1 min .*step S002 on opus-high \\(wait 1\\)' '$T/enva.log' && grep -q 'step done: S002 \\[enva\\]' '$T/enva.log' && [ \"\$(wc -l <'$FAKE_ARGS')\" -eq 5 ]"
+# B: claude missing or mid-update (exit 127)
+env_prog envb; n0="$(wc -l <loop/loop.log)"; env_run "x127 ok ok"; rc=$?
+check "env fault: claude exit 127 → wait, retry, done (rc=$rc)" bash -c "[ $rc -eq 0 ] && tail -n +$((n0 + 1)) loop/loop.log | grep -q 'environment fault (claude: exit 127' && ! tail -n +$((n0 + 1)) loop/loop.log | grep -q escalates"
+# C: a failed session whose output merely mentions 500 outside the error tail is a normal failure
+env_prog envc; printf '#!/usr/bin/env bash\nn=$(( $(cat "$FAKE_N" 2>/dev/null || echo 0) + 1 )); echo $n >"$FAKE_N"\n[ $n -gt 1 ] && exec "$FAKE_CLAUDE"\necho "took 500ms"; echo "status 503 seen earlier"; for i in 1 2 3 4 5; do echo "line $i"; done; exit 1\n' >"$T/bin/err-claude"; chmod +x "$T/bin/err-claude"
+n0="$(wc -l <loop/loop.log)"; LOOP_CLAUDE_BIN="$T/bin/err-claude" ENV_BACKOFF_MAX=1s loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "env fault: error text outside the last 5 lines is not a fault (escalates) (rc=$rc)" bash -c "[ $rc -eq 0 ] && ! tail -n +$((n0 + 1)) loop/loop.log | grep -q 'environment fault' && tail -n +$((n0 + 1)) loop/loop.log | grep -q 'next attempt escalates'"
+# D: a probe in the ENV_FAULT entry gates the retry: fails twice, passes → only one more worker run
+env_prog envd; printf '#!/usr/bin/env bash\nn=$(( $(cat "%s" 2>/dev/null || echo 0) + 1 )); echo $n >"%s"; [ $n -ge 3 ]\n' "$T/probe.n" "$T/probe.n" >"$T/bin/probe"; chmod +x "$T/bin/probe"
+rm -f "$T/probe.n"; n0="$(wc -l <loop/loop.log)"; FAKE_PROBE="$T/bin/probe" env_run "probe ok ok"; rc=$?; tail -n +$((n0 + 1)) loop/loop.log >"$T/envd.log"
+check "env fault: a failing probe waits again without a worker; one worker run after it passes (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(cat '$T/probe.n')\" -eq 3 ] && [ \"\$(cat '$FAKE_N')\" -eq 3 ] && [ \"\$(grep -c 'environment fault (probe' '$T/envd.log')\" -eq 2 ] && grep -q 'step done: S001 \\[envd\\]' '$T/envd.log'"
+# E: free disk below LOOP_MIN_FREE_MB before an iteration: no worker starts; the stop flag ends the wait
+env_prog enve; n0="$(wc -l <loop/loop.log)"
+( LOOP_CLAUDE_BIN="$T/bin/env-claude" ENV_BACKOFF_MAX=1s LOOP_MIN_FREE_MB=999999999 FAKE_MODES="ok ok" loop/run_loop.sh >/dev/null 2>&1 ) & lpid=$!
+for _ in $(seq 1 100); do [ "$(tail -n +$((n0 + 1)) loop/loop.log | grep -c 'environment fault (disk')" -ge 2 ] && break; sleep 0.1; done
+touch "$(git rev-parse --absolute-git-dir)/loop-stop"; wait "$lpid"; rc=$?; rm -f "$(git rev-parse --absolute-git-dir)/loop-stop"
+check "env fault: low disk waits before any worker starts; the stop flag ends it (rc=$rc)" bash -c "[ $rc -eq 7 ] && [ \"\$(tail -n +$((n0 + 1)) loop/loop.log | grep -c 'environment fault (disk: [0-9]* MB free, below 999999999 MB)')\" -ge 2 ] && [ ! -s '$FAKE_ARGS' ] && tail -n +$((n0 + 1)) loop/loop.log | grep -q 'stop requested by stop flag'"
+LOOP_CLAUDE_BIN="$T/bin/fake-claude" loop/run_loop.sh >/dev/null 2>&1
+check "env fault: working tree clean after the env programs" bash -c "[ -z \"\$(git status --short)\" ]"
+cd "$T/a/app" || exit 1
+
+}
+
+# ==== section stuck: stuck steps, diagnose, defer (3h)
+sec_stuck() {
+base_repo
+section_env 5
+# 3h. kit 3.0: stuck steps, part 1. A step that still fails on the top rung, has STALL_LIMIT attempts
+# without progress, or whose worker prints LOOP_STUCK gets a diagnose step <id>dx (top rung) inserted
+# directly before it; after the diagnosis it gets one more attempt on the top rung. No exit 4.
+newrepo "$T/k/app"; "$KIT/install.sh" "$T/k/app" >/dev/null 2>&1; cd "$T/k/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+stk_prog() { printf '# Loop tasks — %s\n\n## Context loading\n- none\n\n## T1\n\n%s' "$1" "$2" >"$T/$1.md"
+  loop/new_program.sh "$1" "$T/$1.md" --no-start >/dev/null; : >"$FAKE_ARGS"; }
+# A: S002 never ticks: opus-xhigh, then fable-high (top) → stuck → S002dx inserted and run on the top
+# rung → S002 retried on the top rung, still fails → S002 and its dependent S003 deferred; S004 runs;
+# the program is archived and the queued program stka2 runs (exit 0)
+stk_prog stka '- [ ] **S001** {rung:haiku-low} One. Verify: true
+- [ ] **S002** {rung:opus-xhigh} Two does the thing. Verify: true
+- [ ] **S003** {rung:haiku-low} Three. Verify: true
+- [ ] **S004** {rung:haiku-low} Four. Verify: true
+'
+stk_prog stka2 '- [ ] **S001** {rung:haiku-low} Next program. Verify: true
+'
+n0="$(wc -l <loop/loop.log)"
+LOOP_CLAUDE_BIN="$T/bin/never-claude" FAKE_NEVER=S002 FAKE_DEPS=S003 loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/stka.log"; AT="$(ls -d loop/archive/*-stka)/TASKS.md"
+check "stuck: top-rung failure inserts S002dx directly before S002 (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -B1 '^- \\[~\\] \\*\\*S002\\*\\*' '$AT' | head -n 1 | grep -qF -- '- [x] **S002dx** {rung:fable-high est:30m tok:4M} Diagnose and fix why S002 keeps failing: read every PROGRESS entry and loop.log excerpt for S002;' && grep -q 'step S002 stuck (failed on the top rung fable-high); inserted S002dx before it' '$T/stka.log'"
+check "stuck: the insertion is committed as chore(loop): diagnose S002" bash -c "git log --format=%s | grep -qx 'chore(loop): diagnose S002' && git show --stat --format= \"\$(git log --format=%h --grep='^chore(loop): diagnose S002\$')\" | grep -q 'loop/TASKS.md'"
+check "stuck: S002 opus-xhigh, fable-high, S002dx and S002 on the top rung, then S004 and the next program" bash -c "[ \"\$(cut -d' ' -f1 '$FAKE_ARGS' | tr '\\n' ' ')\" = 'S001 S002 S002 S002dx S002 S004 S001 ' ] && sed -n 2p '$FAKE_ARGS' | grep -q -- '--model opus --effort xhigh' && sed -n 3,5p '$FAKE_ARGS' | grep -c -- '--model fable --effort high' | grep -qx 3"
+check "defer: S002 failing after its diagnosis is deferred with its dependent S003" bash -c "grep -q 'step S002 stuck (.*): stuck after diagnosis (S002dx)' '$T/stka.log' && grep -q 'deferred: S002 S003' '$T/stka.log' && grep -A3 '^- \\[~\\] \\*\\*S002\\*\\*' '$AT' | grep -qE '^  - Deferred [0-9-]{10}: stuck after diagnosis \\(S002dx\\)' && grep -A1 '^- \\[~\\] \\*\\*S003\\*\\*' '$AT' | grep -qE '^  - Deferred [0-9-]{10}: depends on deferred S002' && grep -q '^  - Dependents: S003' '$AT' && grep -q '^- \\[x\\] \\*\\*S004\\*\\*' '$AT' && [ \"\$(grep -c '^- \\[.\\] \\*\\*S002dx\\*\\*' '$AT')\" -eq 1 ]"
+check "defer: progress lines count deferred steps" grep -qF 'step done: S004 [stka] — 3/5 steps (60%), 2 deferred' "$T/stka.log"
+check "defer: committed with the owner-queue line" bash -c "git show --stat --format= \"\$(git log --format=%h --grep='^chore(loop): defer S002\$')\" | grep -q OWNER_QUEUE.md && [ \"\$(grep -c ' · stka S002 · ' loop/OWNER_QUEUE.md)\" -eq 1 ] && grep -qE '^- [0-9-]{10} · Two does the thing\\. Verify: true · stka S002 · owner: review the deferred step, its diagnosis S002dx and dependents S003 · meanwhile: 2/5 steps of stka completed; the runner moved on\$' loop/OWNER_QUEUE.md"
+check "defer: the program is archived with its record and the queued program runs" bash -c "git log --format=%s | grep -qx 'chore(loop): archive program stka (deferred: S002 S003)' && grep -q '^### stka — ARCHIVED WITH DEFERRED STEPS — ' \"\$(dirname '$AT')/PROGRESS.md\" && grep -q 'step done: S001 \\[stka2\\]' '$T/stka.log' && [ -z \"\$(git status --short)\" ]"
+# B: the worker prints LOOP_STUCK (attempt cap) on a low rung → stuck at once; heals after the diagnosis
+stk_prog stkb '- [ ] **S001** {rung:haiku-low} One. Verify: true
+'
+n0="$(wc -l <loop/loop.log)"
+LOOP_CLAUDE_BIN="$T/bin/never-claude" FAKE_NEVER=S001 FAKE_HEALS=1 FAKE_MARK=LOOP_STUCK MAX_ITERATIONS=5 loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/stkb.log"
+check "stuck: LOOP_STUCK inserts S001dx; after it S001 runs on the top rung and finishes (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'step S001 stuck (worker printed LOOP_STUCK); inserted S001dx before it' '$T/stkb.log' && [ \"\$(cut -d' ' -f1 '$FAKE_ARGS' | tr '\\n' ' ')\" = 'S001 S001dx S001 ' ] && sed -n 3p '$FAKE_ARGS' | grep -q -- '--model fable --effort high' && grep -q 'step done: S001 \\[stkb\\]' '$T/stkb.log'"
+# C: escalation off (models.conf): STALL_LIMIT counted attempts → stuck, never escalated
+stk_prog stkc '- [ ] **S001** {rung:haiku-low} One. Verify: true
+'
+n0="$(wc -l <loop/loop.log)"
+sed -i.bak 's/^LOOP_ESCALATE=1/LOOP_ESCALATE=0/' loop/models.conf && rm -f loop/models.conf.bak
+LOOP_CLAUDE_BIN="$T/bin/never-claude" FAKE_NEVER=S001 FAKE_HEALS=1 STALL_LIMIT=2 MAX_ITERATIONS=6 loop/run_loop.sh >/dev/null 2>&1; rc=$?
+git checkout -q -- loop/models.conf; tail -n +$((n0 + 1)) loop/loop.log >"$T/stkc.log"
+check "stuck: escalation off → stuck after STALL_LIMIT attempts (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -qE 'step S001 stuck \\(2 attempts (without progress|and escalation is off)\\); inserted S001dx' '$T/stkc.log' && [ \"\$(cut -d' ' -f1 '$FAKE_ARGS' | tr '\\n' ' ')\" = 'S001 S001 S001dx S001 ' ] && sed -n 2p '$FAKE_ARGS' | grep -q -- '--model haiku --effort low'"
+# D: more than 8 WAITING outcomes (runner-side backstop for the worker's cap) → stuck
+stk_prog stkd '- [ ] **S001** {rung:haiku-low} One. Verify: true
+'
+n0="$(wc -l <loop/loop.log)"
+LOOP_CLAUDE_BIN="$T/bin/never-claude" FAKE_NEVER=S001 FAKE_HEALS=1 FAKE_WAITING=1 MAX_ITERATIONS=12 loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/stkd.log"
+check "stuck: more than 8 WAITING outcomes → stuck, never escalated (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'step S001 stuck (9 WAITING outcomes); inserted S001dx' '$T/stkd.log' && [ \"\$(grep -c '^S001 ' '$FAKE_ARGS')\" -eq 10 ] && sed -n 9p '$FAKE_ARGS' | grep -q -- '--model haiku --effort low' && ! grep -q escalates '$T/stkd.log'"
+check "stuck: working tree clean after the stuck programs" bash -c "[ -z \"\$(git status --short)\" ]"
+printf '# t\n- [x] **S001** a\n- [~] **S002** b\n  - Deferred 2026-01-01: x\n- [ ] **S003** c\n- [x] **S004** d\n' >"$T/prog.md"
+check "progress_of counts deferred steps in the total and names them" bash -c ". loop/lib.sh; [ \"\$(progress_of '$T/prog.md')\" = '2/4 steps (50%), 1 deferred' ] && [ \"\$(unchecked_in '$T/prog.md')\" -eq 1 ]"
+printf '# t\n\n## Context loading\n- none\n\n- [~] **S001** a. Verify: true\n- [ ] **S001** b. Verify: true\n' >"$T/dupdef.md"
+check "new_program rejects a duplicate id when one copy is deferred" bash -c "loop/new_program.sh dupdef '$T/dupdef.md' --no-start 2>&1 | grep -q 'duplicate step ids: S001'"
+cd "$T/a/app" || exit 1
+
+}
+
+# ==== section status: start.sh --status and status.py facts (3i)
+sec_status() {
+base_repo
+section_env 5
+# 3i. kit 3.0: start.sh --status and status.py show the stop flag, autostart, deferred steps, the current
+# wait, the owner queue and an interrupted attempt.
+newrepo "$T/st/app"; "$KIT/install.sh" "$T/st/app" >/dev/null 2>&1; cd "$T/st/app" || exit 1
+export LOOP_CRONTAB_BIN="$T/cronbin/crontab" FAKE_CRONTAB="$T/st-crontab.txt"
+printf '<!-- program: st -->\n# Loop tasks — st\n\n## T1\n\n- [x] **S001** a. Verify: true\n- [~] **S002** b. Verify: true\n- [~] **S003** c. Verify: true\n- [ ] **S004** d. Verify: true\n' >loop/TASKS.md
+stat_all() { loop/start.sh --status >"$T/st.out" 2>&1; python3 loop/status.py >"$T/stpy.out" 2>&1; python3 loop/status.py --json >"$T/st.json" 2>&1; }
+stat_all
+check "--status, idle: flag, autostart, deferred, owner queue; no wait, no interrupted" bash -c "$(declare -f has); has '$T/st.out' 'stop flag: not set' 'autostart: disabled' 'deferred: 2 (S002 S003)' 'owner queue: 0 line(s)' && ! grep -qE '^(waiting|interrupted):' '$T/st.out'"
+check "status.py table, idle: the same rows" bash -c "$(declare -f has); has '$T/stpy.out' '| Stop flag | not set |' '| Autostart | disabled |' '| Deferred steps | 2 (S002 S003) |' '| Owner queue | 0 line(s) |' && ! grep -qE '^\| (Waiting|Interrupted) ' '$T/stpy.out'"
+check "status.py JSON, idle: the same values" js "d['stop_flag'] is False and d['autostart']=='disabled' and d['deferred_count']==2 and d['deferred_ids']==['S002','S003'] and d['wait'] is None and d['owner_queue_lines']==0 and d['interrupted'] is None"
+loop/autostart.sh enable >/dev/null 2>&1; loop/start.sh --stop >/dev/null
+printf '# Owner queue\nItems.\n- one\n- two\n' >loop/OWNER_QUEUE.md
+mkdir -p loop/.state; printf 'program=st\nstep=S004\nrung=opus-medium\nbase_rung=opus-medium\nattempt=1\nresumed=0\nstarted=%s\n' "$(date +%s)" >loop/.state/current
+printf '[2026-01-01 00:00:00 UTC] account usage limit reached; waiting 5 min (until 00:05 UTC), then retrying step S004 (wait 1).\n' >>loop/loop.log
+stat_all
+check "--status, stopped mid-step: flag set, autostart enabled, queue count, interrupted, no current/wait" bash -c "$(declare -f has); has '$T/st.out' 'stop flag: set' 'autostart: enabled' 'owner queue: 2 line(s)' 'interrupted: S004 (resumes on the next start)' && ! grep -qE '^(waiting|current):' '$T/st.out'"
+check "status.py, stopped mid-step: interrupted, no running step, no wait" bash -c "$(declare -f has); has '$T/stpy.out' '| Stop flag | set |' '| Autostart | enabled |' '| Owner queue | 2 line(s) |' '| Interrupted | S004 (resumes on the next start) |' && grep -q '^No step is running' '$T/stpy.out'"
+check "status.py JSON, stopped mid-step" js "d['stop_flag'] is True and d['autostart']=='enabled' and d['interrupted']=='S004' and d['current'] is None and d['wait'] is None and d['owner_queue_lines']==2"
+rm -f loop/.state/current "$(git rev-parse --absolute-git-dir)/loop-stop"
+(exec 9>loop/.lock; flock 9; exec sleep 60) & hold=$!; sleep 1
+stat_all
+check "--status shows a usage-limit wait" has "$T/st.out" 'waiting: usage limit until 00:05 UTC'
+check "status.py shows a usage-limit wait" bash -c "grep -qxF '| Waiting | usage limit until 00:05 UTC |' '$T/stpy.out' && grep -q 'runner waiting: usage limit until 00:05 UTC' '$T/stpy.out'"
+printf '[2026-01-01 00:06:00 UTC] --- iteration 2: S004\n[2026-01-01 00:07:00 UTC] environment fault (api: API Error (500) waiting 9 min (until never)); waiting 1 min (until 00:08 UTC), then retrying step S004 on opus-medium (wait 1).\n' >>loop/loop.log
+stat_all
+check "--status shows an environment-fault wait with its kind" has "$T/st.out" 'waiting: environment fault (api) until 00:08 UTC'
+# kit 3.7: waiting_until is an epoch from .state/wait (dashboard.at(), app.js); a log-only wait has none
+check "status.py JSON: environment-fault wait" js "d['wait']=='environment fault (api) until 00:08 UTC' and d['waiting_until'] is None and d['controls']['wait'] is None"
+printf '[2026-01-01 00:09:00 UTC] --- iteration 3: S004\n' >>loop/loop.log
+stat_all
+check "a wait is gone once the next iteration starts" bash -c "! grep -q '^waiting:' '$T/st.out' && ! grep -q '^| Waiting ' '$T/stpy.out'"
+# kit 3.1 turn budget status (S002d): the budget line, continue <k>/<max> on the current step, worker contract
+check "--status prints the default turn budget" grep -qxF 'turn budget: 50 turns (max 4 continues)' "$T/st.out"
+printf 'program=st\nstep=S004\nrung=opus-medium\nbase_rung=opus-medium\nattempt=1\nresumed=0\nstarted=%s\n' "$(date +%s)" >loop/.state/current
+echo 'st S004 0 - 0 0 0' >loop/.state/attempts
+stat_all
+check "status.py current step without continues says nothing about them" bash -c "grep -q '^| S004 .*attempt 1 |' '$T/stpy.out' && ! grep -q 'continue [0-9]' '$T/stpy.out'"
+echo 'st S004 0 - 0 0 2' >loop/.state/attempts
+stat_all
+check "status.py current step shows continue 2/4" bash -c "grep -q '^| S004 .*attempt 1, continue 2/4 |' '$T/stpy.out'"
+check "status.py JSON: current continues and max" js "d['current']['continues']==2 and d['current']['max_continues']==4"
+cp loop/models.conf "$T/st-models.bak"
+printf 'LOOP_TURN_BUDGET=30\nLOOP_MAX_CONTINUES=6   # more\n' >>loop/models.conf
+stat_all
+check "--status and status.py take budget and max continues from loop/models.conf" bash -c "grep -qxF 'turn budget: 30 turns (max 6 continues)' '$T/st.out' && grep -q 'continue 2/6 |' '$T/stpy.out'"
+echo 'LOOP_TURN_BUDGET=0' >>loop/models.conf
+stat_all
+check "--status prints turn budget: off for budget 0" grep -qxF 'turn budget: off' "$T/st.out"
+cp "$T/st-models.bak" loop/models.conf; rm -f loop/.state/current loop/.state/attempts
+stat_all
+# kit 3.1 lean worker status (S002e)
+check "--status prints lean worker: off by default" grep -qxF 'lean worker: off' "$T/st.out"
+LOOP_WORKER_LEAN=1 LOOP_WORKER_CLAUDEAI=0 LOOP_WORKER_MEMORY=0 LOOP_WORKER_HOOKS=0 LOOP_WORKER_PLUGINS_DROP="caveman x" loop/start.sh --status >"$T/st-lean.out" 2>&1
+check "--status prints lean worker: on (…) and the plugin-hooks-kept line" bash -c "grep -qxF 'lean worker: on (mcp: none; claude.ai: off; memory: off; hooks: off; plugins dropped: caveman x)' '$T/st-lean.out' && grep -qxF 'plugin hooks: kept (the turn budget needs hooks); drop the plugin with LOOP_WORKER_PLUGINS_DROP to remove its hook' '$T/st-lean.out'"
+LOOP_WORKER_LEAN=1 LOOP_TURN_BUDGET=0 LOOP_WORKER_HOOKS=0 loop/start.sh --status >"$T/st-lean.out" 2>&1
+check "--status: lean defaults, no plugin-hooks line when the budget is off" bash -c "grep -qxF 'lean worker: on (mcp: none; claude.ai: on; memory: on; hooks: off; plugins dropped: none)' '$T/st-lean.out' && ! grep -q '^plugin hooks:' '$T/st-lean.out'"
+# kit 3.1 rung trial status (S002n)
+check "--status prints rung trial: off by default" grep -qxF 'rung trial: off' "$T/st.out"
+cp loop/models.conf "$T/st-trial.bak"; echo 'LOOP_RUNG_TRIAL=alternate' >>loop/models.conf
+printf 'st S001 shifted opus-high\nst S002 control opus-high\nst S003 pinned opus-high\nst S004 shifted opus-medium\n' >loop/.state/trial
+loop/start.sh --status >"$T/st-trial.out" 2>&1
+check "--status prints rung trial: <mode> (floor; shifted, control so far)" grep -qxF 'rung trial: alternate (floor sonnet-medium; 2 shifted, 1 control so far)' "$T/st-trial.out"
+cp "$T/st-trial.bak" loop/models.conf; rm -f loop/.state/trial
+check "PROMPT.md has the Turn budget handoff contract" bash -c "grep -qxF '## Turn budget handoff' '$KIT/PROMPT.md' && grep -qF 'STEP_CONTINUE <step id>' '$KIT/PROMPT.md' && grep -qF 'do not count toward the attempt cap' '$KIT/PROMPT.md'"
+check "PROGRESS.template.md lists CONTINUE" grep -q '^### <step id> — <.*CONTINUE.*>' "$KIT/PROGRESS.template.md"
+kill "$hold" 2>/dev/null; wait "$hold" 2>/dev/null
+printf 'LOOP_OWNER_QUEUE="docs/queue.md"\n' >>loop/models.conf; mkdir -p docs; printf '# q\n- a\n- b\n- c\n' >docs/queue.md
+for o in env_fault no_progress; do echo '{"program":"st","step":"S004","rung":"opus-medium","base_rung":"sonnet-high","outcome":"'$o'","secs":10}' >>loop/metrics.jsonl; done
+stat_all
+check "owner queue path comes from loop/models.conf" bash -c "grep -qxF 'owner queue: 3 line(s)' '$T/st.out' && grep -qxF '| Owner queue | 3 line(s) |' '$T/stpy.out'"
+check "env_fault records are not attempts, retries or escalations" js "d['rungs']['opus-medium']['attempts']==1 and d['retries']==1 and d['escalations']==1"
+cd "$T/a/app" || exit 1
+
+}
+
+# ==== section markers: runner-commit marker, tick detection (3j, 3k, 3k2)
+sec_markers() {
+base_repo
+section_env 6
+# 3j. kit 3.0: runner-commit marker. The runner writes loop/.state/runner-commit before its own edits
+# (archive, install, diagnose, defer) and deletes it after the commit; a leftover marker at start means
+# it died in between: the start commits exactly the marker's paths. Loop files are never committed
+# without a marker (an uncommitted tick of a killed worker stays uncommitted).
+newrepo "$T/m/app"; "$KIT/install.sh" "$T/m/app" >/dev/null 2>&1; cd "$T/m/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+program rcm; loop/new_program.sh rcm "$T/rcm.md" --no-start >/dev/null
+echo "owner's work in progress" >>f; cp f "$T/mf.before"
+SFm="$(git rev-parse --absolute-git-dir)/loop-stop"
+# A: the runner deferred S001 (TASKS edit + new owner-queue file) and died before its commit
+sed -i.bak 's/^- \[ \] \*\*S001\*\*/- [~] **S001**/' loop/TASKS.md && rm -f loop/TASKS.md.bak
+printf '# Owner queue\n\n- 2026-01-01 · one · rcm S001 · owner: review · meanwhile: none\n' >loop/OWNER_QUEUE.md
+printf 'msg=chore(loop): defer S001\npath=loop/TASKS.md\npath=loop/OWNER_QUEUE.md\n' >loop/.state/runner-commit
+h0="$(git rev-parse HEAD)"; touch "$SFm"; n0="$(wc -l <loop/loop.log)"
+loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "runner-commit marker: the next start commits the marker's paths with that message (rc=$rc)" bash -c "[ $rc -eq 7 ] && [ \"\$(git log --format=%s $h0..HEAD)\" = 'chore(loop): complete interrupted runner commit (chore(loop): defer S001)' ] && tail -n +$((n0 + 1)) loop/loop.log | grep -q 'completed an interrupted runner commit'"
+check "runner-commit marker: exactly TASKS.md and the owner queue, nothing else" bash -c "[ \"\$(git show --name-only --format= HEAD | sort | tr '\n' ' ')\" = 'loop/OWNER_QUEUE.md loop/TASKS.md ' ] && git diff --quiet HEAD -- loop/TASKS.md loop/OWNER_QUEUE.md"
+check "runner-commit marker: deleted after the commit" test ! -e loop/.state/runner-commit
+check "runner-commit marker: a dirty foreign file stays dirty, unstaged" bash -c "cmp -s f '$T/mf.before' && git diff --cached --quiet -- f && ! git diff --quiet -- f"
+# B: no marker: a dirty loop/TASKS.md (e.g. a killed worker's uncommitted edit) is not committed by the runner
+sed -i.bak 's/^- \[ \] \*\*S002\*\*/- [~] **S002**/' loop/TASKS.md && rm -f loop/TASKS.md.bak
+h0="$(git rev-parse HEAD)"; loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "no marker: dirty loop/TASKS.md is not committed by the runner (rc=$rc)" bash -c "[ $rc -eq 7 ] && [ \"\$(git rev-parse HEAD)\" = '$h0' ] && ! git diff --quiet -- loop/TASKS.md"
+sed -i.bak 's/^- \[~\] \*\*S002\*\*/- [ ] **S002**/' loop/TASKS.md && rm -f loop/TASKS.md.bak
+# C: a marker whose commit already happened (runner died before deleting it): nothing to commit, marker dropped
+printf 'msg=chore(loop): diagnose S002\npath=loop/TASKS.md\n' >loop/.state/runner-commit
+h0="$(git rev-parse HEAD)"; n0="$(wc -l <loop/loop.log)"; loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "runner-commit marker with nothing left to commit: no commit, marker dropped (rc=$rc)" bash -c "[ $rc -eq 7 ] && [ \"\$(git rev-parse HEAD)\" = '$h0' ] && [ ! -e loop/.state/runner-commit ] && tail -n +$((n0 + 1)) loop/loop.log | grep -q 'nothing left to commit'"
+# D: a normal run: the runner's own commits (archive) leave no marker behind
+rm -f "$SFm"; loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "normal run: program archived, no runner-commit marker left (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'archived program rcm' loop/loop.log && [ ! -e loop/.state/runner-commit ] && [ \"\$(git status --short | grep -v '^ M f\$')\" = '' ]"
+
+# 3k. kit 3.0: a step is done when its own line is ticked, whatever the unchecked count: a step that
+# ticks itself and inserts steps (expansion, review follow-ups) is done, not a handoff.
+cat >"$T/bin/insert-claude" <<'EOF2'
+#!/usr/bin/env bash
+id="$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')"; echo "$id" >>"$FAKE_ARGS"
+if [ "$id" = S002 ]; then
+  awk '/^- \[ \] \*\*S002\*\*/ { sub(/^- \[ \]/, "- [x]"); print; print "- [ ] **S002a** inserted a. Verify: true"; print "- [ ] **S002b** inserted b. Verify: true"; next } {print}' loop/TASKS.md >loop/TASKS.md.t
+else
+  awk -v id="$id" 'index($0, "- [ ] **" id "**") == 1 { sub(/^- \[ \]/, "- [x]") } {print}' loop/TASKS.md >loop/TASKS.md.t
+fi
+mv loop/TASKS.md.t loop/TASKS.md && git add loop/TASKS.md && git commit -qm "step $id" -- loop/TASKS.md
+if grep -q '^- \[ \]' loop/TASKS.md; then echo "STEP_DONE $id"; else echo ALL_TASKS_COMPLETE; fi
+EOF2
+chmod +x "$T/bin/insert-claude"
+newrepo "$T/ins/app"; "$KIT/install.sh" "$T/ins/app" >/dev/null 2>&1; cd "$T/ins/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+printf '# Loop tasks — ins\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S002** {rung:opus-high} expand. Verify: true\n' >"$T/ins.md"
+loop/new_program.sh ins "$T/ins.md" --no-start >/dev/null; : >"$FAKE_ARGS"
+LOOP_CLAUDE_BIN="$T/bin/insert-claude" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "tick + inserted steps: step done: S002, no escalation, no stall line, S002a runs next (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'step done: S002 \\[ins\\]' loop/loop.log && ! grep -q 'escalates' loop/loop.log && ! grep -q 'no progress this iteration' loop/loop.log && [ \"\$(tr '\\n' ' ' <'$FAKE_ARGS')\" = 'S002 S002a S002b ' ]"
+check "tick + inserted steps: metrics outcome done for S002, no handoff" python3 -c "
+import json,glob; r=[json.loads(l) for l in open(glob.glob('loop/archive/*-ins/metrics.jsonl')[0])]
+s=[x['outcome'] for x in r if x['step']=='S002']; assert s==['done'], s"
+# 3k2. a committed tick in a TASKS.md larger than the pipe buffer is committed (pipefail + grep -q once
+# made `git show | grep -q` fail there, so every finished step of a large program was un-ticked).
+newrepo "$T/big/app"; "$KIT/install.sh" "$T/big/app" >/dev/null 2>&1; cd "$T/big/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+{ printf '# Loop tasks — big\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high} first. Verify: true\n'
+  for i in $(seq 1 4000); do printf '  - Note %04d: padding so that git show writes far more than one pipe buffer after the S001 line.\n' "$i"; done
+  printf -- '- [ ] **S005** {rung:opus-high} second. Verify: true\n'; } >"$T/big.md"
+loop/new_program.sh big "$T/big.md" --no-start >/dev/null; : >"$FAKE_ARGS"
+LOOP_CLAUDE_BIN="$T/bin/insert-claude" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "large TASKS.md: committed ticks are committed (no un-tick, no escalation), both steps done once (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \$(wc -c <'$T/big.md') -gt 200000 ] && ! grep -q 'un-ticked' loop/loop.log && ! grep -q 'escalates' loop/loop.log && grep -q 'step done: S001 \\[big\\]' loop/loop.log && grep -q 'step done: S005 \\[big\\]' loop/loop.log && [ \"\$(tr '\\n' ' ' <'$FAKE_ARGS')\" = 'S001 S005 ' ]"
+cd "$T/a/app" || exit 1
+
+}
+
+# ==== section status-data: status data, Markdown table, step names (3l-3o)
+sec_status_data() {
+base_repo
+section_env 6
+# 3l. kit 3.0 status data (S018): per-rung done/remaining, done_steps rows, the current step's live tokens and
+# projection, summary wording; every number checked against a hand computation on a fixture.
+SX="$T/sx/loop"; mkdir -p "$SX/.state"; cp "$KIT/status.py" "$KIT/loop_metrics.py" "$KIT/loop_os.py" "$KIT/lib.sh" "$SX/"
+printf 'LOOP_LADDER="haiku-low sonnet-high opus-high"\nLOOP_DEFAULT_RUNG="sonnet-high"\n' >"$SX/models.conf"
+cat >"$SX/TASKS.md" <<'EOF'
+<!-- program: fx -->
+# Loop tasks — fx
+
+## Context loading
+- none
+
+## T1 — Alpha
+
+- [x] **S001** {rung:haiku-low est:10m tok:1M} First step title. More text. Verify: true
+- [x] **S002** {rung:sonnet-high est:20m tok:2M} Second step whose title is clearly longer than seventy characters and must never be cut. Verify: true
+- [~] **S003** {rung:opus-high est:30m tok:3M} Deferred one. Verify: true
+
+## T2 — Beta
+
+- [ ] **S004** {rung:opus-high est:40m tok:4M} Current step. Verify: true
+- [ ] **S005** {est:5m tok:500k} Untagged rung. Verify: true
+EOF
+cat >"$SX/metrics.jsonl" <<'EOF'
+{"program":"fx","step":"S001","attempt":1,"rung":"haiku-low","base_rung":"haiku-low","outcome":"done","secs":300,"est_secs":600,"est_tokens":1000000,"tokens_total":500000,"cost_usd":1.0}
+{"program":"fx","step":"S002","attempt":1,"rung":"sonnet-high","base_rung":"sonnet-high","outcome":"no_progress","secs":600,"est_secs":1200,"est_tokens":2000000,"tokens_total":1000000,"cost_usd":2.0}
+{"program":"fx","step":"S002","attempt":2,"rung":"opus-high","base_rung":"sonnet-high","outcome":"limit","secs":0,"est_secs":1200,"est_tokens":2000000,"tokens_total":null,"cost_usd":null}
+{"program":"fx","step":"S002","attempt":2,"rung":"opus-high","base_rung":"sonnet-high","outcome":"done","secs":1200,"est_secs":1200,"est_tokens":2000000,"tokens_total":2000000,"cost_usd":6.0}
+{"program":"fx","step":"S003","attempt":1,"rung":"opus-high","base_rung":"opus-high","outcome":"no_progress","secs":900,"est_secs":1800,"est_tokens":3000000,"tokens_total":1500000,"cost_usd":3.0}
+{"program":"fx","step":"S004","attempt":1,"rung":"opus-high","base_rung":"opus-high","outcome":"handoff","secs":600,"est_secs":2400,"est_tokens":4000000,"tokens_total":1000000,"cost_usd":2.0}
+{"program":"other","step":"S001","attempt":1,"rung":"opus-high","base_rung":"opus-high","outcome":"done","secs":99,"tokens_total":99,"cost_usd":9.0}
+EOF
+# raw stream of the running attempt: msg a streamed twice (last usage wins), msg b once → 1150 + 250 = 1400
+cat >"$SX/raw.out" <<'EOF'
+{"type":"system","subtype":"init","session_id":"s"}
+{"type":"assistant","message":{"id":"a","model":"m-main","usage":{"input_tokens":100,"output_tokens":10}}}
+{"type":"assistant","message":{"id":"a","model":"m-main","usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":1000}}}
+{"type":"assistant","message":{"id":"b","model":"m-sub","usage":{"input_tokens":200,"output_tokens":20,"cache_creation_input_tokens":30}}}
+EOF
+cat >"$T/sx/unit.py" <<'EOF'
+import json, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import status as S
+NOW = 1_800_000_000
+S.time.time = lambda: NOW
+S.runner_active = lambda *a: True
+S.status_facts = lambda *a: {}
+open(sys.argv[1] + "/.state/current", "w").write(
+    "program=fx\nstep=S004\nrung=opus-xhigh\nbase_rung=opus-high\nattempt=2\nresumed=0\nstarted=%d\nout=%s/raw.out\nworker_pid=1\n" % (NOW - 600, sys.argv[1]))
+which = sys.argv[2]
+if which == "no_out":
+    import os; os.remove(sys.argv[1] + "/raw.out")
+d = json.loads(json.dumps(S.compute(), default=str))
+ap = lambda a, b: abs(a - b) < 1e-6
+if which == "rungs":
+    r = d["rungs"]
+    assert list(r) == ["haiku-low", "sonnet-high", "opus-high"], list(r)
+    h, s, o = r["haiku-low"], r["sonnet-high"], r["opus-high"]
+    assert (h["attempts"], h["done"], h["secs"], h["tokens"]) == (1, 1, 300, 500000), h
+    assert (s["attempts"], s["done"], s["secs"], s["tokens"]) == (1, 0, 600, 1000000), s
+    assert (o["attempts"], o["done"], o["secs"], o["tokens"]) == (3, 1, 2700, 4500000), o
+    assert ap(h["cost"], 1.0) and ap(s["cost"], 2.0) and ap(o["cost"], 11.0)
+    assert ap(h["pct_tokens"], 500000 / 6e6) and ap(s["pct_tokens"], 1 / 6) and ap(o["pct_tokens"], 0.75)
+    assert ap(h["pct_cost"], 1 / 14) and ap(s["pct_cost"], 2 / 14) and ap(o["pct_cost"], 11 / 14)
+    assert d["tokens_all"] == 6000000 and ap(d["cost_all"], 14.0)
+    hr, sr, orr = h["remaining"], s["remaining"], o["remaining"]
+    assert (hr["steps"], hr["expected_secs"], hr["expected_tokens"], hr["pct_tokens"]) == (0, 0, 0, 0), hr
+    assert (sr["steps"], sr["expected_secs"], sr["expected_tokens"]) == (1, 300, 500000) and ap(sr["pct_tokens"], 0.5 / 4.5), sr
+    assert (orr["steps"], orr["expected_secs"], orr["expected_tokens"]) == (1, 2400, 4000000) and ap(orr["pct_tokens"], 4 / 4.5), orr
+elif which == "done_steps":
+    rows = d["done_steps"]
+    assert [x["id"] for x in rows] == ["S001", "S002", "S003"], rows
+    a, b, c = rows
+    assert a["topic"] == "T1 — Alpha" and a["title"] == "First step title" and a["rung"] == "haiku-low" and a["rungs_tried"] == ["haiku-low"], a
+    assert (a["attempts"], a["secs"], a["est_secs"], a["tokens"], a["est_tokens"], a["outcome"]) == (1, 300, 600, 500000, 1000000, "done"), a
+    assert ap(a["pace"], 2.0) and ap(a["token_ratio"], 0.5) and ap(a["cost"], 1.0), a
+    assert b["title"] == "Second step whose title is clearly longer than seventy characters and must never be cut", b["title"]
+    assert b["rung"] == "opus-high" and b["rungs_tried"] == ["sonnet-high", "opus-high"], b
+    assert (b["attempts"], b["secs"], b["est_secs"], b["tokens"], b["est_tokens"], b["outcome"]) == (2, 1800, 1200, 3000000, 2000000, "done"), b
+    assert ap(b["pace"], 1200 / 1800) and ap(b["token_ratio"], 1.5) and ap(b["cost"], 8.0), b
+    assert c["outcome"] == "deferred" and c["rung"] == "opus-high" and c["rungs_tried"] == ["opus-high"], c
+    assert (c["attempts"], c["secs"], c["est_secs"], c["tokens"]) == (1, 900, 1800, 1500000) and ap(c["pace"], 2.0) and ap(c["token_ratio"], 0.5), c
+elif which == "current":
+    c = d["current"]
+    assert c["id"] == "S004" and c["section"] == "T2 — Beta" and c["topic"] == "T2 — Beta" and c["full_title"] == "Current step", c
+    assert c["attempt"] == "2" and c["rungs_tried"] == ["opus-high", "opus-xhigh"] and c["elapsed"] == 600, c
+    assert c["tokens_so_far"] == 1400 and c["models_so_far"] == ["m-main", "m-sub"] and ap(c["pct_expected_tokens"], 1400 / 4e6), c
+    pace = 1800 / 2100; ratio = 3.5e6 / 3e6
+    assert ap(c["projected_secs"], 2400 / pace) and ap(c["projected_tokens"], 4e6 * ratio), c
+    assert c["projected_end"] == NOW - 600 + 2800 and c["projected_rest_secs"] == 2200, c
+elif which == "summary":
+    assert ap(d["pace"], 1800 / 2100) and ap(d["token_ratio"], 3.5e6 / 3e6), d
+    assert ap(d["pace_pct"], (1800 / 2100 - 1) * 100) and ap(d["tokens_pct"], (3.5 / 3 - 1) * 100), d
+    assert d["pace_text"] == "0.86x (14% slower than expected)", d["pace_text"]
+    assert d["tokens_text"] == "117% of expected (17% over expected)", d["tokens_text"]
+    assert d["deferred_count"] == 1 and d["deferred_ids"] == ["S003"] and d["steps_done"] == 2, d
+    for k in ("program", "steps_total", "progress_steps", "progress_time", "done_tokens", "retries", "escalations", "remaining_steps", "remaining_by_rung", "next_steps", "current"):
+        assert k in d, k
+elif which == "counts":
+    # S021: a limit wait, an env-fault wait and a Fable fallback resume are not escalations; a finished
+    # orphan counts as done; env-fault waits are counted; a bad value in a record or state file never fails
+    orig = S.lm.load_records
+    extra = [{"program": "fx", "step": "S004", "attempt": 2, "rung": "fable-xhigh", "base_rung": "fable-xhigh", "outcome": "limit_fable", "secs": 60},
+             {"program": "fx", "step": "S004", "attempt": 2, "rung": "opus-xhigh", "base_rung": "fable-xhigh", "resumed": "1", "outcome": "handoff", "secs": 60},
+             {"program": "fx", "step": "S004", "attempt": 2, "rung": "opus-high", "base_rung": "opus-high", "outcome": "env_fault", "secs": 5},
+             {"program": "fx", "step": "S004", "attempt": 2, "rung": "opus-high", "base_rung": "opus-high", "outcome": "env_fault", "secs": "x", "tokens_total": "x", "cost_usd": "x"}]
+    def lr(paths, kinds=False):
+        rs = [dict(r, outcome="done_orphan") if r.get("step") == "S001" and r.get("program") == "fx" else r for r in orig(paths, kinds)]
+        return rs + extra if rs else rs
+    S.lm.load_records = lr
+    d = S.compute()
+    assert d["escalations"] == 1 and d["fable_fallbacks"] == 1 and d["env_faults"] == 2 and d["retries"] == 4, d
+    assert d["rungs"]["haiku-low"]["done"] == 1 and d["done_steps"][0]["rung"] == "haiku-low", d["rungs"]
+    assert "| Environment-fault waits | 2 |" in S.render(d), S.render(d)
+    open(sys.argv[1] + "/.state/current", "w").write("program=fx\nstep=S004\nrung=opus-high\nstarted=17000\nout=%s/raw.out\n" % sys.argv[1])
+    open(sys.argv[1] + "/.state/current", "a").write("started=garb")
+    c = S.compute()["current"]
+    assert c["elapsed"] is None and c["projected_end"] is None, c
+    S.render(S.compute())
+elif which == "no_out":
+    # a missing raw file (attempt just ended) gives zero live tokens, never an error
+    c = d["current"]
+    assert c["tokens_so_far"] == 0 and c["pct_expected_tokens"] == 0, c
+EOF
+for part in rungs done_steps current summary counts no_out; do
+  check "status data (S018): $part matches the hand-computed fixture" python3 "$T/sx/unit.py" "$SX" "$part"
+done
+check "status data (S018): status.py renders the fixture without error" bash -c "python3 '$SX/status.py' >/dev/null && python3 '$SX/status.py' --json >/dev/null"
+
+# 3m. kit 3.0 status data (S019): `remaining` (left, % of all, projections, finish) and `build` (active +
+# queued + archived programs sharing the prefix), on the §3l fixture plus an archive and a queue.
+SB="$T/sb/loop"; mkdir -p "$T/sb"; cp -r "$SX" "$SB"; rm -f "$SB/.state/current"; cp "$KIT/status.py" "$SB/"
+# the running attempt's raw stream (§3l's no_out case removed its copy): 1150 + 250 = 1400 tokens so far
+cat >"$SB/raw.out" <<'EOF'
+{"type":"assistant","message":{"id":"a","model":"m-main","usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":1000}}}
+{"type":"assistant","message":{"id":"b","model":"m-sub","usage":{"input_tokens":200,"output_tokens":20,"cache_creation_input_tokens":30}}}
+EOF
+mkdir -p "$SB/archive/20261101-1000-fx-a" "$SB/archive/20261101-1100-other-b" "$SB/archive/20261101-1200-fxz" "$SB/queue"
+printf '<!-- program: fx-a -->\n# a\n\n## T\n\n- [x] **S001** {rung:haiku-low est:10m tok:1M} A one. Verify: true\n- [x] **S002** {rung:haiku-low est:10m tok:1M} A two. Verify: true\n' >"$SB/archive/20261101-1000-fx-a/TASKS.md"
+cat >"$SB/archive/20261101-1000-fx-a/metrics.jsonl" <<'EOF'
+{"program":"fx-a","step":"S001","attempt":1,"rung":"haiku-low","base_rung":"haiku-low","outcome":"done","secs":600,"est_secs":600,"est_tokens":1000000,"tokens_total":1000000,"cost_usd":1.0}
+{"program":"fx-a","step":"S002","attempt":1,"rung":"haiku-low","base_rung":"haiku-low","outcome":"done","secs":1200,"est_secs":600,"est_tokens":1000000,"tokens_total":1000000,"cost_usd":1.0}
+EOF
+printf '<!-- program: other-b -->\n# b\n\n## T\n\n- [x] **S001** {rung:haiku-low est:10m tok:1M} B one. Verify: true\n' >"$SB/archive/20261101-1100-other-b/TASKS.md"
+# pre-2.0 archive (no metrics) whose slug does not share the prefix "fx-"
+printf '<!-- program: fxz -->\n# z\n\n## T\n\n- [x] **S001** {rung:haiku-low est:10m tok:1M} Z one. Verify: true\n' >"$SB/archive/20261101-1200-fxz/TASKS.md"
+printf '<!-- program: fx-c -->\n# c\n\n## T\n\n- [ ] **S001** {rung:sonnet-high est:30m tok:2M} C one. Verify: true\n- [ ] **S002** {est:15m tok:1M} C two. Verify: true\n' >"$SB/queue/20261102000000-fx-c.md"
+cat >"$T/sb/unit.py" <<'EOF'
+import json, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import status as S
+NOW = 1_800_000_000
+S.time.time = lambda: NOW
+S.runner_active = lambda *a: True
+S.status_facts = lambda *a: {}
+open(sys.argv[1] + "/.state/current", "w").write(
+    "program=fx\nstep=S004\nrung=opus-xhigh\nbase_rung=opus-high\nattempt=2\nresumed=0\nstarted=%d\nout=%s/raw.out\nworker_pid=1\n" % (NOW - 600, sys.argv[1]))
+which = sys.argv[2]
+ap = lambda a, b: abs(a - b) < 1e-6
+pace, ratio = 1800 / 2100, 3.5e6 / 3e6
+if which == "remaining":
+    d = json.loads(json.dumps(S.compute(), default=str))
+    r = d["remaining"]
+    assert r["steps"] == 2 and ap(r["pct_steps"], 2 / 5), r
+    # S005 in full (300 s) + the rest of S004 (2400 - 600 elapsed); all expected time 6300 s
+    assert r["expected_secs"] == 2100 and ap(r["pct_expected_secs"], 2100 / 6300), r
+    assert r["expected_tokens"] == 500000 + 4000000 - 1400 and ap(r["pct_expected_tokens"], 4498600 / 10.5e6), r
+    # current: projected 2800 s from its start, 2200 s left; S005 at the pace: 350 s
+    assert ap(r["projected_secs"], 2200 + 300 / pace), r
+    assert ap(r["projected_tokens"], 500000 * ratio + 4e6 * ratio - 1400), r
+    assert r["projected_finish"] == NOW + 2550, r
+    assert list(r["by_rung"]) == ["haiku-low", "sonnet-high", "opus-high"], r["by_rung"]
+    assert r["by_rung"]["sonnet-high"]["steps"] == 1 and r["by_rung"]["opus-high"]["expected_tokens"] == 4000000, r["by_rung"]
+    assert ap(d["remaining_projected_secs"], r["projected_secs"]) and d["eta_busy"] == r["projected_finish"], d
+elif which == "remaining_idle":
+    S.runner_active = lambda *a: False
+    r = S.compute()["remaining"]
+    assert r["expected_secs"] == 2700 and r["expected_tokens"] == 4500000, r
+    assert ap(r["projected_secs"], 2700 / pace) and ap(r["projected_tokens"], 4.5e6 * ratio), r
+    assert r["projected_finish"] == NOW + int(round(2700 / pace)), r
+elif which == "build":
+    b = json.loads(json.dumps(S.compute(build="fx-"), default=str))["build"]
+    assert b["prefix"] == "fx-", b
+    assert [(p["slug"], p["state"]) for p in b["programs"]] == [("fx-a", "done"), ("fx", "active"), ("fx-c", "queued")], b["programs"]
+    assert (b["programs_done"], b["programs_active"], b["programs_queued"], b["programs_total"]) == (1, 1, 1, 3), b
+    assert (b["steps_done"], b["steps_total"], b["steps_deferred"]) == (4, 9, 1), b
+    assert b["expected_secs_left"] == 2100 + 2700 and b["expected_tokens_left"] == 4498600 + 3000000, b
+    bpace, bratio = 3000 / 3900, 5.5e6 / 5e6
+    assert ap(b["pace"], bpace) and ap(b["token_ratio"], bratio), b
+    assert ap(b["projected_secs_left"], 4800 / bpace) and ap(b["projected_tokens_left"], 7498600 * bratio), b
+    assert b["projected_finish"] == NOW + int(round(4800 / bpace)), b
+    assert "inserted" in b["note"], b["note"]
+elif which == "build_default":
+    # "fx" has no "-": no archived program joins; "" turns the archive part off; the queue always counts
+    for arg in (None, ""):
+        b = S.compute(build=arg)["build"]
+        assert [p["slug"] for p in b["programs"]] == ["fx", "fx-c"] and b["programs_total"] == 2, b
+    b = S.compute(build="other-")["build"]
+    assert [p["slug"] for p in b["programs"]] == ["other-b", "fx", "fx-c"] and b["steps_total"] == 8, b
+elif which == "cli":
+    import subprocess
+    out = subprocess.run([sys.executable, sys.argv[1] + "/status.py", "--json", "--build", "fx-"], capture_output=True, text=True).stdout
+    b = json.loads(out)["build"]
+    assert b["prefix"] == "fx-" and b["programs_total"] == 3, b
+    out = subprocess.run([sys.executable, sys.argv[1] + "/status.py", "--json", "--build", ""], capture_output=True, text=True).stdout
+    assert json.loads(out)["build"]["programs_total"] == 2
+EOF
+for part in remaining remaining_idle build build_default cli; do
+  check "status data (S019): $part matches the hand-computed fixture" python3 "$T/sb/unit.py" "$SB" "$part"
+done
+check "status data (S019): status.py renders the build fixture without error" bash -c "python3 '$SB/status.py' --build fx- >/dev/null && python3 '$SB/status.py' --json --build fx- >/dev/null"
+# web dashboard (S002): collect(loop_dir, …) is the dict `status.py --json` prints; `--loop DIR` reads
+# another loop (here the kit's own status.py on the fixture). One `now` per collect: the CLI's
+# `generated` is passed back, so every time field must match too.
+cat >"$T/sb/collect.py" <<'EOF'
+import json, subprocess, sys
+kit, loop = sys.argv[1], sys.argv[2]
+sys.path.insert(0, kit)
+import status as S
+for args, build in (([], None), (["--build", "fx-"], "fx-"), (["--program", "fx-a"], None)):
+    for cmd in ([kit + "/status.py", "--loop", loop], [loop + "/status.py"]):
+        cli = json.loads(subprocess.run([sys.executable] + cmd + ["--json"] + args, capture_output=True, text=True).stdout)
+        prog = args[1] if args[:1] == ["--program"] else None
+        d = json.loads(json.dumps(S.collect(loop, prog, build, now=cli["generated"]), indent=1, default=str))
+        assert d == cli, (cmd, args, [k for k in cli if d.get(k) != cli[k]])
+EOF
+check "web (S002): collect() on the fixture equals status.py --json and --loop DIR" python3 -B "$T/sb/collect.py" "$KIT" "$SB"
+
+# 3n. kit 3.0 status Markdown (S020): sections in order, every value of the S018/S019 data, every ladder
+# rung, the last 15 done steps (--all-steps: all), no title ever cut. Fixture = §3m (archive fx-a, active
+# fx, queue fx-c) plus an unused ladder rung.
+SM="$T/sm/loop"; mkdir -p "$T/sm"; cp -r "$SB" "$SM"; cp "$KIT/status.py" "$SM/"
+printf 'LOOP_LADDER="haiku-low sonnet-high opus-high fable-high"\nLOOP_DEFAULT_RUNG="sonnet-high"\n' >"$SM/models.conf"
+LONG='An extremely long pending title with a | pipe that goes far beyond seventy characters and stays whole'
+sed -i.bak "s/Untagged rung/$LONG/" "$SM/TASKS.md" && rm -f "$SM/TASKS.md.bak"
+cat >"$T/sm/unit.py" <<'EOF'
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import status as S
+NOW = 1_800_000_000
+S.time.time = lambda: NOW
+S.runner_active = lambda *a: True
+S.status_facts = lambda *a: {}
+open(sys.argv[1] + "/.state/current", "w").write(
+    "program=fx\nstep=S004\nrung=opus-xhigh\nbase_rung=opus-high\nattempt=2\nresumed=0\nstarted=%d\nout=%s/raw.out\nworker_pid=1\n" % (NOW - 600, sys.argv[1]))
+which = sys.argv[2]
+text = S.render(S.compute(build="fx-"))
+lines = text.splitlines()
+def has(*want):
+    for w in want:
+        assert w in lines, "missing line: %s\n%s" % (w, text)
+LONG = "An extremely long pending title with a \\| pipe that goes far beyond seventy characters and stays whole"
+HEADS = ["**Build**", "**Done**", "**Done by model · effort**", "**Done steps**", "**Current step**", "**Remaining**",
+         "**Remaining by model · effort**", "**Quality**", "**Trial**"]
+if which == "sections":
+    assert [x for x in lines if x.startswith("**") and x.endswith("**") and not x.startswith("**Loop")] == HEADS, text
+    assert lines[-1].startswith("Expected values from: recorded, tag."), lines[-1]
+    assert "…" not in text and "Second step whose title is clearly longer than seventy characters and must never be cut" in text, text
+    assert LONG.replace("\\|", "|") in text, text
+elif which == "done":
+    has("| Steps done | 2 / 5 (40.0%) |", "| Progress by expected time | 28.6% (done steps counted at their expected time) |",
+        "| Done steps: actual time | 35m |", "| Done steps: expected time | 30m |",
+        "| Pace (expected ÷ actual) | 0.86x (14% slower than expected) |", "| Done steps: tokens | 3.5M (cost-eq. $9.00) |",
+        "| Done steps: expected tokens | 3.0M |", "| Tokens vs expected | 117% of expected (17% over expected) |",
+        "| Usage-limit waits | 1 (0s) |", "| Deferred steps | 1 (S003) |",
+        "| haiku · low | 1 | 1 | 5m | 500k | 8.3% | $1.00 | 7.1% | – |", "| sonnet · high | 1 | 0 | 10m | 1.0M | 16.7% | $2.00 | 14.3% | – |",
+        "| opus · high | 3 | 1 | 45m | 4.5M | 75.0% | $11.00 | 78.6% | – |", "| fable · high | 0 | 0 | 0s | 0 | 0.0% | $0.00 | 0.0% | – |",
+        "| S001 | T1 — Alpha | First step title | haiku · low | haiku · low | 1 | 5m | 10m | 2.00x | 500k | 1.0M | 50% | $1.00 | – | done |",
+        "| S002 | T1 — Alpha | Second step whose title is clearly longer than seventy characters and must never be cut | opus · high | sonnet · high, opus · high | 2 | 30m | 20m | 0.67x | 3.0M | 2.0M | 150% | $8.00 | – | done |",
+        "| S003 | T1 — Alpha | Deferred one | opus · high | opus · high | 1 | 15m | 30m | 2.00x | 1.5M | 3.0M | 50% | $3.00 | – | deferred |")
+    assert any(x.startswith("| Retries · escalations · Fable fallbacks | 3 · ") for x in lines), text
+elif which == "current":
+    started = S.time.strftime("%H:%M UTC", S.time.gmtime(NOW - 600))
+    has("| S004 | T2 — Beta | Current step | opus · xhigh (planned opus · high), attempt 2 | %s | 10m | 40m | 25%% | 4.0M |" % started,
+        "| 1k | 0.0%% | opus · high, opus · xhigh | m-main, m-sub | 46m | 4.7M | 36m | %s |" % S.utc(NOW + 2200),
+        "Earlier attempts at this step: 10m, 1.0M tokens.")
+elif which == "remaining":
+    has("| 2 | 40.0%% | 35m | 33.3%% | 42m | 4.5M | 42.8%% | 5.2M | %s |" % S.utc(NOW + 2550),
+        "| haiku · low | 0 | 0s | 0 | 0.0% |", "| sonnet · high | 1 | 5m | 500k | 11.1% |",
+        "| opus · high | 1 | 40m | 4.0M | 88.9% |", "| fable · high | 0 | 0s | 0 | 0.0% |",
+        "Next: S005 (sonnet · high, ~5m) " + LONG.replace("\\|", "|"))
+elif which == "build":
+    has("| Programs: done · active · queued · total | 1 · 1 · 1 · 3 |", "| Steps done | 4 / 9 (44.4%) |",
+        "| Steps left · deferred | 4 · 1 |", "| Expected time left | 1h 20m |", "| Projected time left at the build's pace | 1h 44m |",
+        "| Build pace (expected ÷ actual) | 0.77x (23% slower than expected) |",
+        "| Build tokens vs expected | 110% of expected (10% over expected) |", "| Expected tokens left | 7.5M |",
+        "| Projected tokens left | 8.2M |", "| Projected finish | %s |" % S.utc(NOW + 6240),
+        "| fx-a | done | 2 / 2 | 0 | 0 | 0s | 0 |", "| fx | active | 2 / 5 | 2 | 1 | 35m | 4.5M |",
+        "| fx-c | queued | 0 / 2 | 2 | 0 | 45m | 3.0M |")
+    assert "`fx-`" in text and "inserted at run time" in text, text
+EOF
+for part in sections done current remaining build; do
+  check "status Markdown (S020): $part" python3 "$T/sm/unit.py" "$SM" "$part"
+done
+# one program in the build → no Build section; 20 done steps → the last 15 rows, --all-steps → all 20
+SL="$T/sl/loop"; mkdir -p "$SL"; cp "$KIT/status.py" "$KIT/loop_metrics.py" "$KIT/loop_os.py" "$KIT/lib.sh" "$SL/"
+{ printf '<!-- program: long -->\n# l\n\n## T\n\n'; for i in $(seq -w 1 20); do printf -- '- [x] **S0%s** Step %s. Verify: true\n' "$i" "$i"; done; } >"$SL/TASKS.md"
+sed -i.bak 's/Step 20\./Step 20 a | b./' "$SL/TASKS.md" && rm -f "$SL/TASKS.md.bak"
+python3 "$SL/status.py" >"$T/sl/short.md" 2>&1; python3 "$SL/status.py" --all-steps >"$T/sl/all.md" 2>&1
+check "status Markdown (S020): one program, no Build section; every other section" bash -c "! grep -qxF '**Build**' '$T/sl/short.md' && for h in Done 'Done by model · effort' 'Done steps' 'Current step' Remaining 'Remaining by model · effort'; do grep -qxF \"**\$h**\" '$T/sl/short.md' || exit 1; done"
+check "status Markdown (S020): done steps show the last 15 rows" bash -c "[ \"\$(grep -c '^| S0[0-9][0-9] |' '$T/sl/short.md')\" -eq 15 ] && ! grep -q '^| S005 |' '$T/sl/short.md' && grep -q '^| S006 |' '$T/sl/short.md' && grep -q 'last 15 of 20' '$T/sl/short.md' && grep -q -- '--all-steps' '$T/sl/short.md'"
+check "status Markdown (S020): a | in a title does not split its row" grep -qF '| S020 | T | Step 20 a \| b |' "$T/sl/short.md"
+check "status Markdown (S020): --all-steps shows every row" bash -c "[ \"\$(grep -c '^| S0[0-9][0-9] |' '$T/sl/all.md')\" -eq 20 ] && ! grep -q 'last 15 of' '$T/sl/all.md'"
+# base context and continues in the tables (S002g): Base ctx = median base_context over non-resumed rows
+# (per rung and per step, – when none); the Retries row adds ", <k> continues" when k > 0
+SG="$T/sg/loop"; mkdir -p "$SG"; cp "$KIT/status.py" "$KIT/loop_metrics.py" "$KIT/loop_os.py" "$KIT/lib.sh" "$SG/"
+printf '<!-- program: bc -->\n# b\n\n## T\n\n- [x] **S001** One. Verify: true\n- [x] **S002** Two. Verify: true\n- [x] **S003** Three. Verify: true\n- [ ] **S004** Four. Verify: true\n' >"$SG/TASKS.md"
+cat >"$SG/metrics.jsonl" <<'EOF'
+{"program":"bc","step":"S001","rung":"opus-medium","resumed":"0","outcome":"continue","secs":10,"base_context":100,"continues":0}
+{"program":"bc","step":"S001","rung":"opus-medium","resumed":"0","outcome":"continue","secs":10,"base_context":300,"continues":1}
+{"program":"bc","step":"S001","rung":"opus-medium","resumed":"0","outcome":"done","secs":10,"base_context":200,"continues":2}
+{"program":"bc","step":"S002","rung":"sonnet-high","resumed":"0","outcome":"handoff","secs":10,"base_context":40000,"continues":0}
+{"program":"bc","step":"S002","rung":"opus-medium","resumed":"1","outcome":"done","secs":10,"base_context":900000,"continues":0}
+{"program":"bc","step":"S003","rung":"haiku-low","resumed":"0","outcome":"done","secs":10}
+EOF
+python3 "$SG/status.py" >"$T/sg/out.md" 2>&1; python3 "$SG/status.py" --json >"$T/sg/out.json" 2>&1
+check "status (S002g): Base ctx column per rung and per step (median of non-resumed rows, – when none)" bash -c "grep -q '^| Model · effort | .* | Base ctx |\$' '$T/sg/out.md' && grep -q '^| opus · medium | .* | 200 |\$' '$T/sg/out.md' && grep -q '^| sonnet · high | .* | 40k |\$' '$T/sg/out.md' && grep -q '^| haiku · low | .* | – |\$' '$T/sg/out.md' && grep -q '^| Step | .* | Base ctx | Outcome |\$' '$T/sg/out.md' && grep -q '^| S001 | .* | 200 | done |\$' '$T/sg/out.md' && grep -q '^| S002 | .* | 40k | done |\$' '$T/sg/out.md' && grep -q '^| S003 | .* | – | done |\$' '$T/sg/out.md'"
+check "status (S002g): retries row adds ', 2 continues'" grep -qxF '| Retries · escalations · Fable fallbacks | 1 · 0 · 0, 2 continues |' "$T/sg/out.md"
+check "status (S002g): --json has base_context_median and continues" python3 -c "
+import json; d=json.load(open('$T/sg/out.json')); s={x['id']:x for x in d['done_steps']}
+assert d['continues']==2 and d['rungs']['opus-medium']['base_context_median']==200 and d['rungs']['sonnet-high']['base_context_median']==40000 and d['rungs']['haiku-low']['base_context_median'] is None, d['rungs']
+assert s['S001']['base_context_median']==200 and s['S001']['continues']==2 and s['S002']['base_context_median']==40000 and s['S002']['continues']==0 and s['S003']['base_context_median'] is None, s"
+
+# 3o. kit 3.0 step names (S022): the text after the tag up to the first ": " (else the first ". "), never
+# cut with "…"; the Files:/Verify: trailers are not part of a name. --json keeps the full text and adds name.
+SN="$T/sn/loop"; mkdir -p "$SN/.state"; cp "$KIT/status.py" "$KIT/loop_metrics.py" "$KIT/loop_os.py" "$KIT/lib.sh" "$SN/"
+cat >"$SN/TASKS.md" <<'EOF'
+<!-- program: names -->
+# Loop tasks — names
+
+## T
+
+- [x] **S001** [r1] {rung:haiku-low est:10m tok:1M} Stuck steps, part 1 (requirement 6): insert the diagnose step. Then more. Files: a. Verify: true
+- [x] **S002** {rung:haiku-low est:10m tok:1M} A name without any colon that is far longer than seventy characters and must stay whole. The second sentence. Files: a. Verify: true
+- [ ] **S003** {rung:haiku-low est:10m tok:1M} `kit/autostart.sh enable|disable|status` per the fixed `key: value` interface: write it. Verify: true
+- [ ] **S004** {rung:haiku-low est:10m tok:1M} Record the `{rung:…}` tags. Verify: true
+EOF
+cat >"$T/sn/unit.py" <<'EOF'
+import json, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import status as S
+S.runner_active = lambda *a: True
+S.status_facts = lambda *a: {}
+open(sys.argv[1] + "/.state/current", "w").write("program=names\nstep=S003\nrung=haiku-low\nbase_rung=haiku-low\nattempt=1\n")
+d = json.loads(json.dumps(S.compute(), default=str))
+text = S.render(d)
+A = "Stuck steps, part 1 (requirement 6)"
+B = "A name without any colon that is far longer than seventy characters and must stay whole"
+C = "`kit/autostart.sh enable|disable|status` per the fixed `key: value` interface"
+D = "Record the `{rung:…}` tags"
+if sys.argv[2] == "json":
+    assert [x["name"] for x in d["done_steps"]] == [A, B], d["done_steps"]
+    assert d["current"]["name"] == C, d["current"]
+    assert [x["name"] for x in d["next_steps"]] == [D], d["next_steps"]
+    assert d["done_steps"][0]["title"].startswith(A + ": insert the diagnose step"), d["done_steps"][0]
+    assert d["current"]["full_title"].startswith(C + ": write it") and d["next_steps"][0]["full_title"].startswith("Record the"), d
+else:
+    c = C.replace("|", "\\|")
+    for want in ("| S001 | T | %s | " % A, "| S002 | T | %s | " % B, "| S003 | T | %s | " % c):
+        assert any(x.startswith(want) for x in text.splitlines()), "missing: %s\n%s" % (want, text)
+    assert "Next: S004 (haiku · low, ~10m) " + D in text.splitlines(), text
+    assert "insert the diagnose" not in text and "second sentence" not in text.lower() and "write it" not in text, text
+EOF
+for part in json markdown; do
+  check "status step names (S022): $part" python3 "$T/sn/unit.py" "$SN" "$part"
+done
+
+}
+
+# ==== section texts: turn budget hook, planner, hygiene and Defect texts, review diff base (3p-3t)
+sec_texts() {
+base_repo
+section_env 6
+# 3p. kit 3.1 turn budget hook (S002a): turns = distinct msg_ ids in the transcript; tells once at the budget.
+TB="$T/tb"; mkdir -p "$TB"
+for i in 1 1 2 3 3 3 4; do printf '{"type":"assistant","message":{"id":"msg_0%s","content":[]}}\n' "$i"; done >"$TB/t.jsonl"
+printf '{"session_id":"x","transcript_path":"%s","hook_event_name":"PostToolUse"}' "$TB/t.jsonl" >"$TB/in.json"
+tbrun() { LOOP_TURN_BUDGET="$1" LOOP_TURN_STATE="$TB/state" LOOP_STEP_ID="S9x" bash "$KIT/turn_budget.sh" <"${2:-$TB/in.json}"; }
+check "turn budget: hook below the budget is silent and writes turns= (4 distinct ids)" bash -c "$(declare -f tbrun); TB='$TB' KIT='$KIT'; rm -f '$TB/state'; out=\$(tbrun 5); rc=\$?; [ \$rc -eq 0 ] && [ -z \"\$out\" ] && grep -qx 'turns=4' '$TB/state' && ! grep -q told '$TB/state'"
+check "turn budget: at the budget it tells once (JSON additionalContext, LOOP TURN BUDGET, step id)" bash -c "$(declare -f tbrun); TB='$TB' KIT='$KIT'; rm -f '$TB/state'; out=\$(tbrun 4) && printf '%s' \"\$out\" | python3 -c 'import json,sys; d=json.load(sys.stdin)[\"hookSpecificOutput\"]; assert d[\"hookEventName\"]==\"PostToolUse\"; c=d[\"additionalContext\"]; assert c.startswith(\"LOOP TURN BUDGET: this session has used 4 turns (budget 4).\"), c; assert \"chore(loop): continue S9x\" in c and \"STEP_CONTINUE S9x\" in c, c' && grep -qx 'told=1' '$TB/state'"
+check "turn budget: silent on the second call after telling" bash -c "$(declare -f tbrun); TB='$TB' KIT='$KIT'; out=\$(tbrun 4); [ \$? -eq 0 ] && [ -z \"\$out\" ] && grep -qx 'told=1' '$TB/state' && grep -qx 'turns=4' '$TB/state'"
+check "turn budget: budget 0 → exit 0, no output, no state" bash -c "$(declare -f tbrun); TB='$TB' KIT='$KIT'; rm -f '$TB/state'; out=\$(tbrun 0); [ \$? -eq 0 ] && [ -z \"\$out\" ] && [ ! -e '$TB/state' ]"
+printf '{"transcript_path":"%s"}' "$TB/missing.jsonl" >"$TB/in2.json"
+check "turn budget: missing transcript → exit 0, no output" bash -c "$(declare -f tbrun); TB='$TB' KIT='$KIT'; rm -f '$TB/state'; out=\$(tbrun 1 '$TB/in2.json'); [ \$? -eq 0 ] && [ -z \"\$out\" ]"
+check "turn budget: install ships an executable loop/turn_budget.sh" test -x "$T/a/app/loop/turn_budget.sh"
+
+# 3q. kit 3.1 planner text (S002i): tags come from status.py --calibration.
+check "planner text: TASKS template, RULES template and loop-program skill name --calibration" bash -c "grep -q -- '--calibration' '$KIT/TASKS.template.md' && grep -q -- '--calibration' '$KIT/RULES.template.md' && grep -q -- '--calibration' '$KIT/../skills/loop-program/SKILL.md'"
+
+# 3r. kit 3.1 context hygiene text (S002j): worker prompt section and planner bullet.
+check "hygiene text: PROMPT has the context section after Procedure, RULES template the grep -n anchors bullet" bash -c "[ \"\$(grep -x -A1000 '## Procedure' '$KIT/PROMPT.md' | grep '^## ' | sed -n 2p)\" = '## Keep your context small' ] && grep -q 'grep -n. anchors' '$KIT/RULES.template.md'"
+
+# 3s. kit 3.1 Defect line text (S002k): workers and review steps record Critical/Important findings.
+check "Defect line text: PROMPT, RULES template and PROGRESS template" bash -c "for f in PROMPT.md RULES.template.md PROGRESS.template.md; do grep -qF -- '- Defect: <critical|important> in' '$KIT/'\$f || exit 1; done"
+
+# 3t. review diff base (S005): with an archived program the command must start at THIS program's first step.
+RD="$T/review-base"; mkdir -p "$RD" && ( cd "$RD" && git init -q && git config user.email t@t && git config user.name t
+  for m in 'chore(loop): start program one' 'feat: a [S001]' 'feat: b [S002]' 'chore(loop): start program two' 'feat: c [S001]' 'feat: d [S002]'; do
+    git commit -q --allow-empty -m "$m"; done ) >/dev/null 2>&1
+review_cmd="$(grep -o '`b="$(git log -1[^`]*`' "$KIT/RULES.template.md" | tr -d '`' | sed 's/<first step id>/S001/; s/git diff /echo /')"
+check "review diff command starts at the current program's first step, not an archived one's" bash -c "cd '$RD' && [ -n \"\$1\" ] && [ \"\$(eval \"\$1\")\" = \"\$(git log -1 --format=%h --grep='c \\[S001\\]')^ HEAD\" ]" _ "$review_cmd"
+
+}
+
+# ==== section web: web dashboard: unit tests and a real server (3u)
+sec_web() {
+base_repo
+section_env 6
+# 3u. kit 3.6 web dashboard (S018): unit tests, then a real server (foreground, free port, --root = a
+# fixture platform; never --start/--stop: they own the machine-wide tmux session `loop-web`). setup.sh
+# installs web/ without tests/, and the one-file bootstrap installer has no web/ at all: skip what is absent.
+# kit 3.8 (S024): the chart module's JS tests (only with `node`), /charts.js with the CSP header, /api/series.
+if [ -d "$KIT/web/tests" ]; then
+  check "web: unit tests (kit/web/tests)" python3 -B -m unittest discover -s "$KIT/web/tests"
+  if command -v node >/dev/null 2>&1; then
+    check "web: JS tests (node --test kit/web/tests)" node --test "$KIT/web/tests/"
+  else
+    echo "SKIP  web: JS tests (node not found)"
+  fi
+fi
+if [ -f "$KIT/web/loop_web.py" ]; then
+  WR="$T/web/plat"; newrepo "$WR"; "$KIT/install.sh" "$WR" >/dev/null 2>&1
+  printf '# Loop tasks — webfx\n\n## Context loading\n- none\n\n## T1 — test\n\n- [ ] **S001** one. Verify: true\n- [ ] **S002** two. Verify: true\n' >"$WR/loop/TASKS.md"
+  mkdir -p "$T/web/state"
+  cat >"$T/web/probe.py" <<'PY'
+import hashlib, http.client, json, os, subprocess, sys, time
+kit, root, state = sys.argv[1:]
+root = os.path.realpath(root)
+
+
+def listing():  # every file and directory of the platform outside .git, files with a content hash
+    out = {}
+    for d, dirs, files in os.walk(root):
+        dirs[:] = [x for x in dirs if x != ".git"]
+        for x in dirs:
+            out[os.path.relpath(os.path.join(d, x), root) + "/"] = ""
+        for f in files:
+            with open(os.path.join(d, f), "rb") as fh:
+                out[os.path.relpath(os.path.join(d, f), root)] = hashlib.sha1(fh.read()).hexdigest()
+    return out
+
+
+def result(name, ok):
+    print("%s %s" % ("ok" if ok else "bad", name), flush=True)
+
+
+def open_(method, path, host=None):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    c.putrequest(method, path, skip_host=True)
+    c.putheader("Host", host or "127.0.0.1:%d" % port)
+    c.endheaders()
+    return c, c.getresponse()
+
+
+def status(method, path, host=None):
+    c, r = open_(method, path, host)
+    body = r.read()
+    c.close()
+    return r.status, body
+
+
+def snapshot(r):  # the next `snapshot` event of the stream
+    event = None
+    while True:
+        line = r.readline().decode()
+        assert line, "stream closed"
+        if line.startswith("event: "):
+            event = line[7:].strip()
+        elif line.startswith("data: ") and event == "snapshot":
+            return json.loads(line[6:])
+
+
+before = listing()
+pid_file = os.path.join(state, "pid")
+srv = subprocess.Popen([sys.executable, "-B", os.path.join(kit, "web", "loop_web.py"), "--port", "0",
+                        "--root", root, "--pid-file", pid_file], stdout=subprocess.DEVNULL,
+                       env=dict(os.environ, LOOP_WEB_STATE=state))
+try:
+    end, port = time.time() + 30, 0
+    while not port:
+        assert srv.poll() is None and time.time() < end, "server did not start"
+        try:
+            with open(pid_file) as f:
+                port = int(f.read().split()[1])
+        except (OSError, IndexError, ValueError):
+            time.sleep(0.1)
+
+    code, body = status("GET", "/api/platforms")
+    found = [p for p in json.loads(body) if os.path.realpath(p["root"]) == root] if code == 200 else []
+    result("platforms", len(found) == 1)
+    result("host", status("GET", "/api/platforms", "evil.example")[0] == 403)
+    result("post", status("POST", "/api/platforms")[0] == 405)
+
+    c, r = open_("GET", "/charts.js")
+    js = r.read()
+    with open(os.path.join(kit, "web", "charts.js"), "rb") as f:
+        result("charts", r.status == 200 and js == f.read()
+               and "default-src 'self'" in (r.getheader("Content-Security-Policy") or ""))
+    c.close()
+    code, body = status("GET", "/api/series?p=%s&level=step&key=build&unit=steps" % found[0]["id"])
+    d = json.loads(body) if code == 200 else {}
+    result("series", d.get("level") == "step" and bool(d.get("series")))
+
+    c, r = open_("GET", "/events?p=%s" % found[0]["id"])
+    first = snapshot(r).get("steps_done")
+    result("readonly", listing() == before)
+    time.sleep(1.5)
+    tasks = os.path.join(root, "loop", "TASKS.md")  # the fixture change: tick S001
+    with open(tasks) as f:
+        text = f.read()
+    with open(tasks, "w") as f:
+        f.write(text.replace("- [ ] **S001**", "- [x] **S001**"))
+    changed = listing()
+    end, new = time.time() + 30, first
+    while new != 1 and time.time() < end:
+        new = snapshot(r).get("steps_done")
+    result("sse", first == 0 and new == 1)
+    result("readonly-after", listing() == changed)
+    c.close()
+finally:
+    srv.terminate()
+    srv.wait(10)
+PY
+  timeout 120 python3 -B "$T/web/probe.py" "$KIT" "$WR" "$T/web/state" >"$T/web/probe.out" 2>"$T/web/probe.err"
+  webok() { grep -qx "ok $1" "$T/web/probe.out"; }
+  check "web: /api/platforms lists the fixture platform" webok platforms
+  check "web: a bad Host header gets 403" webok host
+  check "web: POST gets 405" webok post
+  check "web: /charts.js is served with the CSP header" webok charts
+  check "web: /api/series answers on the fixture platform" webok series
+  check "web: a fixture file change arrives as an SSE snapshot" webok sse
+  check "web: the server wrote nothing in the fixture platform" bash -c "grep -qx 'ok readonly' '$T/web/probe.out' && grep -qx 'ok readonly-after' '$T/web/probe.out'"
+fi
+
+}
+
+# ==== section controls: runner reads the controls, owner holds, model policy, budget guards (3.7a-3.7d)
+sec_controls() {
+base_repo
+section_env 6
+# 3.7a. kit 3.7 runner reads the controls (S009, CONTROLS § 2.1): before every attempt the runner takes its
+# values from `controls.py env` (default < env < models.conf < overlay), so an overlay change made during
+# attempt 1 drives attempt 2; an empty overlay decides exactly as a runner without controls.py; owner
+# requests are applied and committed by the runner between attempts; without python3 one log line, and
+# environment < models.conf as in 3.6.
+cat >"$T/bin/ov-claude" <<'EOF'
+#!/usr/bin/env bash
+echo "ARGS: ${*:3}" >>"$FAKE_ARGS"
+echo "budget=${LOOP_TURN_BUDGET-unset}" >>"$FAKE_N.env"
+n=$(( $(cat "$FAKE_N" 2>/dev/null || echo 0) + 1 )); echo $n >"$FAKE_N"
+if [ $n -eq 1 ] && [ -n "${OV_INCOMPLETE:-}" ]; then echo STEP_INCOMPLETE; exit 0; fi
+o="$(FAKE_ARGS=/dev/null "$JSON_CLAUDE" "$@")"
+if [ $n -eq 1 ] && [ -n "${OV_HOOK:-}" ]; then bash -c "$OV_HOOK" >>"$FAKE_N.hook" 2>&1; fi
+printf '%s\n' "$o"
+EOF
+chmod +x "$T/bin/ov-claude"
+printf '# Loop tasks — ov\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high} Hard step. Verify: true\n- [ ] **S002** Plain step. Verify: true\n' >"$T/ov.md"
+ovrun() { (cd "$1" && rm -f "$T/ov.n" "$T/ov.n.hook" "$T/ov.n.env" && : >"$FAKE_ARGS" && loop/new_program.sh ov "$T/ov.md" --no-start >/dev/null 2>&1 \
+  && env "${@:2}" LOOP_CLAUDE_BIN="$T/bin/ov-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/ov.n" loop/run_loop.sh >/dev/null 2>&1); }
+# runner decisions: the rung of every attempt and the log without timestamps, digits and controls lines
+ovdecisions() { { cat "$FAKE_ARGS"; sed 's/^\[[^]]*\] //' "$1/loop/loop.log" | grep -v -e '^controls: ' -e '^machine policy: '; } | sed -E 's/[0-9a-f]{7,40}/H/g; s/[0-9]+/N/g'; }
+ovrepo "$T/o1/app"; ovrepo "$T/o2/app"; (cd "$T/o2/app" && git rm -q loop/controls.py && git commit -qm "no controls")
+ovrun "$T/o1/app" OV_INCOMPLETE=1; rc1=$?; ovdecisions "$T/o1/app" >"$T/ov1.dec"
+ovrun "$T/o2/app" OV_INCOMPLETE=1; rc2=$?; ovdecisions "$T/o2/app" >"$T/ov2.dec"
+check "controls: an empty overlay gives byte-identical runner decisions (rc=$rc1/$rc2)" bash -c "[ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && grep -q -- '--model opus --effort xhigh' '$T/ov1.dec' && cmp -s '$T/ov1.dec' '$T/ov2.dec'"
+check "controls: a platform without controls.py logs it once" bash -c "[ \"\$(grep -c 'controls: loop/controls.py missing; overlay ignored' '$T/o2/app/loop/loop.log')\" -eq 1 ] && ! grep -q 'controls:' '$T/o1/app/loop/loop.log'"
+check "controls: the runner wrote loop/.state/env-defaults (catalogue keys of its start environment)" bash -c "grep -qx 'PAUSE_SECONDS=0' '$T/o1/app/loop/.state/env-defaults' && ! grep -q '^SOFT_LIMIT=' '$T/o1/app/loop/.state/env-defaults'"
+ovrepo "$T/o3/app"
+ovrun "$T/o3/app" OV_HOOK="python3 -B loop/controls.py set LOOP_DEFAULT_RUNG sonnet-high && python3 -B loop/controls.py set LOOP_TURN_BUDGET 30 && python3 -B loop/controls.py request note --step S002 --text 'owner hint'"; rc=$?
+check "controls: an overlay change during attempt 1 takes effect on attempt 2 (rc=$rc)" bash -c "[ $rc -eq 0 ] && sed -n 1p '$FAKE_ARGS' | grep -q -- '--model opus --effort high' && sed -n 2p '$FAKE_ARGS' | grep -q -- '--model sonnet --effort high'"
+check "controls: a worker key from the overlay reaches attempt 2" bash -c "[ \"\$(tr '\\n' ' ' <'$T/ov.n.env')\" = 'budget=50 budget=30 ' ]"
+check "controls: a request made during attempt 1 is applied and committed by the runner before attempt 2" bash -c "cd '$T/o3/app' && grep -q 'pending 1' '$T/ov.n.hook' && git log --format=%s | grep -n . | grep -E ':chore\\(loop\\): owner note via cli\$' | grep -q '^[0-9]*:' && [ \"\$(git log --format=%s | grep -n 'owner note via cli' | cut -d: -f1)\" -gt \"\$(git log --format=%s | grep -n -m1 '^step\$' | cut -d: -f1)\" ] && grep -q 'Note from owner ([0-9-]*): owner hint' loop/archive/*-ov/TASKS.md && ls loop/.state/requests/done/*.json && grep -q 'controls: applied 1' loop/loop.log && [ -z \"\$(git status --short)\" ]"
+ovrepo "$T/o4/app"; (cd "$T/o4/app" && python3 -B loop/controls.py set LOOP_DEFAULT_RUNG sonnet-high >/dev/null && echo 'LOOP_DEFAULT_RUNG=haiku-low' >>loop/models.conf && git commit -qm conf -- loop/models.conf)
+mkdir -p "$T/nopy"; IFS=: read -ra ovdirs <<<"$PATH"
+for d in "${ovdirs[@]}"; do for f in "$d"/*; do b="${f##*/}"; case "$b" in python*) continue ;; esac; [ -x "$f" ] && [ ! -e "$T/nopy/$b" ] && ln -s "$f" "$T/nopy/$b"; done; done
+ovrun "$T/o4/app" PATH="$T/nopy" SOFT_LIMIT=25m; rc=$?
+check "controls: without python3 one log line, overlay ignored, environment < models.conf kept (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(grep -c 'controls: python3 missing; overlay ignored' '$T/o4/app/loop/loop.log')\" -eq 1 ] && sed -n 2p '$FAKE_ARGS' | grep -q -- '--model haiku --effort low' && grep -q 'soft limit=25m' '$T/o4/app/loop/loop.log'"
+
+# 3.7b. owner holds before an attempt (S010, CONTROLS §§ 1.5, 2.2, 2.4): stop after the current program
+# (exit 7 once it is archived, the next queued program not installed); pause until a time or until released
+# (.state/wait kind hold, one log line, ends early when the hold file changes); run windows in a time zone
+# (no new attempt outside them, the running one finishes, an overlay change wakes the wait).
+wn() { python3 -B "$T/o1/app/loop/controls.py" --loop-dir "$T/o1/app/loop" window-next --tz Etc/GMT-3 --now "$2" --windows "$1" 2>&1; }
+wn_ok() { [ "$(wn 'mon 14:00-16:00' 1796040000)" = 0 ] && [ "$(wn 'mon 16:00-17:00' 1796040000)" = 1796043600 ] \
+  && [ "$(wn 'sun 22:00-02:00' 1795989600)" = 0 ] && [ "$(wn 'sat,sun 10:00-11:00' 1796040000)" = 1796454000 ] \
+  && [ "$(wn 'mon-fri 09:00-24:00' 1796040000)" = 0 ] && [ "$(wn '' 1796040000)" = 0 ] && ! wn 'mon 25:00-26:00' 1796040000 >/dev/null; }
+check "holds: window-next reads the grammar in zone Etc/GMT-3 (inside → 0, else the next start; across midnight)" wn_ok
+ovrepo "$T/h1/app"; cd "$T/h1/app" || exit 1
+program sa1; program sa2; loop/new_program.sh sa1 "$T/sa1.md" --no-start >/dev/null 2>&1; loop/new_program.sh sa2 "$T/sa2.md" --no-start >/dev/null 2>&1
+mkdir -p loop/.state; printf 'program=sa1\nby=cli\n' >loop/.state/owner_stop_after_program
+loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "holds: stop after program exits 7 once it is archived; the next queued program is not installed (rc=$rc)" bash -c "[ $rc -eq 7 ] && grep -q 'archived program sa1' loop/loop.log && grep -q 'stop after program sa1' loop/loop.log && ! grep -q 'started program sa2' loop/loop.log && ls loop/queue/*-sa2.md && [ ! -f loop/TASKS.md ] && [ ! -e loop/.state/owner_stop_after_program ] && tail -n 1 loop/loop.log | grep -q '=== loop end ===' && [ -z \"\$(git status --short)\" ]"
+ovrepo "$T/h1s/app"; cd "$T/h1s/app" || exit 1
+program sa1; program sa2; loop/new_program.sh sa1 "$T/sa1.md" --no-start >/dev/null 2>&1; loop/new_program.sh sa2 "$T/sa2.md" --no-start >/dev/null 2>&1
+python3 -B loop/controls.py stop-after-program --stay >/dev/null 2>&1; grep -q '^stay=1$' loop/.state/owner_stop_after_program; src=$?
+H1SF="$(git rev-parse --absolute-git-dir)/loop-stop"; rm -f "$H1SF"
+loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "holds: stop after program --stay exits 7 and leaves the stop flag set, so the watchdog does not restart it (rc=$rc)" bash -c "[ $src -eq 0 ] && [ $rc -eq 7 ] && [ -e '$H1SF' ] && grep -q 'stays stopped' loop/loop.log && ! grep -q 'started program sa2' loop/loop.log && [ ! -e loop/.state/owner_stop_after_program ]"
+rm -f "$H1SF"
+ovrepo "$T/h2/app"; cd "$T/h2/app" || exit 1
+program hd; loop/new_program.sh hd "$T/hd.md" --no-start >/dev/null 2>&1; mkdir -p loop/.state
+t0=$(date +%s); printf 'until=%s\nreason=dentist\nby=cli\nt=%s\n' $((t0 + 5)) "$t0" >loop/.state/owner_hold
+(loop/run_loop.sh >/dev/null 2>&1; echo $? >"$T/h2.rc") & hpid=$!
+waitfor 10 test -f loop/.state/wait; cp loop/.state/wait "$T/h2.wait" 2>/dev/null; loop/start.sh --status >"$T/h2.st" 2>&1
+wait "$hpid"; t1=$(date +%s)
+check "holds: pause until now+5 s waits (.state/wait kind hold), logs once, then resumes (rc=$(cat "$T/h2.rc"), $((t1 - t0)) s)" bash -c "[ \"\$(cat '$T/h2.rc')\" = 0 ] && [ $((t1 - t0)) -ge 5 ] && grep -qx kind=hold '$T/h2.wait' && grep -qx 'until=$((t0 + 5))' '$T/h2.wait' && grep -qx 'reason=owner hold (dentist)' '$T/h2.wait' && grep -q '^since=[0-9]' '$T/h2.wait' && [ \"\$(grep -c 'owner hold (dentist) until ' loop/loop.log)\" -eq 1 ] && grep -q 'owner hold expired' loop/loop.log && [ ! -e loop/.state/owner_hold ] && [ ! -e loop/.state/wait ] && grep -q 'archived program hd' loop/loop.log"
+check "holds: start.sh --status shows the hold with its reason and until" grep -q 'waiting: owner hold (dentist) until [0-9-]* [0-9:]* UTC' "$T/h2.st"
+ovrepo "$T/h3/app"; cd "$T/h3/app" || exit 1
+program hr; loop/new_program.sh hr "$T/hr.md" --no-start >/dev/null 2>&1; mkdir -p loop/.state; printf 'until=0\nby=cli\n' >loop/.state/owner_hold
+(loop/run_loop.sh >/dev/null 2>&1; echo $? >"$T/h3.rc") & hpid=$!
+waitfor 10 test -f loop/.state/wait; sleep 2; cp loop/.state/wait "$T/h3.wait" 2>/dev/null
+t0=$(date +%s); rm -f loop/.state/owner_hold; wait "$hpid"; t1=$(date +%s)
+check "holds: a hold until released waits (until=0) and wakes within seconds of its release (rc=$(cat "$T/h3.rc"), $((t1 - t0)) s)" bash -c "[ \"\$(cat '$T/h3.rc')\" = 0 ] && grep -qx until=0 '$T/h3.wait' && [ $((t1 - t0)) -le 8 ] && [ \"\$(grep -c 'owner hold until released' loop/loop.log)\" -eq 1 ] && grep -q 'archived program hr' loop/loop.log"
+ovrepo "$T/h4/app"; cd "$T/h4/app" || exit 1
+hh="$(python3 -c 'import datetime,zoneinfo; print(datetime.datetime.now(zoneinfo.ZoneInfo("Etc/GMT-3")).hour)')"
+hs=$(( (hh + 2) % 24 )); win="$(printf 'daily %02d:00-%02d:00' "$hs" $((hs + 1)))"
+loop/new_program.sh ov "$T/ov.md" --no-start >/dev/null 2>&1; rm -f "$T/ov.n" "$T/ov.n.hook" "$T/ov.n.env"; : >"$FAKE_ARGS"
+(env OV_HOOK="python3 -B loop/controls.py set LOOP_RUN_TZ Etc/GMT-3 && python3 -B loop/controls.py set LOOP_RUN_WINDOWS '$win'" \
+  LOOP_CLAUDE_BIN="$T/bin/ov-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/ov.n" loop/run_loop.sh >/dev/null 2>&1; echo $? >"$T/h4.rc") & hpid=$!
+waitfor 30 grep -qx kind=window loop/.state/wait; sleep 2; cp loop/.state/wait "$T/h4.wait" 2>/dev/null
+python3 -B loop/controls.py window-next >"$T/h4.next" 2>&1; h4n="$(cat "$T/ov.n" 2>/dev/null)"; h4t="$(grep -c '^- \[x\]' loop/TASKS.md)"
+t0=$(date +%s); python3 -B loop/controls.py unset LOOP_RUN_WINDOWS >/dev/null; wait "$hpid"; t1=$(date +%s)
+check "holds: outside the run window ($win, Etc/GMT-3) the running attempt finishes and no new one starts" bash -c "[ '$h4n' = 1 ] && [ '$h4t' = 1 ] && grep -qx kind=window '$T/h4.wait' && grep -qx \"until=\$(cat '$T/h4.next')\" '$T/h4.wait' && [ \"\$(grep -c 'outside run window, next start ' loop/loop.log)\" -eq 1 ]"
+check "holds: an overlay change wakes the window wait at once and the program finishes (rc=$(cat "$T/h4.rc"), $((t1 - t0)) s)" bash -c "[ \"\$(cat '$T/h4.rc')\" = 0 ] && [ $((t1 - t0)) -le 8 ] && [ \"\$(cat '$T/ov.n')\" = 2 ] && grep -q 'archived program ov' loop/loop.log && [ -z \"\$(git status --short)\" ]"
+
+# 3.7c. model policy in the rung choice (S011, CONTROLS § 2.3): `controls.py rung` applies, in order, the
+# override (step > phase > tag), the auto-downgrade (fresh plan-usage only, never for diagnose steps), the
+# allowed rungs (map up, else down), the floor, the ceiling, the trial shift, the escalation (by 1 or 2,
+# skipping disallowed rungs, never above the ceiling), the effective top for diagnosed steps and the Fable
+# fallback; the runner logs each change with its reason. At the ceiling a failing step takes the stuck
+# path; LOOP_DIAGNOSE=0 defers a stuck step instead of inserting <id>dx.
+ovrepo "$T/p1/app"
+printf '# Loop tasks — pol\n\n## Context loading\n- none\n\n## T1 — one\n\n- [ ] **S001** {rung:opus-high} One. Verify: true\n- [ ] **S002** {rung:opus-high} Two. Verify: true\n\n## T2 — two\n\n- [ ] **S003** {rung:sonnet-medium} Three. Verify: true\n' >"$T/pol.md"
+(cd "$T/p1/app" && loop/new_program.sh pol "$T/pol.md" --no-start >/dev/null 2>&1)
+PU="$T/plan-usage.json"
+pu() { printf '{"updated": %s, "seven_day": {"used_percentage": %s}}\n' "$(( $(date +%s) - $2 ))" "$1" >"$PU"; }
+pc() { (cd "$T/p1/app" && python3 -B loop/controls.py "$@" >/dev/null 2>&1); }
+# pr <field> <args…>: one field of `controls.py rung` for program pol
+pr() { local f="$1"; shift; (cd "$T/p1/app" && LOOP_PLAN_USAGE="$PU" python3 -B loop/controls.py rung --program pol "$@" 2>&1 | sed -n "s/^$f=//p" | tr '\n' '|'); }
+prset() { pc reset; pc override clear --all; for kv in "$@"; do pc set "${kv%%=*}" "${kv#*=}"; done; }
+prset
+check "policy: an empty overlay keeps the tag, the ladder top and the Fable fallback" bash -c "[ '$(pr planned --step S001 --tag opus-high)' = 'opus-high|' ] && [ '$(pr top --step S001 --tag opus-high)' = 'fable-high|' ] && [ '$(pr rung --step S001 --tag fable-high --fable-blocked 1)' = 'opus-xhigh|' ] && [ -z '$(pr log --step S001 --tag opus-high)' ]"
+pc override set --program pol --target T1 --rung sonnet-high; pc override set --program pol --target S001 --rung haiku-low
+check "policy: a step override wins over a phase override, and both win over the tag" bash -c "[ '$(pr planned --step S001 --tag opus-high)' = 'haiku-low|' ] && [ '$(pr planned --step S002 --tag opus-high)' = 'sonnet-high|' ] && [ '$(pr planned --step S003 --tag sonnet-medium)' = 'sonnet-medium|' ] && [ '$(pr log --step S002 --tag opus-high)' = 'S002 override opus-high -> sonnet-high (phase T1 override)|' ]"
+prset LOOP_DOWNGRADE_AT=80; pu 85 60
+d1="$(pr planned --step S001 --tag opus-high)"; l1="$(pr log --step S001 --tag opus-high)"; d2="$(pr planned --step S001dx --tag fable-high)"; pu 85 7200; d3="$(pr planned --step S001 --tag opus-high)"; l3="$(pr log --step S001 --tag opus-high)"; pu 50 60; d4="$(pr planned --step S001 --tag opus-high)"
+check "policy: weekly plan usage at the threshold downgrades one rung (not a diagnose step); stale data or usage below it does not" bash -c "[ '$d1' = 'opus-medium|' ] && [ '$l1' = 'S001 downgraded opus-high -> opus-medium (weekly plan usage 85% >= 80%)|' ] && [ '$d2' = 'fable-high|' ] && [ '$d3' = 'opus-high|' ] && echo '$l3' | grep -q 'plan-usage data is 120 min old: downgrade ignored' && [ '$d4' = 'opus-high|' ]"
+prset 'LOOP_ALLOWED_RUNGS=sonnet-medium opus-xhigh'; a1="$(pr planned --step S001 --tag opus-high)"; prset 'LOOP_ALLOWED_RUNGS=haiku-low sonnet-high'; a2="$(pr planned --step S001 --tag opus-high)"; a2l="$(pr log --step S001 --tag opus-high)"
+check "policy: a disallowed rung maps to the next allowed rung up, else down" bash -c "[ '$a1' = 'opus-xhigh|' ] && [ '$a2' = 'sonnet-high|' ] && [ '$a2l' = 'S001 allowed opus-high -> sonnet-high (not in LOOP_ALLOWED_RUNGS)|' ]"
+prset LOOP_FLOOR_RUNG=opus-xhigh; f1="$(pr planned --step S003 --tag sonnet-medium)"; prset LOOP_CEILING_RUNG=opus-medium; c1="$(pr planned --step S001 --tag opus-xhigh)"; c2="$(pr top --step S001 --tag opus-xhigh)"; c3="$(pr rung --step S001 --tag opus-medium --diagnosed 1)"; c4="$(pr fallback --step S001 --tag opus-medium)"
+check "policy: the floor raises, the ceiling clamps the rung, the top, a diagnosed step and the Fable fallback" bash -c "[ '$f1' = 'opus-xhigh|' ] && [ '$c1' = 'opus-medium|' ] && [ '$c2' = 'opus-medium|' ] && [ '$c3' = 'opus-medium|' ] && [ '$c4' = 'opus-medium|' ]"
+prset 'LOOP_ALLOWED_RUNGS=sonnet-medium sonnet-xhigh opus-high opus-xhigh'; e1="$(pr planned --step S003 --tag sonnet-medium --counted 1 --last sonnet-medium)"
+prset 'LOOP_ALLOWED_RUNGS=sonnet-medium sonnet-xhigh opus-high opus-xhigh' LOOP_ESCALATE_BY=2; e2="$(pr planned --step S003 --tag sonnet-medium --counted 1 --last sonnet-medium)"; e2u="$(pr up --step S003 --tag sonnet-medium --up sonnet-medium)"
+prset LOOP_ESCALATE_BY=2 LOOP_CEILING_RUNG=opus-high; e3="$(pr planned --step S001 --tag opus-medium --counted 1 --last opus-medium)"; e4="$(pr up --step S001 --tag opus-medium --up opus-high)"
+prset LOOP_ESCALATE=0; e5="$(pr planned --step S003 --tag sonnet-medium --counted 1 --last sonnet-medium)"
+check "policy: escalation by 1 and 2 skips disallowed rungs, never passes the ceiling, and is off with LOOP_ESCALATE=0" bash -c "[ '$e1' = 'sonnet-xhigh|' ] && [ '$e2' = 'opus-high|' ] && [ '$e2u' = 'opus-high|' ] && [ '$e3' = 'opus-high|' ] && [ '$e4' = 'opus-high|' ] && [ '$e5' = 'sonnet-medium|' ]"
+prset LOOP_DOWNGRADE_AT=80 'LOOP_ALLOWED_RUNGS=sonnet-high opus-high' LOOP_CEILING_RUNG=sonnet-high; pc override set --program pol --target S001 --rung fable-high; pu 90 60
+o1="$(pr planned --step S001 --tag opus-high)"; o1l="$(pr log --step S001 --tag opus-high)"
+check "policy: the rules apply in order override, downgrade, allowed, ceiling, each logged with its reason" bash -c "[ '$o1' = 'sonnet-high|' ] && [ '$o1l' = 'S001 override opus-high -> fable-high (step override)|S001 downgraded fable-high -> opus-xhigh (weekly plan usage 90% >= 80%)|S001 allowed opus-xhigh -> opus-high (not in LOOP_ALLOWED_RUNGS)|S001 ceiling opus-high -> sonnet-high (LOOP_CEILING_RUNG sonnet-high)|' ]"
+prset; pc override clear --all
+# the runner: an override reaches the worker and is logged; at the ceiling a failing step takes the stuck
+# path (its dx on the ceiling rung); LOOP_DIAGNOSE=0 defers the stuck step at once
+(cd "$T/p1/app" && python3 -B loop/controls.py override set --program pol --target S002 --rung sonnet-high >/dev/null && python3 -B loop/controls.py set LOOP_CEILING_RUNG opus-high >/dev/null && : >"$FAKE_ARGS" \
+  && LOOP_CLAUDE_BIN="$T/bin/never-claude" FAKE_NEVER=S001 loop/run_loop.sh >/dev/null 2>&1); rc=$?
+PA="$(ls -d "$T"/p1/app/loop/archive/*-pol 2>/dev/null)/TASKS.md"
+check "policy runner: an override reaches the worker and the log names it (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q '^S002 .*--model sonnet --effort high' '$FAKE_ARGS' && grep -q 'rung policy: S002 override opus-high -> sonnet-high (step override)' '$T/p1/app/loop/loop.log'"
+check "policy runner: a step failing at the ceiling takes the stuck path; its dx runs on the ceiling rung" bash -c "grep -q 'step S001 stuck (failed on the top rung opus-high); inserted S001dx before it' '$T/p1/app/loop/loop.log' && grep -qF -- '- [x] **S001dx** {rung:opus-high ' '$PA' && grep -q '^S001dx .*--model opus --effort high' '$FAKE_ARGS' && ! grep -q -- '--effort xhigh' '$FAKE_ARGS' && grep -qF -- '- [~] **S001**' '$PA'"
+ovrepo "$T/p2/app"
+(cd "$T/p2/app" && loop/new_program.sh pol "$T/pol.md" --no-start >/dev/null 2>&1 && python3 -B loop/controls.py set LOOP_DIAGNOSE 0 >/dev/null && python3 -B loop/controls.py set LOOP_CEILING_RUNG opus-high >/dev/null && : >"$FAKE_ARGS" \
+  && LOOP_CLAUDE_BIN="$T/bin/never-claude" FAKE_NEVER=S001 loop/run_loop.sh >/dev/null 2>&1); rc=$?
+PA2="$(ls -d "$T"/p2/app/loop/archive/*-pol 2>/dev/null)/TASKS.md"
+check "policy runner: LOOP_DIAGNOSE=0 defers a stuck step without inserting a diagnose step (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -qF -- '- [~] **S001**' '$PA2' && ! grep -q 'S001dx' '$PA2' && grep -q 'step S001 stuck (failed on the top rung opus-high): stuck, diagnose step off (LOOP_DIAGNOSE=0)' '$T/p2/app/loop/loop.log' && [ \"\$(grep -c '^S001 ' '$FAKE_ARGS')\" -eq 1 ]"
+cd "$T" || exit 1
+
+# 3.7d. budget guards before an attempt (S012, CONTROLS § 2.2 checks 4-6): `loop_metrics.py guard` sums the
+# active program's metrics.jsonl (token and cost budget, no until), the last 24 h of every metrics.jsonl
+# (until = when enough of the oldest records have left the window) and reads plan-usage.json (weekly / 5-hour
+# guard, until = that window's resets_at; stale or missing data ignored with a warning). The runner waits
+# (kind budget or guard), adds one owner-queue line per trip, logs `guard:` lines and resumes when the limit
+# is raised or the condition clears.
+GN=1796040000; G0="$T/g0/loop"; mkdir -p "$G0/archive/x"
+printf '%s\n' "{\"program\":\"gp\",\"tokens_total\":600000,\"cost_usd\":1.5,\"ended\":$((GN - 90000))}" \
+  "{\"program\":\"gp\",\"tokens_total\":700000,\"cost_usd\":2.0,\"ended\":$((GN - 80000))}" \
+  "{\"program\":\"other\",\"tokens_total\":500000,\"cost_usd\":null,\"ended\":$((GN - 3600))}" >"$G0/metrics.jsonl"
+printf '%s\n' "{\"program\":\"old\",\"tokens_total\":400000,\"cost_usd\":1.0,\"ended\":$((GN - 7200))}" >"$G0/archive/x/metrics.jsonl"
+printf '{"updated": %s, "seven_day": {"used_percentage": 90, "resets_at": %s}, "five_hour": {"used_percentage": 50, "resets_at": %s}}\n' $((GN - 60)) $((GN + 3600)) $((GN + 600)) >"$T/g0.pu"
+printf '{"updated": %s, "seven_day": {"used_percentage": 99, "resets_at": %s}}\n' $((GN - 7200)) $((GN + 3600)) >"$T/g0.stale"
+gg() { python3 -B "$KIT/loop_metrics.py" guard "$G0" gp "now=$GN" "usage=$T/g0.pu" "$@" 2>&1 | tr '\n' '|'; }
+check "guards: program token / cost budget sum only the active program's records" test \
+  "$(gg LOOP_PROGRAM_TOKEN_BUDGET=1M)$(gg LOOP_PROGRAM_TOKEN_BUDGET=2M)$(gg LOOP_PROGRAM_COST_BUDGET=3.50)$(gg LOOP_PROGRAM_COST_BUDGET=3.51)" = \
+  'wait budget 0 LOOP_PROGRAM_TOKEN_BUDGET program token budget 1M reached (1.3M used by gp)|ok|wait budget 0 LOOP_PROGRAM_COST_BUDGET program cost budget $3.50 reached ($3.50 used by gp)|ok|'
+check "guards: the 24-hour cap sums the last day over active and archived records; until = when it drops below the cap" test \
+  "$(gg LOOP_DAY_TOKEN_CAP=1.5M)$(gg LOOP_DAY_TOKEN_CAP=600k)$(gg LOOP_DAY_TOKEN_CAP=1.7M)$(gg LOOP_DAY_COST_CAP=3)" = \
+  "wait budget $((GN + 6400)) LOOP_DAY_TOKEN_CAP 24-hour tokens cap 1.5M reached (1.6M in the last 24 h)|wait budget $((GN + 79200)) LOOP_DAY_TOKEN_CAP 24-hour tokens cap 600k reached (1.6M in the last 24 h)|ok|wait budget $((GN + 6400)) LOOP_DAY_COST_CAP 24-hour cost cap \$3.00 reached (\$3.00 in the last 24 h)|"
+check "guards: the weekly / 5-hour plan guard waits until that window's resets_at; below both it passes" test \
+  "$(gg LOOP_GUARD_WEEKLY=85)$(gg LOOP_GUARD_5H=40)$(gg LOOP_GUARD_WEEKLY=95 LOOP_GUARD_5H=60)" = \
+  "wait guard $((GN + 3600)) LOOP_GUARD_WEEKLY weekly plan usage 90% >= 85% (LOOP_GUARD_WEEKLY)|wait guard $((GN + 600)) LOOP_GUARD_5H 5-hour plan usage 50% >= 40% (LOOP_GUARD_5H)|ok|"
+check "guards: stale or missing plan-usage data is ignored with a warning" test \
+  "$(gg LOOP_GUARD_WEEKLY=50 "usage=$T/g0.stale")$(gg LOOP_GUARD_WEEKLY=50 LOOP_GUARD_MAX_AGE=3h "usage=$T/g0.stale")$(gg LOOP_GUARD_5H=10 "usage=$T/none.json")" = \
+  "warn stale plan-usage guard ignored: plan-usage data is 120 min old (LOOP_GUARD_MAX_AGE 30m)|ok|wait guard $((GN + 3600)) LOOP_GUARD_WEEKLY weekly plan usage 99% >= 50% (LOOP_GUARD_WEEKLY)|warn nodata plan-usage guard ignored: no plan-usage data ($T/none.json)|ok|"
+# runner: a program token budget trips before attempt 1, one owner-queue line (committed) while the owner
+# raises it to a still-reached value, released by raising it above the usage
+ovrepo "$T/g1/app"; cd "$T/g1/app" || exit 1
+loop/new_program.sh ov "$T/ov.md" --no-start >/dev/null 2>&1; rm -f "$T/ov.n" "$T/ov.n.hook" "$T/ov.n.env"; : >"$FAKE_ARGS"
+printf '{"program":"ov","tokens_total":5000000,"cost_usd":4.0,"ended":%s}\n' "$(date +%s)" >loop/metrics.jsonl
+python3 -B loop/controls.py set LOOP_PROGRAM_TOKEN_BUDGET 1M >/dev/null
+(LOOP_CLAUDE_BIN="$T/bin/ov-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/ov.n" loop/run_loop.sh >/dev/null 2>&1; echo $? >"$T/g1.rc") & hpid=$!
+waitfor 20 grep -qx kind=budget loop/.state/wait; cp loop/.state/wait "$T/g1.wait" 2>/dev/null; loop/start.sh --status >"$T/g1.st" 2>&1
+python3 -B loop/controls.py set LOOP_PROGRAM_TOKEN_BUDGET 3M >/dev/null; waitfor 10 grep -q 'program token budget 3M reached' loop/loop.log; sleep 1
+g1q="$(grep -c 'program token budget' loop/OWNER_QUEUE.md 2>/dev/null)"; g1n="$(cat "$T/ov.n" 2>/dev/null)"; cp loop/.state/guard-tripped "$T/g1.trip" 2>/dev/null
+t0=$(date +%s); python3 -B loop/controls.py set LOOP_PROGRAM_TOKEN_BUDGET 10M >/dev/null; wait "$hpid"; t1=$(date +%s)
+check "guards runner: a reached program token budget holds before the attempt (kind budget, no until) with one guard log line" bash -c "[ -z '$g1n' ] && grep -qx kind=budget '$T/g1.wait' && grep -qx until=0 '$T/g1.wait' && grep -qx 'reason=program token budget 1M reached (5M used by ov)' '$T/g1.wait' && [ \"\$(grep -c 'guard: program token budget 1M reached (5M used by ov); waiting until the owner raises or clears LOOP_PROGRAM_TOKEN_BUDGET' loop/loop.log)\" -eq 1 ] && grep -q 'waiting: program token budget 1M reached (5M used by ov) (no end time)' '$T/g1.st'"
+check "guards runner: one owner-queue line per trip, committed, not repeated when the owner raises the limit to a still-reached value" bash -c "[ '$g1q' = 1 ] && [ \"\$(grep -c 'program token budget' loop/OWNER_QUEUE.md)\" -eq 1 ] && grep -qx key=LOOP_PROGRAM_TOKEN_BUDGET '$T/g1.trip' && [ \"\$(git log --format=%s | grep -c '^chore(loop): guard LOOP_PROGRAM_TOKEN_BUDGET tripped\$')\" -eq 1 ] && git log -1 --format=%s -- loop/OWNER_QUEUE.md | grep -q 'guard LOOP_PROGRAM_TOKEN_BUDGET tripped'"
+check "guards runner: raising the budget above the usage releases the wait at once and the program finishes (rc=$(cat "$T/g1.rc"), $((t1 - t0)) s)" bash -c "[ \"\$(cat '$T/g1.rc')\" = 0 ] && [ $((t1 - t0)) -le 10 ] && grep -q 'guard: LOOP_PROGRAM_TOKEN_BUDGET cleared; resuming' loop/loop.log && grep -q 'archived program ov' loop/loop.log && [ ! -e loop/.state/guard-tripped ] && [ ! -e loop/.state/wait ] && [ -z \"\$(git status --short)\" ]"
+# runner: the 5-hour plan guard waits until resets_at and wakes when plan-usage.json shows usage below it
+ovrepo "$T/g2/app"; cd "$T/g2/app" || exit 1
+loop/new_program.sh ov "$T/ov.md" --no-start >/dev/null 2>&1; rm -f "$T/ov.n" "$T/ov.n.hook" "$T/ov.n.env"; : >"$FAKE_ARGS"
+gr=$(( $(date +%s) + 3600 )); printf '{"updated": %s, "five_hour": {"used_percentage": 95, "resets_at": %s}}\n' "$(date +%s)" "$gr" >"$T/g2.pu"
+python3 -B loop/controls.py set LOOP_GUARD_5H 90 >/dev/null
+(LOOP_PLAN_USAGE="$T/g2.pu" LOOP_CLAUDE_BIN="$T/bin/ov-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/ov.n" loop/run_loop.sh >/dev/null 2>&1; echo $? >"$T/g2.rc") & hpid=$!
+waitfor 20 grep -qx kind=guard loop/.state/wait; cp loop/.state/wait "$T/g2.wait" 2>/dev/null; sleep 1
+t0=$(date +%s); printf '{"updated": %s, "five_hour": {"used_percentage": 10, "resets_at": %s}}\n' "$(date +%s)" "$gr" >"$T/g2.pu.tmp"; mv -f "$T/g2.pu.tmp" "$T/g2.pu"; wait "$hpid"; t1=$(date +%s)
+check "guards runner: the 5-hour plan guard waits (kind guard, until resets_at), then resumes when usage drops (rc=$(cat "$T/g2.rc"), $((t1 - t0)) s)" bash -c "[ \"\$(cat '$T/g2.rc')\" = 0 ] && grep -qx kind=guard '$T/g2.wait' && grep -qx 'until=$gr' '$T/g2.wait' && [ $((t1 - t0)) -le 10 ] && [ \"\$(grep -c 'guard: 5-hour plan usage 95% >= 90% (LOOP_GUARD_5H); waiting until ' loop/loop.log)\" -eq 1 ] && grep -q 'guard: LOOP_GUARD_5H cleared' loop/loop.log && grep -q 'archived program ov' loop/loop.log && [ \"\$(grep -c '5-hour plan usage' loop/OWNER_QUEUE.md)\" -eq 1 ] && [ -z \"\$(git status --short)\" ]"
+# runner: stale plan-usage data is ignored with one warning over the whole program (two attempts)
+ovrepo "$T/g3/app"; cd "$T/g3/app" || exit 1
+loop/new_program.sh ov "$T/ov.md" --no-start >/dev/null 2>&1; rm -f "$T/ov.n" "$T/ov.n.hook" "$T/ov.n.env"; : >"$FAKE_ARGS"
+printf '{"updated": %s, "seven_day": {"used_percentage": 99, "resets_at": %s}}\n' $(( $(date +%s) - 7200 )) $(( $(date +%s) + 3600 )) >"$T/g3.pu"
+python3 -B loop/controls.py set LOOP_GUARD_WEEKLY 50 >/dev/null
+LOOP_PLAN_USAGE="$T/g3.pu" LOOP_CLAUDE_BIN="$T/bin/ov-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/ov.n" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "guards runner: stale plan-usage data never holds and is warned about once (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(cat '$T/ov.n')\" = 2 ] && [ \"\$(grep -c 'plan-usage guard ignored: plan-usage data is 120 min old' loop/loop.log)\" -eq 1 ] && ! grep -q 'guard: ' loop/loop.log && { [ ! -e loop/OWNER_QUEUE.md ] || ! grep -q 'plan usage' loop/OWNER_QUEUE.md; }"
+cd "$T" || exit 1
+
+
+}
+
+# ==== section kill: attempt watchdog: kill now / after the step (3.7e)
+sec_kill() {
+base_repo
+section_env 6
+# 3.7e. attempt watchdog (S013, CONTROLS §§ 2.5, 3): kill now (`.state/owner_kill` naming the running attempt,
+# mode retry|escalate|defer|stop), the relative cap (k x the step's expected time, floor) and the per-step
+# token cap (N x expected tokens, from `loop_metrics.py live`) kill the worker's whole tree; the outcome is
+# recorded in metrics.jsonl and the log; retry keeps the rung uncounted, escalate / caps count and escalate,
+# defer marks the step [~] with an owner-queue line, stop sets the stop flag. No stand-in process survives.
+# Stand-in: mode n of KC_MODES (sleep = an attempt file, a child process, then sleep; tok = the same after an
+# assistant event of 5001 tokens; nap = sleep 5 s, then the step; ok = the step). It copies the resume note.
+cat >"$T/bin/kill-claude" <<'EOF'
+#!/usr/bin/env bash
+n=$(( $(cat "$FAKE_N" 2>/dev/null || echo 0) + 1 )); echo $n >"$FAKE_N"
+cp loop/.state/resume-note "$FAKE_N.note$n" 2>/dev/null
+mode="$(printf '%s\n' $KC_MODES | sed -n "${n}p")"
+case "${mode:-ok}" in
+  sleep|tok)
+    echo "ARGS: ${*:3}" >>"$FAKE_ARGS"
+    printf '{"type":"system","subtype":"init","session_id":"sess-%s","model":"m-main"}\n' "$$"
+    [ "$mode" = tok ] && printf '{"type":"assistant","message":{"id":"msg_k%s","model":"m-main","content":[],"usage":{"input_tokens":5000,"output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}},"parent_tool_use_id":null}\n' "$$"
+    echo half >"half-$n.txt"
+    bash -c 'sleep 120; : kill-claude-child' &
+    sleep 120 ;;
+  nap) sleep 5; FAKE_ARGS="$FAKE_ARGS" exec "$JSON_CLAUDE" "$@" ;;
+  *) exec "$JSON_CLAUDE" "$@" ;;
+esac
+EOF
+chmod +x "$T/bin/kill-claude"
+printf '# Loop tasks — kp\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high est:3s tok:1k} Long step. Verify: true\n- [ ] **S002** {rung:opus-high} Next step. Verify: true\n' >"$T/kp.md"
+kc_orphans() { ps -A -o stat=,args= | awk '$1 !~ /^Z/' | grep -c '[k]ill-claude' || true; }   # zombies are not alive
+kc_metric() { python3 -c "import json,glob,sys; f=sorted(glob.glob('loop/archive/*-kp/metrics.jsonl'))+glob.glob('loop/metrics.jsonl'); r=[json.loads(l) for p in f for l in open(p) if l.strip()]; print(' '.join('%s/%s/%s' % (x['outcome'], x.get('kill_mode') or '-', x['rung']) for x in r))"; }
+export -f kc_metric kc_orphans
+# kc_run <dir> <modes> <kill mode|""> [env …]: run program kp in a new repo; with a kill mode, kill the
+# first attempt once its worker runs. Result: $T/kc.rc, args in $FAKE_ARGS.
+kc_run() {
+  local d="$1" modes="$2" km="$3"; shift 3
+  ovrepo "$d"; cd "$d" || exit 1
+  loop/new_program.sh kp "$T/kp.md" --no-start >/dev/null 2>&1; rm -f "$T/kc.n"*; : >"$FAKE_ARGS"
+  (env "$@" KC_MODES="$modes" LOOP_CLAUDE_BIN="$T/bin/kill-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/kc.n" loop/run_loop.sh >/dev/null 2>&1; echo $? >"$T/kc.rc") & kpid=$!
+  if [ -n "$km" ]; then waitfor 20 grep -qs '^worker_pid=' loop/.state/current && waitfor 10 test -f half-1.txt; okill "$km"; fi
+  wait "$kpid"
+}
+kc_run "$T/k1/app" "sleep ok ok" retry; t1=$(cat "$T/kc.rc")
+check "watchdog: kill retry runs the step again on the same rung, not counted (rc=$t1; $(kc_metric))" bash -c "[ '$t1' = 0 ] && [ \"\$(sed -n 's/.*--model \\([a-z]*\\) --effort \\([a-z]*\\).*/\\1-\\2/p' '$FAKE_ARGS' | tr '\\n' ' ')\" = 'opus-high opus-high opus-high ' ] && [ \"\$(kc_metric)\" = 'owner_kill/retry/opus-high done/-/opus-high done/-/opus-high' ] && grep -q 'owner kill (mode retry): step S001 runs again on opus-high (not counted)' loop/loop.log && ! grep -q 'escalates' loop/loop.log"
+check "watchdog: the retry's resume note names the kill and the attempt file" bash -c "grep -qx 'reason=killed by the owner (mode retry)' '$T/kc.n.note2' && grep -qx '?? half-1.txt' '$T/kc.n.note2'"
+check "watchdog: kill files removed, no stand-in process left ($(kc_orphans))" bash -c "[ ! -e loop/.state/owner_kill ] && [ ! -e loop/.state/kill-reason ] && [ \"\$(kc_orphans)\" = 0 ]"
+kc_run "$T/k2/app" "sleep ok ok" escalate; t1=$(cat "$T/kc.rc")
+check "watchdog: kill escalate counts the attempt and escalates (rc=$t1; $(kc_metric))" bash -c "[ '$t1' = 0 ] && [ \"\$(kc_metric)\" = 'owner_kill/escalate/opus-high done/-/opus-xhigh done/-/opus-high' ] && grep -q 'next attempt escalates to opus-xhigh' loop/loop.log && [ \"\$(kc_orphans)\" = 0 ]"
+kc_run "$T/k3/app" "sleep ok" defer; t1=$(cat "$T/kc.rc")
+check "watchdog: kill defer marks the step [~], one owner-queue line naming the attempt file, committed (rc=$t1; $(kc_metric))" bash -c "[ '$t1' = 0 ] && [ \"\$(kc_metric)\" = 'owner_kill/defer/opus-high done/-/opus-high' ] && grep -q '^- \\[~\\] \\*\\*S001\\*\\*' loop/archive/*-kp/TASKS.md && [ \"\$(grep -c 'kp S001 · owner: review the deferred step.*attempt files left in the tree: half-1.txt' loop/OWNER_QUEUE.md)\" -eq 1 ] && git log --format=%s | grep -qx 'chore(loop): defer S001' && [ \"\$(kc_orphans)\" = 0 ]"
+kc_run "$T/k4/app" "sleep ok ok" stop; t1=$(cat "$T/kc.rc"); kc4="$(kc_metric)"; kca="$(cat loop/.state/attempts 2>/dev/null)"
+check "watchdog: kill stop sets the stop flag, exit 7, nothing counted (rc=$t1; $kc4)" bash -c "[ '$t1' = 7 ] && [ -f .git/loop-stop ] && [ '$kc4' = 'owner_kill/stop/opus-high' ] && grep -q '^- \\[ \\] \\*\\*S001\\*\\*' loop/TASKS.md && ! grep -q 'S001 [1-9]' <<<'$kca' && [ ! -e loop/.state/current ] && [ \"\$(kc_orphans)\" = 0 ]"
+rm -f .git/loop-stop; KC_MODES="x ok ok" LOOP_CLAUDE_BIN="$T/bin/kill-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/kc.n" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "watchdog: after a kill stop the next start runs the step again on the same rung (rc=$rc)" bash -c "[ $rc = 0 ] && [ \"\$(sed -n 2p '$FAKE_ARGS' | sed 's/.*--model \\([a-z]*\\) --effort \\([a-z]*\\).*/\\1-\\2/')\" = opus-high ]"
+kc_run "$T/k5/app" "sleep ok ok" "" LOOP_RELATIVE_CAP=1 LOOP_RELATIVE_CAP_FLOOR=2s; t1=$(cat "$T/kc.rc")
+check "watchdog: the relative cap (1 x est 3s, floor 2s) kills, records relative_cap and escalates (rc=$t1; $(kc_metric))" bash -c "[ '$t1' = 0 ] && [ \"\$(kc_metric)\" = 'relative_cap/-/opus-high done/-/opus-xhigh done/-/opus-high' ] && grep -q 'attempt watchdog: relative cap 3s reached' loop/loop.log && grep -qx 'reason=killed at the relative cap (k × the step.s expected time)' '$T/kc.n.note2' && [ \"\$(kc_orphans)\" = 0 ]"
+kc_run "$T/k6/app" "tok ok ok" "" LOOP_STEP_TOKEN_CAP=1 LOOP_TOKEN_CAP_EVERY=1; t1=$(cat "$T/kc.rc")
+check "watchdog: the token cap (1 x 1k) kills on the live token count, records token_cap and escalates (rc=$t1; $(kc_metric))" bash -c "[ '$t1' = 0 ] && [ \"\$(kc_metric)\" = 'token_cap/-/opus-high done/-/opus-xhigh done/-/opus-high' ] && grep -q 'attempt watchdog: token cap 1000 reached (5001 tokens so far)' loop/loop.log && [ \"\$(kc_orphans)\" = 0 ]"
+ovrepo "$T/k7/app"; cd "$T/k7/app" || exit 1
+loop/new_program.sh kp "$T/kp.md" --no-start >/dev/null 2>&1; rm -f "$T/kc.n"*; : >"$FAKE_ARGS"
+(KC_MODES="nap ok" LOOP_CLAUDE_BIN="$T/bin/kill-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/kc.n" loop/run_loop.sh >/dev/null 2>&1; echo $? >"$T/kc.rc") & kpid=$!
+waitfor 20 grep -qs '^worker_pid=' loop/.state/current; okill retry 12345; wait "$kpid"; t1=$(cat "$T/kc.rc")
+check "watchdog: an owner_kill for another attempt is ignored and removed later (rc=$t1; $(kc_metric))" bash -c "[ '$t1' = 0 ] && [ \"\$(kc_metric)\" = 'done/-/opus-high done/-/opus-high' ] && ! grep -q 'owner kill' loop/loop.log && [ ! -e loop/.state/owner_kill ]"
+# kill_tree on the no-timeout path: the worker shares its caller's process group; the group is never signalled
+kt_out="$(bash -c '. "$1/loop/lib.sh"; bash -c "sleep 60 & sleep 60; : kt-marker" & p=$!; sleep 0.5; t="$(proc_tree $p | tr "\n" " ")"
+  KILL_TREE_GRACE=5 kill_tree $p; n=0; for q in $t; do proc_alive $q && n=$((n + 1)); done; echo "tree=$(echo $t | wc -w | tr -d " ") alive=$n"' _ "$T/k7/app" 2>&1)"
+check "watchdog: kill_tree without a process group of its own ends the worker and its children, not the caller ($kt_out)" test "$kt_out" = "tree=3 alive=0"
+cd "$T" || exit 1
+
+}
+
+# ==== section upgrade: upgrade at a step or program boundary (3.7f)
+sec_upgrade() {
+base_repo
+section_env 6
+# 3.7f. upgrade at a boundary (S014, CONTROLS § 4): `.state/owner_upgrade` (at=step|program) makes the runner
+# hand over at that boundary: one log line, `.state/upgrade-pending`, a detached copy of loop/upgrade_helper.sh,
+# exit 9. The helper waits for the lock, runs ~/.claude/loop-kit/install.sh <repo> only when that kit is newer
+# than loop/KIT_VERSION (install.sh stages in loop/.state/kit-new/ first, so a failed install leaves the old kit
+# whole and adds an owner-queue line), then restarts with LOOP_FROM_WATCHDOG=1 loop/start.sh. A fresh
+# upgrade-pending keeps the watchdog from starting the old runner; a stale one is removed. HOME is a temp
+# directory holding a fake newer kit: the real ~/.claude/loop-kit is never read or written.
+ukv="$(cat "$KIT/VERSION" 2>/dev/null || cat "$KIT/../VERSION")"  # own copy: prset (3.7c) reuses the global kv as a loop variable
+real_kh="${LOOP_KIT_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/loop-kit}"  # the real kit home, as the resolver finds it (lib.sh loop_kit_home)
+real_kv0="$(cat "$real_kh/VERSION" 2>/dev/null || echo none)"
+UH="$T/uh"; UK="$UH/.claude/loop-kit"; mkdir -p "$UK"
+cp -R "$KIT/." "$UK/"; rm -rf "$UK/__pycache__"; echo '# fake-new-kit' >>"$UK/run_loop.sh"
+cat >"$T/bin/ug-claude" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${UG_AT:-}" ] && [ ! -e "$UG_DONE" ]; then
+  printf 'at=%s\nby=selftest\nt=%s\n' "$UG_AT" "$(date +%s)" >loop/.state/owner_upgrade; : >"$UG_DONE"
+fi
+exec "$UG_NEXT" "$@"
+EOF
+chmod +x "$T/bin/ug-claude"
+printf '# Loop tasks — ug\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** one. Verify: true\n- [ ] **S002** two. Verify: true\n- [ ] **S003** three. Verify: true\n' >"$T/ug.md"
+ug_idle() { [ "$(grep -c '=== loop end ===' loop/loop.log 2>/dev/null)" -ge 2 ] && grep -q 'upgrade: restart:' loop/loop.log && ! bash -c '. loop/lib.sh; loop_runner_active'; }
+ug_at() { awk -v b="upgrade requested at $1 boundary" '/step done:/ {n++} index($0, b) {print n + 0; exit}' loop/loop.log; }
+export -f ug_at
+# ug_run <dir> <at> <fake kit version>: S001's worker asks for the upgrade; the runner runs with the temp HOME
+# and the stand-in tmux; waits until the restarted runner has ended and the helper logged its restart (start.sh
+# waits up to 10 s for a runner that ends at once). Result: $T/ug.rc.
+ug_run() {
+  ovrepo "$1"; cd "$1" || exit 1; echo "$3" >"$UK/VERSION"
+  loop/new_program.sh ug "$T/ug.md" --no-start >/dev/null 2>&1; rm -f "$T/ug.done"
+  env HOME="$UH" PATH="$T/tmuxbin:$PATH" UG_AT="$2" UG_DONE="$T/ug.done" UG_NEXT="$T/bin/fake-claude" LOOP_CLAUDE_BIN="$T/bin/ug-claude" \
+    loop/run_loop.sh >/dev/null 2>&1; echo $? >"$T/ug.rc"
+  waitfor 60 ug_idle
+}
+ug_run "$T/u1/app" step 9.9.9; t1=$(cat "$T/ug.rc")
+check "upgrade: at the step boundary the runner hands over after S001 and exits 9 (rc=$t1; after $(ug_at step) steps)" bash -c "[ '$t1' = 9 ] && [ \"\$(ug_at step)\" = 1 ] && grep -q 'upgrade requested at step boundary: $ukv -> 9.9.9' loop/loop.log && [ ! -e loop/.state/owner_upgrade ]"
+check "upgrade: the helper installs the newer kit (KIT_VERSION 9.9.9, new scripts, upgrade_helper.sh shipped, committed)" bash -c "[ \"\$(cat loop/KIT_VERSION)\" = 9.9.9 ] && grep -q fake-new-kit loop/run_loop.sh && git ls-files --error-unmatch loop/upgrade_helper.sh && [ -x loop/upgrade_helper.sh ] && grep -q 'upgrade: kit $ukv -> 9.9.9 installed' loop/loop.log && [ ! -d loop/.state/kit-new ]"
+check "upgrade: the helper restarts the runner, which finishes the program; nothing pending, tree clean" bash -c "grep -q 'upgrade: restart: loop started' loop/loop.log && [ \"\$(grep -c '=== loop start' loop/loop.log)\" -eq 2 ] && [ \"\$(grep -c '^- \\[x\\]' loop/archive/*-ug/TASKS.md)\" -eq 3 ] && [ ! -e loop/.state/upgrade-pending ] && [ -z \"\$(git status --short)\" ]"
+ug_run "$T/u2/app" program "$ukv"; t1=$(cat "$T/ug.rc")
+check "upgrade: at the program boundary, kit current: hands over after the last step, no install, restart (rc=$t1; after $(ug_at program) steps)" bash -c "[ '$t1' = 9 ] && [ \"\$(ug_at program)\" = 3 ] && grep -q 'upgrade: kit already current ($ukv)' loop/loop.log && ! grep -q fake-new-kit loop/run_loop.sh && [ \"\$(git log --format=%s | grep -c 'install autonomous loop kit')\" -eq 1 ] && [ \"\$(grep -c '=== loop start' loop/loop.log)\" -eq 2 ] && [ -d loop/archive ] && [ -z \"\$(git status --short)\" ]"
+mv "$UK/dashboard.py" "$T/dashboard.py.away"
+ug_run "$T/u3/app" step 9.9.9; t1=$(cat "$T/ug.rc")
+mv "$T/dashboard.py.away" "$UK/dashboard.py"
+check "upgrade: a failing install leaves the old kit whole (rc=$t1)" bash -c "[ '$t1' = 9 ] && [ \"\$(cat loop/KIT_VERSION)\" = '$ukv' ] && ! grep -q fake-new-kit loop/run_loop.sh && [ ! -d loop/.state/kit-new ] && grep -q 'upgrade: install failed' loop/loop.log"
+check "upgrade: a failing install adds one committed owner-queue line, restarts on the old kit, which finishes" bash -c "[ \"\$(grep -c 'kit upgrade $ukv -> 9.9.9 failed · ug · owner: read loop/loop.log' loop/OWNER_QUEUE.md)\" -eq 1 ] && git log --format=%s | grep -qx 'chore(loop): kit upgrade failed' && grep -q 'upgrade: restart: loop started' loop/loop.log && [ \"\$(grep -c '^- \\[x\\]' loop/archive/*-ug/TASKS.md)\" -eq 3 ] && [ -z \"\$(git status --short)\" ]"
+ovrepo "$T/u4/app"; cd "$T/u4/app" || exit 1; loop/new_program.sh ug "$T/ug.md" --no-start >/dev/null 2>&1
+printf 'from=%s\nto=9.9.9\nt=%s\n' "$ukv" "$(date +%s)" >loop/.state/upgrade-pending
+PATH="$T/tmuxbin:$PATH" loop/watchdog.sh >/dev/null 2>&1; ug_ws="$(LOOP_FROM_WATCHDOG=1 PATH="$T/tmuxbin:$PATH" loop/start.sh 2>&1 | head -n 1)"
+check "upgrade: a fresh upgrade-pending keeps the watchdog and start.sh from the watchdog from starting ($ug_ws)" bash -c "! bash -c '. loop/lib.sh; loop_runner_active' && [ -e loop/.state/upgrade-pending ] && ! grep -qs 'watchdog: started' loop/loop.log && [ '$ug_ws' = 'kit upgrade in progress (loop/.state/upgrade-pending): not starting' ]"
+printf 'from=%s\nto=9.9.9\nt=%s\n' "$ukv" "$(( $(date +%s) - 1000 ))" >loop/.state/upgrade-pending
+PATH="$T/tmuxbin:$PATH" loop/watchdog.sh >/dev/null 2>&1; waitfor 30 bash -c "grep -q '=== loop end ===' loop/loop.log && ! bash -c '. loop/lib.sh; loop_runner_active'"
+check "upgrade: a stale upgrade-pending (> 15 min) is removed and the watchdog starts the runner" bash -c "[ ! -e loop/.state/upgrade-pending ] && grep -q 'watchdog: started runner' loop/loop.log"
+check "upgrade: the real kit home VERSION is unchanged ($real_kv0)" test "$(cat "$real_kh/VERSION" 2>/dev/null || echo none)" = "$real_kv0"
+cd "$T" || exit 1
+}
+
+# ==== section policy: machine policy and worker slots (3.7g)
+sec_policy() {
+base_repo
+section_env 6
+# 3.7g. machine policy (S015, CONTROLS § 5): `controls.py policy` validates, writes (atomic, flock) and audits
+# policy.json (LOOP_POLICY: always a temp path here). max_active_workers N = N flock slots next to it: a runner
+# takes one before an attempt and releases it when the worker ends; while it waits it refreshes
+# slots/waiting/<platform id> and leaves a free slot to a better-ranked waiter whose heartbeat is fresh; stale
+# heartbeats are ignored; plan_guard joins the platform guard (stricter wins); missing or invalid = no limits.
+PP="$T/mp/policy.json"; mkdir -p "$T/mp"
+mpc() { LOOP_POLICY="$PP" LOOP_WEB_STATE="$T/mp/web" LOOP_WEB_ROOTS="$T/mp/roots" python3 -B "$KIT/controls.py" --loop-dir "$T/mp" policy "$@"; }
+mp_val() { mpc set max_active_workers 1 >/dev/null 2>&1 && ! mpc set max_active_workers 33 >/dev/null 2>&1 && ! mpc set plan_guard.weekly 101 >/dev/null 2>&1 \
+  && ! mpc set priority a-111111 a-111111 >/dev/null 2>&1 && ! mpc set priority 'bad id' >/dev/null 2>&1 && ! mpc set colour blue >/dev/null 2>&1 \
+  && mpc set priority a-111111 b-222222 2>&1 | grep -q 'warning: priority: unknown platform id(s) kept: a-111111, b-222222' \
+  && mpc set --object '{"plan_guard": {"weekly": 80, "five_hour": 70}}' >/dev/null && mpc set --object '{"plan_guard": {"five_hour": null}, "priority": null}' >/dev/null \
+  && [ "$(python3 -c "import json; print(json.dumps(json.load(open('$PP')), sort_keys=True))")" = '{"max_active_workers": 1, "plan_guard": {"weekly": 80}, "version": 1}' ] \
+  && [ "$(mpc runner --platform b-222222 | tr '\n' ' ')" = 'valid=1 max=1 rank=0 weekly=80 five_hour=0 ' ] \
+  && [ "$(grep -c '"kind": "policy"' "$T/mp/web/policy.log")" -eq 5 ] && mpc log | grep -q 'max_active_workers  null -> 1' \
+  && echo '{"max_active_workers": "lots"}' >"$PP" && mpc runner --platform x | grep -qx valid=0; }
+check "policy: controls.py policy set validates (range, duplicates, id shape, unknown key), merges, removes with null, audits to policy.log" mp_val
+cat >"$T/bin/sl-claude" <<'EOF'
+#!/usr/bin/env bash
+mkdir "$SL_DIR/active" 2>/dev/null || echo "overlap $PWD" >>"$SL_DIR/overlap"
+echo "start $(date +%s.%N) $(basename "$(dirname "$PWD")")" >>"$SL_DIR/times"
+sleep "${SL_SLEEP:-2}"
+echo "end $(date +%s.%N) $(basename "$(dirname "$PWD")")" >>"$SL_DIR/times"
+rmdir "$SL_DIR/active" 2>/dev/null
+exec "$SL_NEXT" "$@"
+EOF
+chmod +x "$T/bin/sl-claude"
+printf '# Loop tasks — sl\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** one. Verify: true\n- [ ] **S002** two. Verify: true\n' >"$T/sl.md"
+printf '# Loop tasks — sl\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** one. Verify: true\n' >"$T/sl1.md"
+# sl_repo <dir> <steps file>: a fixture platform with program sl. sl_id <dir>: its platform id.
+sl_repo() { ovrepo "$1"; (cd "$1" && loop/new_program.sh sl "$2" --no-start >/dev/null 2>&1); }
+sl_id() { (cd "$1" && bash -c '. loop/lib.sh; platform_id "$REPO_ROOT"'); }
+# sl_start <dir> <policy> [env …]: the runner in the background ($! = its subshell), exit status in <dir>.rc
+sl_start() { local d="$1" pol="$2"; shift 2; (cd "$d" && env "$@" LOOP_POLICY="$pol" LOOP_SLOT_POLL=1 SL_DIR="$T/sl" SL_NEXT="$T/bin/fake-claude" \
+  LOOP_CLAUDE_BIN="$T/bin/sl-claude" loop/run_loop.sh >/dev/null 2>&1; echo $? >"$d.rc") & }
+# sl_slots <log>…: taken/released intervals from the runners' own log timestamps; fails when two overlap
+sl_slots() { python3 -c '
+import re, sys, datetime
+iv = []
+for f in sys.argv[1:]:
+    t0 = None
+    for line in open(f):
+        m = re.match(r"\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC\] machine slot \d+ (of \d+ taken|released)", line)
+        if not m:
+            continue
+        t = datetime.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")
+        if "taken" in m.group(2):
+            t0 = t
+        elif t0 is not None:
+            iv.append((t0, t)); t0 = None
+iv.sort()
+sys.exit(0 if len(iv) >= 4 and all(b[0] >= a[1] for a, b in zip(iv, iv[1:])) else 1)
+' "$@"; }
+export -f sl_slots
+mkdir -p "$T/sl" "$T/sl1"; echo '{"version": 1, "max_active_workers": 1}' >"$T/sl1/policy.json"
+sl_repo "$T/s1/app" "$T/sl.md"; sl_repo "$T/s2/app" "$T/sl.md"
+sl_start "$T/s1/app" "$T/sl1/policy.json"; sp1=$!; sl_start "$T/s2/app" "$T/sl1/policy.json"; sp2=$!
+waitfor 20 bash -c "grep -qsx kind=slot '$T/s1/app/loop/.state/wait' || grep -qsx kind=slot '$T/s2/app/loop/.state/wait'"; cat "$T"/s[12]/app/loop/.state/wait >"$T/sl1.wait" 2>/dev/null
+wait "$sp1" "$sp2"; slr="$(cat "$T/s1/app.rc" "$T/s2/app.rc" | tr '\n' ' ')"
+check "policy: with max_active_workers 1 two runners never overlap (worker start/end and the runners' log timestamps; rc $slr)" bash -c "[ '$slr' = '0 0 ' ] && [ ! -e '$T/sl/overlap' ] && [ \"\$(grep -c '^start' '$T/sl/times')\" -eq 4 ] && sort -k2,2n '$T/sl/times' | awk '\$1==\"start\" {if (busy) exit 1; busy=1} \$1==\"end\" {busy=0}' && sl_slots '$T/s1/app/loop/loop.log' '$T/s2/app/loop/loop.log'"
+check "policy: the waiting runner shows kind slot in .state/wait and logs the wait; both finish, no heartbeat or wait file left" bash -c "grep -qx kind=slot '$T/sl1.wait' && grep -qx 'reason=waiting for a machine slot (1 of 1 busy)' '$T/sl1.wait' && cat '$T'/s[12]/app/loop/loop.log | grep -q 'waiting for a machine slot (1 of 1 busy); rank 0 in the machine policy' && cat '$T'/s[12]/app/loop/loop.log | grep -q 'machine slot 0 of 1 taken after waiting' && [ -z \"\$(ls -A '$T/sl1/slots/waiting')\" ] && [ ! -e '$T/s1/app/loop/.state/wait' ] && [ ! -e '$T/s2/app/loop/.state/wait' ] && [ \"\$(cat '$T'/s[12]/app/loop/archive/*-sl/TASKS.md | grep -c '^- \\[x\\]')\" -eq 4 ]"
+# priority: slot 0 held by an outside holder; the low-ranked runner waits first, the high-ranked one later; on
+# release the high-ranked one gets the slot
+rm -f "$T/sl/times"; mkdir -p "$T/sl2/slots"
+sl_repo "$T/s3/app" "$T/sl1.md"; sl_repo "$T/s4/app" "$T/sl1.md"; slo="$(sl_id "$T/s3/app")"; shi="$(sl_id "$T/s4/app")"
+printf '{"version": 1, "max_active_workers": 1, "priority": ["%s", "%s"]}\n' "$shi" "$slo" >"$T/sl2/policy.json"
+flock "$T/sl2/slots/slot-0.lock" bash -c "while [ ! -e '$T/sl2/release' ]; do sleep 0.2; done" & shold=$!
+sleep 0.5; sl_start "$T/s3/app" "$T/sl2/policy.json"; sp1=$!
+waitfor 20 grep -q 'waiting for a machine slot (1 of 1 busy); rank 1' "$T/s3/app/loop/loop.log"
+sl_start "$T/s4/app" "$T/sl2/policy.json"; sp2=$!
+waitfor 20 grep -q 'waiting for a machine slot (1 of 1 busy); rank 0' "$T/s4/app/loop/loop.log"; sleep 1.5
+touch "$T/sl2/release"; wait "$shold"; wait "$sp1" "$sp2"; slr="$(cat "$T/s3/app.rc" "$T/s4/app.rc" | tr '\n' ' ')"
+check "policy: priority: the better-ranked waiting runner gets the freed slot first (rc $slr; order $(awk '$1=="start" {printf "%s ", $3}' "$T/sl/times"))" bash -c "[ '$slr' = '0 0 ' ] && [ \"\$(awk '\$1==\"start\" {printf \"%s \", \$3}' '$T/sl/times')\" = 's4 s3 ' ] && grep -q 'machine policy: max_active_workers=1, rank 1 ($slo)' '$T/s3/app/loop/loop.log'"
+# a fresh heartbeat of a better-ranked live runner holds; once stale (> 2 min) it is ignored
+mkdir -p "$T/sl3/slots/waiting"; sl_repo "$T/s5/app" "$T/sl1.md"; s5id="$(sl_id "$T/s5/app")"
+printf '{"version": 1, "max_active_workers": 1, "priority": ["zz-better", "%s"]}\n' "$s5id" >"$T/sl3/policy.json"
+bash -c 'sleep 60; :' run_loop.sh & sdum=$!
+printf 'pid=%s\nrepo=/nowhere\nsince=%s\nrank=0\n' "$sdum" "$(date +%s)" >"$T/sl3/slots/waiting/zz-better"
+sl_start "$T/s5/app" "$T/sl3/policy.json"; sp1=$!
+waitfor 20 grep -qsx 'reason=waiting for a machine slot (zz-better ranks higher)' "$T/s5/app/loop/.state/wait"; cp "$T/s5/app/loop/.state/wait" "$T/sl3.wait" 2>/dev/null
+sleep 1; sl3n="$(grep -c '^start' "$T/sl/times")"; touch -d '3 minutes ago' "$T/sl3/slots/waiting/zz-better"; wait "$sp1"; kill "$sdum" 2>/dev/null
+check "policy: a fresh better-ranked heartbeat holds the runner (kind slot); a stale one is ignored, the program finishes (rc $(cat "$T/s5/app.rc"))" bash -c "[ \"\$(cat '$T/s5/app.rc')\" = 0 ] && [ '$sl3n' = 2 ] && grep -qx kind=slot '$T/sl3.wait' && grep -q 'machine slot 0 of 1 taken after waiting' '$T/s5/app/loop/loop.log' && [ -e '$T/sl3/slots/waiting/zz-better' ] && [ ! -e '$T/sl3/slots/waiting/$s5id' ]"
+# an invalid policy: no limits, one log line over two attempts
+mkdir -p "$T/sl4"; echo '{"max_active_workers": "lots"}' >"$T/sl4/policy.json"; sl_repo "$T/s6/app" "$T/sl.md"
+(cd "$T/s6/app" && LOOP_POLICY="$T/sl4/policy.json" SL_DIR="$T/sl" SL_SLEEP=0 SL_NEXT="$T/bin/fake-claude" LOOP_CLAUDE_BIN="$T/bin/sl-claude" loop/run_loop.sh >/dev/null 2>&1); rc=$?
+check "policy: an invalid policy means no limits, with one log line (rc $rc)" bash -c "[ $rc = 0 ] && [ \"\$(grep -c 'machine policy: .*invalid: max_active_workers: not a whole number' '$T/s6/app/loop/loop.log')\" -eq 1 ] && ! grep -q 'machine slot' '$T/s6/app/loop/loop.log' && [ ! -e '$T/sl4/slots' ]"
+# a kill releases the slot (flock), and the pid-dir fallback (no flock) leaves no slot dir behind
+mkdir -p "$T/sl5"; echo '{"version": 1, "max_active_workers": 1}' >"$T/sl5/policy.json"; sl_repo "$T/s7/app" "$T/sl.md"; cd "$T/s7/app" || exit 1
+sl_start "$T/s7/app" "$T/sl5/policy.json" SL_SLEEP=30; sp1=$!
+waitfor 20 grep -qs '^worker_pid=' loop/.state/current && waitfor 10 grep -q 'machine slot 0 of 1 taken' loop/loop.log; okill stop; wait "$sp1"
+check "policy: an owner kill (stop) releases the slot: free at once, no stand-in left (rc $(cat "$T/s7/app.rc"))" bash -c "[ \"\$(cat '$T/s7/app.rc')\" = 7 ] && flock -n '$T/sl5/slots/slot-0.lock' true && grep -q 'machine slot 0 released' loop/loop.log && [ \"\$(ps -A -o args= | grep -c '[s]l-claude')\" = 0 ]"
+sl_repo "$T/s8/app" "$T/sl.md"; cd "$T/s8/app" || exit 1
+(LOOP_NO_FLOCK=1 LOOP_POLICY="$T/sl5/policy.json" SL_DIR="$T/sl" SL_SLEEP=0 SL_NEXT="$T/bin/fake-claude" LOOP_CLAUDE_BIN="$T/bin/sl-claude" loop/run_loop.sh >/dev/null 2>&1); rc=$?
+check "policy: without flock(1) a slot is a pid dir, released after each attempt (rc $rc)" bash -c "[ $rc = 0 ] && [ \"\$(grep -c 'machine slot 0 of 1 taken' loop/loop.log)\" -eq 2 ] && [ ! -e '$T/sl5/slots/slot-0.d' ]"
+# the machine plan_guard joins the platform guard: the stricter (lower) threshold wins
+mkdir -p "$T/sl6"; echo '{"version": 1, "plan_guard": {"weekly": 50}}' >"$T/sl6/policy.json"; sl_repo "$T/s9/app" "$T/sl1.md"; cd "$T/s9/app" || exit 1
+python3 -B loop/controls.py set LOOP_GUARD_WEEKLY 70 >/dev/null
+printf '{"updated": %s, "seven_day": {"used_percentage": 60, "resets_at": %s}}\n' "$(date +%s)" $(( $(date +%s) + 3600 )) >"$T/sl6/pu.json"
+sl_start "$T/s9/app" "$T/sl6/policy.json" LOOP_PLAN_USAGE="$T/sl6/pu.json" SL_SLEEP=0; sp1=$!
+waitfor 20 grep -qsx kind=guard loop/.state/wait; cp loop/.state/wait "$T/sl6.wait" 2>/dev/null
+LOOP_POLICY="$T/sl6/policy.json" LOOP_WEB_STATE="$T/sl6/web" python3 -B loop/controls.py policy unset plan_guard.weekly >/dev/null; wait "$sp1"
+check "policy: machine plan_guard 50 is stricter than the platform's 70: holds (kind guard), the owner-queue line names the policy; unset resumes (rc $(cat "$T/s9/app.rc"))" bash -c "[ \"\$(cat '$T/s9/app.rc')\" = 0 ] && grep -qx kind=guard '$T/sl6.wait' && grep -q 'guard: weekly plan usage 60% >= 50% (machine policy plan_guard.weekly); waiting until' loop/loop.log && grep -q \"owner: raise or clear the machine policy's plan_guard.weekly (loop/controls.py policy set|unset plan_guard.weekly\" loop/OWNER_QUEUE.md && grep -q 'guard: policy:plan_guard.weekly cleared; resuming' loop/loop.log && grep -q 'archived program sl' loop/loop.log && [ -z \"\$(git status --short)\" ]"
+cd "$T" || exit 1
+# the environment probe runs while the runner holds its machine slot (fd 6): a process the probe leaves behind
+# (e.g. a database it starts) must not inherit fd 6, or it holds the slot after the runner released it (S017)
+pk_out="$(bash -c 'cd "$1" || exit 2; . loop/lib.sh; eval "$(sed -n "/^env_precheck() {/,/^}/p" loop/run_loop.sh)"
+  TIMEOUT_BIN=timeout; LOOP_MIN_FREE_MB=0; next_step=S001; ENV_PROBE_STEP=S001
+  ENV_PROBE="sleep 20 >/dev/null 2>&1 & echo \$! >\"$2.pid\""
+  exec 6>>"$2"; flock -n 6 || exit 3; env_precheck >/dev/null 2>&1; exec 6>&-
+  if flock -n "$2" true; then echo free; else echo held; fi; kill "$(cat "$2.pid")" 2>/dev/null' _ "$T/s9/app" "$T/pk.lock" 2>&1)"
+check "policy: a process the environment probe leaves running does not hold the machine slot ($pk_out)" test "$pk_out" = free
+}
+
+# ==== section web-server: loop_web.py server integration against fixture roots (6)
+sec_web_server() {
+base_repo
+section_env 6
+# 6. kit 3.7 server integration (S032): loop_web.py on a free port against fixture roots (LOOP_WEB_ROOTS).
+# Writes need the token and a local Origin; a set reaches the overlay and the runner's next attempt; an old-kit
+# platform refuses a model change (409); --read-only has no write route (405). Never the real tmux or crontab.
+mkdir -p "$T/webbin" "$T/w"; printf '#!/usr/bin/env bash\nexit 1\n' >"$T/webbin/crontab"; chmod +x "$T/webbin/crontab"
+cat >"$T/webpost.py" <<'EOF'
+import json, sys, urllib.request, urllib.error
+url, origin, token, body = sys.argv[1:5]
+req = urllib.request.Request(url, data=body.encode(), method="POST", headers={"Content-Type": "application/json"})
+if origin: req.add_header("Origin", origin)
+if token: req.add_header("X-Loop-Token", token)
+try:
+    with urllib.request.urlopen(req, timeout=20) as r: print(r.status)
+except urllib.error.HTTPError as e: print(e.code)
+except Exception as e: print("ERR %s" % type(e).__name__)
+EOF
+for w in new old; do newrepo "$T/w/$w"; "$KIT/install.sh" "$T/w/$w" >/dev/null 2>&1
+  (cd "$T/w/$w" && sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md); done
+echo 3.6.0 >"$T/w/old/loop/KIT_VERSION"; (cd "$T/w/old" && git commit -qm old-kit -- loop/KIT_VERSION)
+printf '# Loop tasks — web\n\n## Context loading\n- none\n\n## T1 — test\n\n- [ ] **S001** Untagged step. Verify: true\n' >"$T/web.md"
+(cd "$T/w/new" && loop/new_program.sh web "$T/web.md" --no-start >/dev/null 2>&1)
+wid() { python3 -c "import hashlib,os,sys;r=os.path.realpath(sys.argv[1]);print('%s-%s'%(os.path.basename(r),hashlib.sha1(r.encode()).hexdigest()[:6]))" "$1"; }
+wnew="$(wid "$T/w/new")"; wold="$(wid "$T/w/old")"
+wport() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
+wserve() { env PATH="$T/webbin:$T/tmuxbin:$PATH" LOOP_WEB_ROOTS="$T/w" LOOP_WEB_STATE="$T/web-state" \
+  python3 -B "$KIT/web/loop_web.py" --port "$@" >"$T/web.$1.out" 2>&1 & echo $! >"$T/web.$1.pid"; }
+wp1="$(wport)"; wserve "$wp1"; waitfor 15 grep -q 'loop web: http' "$T/web.$wp1.out"
+wtok="$(sed -n 's/.*#token=\([A-Za-z0-9_-]*\).*/\1/p' "$T/web.$wp1.out" | head -n 1)"
+wurl="http://127.0.0.1:$wp1"; worg="$wurl"
+wset() { python3 -I "$T/webpost.py" "$wurl/api/control" "$1" "$2" "{\"p\": \"$3\", \"op\": \"set\", \"key\": \"LOOP_DEFAULT_RUNG\", \"value\": \"haiku-low\"}"; }
+check "web: the server prints a token URL on a free port" test -n "$wtok"
+wr1="$(wset "$worg" '' "$wnew")"; wr2="$(wset http://evil.example "$wtok" "$wnew")"; wr3="$(wset '' "$wtok" "$wnew")"
+check "web: a POST without a token gets 403 and changes nothing ($wr1)" bash -c "[ '$wr1' = 403 ] && [ ! -e '$T/w/new/loop/.state/controls.json' ]"
+check "web: a POST with a foreign or missing Origin gets 403 ($wr2 $wr3)" bash -c "[ '$wr2' = 403 ] && [ '$wr3' = 403 ] && [ ! -e '$T/w/new/loop/.state/controls.json' ]"
+wr4="$(wset "$worg" "$wtok" "$wnew")"; wr5="$(wset "$worg" "$wtok" "$wold")"
+check "web: set with token and Origin gives 200 and reaches the overlay ($wr4)" bash -c "[ '$wr4' = 200 ] && python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));sys.exit(0 if \"haiku-low\" in json.dumps(d) and \"LOOP_DEFAULT_RUNG\" in json.dumps(d) else 1)' '$T/w/new/loop/.state/controls.json'"
+check "web: an old-kit platform refuses a model change with 409 (needs kit 3.7) ($wr5)" bash -c "[ '$wr5' = 409 ] && [ ! -e '$T/w/old/loop/.state/controls.json' ]"
+cd "$T/w/new" || exit 1
+: >"$T/web.args"; FAKE_ARGS="$T/web.args" LOOP_CLAUDE_BIN="$T/bin/json-claude" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "web: the fixture runner's next attempt runs on the rung set through the API (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q -- '--model haiku --effort low' '$T/web.args'"
+cd "$T" || exit 1
+wp2="$(wport)"; wserve "$wp2" --read-only; waitfor 15 grep -q 'loop web: http' "$T/web.$wp2.out"
+check "web: --read-only prints no token and gives 405 on POST" bash -c "! grep -q '#token=' '$T/web.$wp2.out' && [ \"\$(python3 -I '$T/webpost.py' 'http://127.0.0.1:$wp2/api/control' 'http://127.0.0.1:$wp2' '$wtok' '{\"p\": \"$wnew\", \"op\": \"set\", \"key\": \"LOOP_DEFAULT_RUNG\", \"value\": \"opus-high\"}')\" = 405 ]"
+for w in "$wp1" "$wp2"; do kill "$(cat "$T/web.$w.pid")" 2>/dev/null; done
+waitfor 10 bash -c "! kill -0 $(cat "$T/web.$wp1.pid") 2>/dev/null && ! kill -0 $(cat "$T/web.$wp2.pid") 2>/dev/null"
+check "web: both servers stopped (no leftover process)" bash -c "! kill -0 $(cat "$T/web.$wp1.pid") 2>/dev/null && ! kill -0 $(cat "$T/web.$wp2.pid") 2>/dev/null"
+}
+
+# ==== section config: kit 4.0 machine config: parsed, never run; setup --dry-run (5 config)
+sec_config() {
+base_repo
+section_env 6
+# 5. kit 4.0 machine config (GENERALIZE §§ 2-4): parsed, never run; the environment wins over the file.
+printf '# c\nLOOP_WEB_PORT=9123\r\nLOOP_SSH_HINT="me@box"\nLOOP_PERF_ROOT=$(touch %s/cfg-pwn)\n' "$T" >"$T/cfg.env"
+cv="$(LOOP_DIR="$T" LOOP_CONFIG="$T/cfg.env" bash -c ". '$KIT/lib.sh'; loop_config_get LOOP_WEB_PORT 1; loop_config_get LOOP_SSH_HINT; loop_config_get LOOP_NONE dflt; LOOP_WEB_PORT=7 loop_config_get LOOP_WEB_PORT 1; loop_config_get LOOP_PERF_ROOT")"
+check "config: loop_config_get reads the file, the environment wins, defaults apply" bash -c "[ \"\$(printf '%s\n' \"\$1\" | head -n 4 | tr '\n' ' ')\" = '9123 me@box dflt 7 ' ]" _ "$cv"
+check "config: a \$(...) value is a literal and never runs" bash -c "[ ! -e '$T/cfg-pwn' ] && printf '%s\n' \"\$1\" | tail -n 1 | grep -qF '\$(touch'" _ "$cv"
+check "config: loop_config.py agrees with lib.sh" bash -c "[ \"\$(LOOP_CONFIG='$T/cfg.env' python3 -B '$KIT/loop_config.py' LOOP_WEB_PORT LOOP_SSH_HINT)\" = \"\$(printf 'LOOP_WEB_PORT=9123\nLOOP_SSH_HINT=me@box')\" ]"
+# setup.sh (source tree only): --dry-run writes nothing; an upgrade from 3.x writes config.env 0600 once; fresh gets none
+if [ -f "$KIT/../setup.sh" ] && [ -f "$KIT/../claude-md/loop-kit-block.md" ]; then
+  sh_home="$T/cfg-home"; mkdir -p "$sh_home/loop-kit"; echo 3.9.0 >"$sh_home/loop-kit/VERSION"
+  printf '# mine\n' >"$sh_home/CLAUDE.md"; cp "$sh_home/CLAUDE.md" "$T/cfg-md.before"
+  (unset LOOP_CONFIG LOOP_KIT_HOME; CLAUDE_CONFIG_DIR="$sh_home" "$KIT/../setup.sh" --dry-run) >"$T/cfg-dry.out" 2>&1
+  check "config: setup --dry-run prints LOOP_TZ=+3 and the block diff, writes nothing" bash -c "grep -qx 'LOOP_TZ=+3' '$T/cfg-dry.out' && grep -q '^+<!-- loop-kit:begin -->' '$T/cfg-dry.out' && [ ! -e '$sh_home/loop-kit/config.env' ] && cmp -s '$sh_home/CLAUDE.md' '$T/cfg-md.before' && [ \"\$(ls '$sh_home/loop-kit')\" = VERSION ]"
+  (unset LOOP_CONFIG LOOP_KIT_HOME; CLAUDE_CONFIG_DIR="$sh_home" "$KIT/../setup.sh" --no-test) >"$T/cfg-setup1.out" 2>&1
+  check "config: setup over 3.x writes config.env 0600 with only LOOP_TZ=+3" bash -c "[ \"\$(stat -c %a '$sh_home/loop-kit/config.env' 2>/dev/null || stat -f %Lp '$sh_home/loop-kit/config.env')\" = 600 ] && [ \"\$(grep -v '^#' '$sh_home/loop-kit/config.env')\" = 'LOOP_TZ=+3' ] && [ -f '$sh_home/loop-kit/config.env.example' ] && [ -f '$sh_home/loop-kit/loop_config.py' ]"
+  echo 'LOOP_TZ=+5' >"$sh_home/loop-kit/config.env"; echo 3.9.0 >"$sh_home/loop-kit/VERSION"
+  (unset LOOP_CONFIG LOOP_KIT_HOME; CLAUDE_CONFIG_DIR="$sh_home" "$KIT/../setup.sh" --no-test) >"$T/cfg-setup2.out" 2>&1
+  check "config: a second setup keeps an existing config.env" bash -c "[ \"\$(cat '$sh_home/loop-kit/config.env')\" = 'LOOP_TZ=+5' ]"
+  mkdir -p "$T/cfg-fresh"
+  (unset LOOP_CONFIG LOOP_KIT_HOME; CLAUDE_CONFIG_DIR="$T/cfg-fresh" "$KIT/../setup.sh" --no-test) >"$T/cfg-setup3.out" 2>&1
+  check "config: a fresh install gets no config.env, only the example" bash -c "[ -f '$T/cfg-fresh/loop-kit/VERSION' ] && [ ! -e '$T/cfg-fresh/loop-kit/config.env' ] && [ -f '$T/cfg-fresh/loop-kit/config.env.example' ]"
+fi
+
+}
+
+# ==== section verification: runner verification: Verify: commands, [~] and steps ticked by another worker (5b verify)
+sec_verification() {
+base_repo
+section_env 6
+# 5b. kit 4.0 runner verification in run_loop.sh (S030, FEATURES § 2.7): a worker that weakens its Verify: to
+# `true` and ticks a step whose original command check fails → the runner reopens it (runner commit, note,
+# FAILED entry, verify_failed attempt, escalation, owner-queue line for the changed wording, no `step done:`);
+# the retry passes; a prose clause whose verifier session gives no verdict → `verify error:` and the step stays done.
+cat >"$T/bin/vfy-claude" <<'EOF'
+#!/usr/bin/env bash
+case " $* " in *" --tools "*) echo "I looked around."; exit 0 ;; esac
+n=$(( $(cat "$VFY_N" 2>/dev/null || echo 0) + 1 )); echo $n >"$VFY_N"
+if [ $n -eq 1 ]; then sed 's/Verify: `test -f done1` passes/Verify: `true`/' loop/TASKS.md >loop/TASKS.md.t && mv loop/TASKS.md.t loop/TASKS.md; fi
+if [ $n -ge 2 ]; then echo ok >done1; git add done1; fi
+exec "$FAKE_CLAUDE" "$@"
+EOF
+chmod +x "$T/bin/vfy-claude"
+newrepo "$T/vfy/app"; "$KIT/install.sh" "$T/vfy/app" >/dev/null 2>&1
+(cd "$T/vfy/app" && sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md)
+printf '# Loop tasks — vfy\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-medium} One. Verify: `test -f done1` passes\n- [ ] **S002** {rung:sonnet-medium} Two. Verify: the docs say so\n' >"$T/vfy.md"
+(cd "$T/vfy/app" && loop/new_program.sh vfy "$T/vfy.md" --no-start >/dev/null 2>&1 \
+  && LOOP_VERIFY=full LOOP_CLAUDE_BIN="$T/bin/vfy-claude" FAKE_CLAUDE="$T/bin/fake-claude" VFY_N="$T/vfy.n" loop/run_loop.sh >/dev/null 2>&1); rc=$?
+VL="$T/vfy/app/loop/loop.log"; VA="$(ls -d "$T"/vfy/app/loop/archive/*-vfy 2>/dev/null | head -n 1)"
+check "verify: install.sh ships loop/engine/verify.py and loop/VERIFY_PROMPT.md" bash -c "[ -f '$T/vfy/app/loop/engine/verify.py' ] && [ -f '$T/vfy/app/loop/VERIFY_PROMPT.md' ]"
+check "verify: a failed check reopens the step: 'verify failed:', escalation, no step done: before the retry passes (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(cat '$T/vfy.n')\" -eq 3 ] && grep -q 'verify failed: S001 — \`test -f done1\` → .*; reopened' '$VL' && grep -q 'step S001 not finished on sonnet-medium; next attempt escalates to' '$VL' && [ \"\$(grep -c 'step done: S001 ' '$VL')\" -eq 1 ] && awk '/verify failed: S001/{f=1} /verify passed: S001 — 1 checks/{p=f} /step done: S001 /{d=p} END{exit !d}' '$VL'"
+check "verify: one runner commit unticks S001 with the verifier note and a FAILED PROGRESS entry" bash -c "cd '$T/vfy/app' && [ \"\$(git log --format=%s | grep -cx 'chore(loop): verifier reopened S001 \\[S001\\]')\" -eq 1 ] && git show \$(git log --format=%h --grep='verifier reopened S001' | head -n 1) -- loop/TASKS.md | grep -q '^-- \\[x\\] \\*\\*S001\\*\\*' && grep -q '^  - Note from verifier (.*): \`test -f done1\` → .*; output in loop/.state/verify/S001.log\$' '$VA/TASKS.md' && grep -q '^### S001 — FAILED — ' '$VA/PROGRESS.md'"
+check "verify: the worker's reworded Verify: is ignored, logged and queued for the owner" bash -c "grep -q 'verify: S001 wording changed by the worker; the original wording is used' '$VL' && grep -q '· S001 Verify: wording changed by the worker · vfy S001 · owner:' '$T/vfy/app/loop/OWNER_QUEUE.md'"
+check "verify: a verifier session with no verdict is 'verify error:' and the step stays done" bash -c "grep -q 'verify error: S002 — ' '$VL' && grep -q 'step done: S002 ' '$VL' && grep -q '^- \\[x\\] \\*\\*S002\\*\\*' '$VA/TASKS.md' && [ -z \"\$(cd '$T/vfy/app' && git status --short)\" ]"
+check "verify: metrics record verify_failed/pass/error attempts and one kind=verify session record" python3 -c "
+import json; r=[json.loads(l) for l in open('$VA/metrics.jsonl')]
+a=[(x['step'],x['outcome'],x.get('verify')) for x in r if not x.get('kind')]
+assert a==[('S001','verify_failed','fail'),('S001','done','pass'),('S002','done','error')], a
+k=[x for x in r if x.get('kind')]
+assert len(k)==1 and k[0]['kind']=='verify' and k[0]['step']=='S002' and k[0]['result']=='error', k"
+check "verify: status.py shows the verify marks per attempt" bash -c "cd '$T/vfy/app' && python3 loop/status.py --all-steps 2>/dev/null | grep -E '^\| *S001 ' | grep -q 'done ✗✓'"
+
+# 5b (S035b). A worker cannot skip its check through loop/TASKS.md: attempt 1 marks its own step `[~]` with a
+# failing check (verified and reopened like `[x]`); attempt 2 does S001 and also ticks S002 (S002 unticked in
+# its own runner commit with a Note from verifier, then run and verified on its own attempt).
+cat >"$T/bin/vtk-claude" <<'EOF'
+#!/usr/bin/env bash
+case " $* " in *" --tools "*) echo "I looked around."; exit 0 ;; esac
+n=$(( $(cat "$VTK_N" 2>/dev/null || echo 0) + 1 )); echo $n >"$VTK_N"
+if [ $n -eq 1 ]; then
+  sed 's/^- \[ \] \*\*S001\*\*/- [~] **S001**/' loop/TASKS.md >loop/TASKS.md.t && mv loop/TASKS.md.t loop/TASKS.md
+  git commit -qm defer -- loop/TASKS.md; echo STEP_DONE; exit 0
+fi
+if [ $n -eq 2 ]; then
+  echo ok >d1; git add d1
+  sed 's/^- \[ \] \*\*S002\*\*/- [x] **S002**/' loop/TASKS.md >loop/TASKS.md.t && mv loop/TASKS.md.t loop/TASKS.md
+fi
+if [ $n -ge 3 ]; then echo ok >d2; git add d2; fi
+exec "$FAKE_CLAUDE" "$@"
+EOF
+chmod +x "$T/bin/vtk-claude"
+newrepo "$T/vtk/app"; "$KIT/install.sh" "$T/vtk/app" >/dev/null 2>&1
+(cd "$T/vtk/app" && sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md)
+printf '# Loop tasks — vtk\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-medium} One. Verify: `test -f d1` passes\n- [ ] **S002** {rung:sonnet-medium} Two. Verify: `test -f d2` passes\n- [ ] **S003** {rung:sonnet-medium} Three. Verify: `true`\n' >"$T/vtk.md"
+(cd "$T/vtk/app" && loop/new_program.sh vtk "$T/vtk.md" --no-start >/dev/null 2>&1 \
+  && LOOP_VERIFY=commands LOOP_CLAUDE_BIN="$T/bin/vtk-claude" FAKE_CLAUDE="$T/bin/fake-claude" VTK_N="$T/vtk.n" loop/run_loop.sh >/dev/null 2>&1); rc=$?
+KL="$T/vtk/app/loop/loop.log"; KA="$(ls -d "$T"/vtk/app/loop/archive/*-vtk 2>/dev/null | head -n 1)"
+check "verify: a worker-written [~] with a failing check is verified and reopened (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'verify failed: S001 — \`test -f d1\` → .*; reopened' '$KL' && cd '$T/vtk/app' && git show \$(git log --format=%h --grep='verifier reopened S001 \\[S001\\]' | head -n 1) -- loop/TASKS.md | grep -q '^-- \\[~\\] \\*\\*S001\\*\\*'"
+check "verify: a step ticked by another step's worker is unticked in a runner commit with a note" bash -c "grep -q \"verify: S002 ticked by S001's worker; reopened\" '$KL' && cd '$T/vtk/app' && [ \"\$(git log --format=%s | grep -cx 'chore(loop): verifier reopened S002 \\[S001\\]')\" -eq 1 ] && grep -q \"^  - Note from verifier (.*): ticked during S001's attempt, not verified\$\" '$KA/TASKS.md'"
+check "verify: the unticked step then runs and is verified on its own attempt" bash -c "[ \"\$(cat '$T/vtk.n')\" -eq 4 ] && awk '/ticked by S001.s worker; reopened/{f=1} /verify passed: S002 — 1 checks/{p=f} /step done: S002 /{d=p} END{exit !d}' '$KL' && [ \"\$(grep -c 'step done: S002 ' '$KL')\" -eq 1 ] && grep -q '^- \\[x\\] \\*\\*S003\\*\\*' '$KA/TASKS.md' && [ -z \"\$(cd '$T/vtk/app' && git status --short)\" ]"
+
+}
+
+st_section "$SECTION"

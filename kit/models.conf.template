@@ -1,0 +1,85 @@
+# Model ladder for this platform's loop (kit 2.0). Sourced by loop/run_loop.sh and loop/new_program.sh.
+# Created from the kit's models.conf.template on first install; install.sh never overwrites it.
+#
+# A rung is <model>-<effort>: model = a `claude --model` alias, effort = a `claude --effort` level.
+# Each step runs on the rung in its `{rung:…}` tag (written by the session that plans the program),
+# else LOOP_DEFAULT_RUNG. When an attempt ends without the step ticked (no progress, handoff, safety-cap
+# kill), the next attempt runs one rung higher (LOOP_ESCALATE=1). A WAITING handoff keeps its rung.
+# `max` effort is deliberately not on the ladder: it is never chosen automatically.
+#
+# Owner controls (kit 3.7): this file is the committed baseline. loop/controls.py (`set KEY VALUE`,
+# `unset KEY`, `show`; or loop/start.sh --controls) writes an overlay, loop/.state/controls.json
+# (gitignored; never edit it by hand). Precedence, lowest first: kit default < environment < this file
+# < overlay. An empty overlay changes nothing.
+
+# Cheapest to strongest. Fable is the top rung: only for steps tagged fable-high, or after opus-xhigh fails.
+LOOP_LADDER="haiku-low sonnet-medium sonnet-high sonnet-xhigh opus-medium opus-high opus-xhigh fable-high"
+
+# Rung for steps without a tag.
+LOOP_DEFAULT_RUNG="opus-medium"
+
+# Optional floor: no step runs below this rung (empty = none), e.g. "sonnet-medium".
+LOOP_FLOOR_RUNG=""
+
+# 1 = a failed / no-progress attempt retries one rung higher; 0 = always the planned rung.
+LOOP_ESCALATE=1
+
+# When Fable hits its usage limit (mid-step too), the same session continues at once on this rung and
+# Fable is skipped until its reset. Any other usage limit is waited out.
+LOOP_FABLE_FALLBACK="opus-xhigh"
+
+# 0 = do not pass --model/--effort at all (the CLI's own defaults), e.g. on an account without these models.
+LOOP_MODEL_SELECTION=1
+
+# Owner queue (kit 3.0): file, relative to the repo root, where the loop appends what it could not settle
+# (deferred steps; workers add decisions they took and credentials or outside parties they worked around).
+LOOP_OWNER_QUEUE="loop/OWNER_QUEUE.md"
+
+# Runner tunables (kit 3.0). Defaults shown, commented out: a line uncommented here overrides the
+# environment.
+# MAX_ITERATIONS=0          # 0 = no cap; >0: the runner exits 3 after that many iterations
+# LIMIT_MAX_WAITS=0         # 0 = no cap; >0: exit 6 after that many usage-limit waits in a row
+# STALL_LIMIT=3             # attempts without progress before a step counts as stuck
+# ENV_BACKOFF_MAX=30m       # longest single back-off wait on an environment fault
+# LOOP_MIN_FREE_MB=2048     # less free disk than this is an environment fault; 0 = no check
+
+# Turn budget (kit 3.1). Read on every iteration (no runner restart needed); the environment gives the
+# default, an uncommented line here overrides it. After LOOP_TURN_BUDGET turns the kit's hook
+# (loop/turn_budget.sh, passed with --settings) tells the worker once to hand off; the step then goes
+# on in a fresh session on the same rung (a CONTINUE is not a failed attempt). 0 = off (no hook, no
+# --settings: the command line of kit 3.0). LOOP_MAX_CONTINUES: continues per step before a further
+# one counts as an INCOMPLETE attempt (escalates).
+# LOOP_TURN_BUDGET=50
+# LOOP_MAX_CONTINUES=4
+
+# Lean worker (kit 3.1, docs/lean-workers.md § Launch recipe). Read on every iteration like the turn
+# budget. LOOP_WORKER_LEAN=1 starts workers with less context; the other keys apply only then (python3
+# needed: without it lean mode is off and the runner logs so). Never uses --bare (breaks OAuth login).
+# LOOP_WORKER_MCP: MCP server names the worker keeps (empty = none).
+# LOOP_WORKER_CLAUDEAI=0: claude.ai connectors and account skills off.
+# LOOP_WORKER_MEMORY=0: the auto-memory index is not loaded.
+# LOOP_WORKER_HOOKS=0: user and project hooks off (the kit's turn-budget hook still runs; plugin hooks
+#   keep running while the turn budget is on, all hooks are off with LOOP_TURN_BUDGET=0).
+# LOOP_WORKER_PLUGINS_DROP: plugin names (the part before @) disabled for workers.
+# LOOP_WORKER_LEAN=0
+# LOOP_WORKER_MCP=""
+# LOOP_WORKER_CLAUDEAI=1
+# LOOP_WORKER_MEMORY=1
+# LOOP_WORKER_HOOKS=1
+# LOOP_WORKER_PLUGINS_DROP=""
+
+# Rung trial (kit 3.1, docs/lean-workers.md § Rung trial). Read on every iteration. Tests whether steps
+# run as well one rung below their tag. LOOP_RUNG_TRIAL: off (default) | alternate (every second
+# eligible step in run order is shifted one rung down, the others are the control arm) | all (every
+# eligible step is shifted). A step's arm is decided at its first attempt and kept (loop/.state/trial;
+# the alternate counter is loop/.state/trial-seq, both survive a runner restart). A shifted step that
+# fails retries on its tagged rung, then escalates as usual. Never shifted below LOOP_RUNG_TRIAL_FLOOR
+# (nor below LOOP_FLOOR_RUNG). Pinned (never shifted): a tag holding the word pin
+# ({rung:opus-high pin est:…}), a diagnose step <id>dx, or a step whose text after its id and tag and
+# before " Verify:" matches LOOP_RUNG_TRIAL_PIN_RE (POSIX ERE, case-insensitive; empty = no regex pin).
+# The default pins recon, planning, design, expansion, review, audit, verification, record, release and
+# migration steps and security-sensitive work. The runner may turn the trial off itself when the shifted
+# arm has clearly more defects (logs "trial stopped:"); it never turns a trial on.
+# LOOP_RUNG_TRIAL=off
+# LOOP_RUNG_TRIAL_FLOOR=sonnet-medium
+# LOOP_RUNG_TRIAL_PIN_RE='(^|[^a-z])(recon|plan|design|expand|review|audit|verif|record|release|migrat|secur|secret|credential|auth|permission|crypt|diagnos)'

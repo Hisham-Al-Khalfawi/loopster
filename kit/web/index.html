@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Loopster — loop dashboard</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/charts.js" defer></script>
+<script src="/drawer.js" defer></script>
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <h1 class="brand">Loopster</h1>
+  <label class="field"><span class="field-label">Project</span>
+    <select id="platform" aria-label="Project"></select></label>
+  <span id="runner-dot" class="dot" aria-hidden="true"></span>
+  <label class="field"><span class="field-label">Time zone</span>
+    <select id="tz" aria-label="Display time zone"></select></label>
+  <span class="conn"><span id="conn-dot" class="dot dot-amber" aria-hidden="true"></span><span id="conn-text">connecting</span></span>
+  <span id="updated" class="muted">not updated yet</span>
+  <span id="lock" class="lock"></span>
+  <button id="ctl-open" class="chip ctl-open" type="button" aria-controls="ctl-drawer" aria-expanded="false">⚙ Controls<span id="ctl-badge" class="badge ctl-badge" hidden></span></button>
+</header>
+<main>
+  <p id="notice" class="notice" hidden></p>
+  <section id="cards" class="cards" aria-label="Live status"></section>
+  <section id="chips" class="chips" aria-label="Views"></section>
+  <section id="charts" class="panel" aria-label="Charts"></section>
+  <section id="tree" class="panel" aria-label="Phases, topics and steps"></section>
+  <section id="details" class="panel" aria-label="Details"></section>
+  <section id="timeline" class="panel g-timeline" aria-label="Timeline"></section>
+  <section id="activity" class="panel g-activity" aria-label="Activity"></section>
+  <section id="logs" class="panel" aria-label="Logs"></section>
+</main>
+<div id="ctl-backdrop" class="ctl-backdrop" hidden></div>
+<aside id="ctl-drawer" class="ctl-drawer" aria-labelledby="ctl-drawer-title">
+  <div class="drawer-handle" role="separator" aria-orientation="vertical" tabindex="0"
+       aria-label="Resize Controls" aria-valuemin="360" aria-valuemax="720" aria-valuenow="460"></div>
+  <header class="drawer-head">
+    <div class="drawer-title"><h2 id="ctl-drawer-title">Controls</h2><span id="ctl-drawer-plat" class="muted"></span>
+      <button id="ctl-close" class="chip drawer-close" type="button" aria-label="Close Controls">✕</button></div>
+    <div id="ctl-drawer-lock" class="lock"></div>
+    <div id="ctl-drawer-quick" class="drawer-quick"></div>
+  </header>
+  <div id="ctl-drawer-body" class="drawer-body"></div>
+</aside>
+<dialog id="ctl-dialog" class="ctl-dialog" aria-labelledby="ctl-dialog-title"></dialog>
+<footer class="foot muted">Viewing needs no token. A change needs the write token that <code>loop web</code> prints.</footer>
+</body>
+</html>
