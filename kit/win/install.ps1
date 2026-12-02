@@ -136,13 +136,31 @@ try {
     if (-not (@(Read-LoopLines $ga) -ccontains $gaLine)) { Add-Lines $ga @('# loop-kit: loop files are LF on every OS', $gaLine) }
     $paths += '.gitattributes'
 
+    $xpaths = @($execs | ForEach-Object { "loop/$_" })
     [void](Invoke-Git (@('add', '--') + $paths))
-    [void](Invoke-Git (@('update-index', '--chmod=+x', '--') + @($execs | ForEach-Object { "loop/$_" })))
-    if ((Invoke-Git (@('diff', '--cached', '--quiet', '--') + $paths)).Code -eq 0) { "loop kit already up to date in $repo" }
-    else {
-        $c = Invoke-Git (@('commit', '-q', '-m', 'chore(loop): install autonomous loop kit', '--') + $paths)
-        if ($c.Code -ne 0) { Fail 1 "could not commit the kit files: $($c.Err.Trim())" }
-        "loop kit installed in $repo ($((Invoke-Git @('log', '--format=%h', '-1')).Out.Trim()))"
+    [void](Invoke-Git (@('update-index', '--chmod=+x', '--') + $xpaths))
+    # Commit through a temporary index (HEAD + the kit paths), not `git commit -- <paths>`: that form re-reads the
+    # work tree, and under core.filemode=false (Git for Windows) it drops the +x given above, so HEAD kept 100644
+    # while the index had 100755 and the next install found a change it could not commit. Other staged changes
+    # of the user stay out of the commit either way.
+    $tmpIdx = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($script:STATE_DIR, 'install-index'))
+    $oldIdx = $env:GIT_INDEX_FILE
+    try {
+        if ([System.IO.File]::Exists($tmpIdx)) { [System.IO.File]::Delete($tmpIdx) }
+        $env:GIT_INDEX_FILE = $tmpIdx
+        if ((Invoke-Git @('rev-parse', '--verify', '-q', 'HEAD')).Code -eq 0) { [void](Invoke-Git @('read-tree', 'HEAD')) }
+        [void](Invoke-Git (@('add', '--') + $paths))
+        [void](Invoke-Git (@('update-index', '--chmod=+x', '--') + $xpaths))
+        if ((Invoke-Git (@('diff', '--cached', '--quiet', '--') + $paths)).Code -eq 0) { "loop kit already up to date in $repo" }
+        else {
+            $c = Invoke-Git @('commit', '-q', '-m', 'chore(loop): install autonomous loop kit')
+            if ($c.Code -ne 0) { Fail 1 "could not commit the kit files: $(($c.Err + $c.Out).Trim())" }
+            "loop kit installed in $repo ($((Invoke-Git @('log', '--format=%h', '-1')).Out.Trim()))"
+        }
+    }
+    finally {
+        if ($null -eq $oldIdx) { Remove-Item Env:GIT_INDEX_FILE -ErrorAction SilentlyContinue } else { $env:GIT_INDEX_FILE = $oldIdx }
+        if ([System.IO.File]::Exists($tmpIdx)) { [System.IO.File]::Delete($tmpIdx) }
     }
 }
 finally {

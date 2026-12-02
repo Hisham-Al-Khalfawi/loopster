@@ -64,7 +64,15 @@ $Pwsh = (Get-Process -Id $PID).Path
 $script:fails = 0
 function Pass { param([string]$N) [Console]::Out.WriteLine("PASS  $N") }
 function Fail { param([string]$N) [Console]::Out.WriteLine("FAIL  $N"); $script:fails++ }
-function Check { param([string]$N, [scriptblock]$B) $ok = $false; try { $ok = [bool](& $B) } catch { $ok = $false }; if ($ok) { Pass $N } else { Fail $N } }
+# Check <name> { test } [{ evidence }]: on failure prints the test's error and the evidence lines (CI has no other trace)
+function Check { param([string]$N, [scriptblock]$B, [scriptblock]$W)
+    $ok = $false; $err = $null; try { $ok = [bool](& $B) } catch { $ok = $false; $err = "$_" }
+    if ($ok) { Pass $N; return }
+    Fail $N
+    if ($err) { [Console]::Out.WriteLine("      | error: $err") }
+    if ($W) { try { foreach ($l in @((& $W 2>&1 | Out-String) -split '\r?\n' | Where-Object { $_ -ne '' } | Select-Object -Last 40)) { [Console]::Out.WriteLine("      | $l") } } catch { [Console]::Out.WriteLine("      | (evidence failed: $_)") } }
+}
+function LogTail { if (Test-Path -LiteralPath loop/loop.log) { 'loop.log tail:'; Get-Content -LiteralPath loop/loop.log | Select-Object -Last 15 } else { 'no loop/loop.log' } }
 function Skip { param([string]$Id, [string]$Why) [Console]::Out.WriteLine("SKIP  $Id - $Why") }
 
 foreach ($f in 'install.ps1', 'run_loop.ps1', 'lib.ps1', 'start.ps1', 'new_program.ps1', 'detach.ps1', 'waitpid.ps1') {
@@ -206,6 +214,26 @@ function Invoke-KitScript { # <script> <args...>: runs a kit script in a fresh p
     $o = & $Pwsh -NoProfile -NonInteractive -File $s @rest 2>&1 | Out-String
     return [pscustomobject]@{ Code = $LASTEXITCODE; Out = $o }
 }
+# DetachRunner: loop/detach.ps1 runner <a run_loop.ps1 with this test's environment>. On Windows detach.ps1 starts
+# through CIM (Win32_Process.Create), whose process gets the WMI service's environment, not ours: no
+# LOOP_CLAUDE_BIN, FAKE_*, PAUSE_SECONDS or CI PATH. So the runner goes through envrun.ps1, which imports
+# them from a KEY=value file first (same idea as loop/.state/start-env, which carries no FAKE_*).
+function DetachRunner {
+    $sb = [System.Text.StringBuilder]::new()
+    foreach ($k in @([Environment]::GetEnvironmentVariables().Keys | Sort-Object)) {
+        if ($k -cnotmatch '^(PATH|Path|LOOP_.*|FAKE_.*|STUB_.*|PAUSE_SECONDS|SOFT_LIMIT|ITERATION_TIMEOUT|MAX_ITERATIONS|STALL_LIMIT|PYTHONDONTWRITEBYTECODE|PYTHONUTF8)$') { continue }
+        $v = [Environment]::GetEnvironmentVariable($k); if ($v -match "[`r`n]") { continue }
+        [void]$sb.Append("$k=$v`n")
+    }
+    $ef = Join-Path $T 'runner-env'; [System.IO.File]::WriteAllText($ef, $sb.ToString())
+    return (Invoke-KitScript loop/detach.ps1 runner $Pwsh -NoProfile -NonInteractive -File (Join-Path $T 'bin/envrun.ps1') $ef (Join-Path $PWD 'loop/run_loop.ps1'))
+}
+@'
+param([string]$EnvFile, [string]$Script)
+foreach ($l in [System.IO.File]::ReadAllLines($EnvFile)) { if ($l -cmatch '^([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2]) } }
+& (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File $Script
+exit $LASTEXITCODE
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/envrun.ps1') -Encoding utf8NoBOM
 function Lib { # <loop dir> <expression>: evaluates an expression with lib.ps1 loaded for that loop
     param([string]$LoopDir, [string]$Expr)
     $lib = Join-Path $Here 'lib.ps1'
@@ -215,7 +243,7 @@ function Lib { # <loop dir> <expression>: evaluates an expression with lib.ps1 l
 function NewRepo { param([string]$Dir)
     New-Item -ItemType Directory -Path $Dir -Force | Out-Null
     git init -q --bare "$Dir.remote.git"
-    git -C $Dir init -q; git -C $Dir config user.email selftest@example.invalid; git -C $Dir config user.name selftest
+    git -C $Dir init -q; git -C $Dir config user.email selftest@example.invalid; git -C $Dir config user.name selftest; git -C $Dir config core.filemode false
     git -C $Dir remote add origin "$Dir.remote.git"
     Set-Content -LiteralPath (Join-Path $Dir 'f') -Value 'x'; git -C $Dir add f; git -C $Dir commit -qm init
 }
@@ -247,7 +275,15 @@ try {
     NewRepo $App
     Check '1 install.ps1 refuses a directory that is not a git repo' { (Invoke-KitScript (Join-Path $Here 'install.ps1') (Join-Path $T 'nogit')).Code -ne 0 }
     Check '1 install.ps1 into a repo' { (Invoke-KitScript (Join-Path $Here 'install.ps1') $App).Code -eq 0 }
-    Check '1 install.ps1 is idempotent' { (Invoke-KitScript (Join-Path $Here 'install.ps1') $App).Out -match 'already up to date' }
+    $script:ev = $null
+    Check '1 install.ps1 is idempotent' { $script:ev = Invoke-KitScript (Join-Path $Here 'install.ps1') $App; $script:ev.Out -match 'already up to date' } {
+        "install rc=$($script:ev.Code) output:"; $script:ev.Out; 'git status --short:'; git -C $App status --short; 'git log:'; git -C $App log --format='%h %s' -3
+        'HEAD changes:'; git -C $App show --stat --format= HEAD; 'git config core.*:'; git -C $App config --get-regexp '^core\.' }
+    # Git for Windows sets core.filemode=false: `git commit -- <paths>` re-read the work tree and dropped the +x that
+    # update-index gave the scripts, so HEAD kept 100644, the index 100755, and a second install failed to commit
+    Check '1 install commits the scripts executable (100755 in HEAD, also with core.filemode=false)' {
+        (git -C $App ls-tree HEAD loop/run_loop.sh loop/status.py) -match '^100755 ' -and -not (git -C $App diff --cached --name-only) } {
+        'ls-tree HEAD:'; git -C $App ls-tree HEAD loop/run_loop.sh loop/status.py; 'ls-files -s:'; git -C $App ls-files -s loop/run_loop.sh loop/status.py; 'staged:'; git -C $App diff --cached --name-status }
     Check '1 rules start with project specifics pending' { (Get-Content -Raw (Join-Path $App 'loop/RULES.md')) -match 'PROJECT-SPECIFICS-PENDING' }
 
     # 1b. controls.py, KIT_VERSION and the ps1 set installed and committed; overlay and queue folders ignored;
@@ -258,7 +294,9 @@ try {
     Check '1b install ships controls.py, KIT_VERSION and the ps1 runner, committed' {
         git ls-files --error-unmatch loop/controls.py loop/KIT_VERSION loop/run_loop.ps1 loop/lib.ps1 loop/start.ps1 *> $null
         ($LASTEXITCODE -eq 0) -and ((Get-Content -Raw loop/KIT_VERSION).Trim() -eq $kv) -and (IsClean)
-    }
+    } {
+        "VERSION '$kv' KIT_VERSION '$((Get-Content -Raw loop/KIT_VERSION -ErrorAction SilentlyContinue))'"; 'ls-files loop/:'; git ls-files loop/ | Select-Object -First 30
+        'git status --short:'; git status --short; 'git diff --stat:'; git diff --stat }
     Check '1b install ignores the overlay and the queue folders' {
         git check-ignore -q loop/.state/controls.json; $a = $LASTEXITCODE; git check-ignore -q loop/queue/held/x.md; ($a -eq 0) -and ($LASTEXITCODE -eq 0)
     }
@@ -302,9 +340,10 @@ try {
     # 3. one runner per repo (exit 5), waitpid, escalation, safety cap, soft limit, graceful stop
     Program gamma; [void](Invoke-KitScript loop/new_program.ps1 gamma (Join-Path $T 'gamma.md') -NoStart)
     $n0 = LogLines
-    $env:FAKE_SLEEP = '4'; [void](Invoke-KitScript loop/detach.ps1 runner $Pwsh -NoProfile -NonInteractive -File (Join-Path $PWD 'loop/run_loop.ps1')); $env:FAKE_SLEEP = $null
+    $env:FAKE_SLEEP = '4'; [void](DetachRunner); $env:FAKE_SLEEP = $null
     [void](WaitActive $true); [void](WaitIteration $n0)
-    Check '3 a second runner in the same repo is refused (exit 5)' { (Invoke-KitScript loop/run_loop.ps1).Code -eq 5 }
+    Check '3 a second runner in the same repo is refused (exit 5)' { $script:ev = Invoke-KitScript loop/run_loop.ps1; $script:ev.Code -eq 5 } {
+        "second runner rc=$($script:ev.Code) output:"; $script:ev.Out; "first runner active: $(Lib (Join-Path $PWD 'loop') 'loop_runner_active')"; LogTail; 'runner.log tail:'; Get-Content -LiteralPath loop/runner.log -ErrorAction SilentlyContinue | Select-Object -Last 10 }
     Check '3 waitpid.ps1 sees the runner finish' { (Invoke-KitScript loop/waitpid.ps1 runner 90).Code -eq 0 }
     Program esc; [void](Invoke-KitScript loop/new_program.ps1 esc (Join-Path $T 'esc.md') -NoStart)
     Set-Content -LiteralPath $env:FAKE_LOG -Value $null
@@ -337,17 +376,19 @@ try {
     # 3. graceful stop
     Program halt; [void](Invoke-KitScript loop/new_program.ps1 halt (Join-Path $T 'halt.md') -NoStart)
     $n0 = LogLines
-    $env:FAKE_SLEEP = '3'; [void](Invoke-KitScript loop/detach.ps1 runner $Pwsh -NoProfile -NonInteractive -File (Join-Path $PWD 'loop/run_loop.ps1')); $env:FAKE_SLEEP = $null
+    $env:FAKE_SLEEP = '3'; [void](DetachRunner); $env:FAKE_SLEEP = $null
     [void](WaitActive $true); [void](WaitIteration $n0)
     [void](Invoke-KitScript loop/start.ps1 -Stop)
     [void](Invoke-KitScript loop/waitpid.ps1 runner 90)
-    Check '3 graceful stop finishes the current step, then stops' { ((Get-Content -Raw loop/loop.log) -match 'stop requested by stop flag: stopping after the finished step') -and ((Ticked) -eq 1) -and (IsClean) }
+    Check '3 graceful stop finishes the current step, then stops' { ((Get-Content -Raw loop/loop.log) -match 'stop requested by stop flag: stopping after the finished step') -and ((Ticked) -eq 1) -and (IsClean) } {
+        "ticked: $(Ticked)"; 'git status --short:'; git status --short; LogTail; 'runner.log tail:'; Get-Content -LiteralPath loop/runner.log -ErrorAction SilentlyContinue | Select-Object -Last 10 }
 
     # 3a. the stop flag persists until a hand-run start.ps1 clears it
     $SF = Join-Path (git rev-parse --absolute-git-dir) 'loop-stop'
     Check '3a the runner leaves the stop flag set' { Test-Path -LiteralPath $SF }
     $r = Invoke-KitScript loop/run_loop.ps1
-    Check "3a a runner started with the flag set exits 7 before any worker runs (rc=$($r.Code))" { ($r.Code -eq 7) -and ((Ticked) -eq 1) -and (Test-Path -LiteralPath $SF) }
+    Check "3a a runner started with the flag set exits 7 before any worker runs (rc=$($r.Code))" { ($r.Code -eq 7) -and ((Ticked) -eq 1) -and (Test-Path -LiteralPath $SF) } {
+        "ticked: $(Ticked) flag: $(Test-Path -LiteralPath $SF)"; 'runner output:'; $r.Out; LogTail }
     Check '3a start.ps1 -Status prints stop flag: set' { (Invoke-KitScript loop/start.ps1 -Status).Out -match '(?m)^stop flag: set\r?$' }
     Check '3a start.ps1 -Stop with no runner active says so' { ((Invoke-KitScript loop/start.ps1 -Stop).Out -match 'stop flag set: no runner active') -and (Test-Path -LiteralPath $SF) }
     $env:LOOP_FROM_WATCHDOG = '1'; $o = (Invoke-KitScript loop/start.ps1).Out; $env:LOOP_FROM_WATCHDOG = $null
