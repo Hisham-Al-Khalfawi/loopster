@@ -103,6 +103,16 @@ jobs:
           git -C $app init -q; git -C $app commit -q --allow-empty -m init
           & "$HOME\.claude\loop-kit\install.ps1" $app | Select-Object -Last 3
           Set-Location $app
+          # The phase from README's "Use it without Claude Code", queued without starting the runner.
+          $readme = Get-Content -Raw (Join-Path $env:LOOPSTER_SRC 'README.md')
+          $m = [regex]::Match($readme, '(?s)```markdown\r?\n(# Phase: csv-export.*?)```')
+          if (-not $m.Success) { throw 'README phase example not found' }
+          $steps = Join-Path $env:RUNNER_TEMP 'steps.md'
+          Set-Content -Path $steps -Value $m.Groups[1].Value -NoNewline
+          & .\loop\new_program.ps1 -Check $steps
+          if ($LASTEXITCODE -ne 0) { throw "new_program.ps1 -Check exit $LASTEXITCODE" }
+          & .\loop\new_program.ps1 csv-export $steps -NoStart
+          if ($LASTEXITCODE -ne 0) { throw "new_program.ps1 exit $LASTEXITCODE" }
           $t = & .\loop\start.ps1 -Table
           $rc = $LASTEXITCODE
           $t | Select-Object -First 15
