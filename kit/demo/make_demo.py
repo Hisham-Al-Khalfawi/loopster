@@ -435,6 +435,9 @@ def stand_in_runner(loop_dir, interval=5.0, max_steps=None):
         os.close(fd)
         print("make_demo run: another runner holds %s" % (loop_dir / ".lock"), file=sys.stderr)
         return 1
+    pid_file = loop_dir / ".state" / "runner.pid"
+    if loop_os.IS_WINDOWS:  # loop web on Windows reads runner.pid (as run_loop.ps1 writes it), not the lock
+        write(pid_file, "pid=%d\n" % os.getpid())
     log = loop_dir / "loop.log"
     tasks = loop_dir / "TASKS.md"
     n = 0
@@ -484,6 +487,11 @@ def stand_in_runner(loop_dir, interval=5.0, max_steps=None):
             (loop_dir / ".state" / "current").unlink()
         except OSError:
             pass
+        if loop_os.IS_WINDOWS:
+            try:
+                pid_file.unlink()
+            except OSError:
+                pass
         loop_os.unlock_fd(fd)
         os.close(fd)
     return 0
