@@ -3,16 +3,19 @@
 Every test builds a fixture platform in a temporary directory (a git repo with the kit installed by
 kit/install.sh and a small program installed by its loop/new_program.sh). No real platform is touched.
 """
-import fcntl
 import json
 import os
+import unittest
+
+if os.name == "nt":  # kit/install.sh fixtures, fcntl locks: POSIX only (Windows: kit/win/tests)
+    raise unittest.SkipTest("POSIX only")
+import fcntl  # noqa: E402
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
-import unittest
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -62,13 +65,13 @@ class Fixture(unittest.TestCase):
         for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "selftest@example.invalid"],
                     ["git", "config", "user.name", "selftest"]):
             subprocess.run(cmd, cwd=self.repo, check=True, env=env)
-        (self.repo / "f").write_text("x\n")
+        (self.repo / "f").write_text("x\n", encoding="utf-8")
         subprocess.run(["git", "add", "f"], cwd=self.repo, check=True, env=env)
         subprocess.run(["git", "commit", "-qm", "init"], cwd=self.repo, check=True, env=env)
         subprocess.run([str(KIT / "install.sh"), str(self.repo)], check=True, env=env,
                        capture_output=True)
         steps = self.tmp / "steps.md"
-        steps.write_text(STEPS)
+        steps.write_text(STEPS, encoding="utf-8")
         subprocess.run([str(self.repo / "loop" / "new_program.sh"), "demo", str(steps), "--no-start"],
                        check=True, env=env, capture_output=True, cwd=self.repo)
         self.loop = self.repo / "loop"
@@ -99,7 +102,7 @@ class RequestFileTests(Fixture):
         names = self.pending()
         self.assertEqual(names, [a["id"] + ".json", b["id"] + ".json"])
         self.assertRegex(a["id"], r"^[0-9]{8}T[0-9]{6}\.[0-9]{6}-[0-9a-f]{6}$")
-        data = json.loads((self.loop / ".state" / "requests" / names[0]).read_text())
+        data = json.loads((self.loop / ".state" / "requests" / names[0]).read_text(encoding="utf-8"))
         for k in ("id", "action", "args", "source", "actor", "created", "program"):
             self.assertIn(k, data)
         self.assertEqual(data["program"], "demo")
@@ -127,29 +130,29 @@ class RequestFileTests(Fixture):
         r = self.request("note", step="S002", text="never")
         controls.cancel_request(self.loop, r["id"])
         self.assertEqual(self.pending(), [])
-        failed = json.loads((self.loop / ".state" / "requests" / "failed" / (r["id"] + ".json")).read_text())
+        failed = json.loads((self.loop / ".state" / "requests" / "failed" / (r["id"] + ".json")).read_text(encoding="utf-8"))
         self.assertEqual(failed["reason"], "cancelled by owner")
         with self.assertRaises(controls.ControlError):
             controls.cancel_request(self.loop, r["id"])
         self.assertEqual(self.apply()["applied"], 0)
-        self.assertNotIn("never", self.tasks.read_text())
+        self.assertNotIn("never", self.tasks.read_text(encoding="utf-8"))
 
 
 class ApplyTests(Fixture):
     def test_note_under_step(self):
-        before = step_texts(self.tasks.read_text())
+        before = step_texts(self.tasks.read_text(encoding="utf-8"))
         self.request("note", step="S002", text="  owner   says\thi  ")
         res = self.apply()
         self.assertEqual((res["applied"], res["failed"], res["pending"]), (1, 0, 0))
-        lines = self.tasks.read_text().splitlines()
+        lines = self.tasks.read_text(encoding="utf-8").splitlines()
         i = lines.index("  - Note from S001: keep this note.")
         self.assertRegex(lines[i + 1], r"^  - Note from owner \(\d{4}-\d{2}-\d{2}\): owner says hi$")
         self.assertTrue(lines[i + 2].startswith("- [ ] **S003**"))
-        self.assertEqual(step_texts(self.tasks.read_text()), before)
+        self.assertEqual(step_texts(self.tasks.read_text(encoding="utf-8")), before)
         self.assert_clean_owner_commit("note")
         done = list((self.loop / ".state" / "requests" / "done").glob("*.json"))
         self.assertEqual(len(done), 1)
-        d = json.loads(done[0].read_text())
+        d = json.loads(done[0].read_text(encoding="utf-8"))
         self.assertEqual(d["result"], "ok")
         self.assertEqual(d["commit"], git(self.repo, "rev-parse", "--short", "HEAD"))
         self.assertEqual(controls.read_log(self.loop)[-1]["kind"], "apply")
@@ -157,19 +160,19 @@ class ApplyTests(Fixture):
     def test_context_note(self):
         self.request("note", context=True, text="applies to all")
         self.apply()
-        lines = self.tasks.read_text().splitlines()
+        lines = self.tasks.read_text(encoding="utf-8").splitlines()
         i = lines.index("- `cat loop/RULES.md`.")
         self.assertRegex(lines[i + 1], r"^- Note from owner \(\d{4}-\d{2}-\d{2}\): applies to all$")
         self.assertEqual(lines[i + 2], "")
         self.assert_clean_owner_commit("note")
 
     def test_append_step(self):
-        before = step_texts(self.tasks.read_text())
+        before = step_texts(self.tasks.read_text(encoding="utf-8"))
         self.request("append-step", text="{rung:sonnet-high est:5m tok:1M} five. Verify: true")
         self.apply()
-        lines = self.tasks.read_text().rstrip("\n").splitlines()
+        lines = self.tasks.read_text(encoding="utf-8").rstrip("\n").splitlines()
         self.assertEqual(lines[-1], "- [ ] **S005** {rung:sonnet-high est:5m tok:1M} five. Verify: true")
-        after = step_texts(self.tasks.read_text())
+        after = step_texts(self.tasks.read_text(encoding="utf-8"))
         self.assertEqual({k: v for k, v in after.items() if k != "S005"}, before)
         self.assert_clean_owner_commit("append-step")
         # plan_lint (S031): `after:` an earlier step of the active program is accepted
@@ -193,62 +196,62 @@ class ApplyTests(Fixture):
         self.assertEqual(self.pending(), [])
 
     def test_defer_and_undefer(self):
-        before = step_texts(self.tasks.read_text())
+        before = step_texts(self.tasks.read_text(encoding="utf-8"))
         self.request("defer", step="S003", reason="not now")
         self.apply()
-        text = self.tasks.read_text()
+        text = self.tasks.read_text(encoding="utf-8")
         self.assertIn("- [~] **S003**", text)
         lines = text.splitlines()
         i = next(n for n, l in enumerate(lines) if l.startswith("- [~] **S003**"))
         self.assertRegex(lines[i + 1], r"^  - Deferred \d{4}-\d{2}-\d{2}: not now$")
-        oq = (self.repo / "loop" / "OWNER_QUEUE.md").read_text().splitlines()
+        oq = (self.repo / "loop" / "OWNER_QUEUE.md").read_text(encoding="utf-8").splitlines()
         self.assertEqual(oq[0], "# Owner queue")
         self.assertRegex(oq[-1], r"^- \d{4}-\d{2}-\d{2} · three\. Verify: true · demo S003 · owner: review the "
                                  r"deferred step, its diagnosis S003dx and dependents none · meanwhile: 0/5 steps "
                                  r"of demo completed; the runner moved on$")
         self.assert_clean_owner_commit("defer", ("loop/TASKS.md", "loop/OWNER_QUEUE.md"))
         st = self.loop / ".state"
-        (st / "attempts").write_text("demo S003 2 opus-high 0 0 0\ndemo S004 1 opus-high 0 0 0\n")
-        (st / "interrupts").write_text("demo S003 1\n")
+        (st / "attempts").write_text("demo S003 2 opus-high 0 0 0\ndemo S004 1 opus-high 0 0 0\n", encoding="utf-8")
+        (st / "interrupts").write_text("demo S003 1\n", encoding="utf-8")
         self.request("undefer", step="S003")
         self.apply()
-        lines = self.tasks.read_text().splitlines()
+        lines = self.tasks.read_text(encoding="utf-8").splitlines()
         i = lines.index(next(l for l in lines if l.startswith("- [ ] **S003**")))
         self.assertRegex(lines[i + 1], r"^  - Deferred ")
         self.assertRegex(lines[i + 2], r"^  - Undeferred \d{4}-\d{2}-\d{2} by owner$")
-        self.assertEqual(step_texts(self.tasks.read_text()), before)
-        self.assertEqual((st / "attempts").read_text(), "demo S004 1 opus-high 0 0 0\n")
-        self.assertEqual((st / "interrupts").read_text(), "")
+        self.assertEqual(step_texts(self.tasks.read_text(encoding="utf-8")), before)
+        self.assertEqual((st / "attempts").read_text(encoding="utf-8"), "demo S004 1 opus-high 0 0 0\n")
+        self.assertEqual((st / "interrupts").read_text(encoding="utf-8"), "")
         self.assert_clean_owner_commit("undefer")
 
     def test_refusals(self):
-        text = self.tasks.read_text().replace("- [ ] **S001**", "- [x] **S001**")
-        self.tasks.write_text(text)
+        text = self.tasks.read_text(encoding="utf-8").replace("- [ ] **S001**", "- [x] **S001**")
+        self.tasks.write_text(text, encoding="utf-8")
         git(self.repo, "commit", "-qm", "tick", "--", "loop/TASKS.md")
         for action, args in (("note", {"step": "S001", "text": "x"}), ("defer", {"step": "S001"}),
                              ("undefer", {"step": "S002"})):
             with self.assertRaises(controls.ControlError, msg=action):
                 self.request(action, **args)
         (self.loop / ".state").mkdir(exist_ok=True)
-        (self.loop / ".state" / "current").write_text("program=demo\nstep=S002\n")
+        (self.loop / ".state" / "current").write_text("program=demo\nstep=S002\n", encoding="utf-8")
         with self.assertRaisesRegex(controls.ControlError, "kill"):
             self.request("defer", step="S002")
 
     def test_revalidated_at_apply(self):
         self.request("note", step="S002", text="late")
-        text = self.tasks.read_text().replace("- [ ] **S002**", "- [x] **S002**")
-        self.tasks.write_text(text)
+        text = self.tasks.read_text(encoding="utf-8").replace("- [ ] **S002**", "- [x] **S002**")
+        self.tasks.write_text(text, encoding="utf-8")
         git(self.repo, "commit", "-qm", "tick", "--", "loop/TASKS.md")
         res = self.apply()
         self.assertEqual(res["failed"], 1)
         failed = list((self.loop / ".state" / "requests" / "failed").glob("*.json"))
-        self.assertIn("reason", json.loads(failed[0].read_text()))
-        self.assertNotIn("late", self.tasks.read_text())
+        self.assertIn("reason", json.loads(failed[0].read_text(encoding="utf-8")))
+        self.assertNotIn("late", self.tasks.read_text(encoding="utf-8"))
         self.assertEqual(git(self.repo, "status", "--short"), "")
 
     def test_dirty_tasks_waits(self):
         self.request("note", step="S002", text="wait for me")
-        with open(self.tasks, "a") as f:
+        with open(self.tasks, "a", encoding="utf-8") as f:
             f.write("\n")
         res = self.apply()
         self.assertEqual((res["applied"], res["pending"]), (0, 1))
@@ -268,12 +271,12 @@ class ApplyTests(Fixture):
         self.assertLess(time.monotonic() - t0, 1.0)
         self.assertEqual((res["applied"], res["pending"]), (0, 1))
         self.assertTrue(res["busy"])
-        self.assertNotIn("later", self.tasks.read_text())
+        self.assertNotIn("later", self.tasks.read_text(encoding="utf-8"))
         # the runner itself applies with --as-runner while holding the lock
         res = self.apply(as_runner=True)
         self.assertEqual(res["applied"], 1)
         self.assertEqual(json.loads((self.loop / ".state" / "requests" / "done").glob("*.json").__next__()
-                                    .read_text())["applied_by"], "runner")
+                                    .read_text(encoding="utf-8"))["applied_by"], "runner")
 
     def test_busy_start_lock_waits_then_pending(self):
         self.request("note", step="S002", text="later")
@@ -289,7 +292,7 @@ class ApplyTests(Fixture):
         self.assertEqual(controls.START_LOCK_WAIT, 10)
 
     def test_marker_cleared_and_no_foreign_paths(self):
-        (self.repo / "f").write_text("owner edit\n")       # a foreign dirty file is never committed
+        (self.repo / "f").write_text("owner edit\n", encoding="utf-8")       # a foreign dirty file is never committed
         self.request("note", step="S004", text="x")
         self.apply()
         self.assertEqual(git(self.repo, "diff", "--name-only", "HEAD~1", "HEAD"), "loop/TASKS.md")
@@ -311,14 +314,14 @@ QSTEPS = """# Loop tasks — {slug}
 
 class OverrideTests(Fixture):
     def overrides(self):
-        return json.loads((self.loop / ".state" / "controls.json").read_text())["overrides"]
+        return json.loads((self.loop / ".state" / "controls.json").read_text(encoding="utf-8"))["overrides"]
 
     def test_set_and_clear(self):
         controls.override_set(self.loop, "demo", "S002", "opus-high")
         controls.override_set(self.loop, "demo", "T2", "sonnet-high")
         self.assertEqual(self.overrides(), {"demo": {"S002": "opus-high", "T2": "sonnet-high"}})
         self.assertEqual(git(self.repo, "status", "--short"), "")      # no committed file changes
-        self.assertEqual(self.tasks.read_text().count("opus-high"), 1)
+        self.assertEqual(self.tasks.read_text(encoding="utf-8").count("opus-high"), 1)
         controls.override_clear(self.loop, "demo", "S002")
         self.assertEqual(self.overrides(), {"demo": {"T2": "sonnet-high"}})
         with self.assertRaises(controls.ControlError):
@@ -330,8 +333,8 @@ class OverrideTests(Fixture):
         self.assertEqual(len(log), 5)                               # the refused clear is logged too
 
     def test_refusals(self):
-        text = self.tasks.read_text().replace("- [ ] **S004**", "- [x] **S004**")
-        self.tasks.write_text(text)
+        text = self.tasks.read_text(encoding="utf-8").replace("- [ ] **S004**", "- [x] **S004**")
+        self.tasks.write_text(text, encoding="utf-8")
         for args, why in ((("demo", "S004", "opus-high"), "step is done"),
                           (("demo", "T2", "opus-high"), "no pending step"),
                           (("demo", "S999", "opus-high"), "no step"),
@@ -357,7 +360,7 @@ class QueueTests(Fixture):
         self.queue = self.loop / "queue"
         for slug in ("alpha", "beta", "gamma"):
             f = self.tmp / f"{slug}.md"
-            f.write_text(QSTEPS.format(slug=slug))
+            f.write_text(QSTEPS.format(slug=slug), encoding="utf-8")
             subprocess.run([str(self.loop / "new_program.sh"), slug, str(f), "--no-start"], check=True,
                            env=self.env, capture_output=True, cwd=self.repo)
             time.sleep(1.05)          # distinct timestamp prefixes, like real queueing
@@ -409,7 +412,7 @@ class QueueTests(Fixture):
         self.assertEqual(self.apply()["applied"], 1)
         self.assertTrue((self.queue / b).is_file())
         (self.queue / "removed").mkdir(exist_ok=True)
-        (self.queue / "removed" / a).write_text("dup")
+        (self.queue / "removed" / a).write_text("dup", encoding="utf-8")
         with self.assertRaises(controls.ControlError):
             self.request("queue-restore", entry=a)          # name taken
         for bad in (".hidden", "-x.md", "a/b.md", "missing.md"):
@@ -436,7 +439,7 @@ class QueueTests(Fixture):
 
 class SaveDefaultsTests(Fixture):
     def conf(self):
-        return (self.loop / "models.conf").read_text()
+        return (self.loop / "models.conf").read_text(encoding="utf-8")
 
     def test_save_defaults(self):
         controls.set_value(self.loop, "LOOP_DEFAULT_RUNG", "sonnet-high")
@@ -450,7 +453,7 @@ class SaveDefaultsTests(Fixture):
         self.assertNotIn('LOOP_DEFAULT_RUNG="opus-medium"', conf)       # replaced in place
         self.assertIn("# --- saved by owner ", conf)
         self.assertIn('PAUSE_SECONDS="7"', conf)
-        ov = json.loads((self.loop / ".state" / "controls.json").read_text())
+        ov = json.loads((self.loop / ".state" / "controls.json").read_text(encoding="utf-8"))
         self.assertEqual(ov["values"], {})
         self.assertEqual(controls.effective(self.loop)["LOOP_DEFAULT_RUNG"], ("sonnet-high", "models.conf"))
 
@@ -473,12 +476,12 @@ class SaveDefaultsTests(Fixture):
             self.request("save-defaults", keys=["SOFT_LIMIT"])   # not in the overlay
         self.request("save-defaults", keys=["STALL_LIMIT"])
         self.assertEqual(self.apply()["applied"], 1)
-        ov = json.loads((self.loop / ".state" / "controls.json").read_text())
+        ov = json.loads((self.loop / ".state" / "controls.json").read_text(encoding="utf-8"))
         self.assertEqual(ov["values"], {"PAUSE_SECONDS": "7"})
 
     def test_dirty_models_conf_waits(self):
         controls.set_value(self.loop, "PAUSE_SECONDS", "7")
-        with open(self.loop / "models.conf", "a") as f:
+        with open(self.loop / "models.conf", "a", encoding="utf-8") as f:
             f.write("# owner edit\n")
         self.request("save-defaults")
         res = self.apply()

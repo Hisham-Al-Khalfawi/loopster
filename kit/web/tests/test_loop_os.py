@@ -581,6 +581,7 @@ class TestReadModelsConf(unittest.TestCase):
         want = bash_sourced(p, self.names(text) | set(got))
         return got, want, warns
 
+    @unittest.skipIf(os.name == "nt", "needs a POSIX bash (bash on Windows runners may be WSL's)")
     def test_template_same_as_bash(self):
         p = KIT / "models.conf.template"
         text = p.read_text(encoding="utf-8")
@@ -589,6 +590,7 @@ class TestReadModelsConf(unittest.TestCase):
         self.assertEqual(got, want)
         self.assertEqual(warns, [])
 
+    @unittest.skipIf(os.name == "nt", "needs a POSIX bash (bash on Windows runners may be WSL's)")
     def test_fixtures_same_as_bash(self):
         for name, text in self.FIXTURES.items():
             with self.subTest(fixture=name):

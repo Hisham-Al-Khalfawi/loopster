@@ -701,6 +701,8 @@ def render(data, now, width, height=None, view="main", skip=0):
 def main():
     global TZ_SPEC
     here = os.path.dirname(os.path.abspath(__file__))
+    if os.name == "nt" and not sys.stdout.isatty() and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # a pipe (--once): UTF-8, as loop_os.utf8_stdio
     ap = argparse.ArgumentParser(description="Live monitor of a repository's autonomous loop.")
     ap.add_argument("--repo", default=None, help="repository with loop/ (default: this loop/'s repository, else the current git repository)")
     ap.add_argument("--prefix", default=None, help="build prefix (default: the one loop/status.py reports)")

@@ -24,8 +24,8 @@ class UndoFixture(Fixture):
     def setUp(self):
         super().setUp()
         (self.repo / "src").mkdir()
-        (self.repo / "src" / "a.py").write_text(A(0))
-        (self.repo / "src" / "b.py").write_text("b = 0\n")
+        (self.repo / "src" / "a.py").write_text(A(0), encoding="utf-8")
+        (self.repo / "src" / "b.py").write_text("b = 0\n", encoding="utf-8")
         self.commit("chore: base files", ["src/a.py", "src/b.py"])
 
     def commit(self, msg, paths):
@@ -36,15 +36,15 @@ class UndoFixture(Fixture):
     def write(self, rel, text):
         p = self.repo / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
+        p.write_text(text, encoding="utf-8")
 
     def tick(self, sid):
-        t = self.tasks.read_text().replace(f"- [ ] **{sid}**", f"- [x] **{sid}**")
-        self.tasks.write_text(t)
+        t = self.tasks.read_text(encoding="utf-8").replace(f"- [ ] **{sid}**", f"- [x] **{sid}**")
+        self.tasks.write_text(t, encoding="utf-8")
 
     def progress(self, line):
         p = self.loop / "PROGRESS.md"
-        p.write_text(p.read_text() + line)
+        p.write_text(p.read_text(encoding="utf-8") + line, encoding="utf-8")
 
     def do_s001(self):
         """S001: two code commits, a handoff commit between them, then done."""
@@ -79,7 +79,7 @@ class UndoFixture(Fixture):
             controls.make_request(self.loop, "undo-step", dict(step=sid, **kw), source="cli")
         self.assertIn(text, str(cm.exception))
         self.assertEqual(self.state(), before)
-        log = (self.loop / ".state" / "controls.log").read_text()
+        log = (self.loop / ".state" / "controls.log").read_text(encoding="utf-8")
         self.assertIn("rejected", log.splitlines()[-1])
         return cm.exception
 
@@ -88,8 +88,8 @@ class UndoApplyTests(UndoFixture):
     def test_undo_two_code_commits_and_handoff(self):
         self.do_s001()
         attempts = self.loop / ".state" / "attempts"
-        attempts.write_text("demo S001 2\ndemo S002 1\n")
-        (self.loop / ".state" / "resume-note").write_text("step=S001\n")
+        attempts.write_text("demo S001 2\ndemo S002 1\n", encoding="utf-8")
+        (self.loop / ".state" / "resume-note").write_text("step=S001\n", encoding="utf-8")
         plan = controls.undo_plan(self.loop, "S001")
         self.assertEqual(plan["refusals"], [])
         self.assertEqual([c["sha"] for c in plan["commits"]], [s[:12] for s in reversed(self.s1)])
@@ -98,21 +98,21 @@ class UndoApplyTests(UndoFixture):
         self.assertEqual(res["applied"], 1, res)
         self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "chore(loop): owner undo S001 via cli")
         self.assertEqual(git(self.repo, "status", "--short"), "")
-        self.assertEqual((self.repo / "src" / "a.py").read_text(), A(0))
+        self.assertEqual((self.repo / "src" / "a.py").read_text(encoding="utf-8"), A(0))
         self.assertFalse((self.repo / "src" / "new.py").exists())
-        tasks = self.tasks.read_text()
+        tasks = self.tasks.read_text(encoding="utf-8")
         self.assertIn("- [ ] **S001**", tasks)
         self.assertRegex(tasks, r"\*\*S001\*\*[^\n]*\n  - Note from undo \(\d{4}-\d\d-\d\d, cli\): wrong approach; "
                                 r"reverted [0-9a-f]{7,}")
-        prog = (self.loop / "PROGRESS.md").read_text()
+        prog = (self.loop / "PROGRESS.md").read_text(encoding="utf-8")
         self.assertIn("### S001 — INCOMPLETE — x", prog)
         self.assertIn("### S001 — DONE — x", prog)
         self.assertRegex(prog, r"### S001 — UNDONE — \d{4}-\d\d-\d\d")
-        self.assertEqual(attempts.read_text(), "demo S002 1\n")
+        self.assertEqual(attempts.read_text(encoding="utf-8"), "demo S002 1\n")
         self.assertFalse((self.loop / ".state" / "resume-note").exists())
         self.assertNotIn("undo-wt", git(self.repo, "worktree", "list"))
-        self.assertIn("undo: S001 reverted 3 commits", (self.loop / "loop.log").read_text())
-        rec = [json.loads(x) for x in (self.loop / "metrics.jsonl").read_text().splitlines()][-1]
+        self.assertIn("undo: S001 reverted 3 commits", (self.loop / "loop.log").read_text(encoding="utf-8"))
+        rec = [json.loads(x) for x in (self.loop / "metrics.jsonl").read_text(encoding="utf-8").splitlines()][-1]
         self.assertEqual((rec["kind"], rec["step"], rec["commits"], rec["source"]), ("undo", "S001", 3, "cli"))
         # only code and the three loop files changed in the undo commit
         changed = sorted(git(self.repo, "diff", "--name-only", "HEAD~1", "HEAD").split())
@@ -138,7 +138,7 @@ class UndoApplyTests(UndoFixture):
         self.assertEqual([c["sha"] for c in plan["commits"]], [new[:12]])
         _, res = self.undo("S001")
         self.assertEqual(res["applied"], 1, res)
-        self.assertEqual((self.repo / "src" / "a.py").read_text(), A(0))
+        self.assertEqual((self.repo / "src" / "a.py").read_text(encoding="utf-8"), A(0))
 
     def test_force_overrides_later_step_and_inserted_done(self):
         self.do_s001()
@@ -146,7 +146,7 @@ class UndoApplyTests(UndoFixture):
         self.assert_refused("S001", "S002")
         _, res = self.undo("S001", force=True)
         self.assertEqual(res["applied"], 1, res)
-        self.assertIn("- [x] **S002**", self.tasks.read_text())
+        self.assertIn("- [x] **S002**", self.tasks.read_text(encoding="utf-8"))
 
     def test_conflict_refused_tree_untouched(self):
         self.do_s001()
@@ -173,7 +173,7 @@ class UndoApplyTests(UndoFixture):
         r = subprocess.run(cli + ["request", "undo-step", "--step", "S001", "--reason", "x", "--force"],
                            capture_output=True, text=True, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("- [ ] **S001**", self.tasks.read_text())
+        self.assertIn("- [ ] **S001**", self.tasks.read_text(encoding="utf-8"))
 
 
 class UndoRefusalTests(UndoFixture):
@@ -183,11 +183,11 @@ class UndoRefusalTests(UndoFixture):
 
     def test_2_running(self):
         self.do_s001()
-        (self.loop / ".state" / "current").write_text("program=demo\nstep=S001\n")
+        (self.loop / ".state" / "current").write_text("program=demo\nstep=S001\n", encoding="utf-8")
         self.assert_refused("S001", "running")
         (self.loop / ".state" / "current").unlink()
         (self.loop / ".state" / "workers").mkdir()
-        (self.loop / ".state" / "workers" / "w1").write_text("step=S001\n")
+        (self.loop / ".state" / "workers" / "w1").write_text("step=S001\n", encoding="utf-8")
         self.assert_refused("S001", "running")
 
     def test_3_dirty(self):
@@ -227,9 +227,9 @@ class UndoRefusalTests(UndoFixture):
         self.assertEqual(controls.undo_plan(self.loop, "S001")["refusals"], [])
 
     def test_7_inserted_step_done(self):
-        t = self.tasks.read_text().replace("- [ ] **S002**", "- [ ] **S001a** {rung:opus-medium est:5m tok:1M} "
+        t = self.tasks.read_text(encoding="utf-8").replace("- [ ] **S002**", "- [ ] **S001a** {rung:opus-medium est:5m tok:1M} "
                                                             "ins. Verify: true\n- [ ] **S002**")
-        self.tasks.write_text(t)
+        self.tasks.write_text(t, encoding="utf-8")
         self.write("src/a.py", A(1))
         self.tick("S001")
         self.commit("feat: one [S001]", ["src/a.py", "loop/TASKS.md"])
@@ -241,7 +241,7 @@ class UndoRefusalTests(UndoFixture):
         self.assert_refused("S001", "S001a")
         _, res = self.undo("S001", force=True)
         self.assertEqual(res["applied"], 1, res)
-        self.assertIn("S001a", self.tasks.read_text().split("**S001**")[1].split("\n- [")[0])
+        self.assertIn("S001a", self.tasks.read_text(encoding="utf-8").split("**S001**")[1].split("\n- [")[0])
 
     def test_other_program_commits_ignored(self):
         """A commit of an earlier program with the same id is outside the range."""

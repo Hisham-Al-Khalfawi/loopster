@@ -87,9 +87,10 @@ class WriteAuthTest(ServerBase):
         self.assertNotEqual(new, TOKEN)
         self.assertGreaterEqual(len(new), 43)
         self.assertEqual(r.getheader("Cache-Control"), "no-store")
-        with open(self.token_path) as f:
+        with open(self.token_path, encoding="utf-8") as f:
             self.assertEqual(f.read().strip(), new)
-        self.assertEqual(stat.S_IMODE(os.stat(self.token_path).st_mode), 0o600)
+        if os.name != "nt":  # POSIX modes (Windows: profile ACL)
+            self.assertEqual(stat.S_IMODE(os.stat(self.token_path).st_mode), 0o600)
         self.assertEqual(self.post()[0].status, 403)  # the old token stops working at once
         self.assertEqual(self.post(token=new)[0].status, 200)
 
@@ -209,7 +210,7 @@ class ReadOnlyTest(ServerBase):
             r, _ = self.post(path)
             self.assertEqual(r.status, 405, path)
             self.assertEqual(r.getheader("Allow"), "GET, HEAD")
-        with open(self.token_path) as f:
+        with open(self.token_path, encoding="utf-8") as f:
             self.assertEqual(f.read().strip(), TOKEN)  # not rotated
 
 
@@ -243,20 +244,25 @@ class TokenFileTest(unittest.TestCase):
     def test_write_token_mode_0600(self):
         path = self.token_file()
         loop_web.write_token(path, "abc")
-        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        if os.name != "nt":  # POSIX modes (Windows: profile ACL)
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         loop_web.write_token(path, "def")  # replace keeps the mode
-        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        if os.name != "nt":  # POSIX modes (Windows: profile ACL)
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         self.assertEqual(loop_web.read_token(path), "def")
         self.assertEqual([n for n in os.listdir(self.state) if n != "token"], [])  # no temp file left
 
+    @unittest.skipIf(os.name == "nt", "POSIX launcher (Windows starts through loop_os; kit/win/tests)")
     def test_start_creates_token_and_prints_fragment_url(self):
         with mock.patch.object(loop_web, "server_state", side_effect=[None, (4321, 8799)]):
             code, out = self.run_main("--start", "--port", "8799")
         self.assertEqual(code, 0, out)
         token = loop_web.read_token(self.token_file())
         self.assertGreaterEqual(len(token), 43)
-        self.assertEqual(stat.S_IMODE(os.stat(self.token_file()).st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(self.state).st_mode), 0o700)
+        if os.name != "nt":  # POSIX modes (Windows: profile ACL)
+            self.assertEqual(stat.S_IMODE(os.stat(self.token_file()).st_mode), 0o600)
+        if os.name != "nt":  # POSIX modes (Windows: profile ACL)
+            self.assertEqual(stat.S_IMODE(os.stat(self.state).st_mode), 0o700)
         self.assertIn("http://127.0.0.1:8799/#token=%s" % token, out)
         cmd = [a for call in self.calls for a in call]
         self.assertTrue(cmd)
@@ -269,6 +275,7 @@ class TokenFileTest(unittest.TestCase):
             self.run_main("--start", "--port", "8799")
         self.assertNotEqual(loop_web.read_token(self.token_file()), "old-token")
 
+    @unittest.skipIf(os.name == "nt", "POSIX launcher (Windows starts through loop_os; kit/win/tests)")
     def test_start_read_only_has_no_token(self):
         loop_web.write_token(self.token_file(), "old-token")
         with mock.patch.object(loop_web, "server_state", side_effect=[None, (4321, 8799)]):

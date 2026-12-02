@@ -139,12 +139,12 @@ class OwnerQueue(unittest.TestCase):
             os.makedirs(os.path.join(d, "docs"))
             os.makedirs(loop)
             self.assertEqual(model.owner_queue(loop), [])
-            with open(os.path.join(loop, "OWNER_QUEUE.md"), "w") as f:
+            with open(os.path.join(loop, "OWNER_QUEUE.md"), "w", encoding="utf-8") as f:
                 f.write("# Owner queue\n\n- a · b\n- c · d\ntext\n")
             self.assertEqual(model.owner_queue(loop), ["- a · b", "- c · d"])
-            with open(os.path.join(loop, "models.conf"), "w") as f:
+            with open(os.path.join(loop, "models.conf"), "w", encoding="utf-8") as f:
                 f.write('LOOP_OWNER_QUEUE="docs/OQ.md"\n')
-            with open(os.path.join(d, "docs", "OQ.md"), "w") as f:
+            with open(os.path.join(d, "docs", "OQ.md"), "w", encoding="utf-8") as f:
                 f.write("- moved\n")
             self.assertEqual(model.owner_queue(loop), ["- moved"])
         finally:
@@ -176,7 +176,7 @@ class Commits(unittest.TestCase):
                          prog("q:20261116100000-three", "three", "queued", ["S001"])]
 
     def tearDown(self):
-        shutil.rmtree(self.repo)
+        shutil.rmtree(self.repo, ignore_errors=os.name == "nt")  # read-only git objects on Windows
 
     def test_git_log_cached(self):
         c = model.git_commits(self.repo)

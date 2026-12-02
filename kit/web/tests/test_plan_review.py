@@ -74,7 +74,7 @@ class InsertTests(unittest.TestCase):
         d = Path(tempfile.mkdtemp(prefix="planrev."))
         self.addCleanup(shutil.rmtree, d, True)
         f = d / "t.md"
-        f.write_text(STEPS)
+        f.write_text(STEPS, encoding="utf-8")
         run = [sys.executable, "-B", str(KIT / "engine" / "plan_review.py"), "insert", str(f)]
         r = subprocess.run(run + ["--rung", "opus-high"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -82,7 +82,7 @@ class InsertTests(unittest.TestCase):
         r = subprocess.run(run, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("already has S000r", r.stdout)
-        self.assertEqual(f.read_text().count("**S000r**"), 1)
+        self.assertEqual(f.read_text(encoding="utf-8").count("**S000r**"), 1)
 
     def test_catalogue(self):
         self.assertEqual(controls.CATALOGUE["LOOP_PLAN_REVIEW"]["default"], "off")
@@ -90,6 +90,7 @@ class InsertTests(unittest.TestCase):
         self.assertEqual(controls.CATALOGUE["LOOP_PLAN_REVIEW_RUNG"]["default"], "opus-high")
 
 
+@unittest.skipIf(os.name == "nt", "POSIX only: kit/install.sh fixture (Windows: kit/win/tests)")
 class NewProgramTests(unittest.TestCase):
     """loop/new_program.sh on a fixture platform (kit/install.sh), install then queue."""
 
@@ -104,17 +105,17 @@ class NewProgramTests(unittest.TestCase):
         for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "selftest@example.invalid"],
                     ["git", "config", "user.name", "selftest"]):
             subprocess.run(cmd, cwd=self.repo, check=True, env=self.env)
-        (self.repo / "f").write_text("x\n")
+        (self.repo / "f").write_text("x\n", encoding="utf-8")
         subprocess.run(["git", "add", "f"], cwd=self.repo, check=True, env=self.env)
         subprocess.run(["git", "commit", "-qm", "init"], cwd=self.repo, check=True, env=self.env)
         subprocess.run([str(KIT / "install.sh"), str(self.repo)], check=True, env=self.env, capture_output=True)
         # Project specifics filled, so install_program adds no S000 step and the comparisons stay exact.
         rules = self.repo / "loop" / "RULES.md"
-        rules.write_text("".join(ln for ln in rules.read_text().splitlines(keepends=True)
-                                 if "PROJECT-SPECIFICS-PENDING" not in ln))
+        rules.write_text("".join(ln for ln in rules.read_text(encoding="utf-8").splitlines(keepends=True)
+                                 if "PROJECT-SPECIFICS-PENDING" not in ln), encoding="utf-8")
         git(self.repo, "commit", "-qm", "specifics", "--", "loop/RULES.md", env=self.env)
         self.steps = self.tmp / "steps.md"
-        self.steps.write_text(STEPS)
+        self.steps.write_text(STEPS, encoding="utf-8")
 
     def new_program(self, slug, **env):
         r = subprocess.run([str(self.repo / "loop" / "new_program.sh"), slug, str(self.steps), "--no-start"],
@@ -124,12 +125,12 @@ class NewProgramTests(unittest.TestCase):
 
     def test_off_is_3x(self):
         self.new_program("demo")
-        tasks = (self.repo / "loop" / "TASKS.md").read_text()
+        tasks = (self.repo / "loop" / "TASKS.md").read_text(encoding="utf-8")
         self.assertEqual(tasks, "<!-- program: demo -->\n" + STEPS)
 
     def test_on_inserts_once_at_install_and_queue(self):
         self.new_program("demo", LOOP_PLAN_REVIEW="on")
-        tasks = (self.repo / "loop" / "TASKS.md").read_text()
+        tasks = (self.repo / "loop" / "TASKS.md").read_text(encoding="utf-8")
         self.assertEqual(tasks.count("## T0 — Plan review"), 1)
         self.assertEqual(tasks.count("**S000r**"), 1)
         self.assertEqual(tasks, "<!-- program: demo -->\n" + plan_review.insert(STEPS))
@@ -137,26 +138,26 @@ class NewProgramTests(unittest.TestCase):
         self.new_program("demo-two", LOOP_PLAN_REVIEW="on", LOOP_PLAN_REVIEW_RUNG="opus-xhigh")
         queued = list((self.repo / "loop" / "queue").glob("*-demo-two.md"))
         self.assertEqual(len(queued), 1)
-        q = queued[0].read_text()
+        q = queued[0].read_text(encoding="utf-8")
         self.assertEqual(q.count("**S000r**"), 1)
         self.assertIn("{rung:opus-xhigh est:10m tok:2.2M}", q)
 
     def test_with_project_specifics_step(self):
         rules = self.repo / "loop" / "RULES.md"
-        rules.write_text(rules.read_text() + "PROJECT-SPECIFICS-PENDING\n")
+        rules.write_text(rules.read_text(encoding="utf-8") + "PROJECT-SPECIFICS-PENDING\n", encoding="utf-8")
         git(self.repo, "commit", "-qm", "pending", "--", "loop/RULES.md", env=self.env)
         self.new_program("demo", LOOP_PLAN_REVIEW="on")
-        tasks = (self.repo / "loop" / "TASKS.md").read_text()
+        tasks = (self.repo / "loop" / "TASKS.md").read_text(encoding="utf-8")
         self.assertEqual(tasks.count("**S000**"), 1)
         self.assertEqual(tasks.count("**S000r**"), 1)
         self.assertLess(tasks.index("**S000r**"), tasks.index("**S001**"))
 
     def test_models_conf_and_existing_step(self):
         conf = self.repo / "loop" / "models.conf"
-        conf.write_text(conf.read_text() + '\nLOOP_PLAN_REVIEW="on"\n')
-        self.steps.write_text(plan_review.insert(STEPS))     # a program that already has S000r
+        conf.write_text(conf.read_text(encoding="utf-8") + '\nLOOP_PLAN_REVIEW="on"\n', encoding="utf-8")
+        self.steps.write_text(plan_review.insert(STEPS), encoding="utf-8")     # a program that already has S000r
         self.new_program("demo")
-        tasks = (self.repo / "loop" / "TASKS.md").read_text()
+        tasks = (self.repo / "loop" / "TASKS.md").read_text(encoding="utf-8")
         self.assertEqual(tasks.count("**S000r**"), 1)
 
 

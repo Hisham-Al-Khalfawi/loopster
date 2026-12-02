@@ -49,21 +49,23 @@ def git(repo, *args):
 
 
 def make_platform(tmp, name, kit):
+    if os.name == "nt":  # runs kit/install.sh and loop/*.sh (POSIX; Windows: kit/win/tests)
+        raise unittest.SkipTest("POSIX only: bash install fixture")
     repo = tmp / "roots" / name
     repo.mkdir(parents=True)
     for cmd in (["init", "-q"], ["config", "user.email", "selftest@example.invalid"], ["config", "user.name", "selftest"]):
         git(repo, *cmd)
-    (repo / "f").write_text("x\n")
+    (repo / "f").write_text("x\n", encoding="utf-8")
     git(repo, "add", "f")
     git(repo, "commit", "-qm", "init")
     subprocess.run([str(KIT / "install.sh"), str(repo)], check=True, capture_output=True)
     steps = tmp / ("steps-%s.md" % name)
-    steps.write_text(STEPS)
+    steps.write_text(STEPS, encoding="utf-8")
     subprocess.run([str(repo / "loop" / "new_program.sh"), "demo", str(steps), "--no-start"], check=True,
                    capture_output=True, cwd=repo)
     loop = repo / "loop"
     if kit == "3.7":
-        (loop / "KIT_VERSION").write_text("3.7.0\n")  # VERSION is 3.6.0 until the release step (S007 note)
+        (loop / "KIT_VERSION").write_text("3.7.0\n", encoding="utf-8")  # VERSION is 3.6.0 until the release step (S007 note)
         git(repo, "add", "loop/KIT_VERSION")
     else:
         for f in ("KIT_VERSION", "controls.py"):
@@ -71,7 +73,7 @@ def make_platform(tmp, name, kit):
                 git(repo, "rm", "-q", "loop/" + f)
     os.rename(loop / "start.sh", loop / "start.real.sh")
     for f in ("start.sh", "autostart.sh"):
-        (loop / f).write_text(STUB)
+        (loop / f).write_text(STUB, encoding="utf-8")
         (loop / f).chmod(0o755)
     git(repo, "add", "-A", "loop")
     git(repo, "commit", "-qm", "fixture %s" % kit)
@@ -139,7 +141,7 @@ class ControlsApiBase(unittest.TestCase):
 
     def audit(self):
         p = self.state(self.new, "controls.log")
-        return [json.loads(line) for line in p.read_text().splitlines()] if p.exists() else []
+        return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
 
 
 class FullKitTest(ControlsApiBase):
@@ -180,7 +182,7 @@ class FullKitTest(ControlsApiBase):
         code, r = self.control(p=self.pid_new, op="set", key="PAUSE_SECONDS", value="45")
         self.assertEqual(code, 200, r)
         self.assertTrue(r["ok"])
-        ov = json.loads(self.state(self.new, "controls.json").read_text())
+        ov = json.loads(self.state(self.new, "controls.json").read_text(encoding="utf-8"))
         self.assertEqual(ov["values"]["PAUSE_SECONDS"], "45")
         last = self.audit()[-1]
         self.assertEqual((last["kind"], last["key"], last["actor"], last["src"]), ("set", "PAUSE_SECONDS", ACTOR, "web"))
@@ -188,7 +190,7 @@ class FullKitTest(ControlsApiBase):
         code, v = self.get(self.pid_new)
         self.assertEqual(v["values"]["PAUSE_SECONDS"]["source"], "overlay")
         self.assertIn("below", v["values"]["PAUSE_SECONDS"])
-        self.assertNotIn(TOKEN, self.state(self.new, "controls.log").read_text())
+        self.assertNotIn(TOKEN, self.state(self.new, "controls.log").read_text(encoding="utf-8"))
         code, r = self.control(p=self.pid_new, op="unset", key="PAUSE_SECONDS")
         self.assertEqual(code, 200, r)
 
@@ -245,7 +247,7 @@ class FullKitTest(ControlsApiBase):
     def test_pause_release(self):
         code, r = self.action(self.pid_new, "pause", {"hours": "2", "reason": "maintenance"})
         self.assertEqual(code, 200, r)
-        hold = self.state(self.new, "owner_hold").read_text()
+        hold = self.state(self.new, "owner_hold").read_text(encoding="utf-8")
         self.assertIn("by=" + ACTOR, hold)
         self.assertIn("reason=maintenance", hold)
         code, r = self.action(self.pid_new, "pause", {"hours": "2", "indefinite": True})
@@ -259,18 +261,18 @@ class FullKitTest(ControlsApiBase):
     def test_stop_after_program_and_upgrade(self):
         code, r = self.action(self.pid_new, "stop-after-program", {"program": "demo"})
         self.assertEqual(code, 200, r)
-        self.assertIn("program=demo", self.state(self.new, "owner_stop_after_program").read_text())
+        self.assertIn("program=demo", self.state(self.new, "owner_stop_after_program").read_text(encoding="utf-8"))
         code, r = self.action(self.pid_new, "stop-after-program", {"program": "other"})
         self.assertEqual(code, 400)
         code, r = self.action(self.pid_new, "stop-after-program", {"program": "demo", "stay": "yes"})
         self.assertEqual((code, r.get("field")), (400, "stay"), r)
         code, r = self.action(self.pid_new, "stop-after-program", {"program": "demo", "stay": True})
         self.assertEqual(code, 200, r)
-        self.assertIn("stay=1", self.state(self.new, "owner_stop_after_program").read_text())
+        self.assertIn("stay=1", self.state(self.new, "owner_stop_after_program").read_text(encoding="utf-8"))
         code, r = self.action(self.pid_new, "resume")
         self.assertEqual(code, 200, r)
         self.assertFalse(self.state(self.new, "owner_stop_after_program").exists())
-        self.assertIn("start.sh \n", (self.new / "loop" / ".stub-calls").read_text() + "\n")
+        self.assertIn("start.sh \n", (self.new / "loop" / ".stub-calls").read_text(encoding="utf-8") + "\n")
         code, r = self.action(self.pid_new, "upgrade", {"at": "step"})
         self.assertEqual((code, r["error"]), (409, "kit is current"))
 
@@ -278,7 +280,7 @@ class FullKitTest(ControlsApiBase):
         code, r = self.control(p=self.pid_new, op="override", verb="set", program="demo", target="S002",
                                rung="opus-high")
         self.assertEqual(code, 200, r)
-        ov = json.loads(self.state(self.new, "controls.json").read_text())
+        ov = json.loads(self.state(self.new, "controls.json").read_text(encoding="utf-8"))
         self.assertEqual(ov["overrides"]["demo"]["S002"], "opus-high")
         code, r = self.control(p=self.pid_new, op="override", verb="clear", all=True)
         self.assertEqual(code, 200, r)
@@ -289,11 +291,11 @@ class FullKitTest(ControlsApiBase):
         self.assertEqual(code, 200, r)
         kit = Path(os.environ["HOME"]) / ".claude" / "loop-kit"
         kit.mkdir(parents=True, exist_ok=True)
-        (kit / "VERSION").write_text("9.9.9\n")
+        (kit / "VERSION").write_text("9.9.9\n", encoding="utf-8")
         try:
             code, r = self.action(self.pid_new, "upgrade", {"at": "program"})
             self.assertEqual(code, 200, r)
-            self.assertIn("at=program", self.state(self.new, "owner_upgrade").read_text())
+            self.assertIn("at=program", self.state(self.new, "owner_upgrade").read_text(encoding="utf-8"))
             code, v = self.get(self.pid_new)
             self.assertEqual(v["state"]["upgrade_available"], {"from": "3.7.0", "to": "9.9.9"})
             code, r = self.action(self.pid_new, "upgrade", {"cancel": True})
@@ -307,7 +309,7 @@ class FullKitTest(ControlsApiBase):
         self.assertEqual(code, 200, r)
         self.assertEqual(r["result"], "applied")
         self.assertEqual(git(self.new, "log", "-1", "--format=%s"), "chore(loop): owner note via web")
-        self.assertIn("Note from owner", (self.new / "loop" / "TASKS.md").read_text())
+        self.assertIn("Note from owner", (self.new / "loop" / "TASKS.md").read_text(encoding="utf-8"))
         self.assertEqual(git(self.new, "status", "--short", "--", "loop/TASKS.md"), "")
         self.assertEqual(os.listdir(os.path.join(os.environ["LOOP_WEB_STATE"], "tmp")), [])
         code, r = self.action(self.pid_new, "request-cancel", {"id": "../../etc"})
@@ -333,7 +335,7 @@ class OldKitTest(ControlsApiBase):
         self.assertEqual(code, 200, r)
         code, r = self.action(self.pid_old, "autostart", {"state": "maybe"})
         self.assertEqual(code, 400)
-        calls = (self.old / "loop" / ".stub-calls").read_text().splitlines()
+        calls = (self.old / "loop" / ".stub-calls").read_text(encoding="utf-8").splitlines()
         self.assertEqual([c.strip() for c in calls], ["start.sh", "autostart.sh enable"])
 
     def test_everything_else_409(self):

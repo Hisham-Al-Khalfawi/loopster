@@ -299,7 +299,7 @@ def _git_grep_exe():
     ep = _git_exec_path()
     if not ep:
         return None
-    for up in Path(ep).parents[:4]:
+    for up in list(Path(ep).parents)[:4]:
         g = up / "usr" / "bin" / "grep.exe"
         if g.is_file():
             return str(g)
@@ -1021,7 +1021,8 @@ def _repo_root(loop_dir):
 
 
 def _rel(loop_dir, path):
-    return os.path.relpath(Path(path).resolve(), _repo_root(loop_dir).resolve())
+    # git pathspecs and the loop-file set use "/" on every OS (Windows relpath gives backslashes)
+    return os.path.relpath(Path(path).resolve(), _repo_root(loop_dir).resolve()).replace(os.sep, "/")
 
 
 def _git(loop_dir, *args, check=True):

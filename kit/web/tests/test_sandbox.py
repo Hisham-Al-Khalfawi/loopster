@@ -355,7 +355,7 @@ class MachineryDenyTests(unittest.TestCase):
             loop = Path(d) / "loop"
             (loop / "engine").mkdir(parents=True)
             for n in ("run_loop.sh", "status.py", "TASKS.md", "x.log"):
-                (loop / n).write_text("x\n")
+                (loop / n).write_text("x\n", encoding="utf-8")
             vals = {k: "" for k in sandbox.KEYS}
             r = sandbox.build("repo", loop.as_posix(), d, vals, home=HOME, kit_home=KITH, plat="linux",
                               which=lambda n: n, ids=(1, 1))
@@ -454,7 +454,7 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(any("skipped" in c for c in r["checks"]))
 
     def test_user_excluded_commands(self):
-        (self.cfg / "settings.json").write_text(json.dumps({"sandbox": {"excludedCommands": ["docker"]}}))
+        (self.cfg / "settings.json").write_text(json.dumps({"sandbox": {"excludedCommands": ["docker"]}}), encoding="utf-8")
         self.assertEqual(self.check("repo")[0]["reason"], "excludedCommands set in user settings")
         self.assertTrue(self.check("process")[0]["ok"])
 
@@ -494,17 +494,19 @@ class CliTests(unittest.TestCase):
         r = self.cli("argv", "--loop-dir", str(self.loop), "--workdir", str(self.tmp), "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["mode"], "off")
+        if os.name == "nt":  # the srt modes (strict, repo) are POSIX only: Windows refuses them
+            return
         out = self.loop / ".state" / "worker-settings.json"
-        out.write_text(json.dumps({"hooks": {"Stop": []}}))
+        out.write_text(json.dumps({"hooks": {"Stop": []}}), encoding="utf-8")
         r = self.cli("argv", "--mode", "strict", "--loop-dir", str(self.loop), "--workdir", str(self.tmp), "--json",
                      "--settings-out", str(out), LOOP_SANDBOX_NET="github.com")
         self.assertEqual(r.returncode, 0, r.stderr)
         d = json.loads(r.stdout)
         self.assertEqual(d["settings"]["sandbox"]["network"]["allowedDomains"], ["github.com"])
-        merged = json.loads(out.read_text())
+        merged = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(merged["hooks"], {"Stop": []})
         self.assertTrue(merged["permissions"]["blockReadsOutsideWorkingDirectories"])
-        self.assertEqual(json.loads((self.loop / ".state" / "sandbox-mcp-empty.json").read_text()),
+        self.assertEqual(json.loads((self.loop / ".state" / "sandbox-mcp-empty.json").read_text(encoding="utf-8")),
                          {"mcpServers": {}})
 
     def test_argv_bad_value_from_env(self):
@@ -549,7 +551,7 @@ class ImageTokenTests(unittest.TestCase):
         self.bin.mkdir()
         for n in ("docker", "podman"):
             f = self.bin / n
-            f.write_text(FAKE_ENGINE.format(py=sys.executable))
+            f.write_text(FAKE_ENGINE.format(py=sys.executable), encoding="utf-8")
             f.chmod(0o755)
         self.log = self.tmp / "engine.log"
         self.kith = self.tmp / "kit"
@@ -565,7 +567,7 @@ class ImageTokenTests(unittest.TestCase):
     def calls(self):
         if not self.log.exists():
             return []
-        return [json.loads(x) for x in self.log.read_text().splitlines()]
+        return [json.loads(x) for x in self.log.read_text(encoding="utf-8").splitlines()]
 
     @unittest.skipIf(os.name == "nt", "the fake engine is a shebang script")
     def test_build_argv_per_engine(self):
@@ -610,7 +612,7 @@ class ImageTokenTests(unittest.TestCase):
     def test_loop_dir_values(self):
         loop = self.tmp / "loop"
         (loop / ".state").mkdir(parents=True)
-        (loop / "models.conf").write_text("LOOP_SANDBOX_ENGINE=podman\n")
+        (loop / "models.conf").write_text("LOOP_SANDBOX_ENGINE=podman\n", encoding="utf-8")
         r = self.cli("image", "check", "--loop-dir", str(loop))
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertEqual(self.calls()[0][0], "podman")
@@ -620,35 +622,36 @@ class ImageTokenTests(unittest.TestCase):
         r = self.cli("token", "set", "--json", stdin=tok + "\n")
         self.assertEqual(r.returncode, 0, r.stderr)
         f = self.kith / "secrets" / "claude-token"
-        self.assertEqual(f.read_text().strip(), tok)
+        self.assertEqual(f.read_text(encoding="utf-8").strip(), tok)
         if os.name != "nt":
             self.assertEqual(f.stat().st_mode & 0o777, 0o600)
             self.assertEqual(f.parent.stat().st_mode & 0o777, 0o700)
         self.assertNotIn(tok, r.stdout + r.stderr)
         self.assertEqual(json.loads(r.stdout)["path"], f.as_posix())
-        # the token never reaches an engine argv
-        self.cli("image", "build")
-        self.cli("image", "check")
-        self.assertTrue(self.calls())
-        self.assertNotIn(tok, self.log.read_text())
+        # the token never reaches an engine argv (the fake engine is a shebang script: POSIX only)
+        if os.name != "nt":
+            self.cli("image", "build")
+            self.cli("image", "check")
+            self.assertTrue(self.calls())
+            self.assertNotIn(tok, self.log.read_text(encoding="utf-8"))
         for bad in ("", "two words", "a\tb"):
             r = self.cli("token", "set", stdin=bad + "\n")
             self.assertEqual(r.returncode, 1, bad)
-            self.assertEqual(f.read_text().strip(), tok)        # unchanged
+            self.assertEqual(f.read_text(encoding="utf-8").strip(), tok)        # unchanged
 
     def test_dockerfile(self):
         d = KIT / "engine" / "container"
-        text = (d / "Dockerfile").read_text()
+        text = (d / "Dockerfile").read_text(encoding="utf-8")
         self.assertRegex(text, r"(?m)^FROM node:")
         self.assertRegex(text, r"(?m)^ARG CLAUDE_CODE_VERSION")
         for pkg in ("git", "python3", "bubblewrap", "socat"):
             self.assertRegex(text, rf"\b{pkg}\b")
         self.assertRegex(text, r"(?m)^USER (?!root)")
         self.assertIn("@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}", text)
-        ep = (d / "entrypoint.sh").read_text()
+        ep = (d / "entrypoint.sh").read_text(encoding="utf-8")
         self.assertIn('"${LOOP_SANDBOX_FIREWALL:-0}" = "1"', ep)    # the firewall runs only when asked for
         self.assertTrue((d / "init-firewall.sh").exists())
-        if shutil.which("bash"):
+        if shutil.which("bash") and os.name != "nt":  # Windows runners' bash may be the WSL launcher
             for n in ("entrypoint.sh", "init-firewall.sh"):
                 self.assertEqual(subprocess.run(["bash", "-n", str(d / n)]).returncode, 0, n)
 

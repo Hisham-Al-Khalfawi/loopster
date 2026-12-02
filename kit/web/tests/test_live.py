@@ -135,7 +135,7 @@ class LiveTest(unittest.TestCase):
         cls.httpd.shutdown()
         cls.httpd.server_close()
         loop_web.D.PLAN_FILE, loop_web.HEARTBEAT = cls._plan, cls._hb
-        shutil.rmtree(cls.tmp)
+        shutil.rmtree(cls.tmp, ignore_errors=os.name == "nt")  # read-only git objects on Windows
 
     def wait_for(self, cond, timeout):
         end = time.monotonic() + timeout
@@ -236,6 +236,7 @@ class DiscoveryTest(unittest.TestCase):
             os.environ["LOOP_WEB_ROOTS"] = self._env
         shutil.rmtree(self.tmp)
 
+    @unittest.skipIf(os.name == "nt", "tmux/crontab discovery is POSIX (Windows: Task Scheduler, kit/win/tests)")
     def test_parsers(self):
         h = hashlib.sha1(self.b.encode()).hexdigest()[:6]
         tmux = ("loop-beta-%s\t%s\nloop-web\t/tmp\nwork\t/home\nloop-x-zzzzzz\t/nope\n" % (h, self.b))
@@ -244,6 +245,7 @@ class DiscoveryTest(unittest.TestCase):
                 "@reboot y # loop-kit 000000 %s\n" % (h, self.b, self.c))
         self.assertEqual(loop_web.cron_roots(cron), [self.b])  # wrong hash: not ours
 
+    @unittest.skipIf(os.name == "nt", "tmux/crontab discovery is POSIX (Windows: Task Scheduler, kit/win/tests)")
     def test_discover_merges_sources(self):
         hb = hashlib.sha1(self.b.encode()).hexdigest()[:6]
         hc = hashlib.sha1(self.c.encode()).hexdigest()[:6]

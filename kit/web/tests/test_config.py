@@ -30,7 +30,8 @@ class ConfigCase(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="loopcfg."))
         self.cfg = self.tmp / "config.env"
         env = {k: v for k, v in os.environ.items() if k not in ISOLATE}
-        env.update(HOME=str(self.tmp / "home"), LOOP_CONFIG=str(self.cfg))
+        home = str(self.tmp / "home")  # USERPROFILE: what expanduser reads on Windows
+        env.update(HOME=home, USERPROFILE=home, LOOP_CONFIG=str(self.cfg))
         p = mock.patch.dict(os.environ, env, clear=True)
         p.start()
         self.addCleanup(p.stop)
@@ -38,7 +39,7 @@ class ConfigCase(unittest.TestCase):
         loop_config.clear_cache()
 
     def write(self, text, newline="\n"):
-        self.cfg.write_text(text.replace("\n", newline))
+        self.cfg.write_text(text.replace("\n", newline), encoding="utf-8")
         # a new mtime for the per-mtime cache even when two writes fall in the same clock tick
         st = self.cfg.stat()
         os.utime(self.cfg, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
@@ -133,7 +134,7 @@ class PrecedenceTests(ConfigCase):
         self.assertEqual(controls.effective(loop, environ=env)["SOFT_LIMIT"], ("20m", "config"))
         env["SOFT_LIMIT"] = "25m"
         self.assertEqual(controls.effective(loop, environ=env)["SOFT_LIMIT"], ("25m", "env"))
-        (loop / "models.conf").write_text('SOFT_LIMIT="30m"\n')
+        (loop / "models.conf").write_text('SOFT_LIMIT="30m"\n', encoding="utf-8")
         self.assertEqual(controls.effective(loop, environ=env)["SOFT_LIMIT"], ("30m", "models.conf"))
         controls.set_value(loop, "SOFT_LIMIT", "35m", environ=env)
         self.assertEqual(controls.effective(loop, environ=env)["SOFT_LIMIT"], ("35m", "overlay"))

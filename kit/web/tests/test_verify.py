@@ -12,6 +12,7 @@ import time
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 KIT = Path(__file__).resolve().parents[2]
@@ -32,7 +33,7 @@ class Repo(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp(prefix="verify-test-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
         (self.dir / "kit").mkdir()
-        (self.dir / "kit" / "selftest.sh").write_text("echo selftest: ALL PASS\n")
+        (self.dir / "kit" / "selftest.sh").write_text("echo selftest: ALL PASS\n", encoding="utf-8")
         (self.dir / "loop").mkdir()
 
     def ex(self, clause, conf=None):
@@ -197,13 +198,13 @@ class RunTests(Repo):
 
     def test_clean_ignores_loop_state_and_leave(self):
         subprocess.run(["git", "init", "-q", str(self.dir)], check=True)
-        (self.dir / "loop" / "TASKS.md").write_text("x\n")
+        (self.dir / "loop" / "TASKS.md").write_text("x\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(self.dir), "add", "kit", "loop"], check=True)
         subprocess.run(["git", "-C", str(self.dir), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm",
                         "x"], check=True)
         (self.dir / "loop" / ".state").mkdir()
-        (self.dir / "loop" / ".state" / "x").write_text("1")
-        (self.dir / "left.txt").write_text("1")
+        (self.dir / "loop" / ".state" / "x").write_text("1", encoding="utf-8")
+        (self.dir / "left.txt").write_text("1", encoding="utf-8")
         self.assertFalse(self.run_one("git status --short", {"type": "clean"})["passed"])
         self.assertTrue(self.run_one("git status --short", {"type": "clean"}, leave=["left.txt"])["passed"])
 
@@ -215,7 +216,7 @@ class RunTests(Repo):
         self.assertLess(time.time() - t0, 10)
         self.assertFalse(r["passed"])
         self.assertTrue(r["timed_out"])
-        pid = int(pidfile.read_text())
+        pid = int(pidfile.read_text(encoding="utf-8"))
         time.sleep(0.2)
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
@@ -225,13 +226,37 @@ class RunTests(Repo):
         self.assertLessEqual(len(r["stdout"].encode()), verify.CUT + 100)
         self.assertIn("cut", r["stdout"])
 
+    @unittest.skipIf(os.name == "nt", "shebang wrapper (Windows wraps only with container engines)")
     def test_wrap_prefix(self):
         fake = self.dir / "fake-srt"
-        fake.write_text('#!/bin/sh\necho "wrapped:$1:$2"; shift 2; exec "$@"\n')
+        fake.write_text('#!/bin/sh\necho "wrapped:$1:$2"; shift 2; exec "$@"\n', encoding="utf-8")
         fake.chmod(0o755)
         r = self.run_one("echo inner", {"type": "contains", "value": "inner"}, wrap=[str(fake), "--settings", "s"])
         self.assertTrue(r["passed"])
         self.assertIn("wrapped:--settings:s", r["stdout"])
+
+
+class FindBashTests(unittest.TestCase):
+    """Windows: System32's bash.exe is the WSL launcher; Git for Windows' bash next to git.exe is used."""
+
+    def find(self, paths, files=()):
+        with mock.patch.object(verify, "WINDOWS", True), \
+                mock.patch.object(verify.shutil, "which", lambda n: paths.get(n)), \
+                mock.patch.object(verify.os.path, "normcase", lambda x: x.lower().replace("/", "\\")), \
+                mock.patch.object(verify.os.path, "isfile", lambda x: os.path.normpath(x) in files):
+            return verify.find_bash()
+
+    def test_wsl_launcher_skipped_for_git_bash(self):
+        git = os.path.join("G", "Git", "cmd", "git.exe")
+        gb = os.path.normpath(os.path.join("G", "Git", "bin", "bash.exe"))
+        got = self.find({"bash": "C:\\Windows\\System32\\bash.exe", "git": git}, {gb})
+        self.assertEqual(got, os.path.abspath(gb))
+
+    def test_no_git_bash_is_none(self):
+        self.assertIsNone(self.find({"bash": "C:\\Windows\\System32\\bash.exe"}))
+
+    def test_other_bash_on_path_kept(self):
+        self.assertEqual(self.find({"bash": "D:\\msys\\usr\\bin\\bash.exe"}), "D:\\msys\\usr\\bin\\bash.exe")
 
 
 class SandboxWrapTests(unittest.TestCase):
@@ -273,9 +298,9 @@ class SandboxWrapTests(unittest.TestCase):
 
 STUB = """#!/usr/bin/env python3
 import json, os, sys, time
-prompt = sys.stdin.read()
-open(os.environ["STUB_DIR"] + "/argv", "w").write(json.dumps(sys.argv[1:]))
-open(os.environ["STUB_DIR"] + "/prompt", "w").write(prompt)
+prompt = sys.stdin.buffer.read().decode("utf-8")
+open(os.environ["STUB_DIR"] + "/argv", "w", encoding="utf-8").write(json.dumps(sys.argv[1:]))
+open(os.environ["STUB_DIR"] + "/prompt", "w", encoding="utf-8").write(prompt)
 mode = os.environ["STUB_MODE"]
 if mode == "sleep":
     time.sleep(30)
@@ -291,12 +316,15 @@ class VerifierTests(Repo):
     def setUp(self):
         super().setUp()
         self.stub = self.dir / "stub-claude"
-        self.stub.write_text(STUB)
+        self.stub.write_text(STUB, encoding="utf-8")
         self.stub.chmod(0o755)
+        if os.name == "nt":  # CreateProcess runs no shebang script: a .cmd shim, like npm's claude.cmd
+            self.stub = self.dir / "stub-claude.cmd"
+            self.stub.write_text('@"%s" "%s" %%*\r\n' % (sys.executable, self.dir / "stub-claude"), encoding="utf-8")
         os.environ["STUB_DIR"] = str(self.dir)
         self.addCleanup(os.environ.pop, "STUB_DIR", None)
         self.addCleanup(os.environ.pop, "STUB_MODE", None)
-        (self.dir / "VERIFY_PROMPT.md").write_text("Verify read-only.\n")
+        (self.dir / "VERIFY_PROMPT.md").write_text("Verify read-only.\n", encoding="utf-8")
 
     def session(self, mode, timeout=20):
         os.environ["STUB_MODE"] = mode
@@ -311,11 +339,11 @@ class VerifierTests(Repo):
         self.assertEqual(r["result"], "pass")
         self.assertEqual(r["tokens_total"], 115)
         self.assertEqual(r["cost_usd"], 0.01)
-        argv = json.loads((self.dir / "argv").read_text())
+        argv = json.loads((self.dir / "argv").read_text(encoding="utf-8"))
         for flag in ("-p", "--model", "sonnet", "--effort", "medium", "--permission-mode", "dontAsk",
                      "--tools", "Read,Grep,Glob,Bash", "--max-turns", "15"):
             self.assertIn(flag, argv)
-        prompt = (self.dir / "prompt").read_text()
+        prompt = (self.dir / "prompt").read_text(encoding="utf-8")
         for text in ("Verify read-only.", "docs list it", "a..b", " f | 1 +", "**S001**"):
             self.assertIn(text, prompt)
 
@@ -366,7 +394,7 @@ class VerifyStepTests(VerifierTests):
     def test_pass_and_log(self):
         r = self.go("`bash kit/selftest.sh` ALL PASS; `true`")
         self.assertEqual((r["result"], len(r["checks"])), ("pass", 2))
-        log = (self.dir / "loop" / ".state" / "verify" / "S001.log").read_text()
+        log = (self.dir / "loop" / ".state" / "verify" / "S001.log").read_text(encoding="utf-8")
         self.assertIn("bash kit/selftest.sh", log)
         self.assertIn("exit 0", log)
 
@@ -428,7 +456,7 @@ class CliTests(Repo):
 
     def test_extract_and_run_from_start_commit(self):
         tasks = self.dir / "loop" / "TASKS.md"
-        tasks.write_text("<!-- program: demo -->\n- [ ] **S001** {rung:sonnet-low} Do. Verify: `false` fails\n")
+        tasks.write_text("<!-- program: demo -->\n- [ ] **S001** {rung:sonnet-low} Do. Verify: `false` fails\n", encoding="utf-8")
         self.git("init", "-q")
         self.git("add", "loop/TASKS.md")
         self.git("commit", "-qm", "start")
@@ -438,14 +466,14 @@ class CliTests(Repo):
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(out)["checks"][0]["condition"]["type"], "fails")
         # the worker weakens its clause and ticks the step: the start commit's clause is used
-        tasks.write_text("<!-- program: demo -->\n- [x] **S001** {rung:sonnet-low} Do. Verify: `true`\n")
+        tasks.write_text("<!-- program: demo -->\n- [x] **S001** {rung:sonnet-low} Do. Verify: `true`\n", encoding="utf-8")
         self.git("commit", "-qam", "worker")
         rc, out, _ = self.cli("run", "--step", "S001", "--loop-dir", "loop", "--start-sha", sha, "--mode",
                               "commands", "--json")
         r = json.loads(out)
         self.assertEqual((rc, r["result"], r["wording_changed"]), (0, "pass", True))
         self.assertEqual(r["checks"][0]["command"], "false")
-        tasks.write_text("<!-- program: demo -->\n- [x] **S001** {rung:sonnet-low} Do. Verify: `false`\n")
+        tasks.write_text("<!-- program: demo -->\n- [x] **S001** {rung:sonnet-low} Do. Verify: `false`\n", encoding="utf-8")
         self.git("commit", "-qam", "w2")
         rc, out, _ = self.cli("run", "--step", "S001", "--loop-dir", "loop", "--mode", "commands", "--json")
         self.assertEqual((rc, json.loads(out)["result"]), (1, "fail"))
@@ -454,15 +482,15 @@ class CliTests(Repo):
         # S035: shorthands come from the start commit too, so a worker cannot redefine `selftest` as `true`
         tasks = self.dir / "loop" / "TASKS.md"
         conf = self.dir / "loop" / "verify.conf"
-        tasks.write_text("<!-- program: demo -->\n- [ ] **S001** {rung:sonnet-low} Do. Verify: selftest passes\n")
-        conf.write_text("selftest = false\n")
+        tasks.write_text("<!-- program: demo -->\n- [ ] **S001** {rung:sonnet-low} Do. Verify: selftest passes\n", encoding="utf-8")
+        conf.write_text("selftest = false\n", encoding="utf-8")
         self.git("init", "-q")
         self.git("add", "loop/TASKS.md", "loop/verify.conf")
         self.git("commit", "-qm", "start")
         sha = subprocess.run(["git", "-C", str(self.dir), "rev-parse", "HEAD"], capture_output=True,
                              text=True).stdout.strip()
-        tasks.write_text("<!-- program: demo -->\n- [x] **S001** {rung:sonnet-low} Do. Verify: selftest passes\n")
-        conf.write_text("selftest = true\n")
+        tasks.write_text("<!-- program: demo -->\n- [x] **S001** {rung:sonnet-low} Do. Verify: selftest passes\n", encoding="utf-8")
+        conf.write_text("selftest = true\n", encoding="utf-8")
         self.git("commit", "-qam", "worker")
         rc, out, _ = self.cli("run", "--step", "S001", "--loop-dir", "loop", "--start-sha", sha, "--mode",
                               "commands", "--json")
@@ -483,7 +511,7 @@ class CliTests(Repo):
         tasks.write_text("<!-- program: demo -->\n- [x] **S000** {rung:sonnet-low} Old.\n"
                          "- [ ] **S001** {rung:sonnet-low} Do. Verify: `true`\n"
                          "- [ ] **S002** {rung:sonnet-low} Next.\n- [ ] **S003** {rung:sonnet-low} Later.\n"
-                         "- [ ] **S004** {rung:sonnet-low} Last.\n")
+                         "- [ ] **S004** {rung:sonnet-low} Last.\n", encoding="utf-8")
         self.git("init", "-q")
         self.git("add", "loop/TASKS.md")
         self.git("commit", "-qm", "start")
@@ -492,7 +520,7 @@ class CliTests(Repo):
         tasks.write_text("<!-- program: demo -->\n- [x] **S000** {rung:sonnet-low} Old.\n"
                          "- [~] **S001** {rung:sonnet-low} Do. Verify: `true`\n"
                          "- [x] **S002** {rung:sonnet-low} Next.\n- [~] **S003** {rung:sonnet-low} Later.\n"
-                         "- [ ] **S004** {rung:sonnet-low} Last.\n- [x] **S005** {rung:sonnet-low} New.\n")
+                         "- [ ] **S004** {rung:sonnet-low} Last.\n- [x] **S005** {rung:sonnet-low} New.\n", encoding="utf-8")
         rc, out, _ = self.cli("run", "--step", "S001", "--loop-dir", "loop", "--start-sha", sha, "--mode",
                               "commands", "--json")
         r = json.loads(out)
@@ -519,17 +547,17 @@ class ReopenTests(Repo):
              "- [ ] **S002** {rung:sonnet-low} Next.\n")
 
     def test_reopen_unticks_adds_note_and_failed_entry(self):
-        (self.dir / "loop" / "TASKS.md").write_text(self.TASKS)
-        (self.dir / "loop" / "PROGRESS.md").write_text("# Progress\n\n### S001 — DONE — 2026-12-02 UTC\n- Did: x\n")
+        (self.dir / "loop" / "TASKS.md").write_text(self.TASKS, encoding="utf-8")
+        (self.dir / "loop" / "PROGRESS.md").write_text("# Progress\n\n### S001 — DONE — 2026-12-02 UTC\n- Did: x\n", encoding="utf-8")
         ok = verify.reopen(str(self.dir / "loop"), "S001", "`false` → exit 1", "2026-12-02 10:00 UTC")
         self.assertTrue(ok)
-        lines = (self.dir / "loop" / "TASKS.md").read_text().splitlines()
+        lines = (self.dir / "loop" / "TASKS.md").read_text(encoding="utf-8").splitlines()
         self.assertEqual(lines[2], "- [ ] **S001** {rung:sonnet-low} Do. Verify: `false` passes")
         self.assertEqual(lines[3], "  - Note from S000: earlier")
         self.assertEqual(lines[4], "  - Note from verifier (2026-12-02): `false` → exit 1; output in "
                                    "loop/.state/verify/S001.log")
         self.assertEqual(lines[5], "- [ ] **S002** {rung:sonnet-low} Next.")
-        prog = (self.dir / "loop" / "PROGRESS.md").read_text()
+        prog = (self.dir / "loop" / "PROGRESS.md").read_text(encoding="utf-8")
         self.assertIn("\n\n### S001 — FAILED — 2026-12-02 10:00 UTC\n- Did: runner verification failed: "
                       "`false` → exit 1\n", prog)
         # a step that is not ticked is left alone
@@ -537,9 +565,9 @@ class ReopenTests(Repo):
 
     def test_reopen_deferred_mark(self):
         # S035b: a worker-written `[~]` is reopened like `[x]`
-        (self.dir / "loop" / "TASKS.md").write_text(self.TASKS.replace("- [x] **S001**", "- [~] **S001**"))
+        (self.dir / "loop" / "TASKS.md").write_text(self.TASKS.replace("- [x] **S001**", "- [~] **S001**"), encoding="utf-8")
         self.assertTrue(verify.reopen(str(self.dir / "loop"), "S001", "`false` → exit 1", "2026-12-02 10:00 UTC"))
-        lines = (self.dir / "loop" / "TASKS.md").read_text().splitlines()
+        lines = (self.dir / "loop" / "TASKS.md").read_text(encoding="utf-8").splitlines()
         self.assertEqual(lines[2], "- [ ] **S001** {rung:sonnet-low} Do. Verify: `false` passes")
         self.assertTrue(lines[4].startswith("  - Note from verifier (2026-12-02): `false` → exit 1"))
 
@@ -547,25 +575,25 @@ class ReopenTests(Repo):
         # S035b: steps ticked by another step's worker are unticked with their own note, no PROGRESS entry
         text = self.TASKS.replace("- [ ] **S002**", "- [x] **S002**") + "- [~] **S003** {rung:sonnet-low} Later.\n"
         loop = str(self.dir / "loop")
-        (self.dir / "loop" / "TASKS.md").write_text(text)
-        (self.dir / "loop" / "PROGRESS.md").write_text("# Progress\n")
+        (self.dir / "loop" / "TASKS.md").write_text(text, encoding="utf-8")
+        (self.dir / "loop" / "PROGRESS.md").write_text("# Progress\n", encoding="utf-8")
         self.assertTrue(verify.reopen(loop, "S001", "", "2026-12-02 10:00 UTC", others=["S002", "S003"],
                                       own=False))
-        lines = (self.dir / "loop" / "TASKS.md").read_text().splitlines()
+        lines = (self.dir / "loop" / "TASKS.md").read_text(encoding="utf-8").splitlines()
         self.assertEqual(lines[2], "- [x] **S001** {rung:sonnet-low} Do. Verify: `false` passes")
         self.assertEqual(lines[4:], ["- [ ] **S002** {rung:sonnet-low} Next.",
                                      "  - Note from verifier (2026-12-02): ticked during S001's attempt, not verified",
                                      "- [ ] **S003** {rung:sonnet-low} Later.",
                                      "  - Note from verifier (2026-12-02): ticked during S001's attempt, not verified"])
-        self.assertEqual((self.dir / "loop" / "PROGRESS.md").read_text(), "# Progress\n")
+        self.assertEqual((self.dir / "loop" / "PROGRESS.md").read_text(encoding="utf-8"), "# Progress\n")
         self.assertFalse(verify.reopen(loop, "S001", "", "2026-12-02 10:00 UTC", others=["S002"], own=False))
         # own and others in one edit; CLI form
-        (self.dir / "loop" / "TASKS.md").write_text(text)
+        (self.dir / "loop" / "TASKS.md").write_text(text, encoding="utf-8")
         rc, _, _ = self.cli("reopen", "--step", "S001", "--loop-dir", "loop", "--reason", "bad",
                             "--others", "S002,S003", "--when", "2026-12-02 10:00 UTC")
         self.assertEqual(rc, 0)
-        self.assertEqual(len(re.findall(r"(?m)^- \[ \]", (self.dir / "loop" / "TASKS.md").read_text())), 3)
-        self.assertEqual((self.dir / "loop" / "PROGRESS.md").read_text().count("### S001 — FAILED"), 1)
+        self.assertEqual(len(re.findall(r"(?m)^- \[ \]", (self.dir / "loop" / "TASKS.md").read_text(encoding="utf-8"))), 3)
+        self.assertEqual((self.dir / "loop" / "PROGRESS.md").read_text(encoding="utf-8").count("### S001 — FAILED"), 1)
 
     def test_runner_tsv_line(self):
         r = {"result": "fail", "checks": [{}, {}], "secs": 1.5, "unchecked": 0, "wording_changed": True,

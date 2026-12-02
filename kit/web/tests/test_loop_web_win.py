@@ -40,7 +40,7 @@ class WinLauncherTest(WinBase):
             self.assertEqual(quiet(loop_web.status)[0], 3)
 
     def test_server_state_checks_pid_and_creation_time(self):
-        with open(os.path.join(self.state, "loop-web.pid"), "w") as f:
+        with open(os.path.join(self.state, "loop-web.pid"), "w", encoding="utf-8") as f:
             f.write("4242 8799 1234567\n")
         seen = []
 
@@ -60,7 +60,7 @@ class WinLauncherTest(WinBase):
 
         def popen(cmd, **kw):
             calls.append((cmd, kw))
-            with open(pid_file, "w") as f:
+            with open(pid_file, "w", encoding="utf-8") as f:
                 f.write("4242 8799 99\n")
             return mock.Mock(pid=4242, poll=mock.Mock(return_value=None))
 
@@ -94,7 +94,7 @@ class WinLauncherTest(WinBase):
         self.assertFalse(os.path.exists(os.path.join(self.state, "token")))
 
     def test_stop_terminates_the_recorded_server(self):
-        with open(os.path.join(self.state, "loop-web.pid"), "w") as f:
+        with open(os.path.join(self.state, "loop-web.pid"), "w", encoding="utf-8") as f:
             f.write("4242 8799 99\n")
         alive = [True]
         with mock.patch.object(loop_os, "pid_alive", side_effect=lambda p, created=None: alive[0]), \
@@ -154,7 +154,7 @@ class WinRunnerAndDiscoveryTest(WinBase):
     def make_platform(self, base, name, script="run_loop.ps1"):
         root = os.path.join(base, name)
         os.makedirs(os.path.join(root, "loop", ".state"))
-        open(os.path.join(root, "loop", script), "w").close()
+        open(os.path.join(root, "loop", script), "w", encoding="utf-8").close()
         return root
 
     def test_runner_active_reads_runner_pid_and_never_probes_the_lock(self):
@@ -163,7 +163,7 @@ class WinRunnerAndDiscoveryTest(WinBase):
         with mock.patch.object(loop_web.S, "runner_active", side_effect=AssertionError("lock probed")), \
                 mock.patch.object(loop_os, "lock_probe", side_effect=AssertionError("lock probed")):
             self.assertFalse(plat.runner_active())  # no runner.pid
-            with open(os.path.join(root, "loop", ".state", "runner.pid"), "w") as f:
+            with open(os.path.join(root, "loop", ".state", "runner.pid"), "w", encoding="utf-8") as f:
                 f.write("pid=4242\ncreated=1234567\n")
             with mock.patch.object(loop_os, "pid_alive", side_effect=lambda p, created=None:
                                    (p, created) == (4242, 1234567)):

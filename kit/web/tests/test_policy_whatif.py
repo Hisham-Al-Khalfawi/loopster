@@ -63,7 +63,7 @@ class PolicyApi(Base):
         st, body = self.request("POST", "/api/policy", {"set": {"max_active_workers": 2}})
         self.assertEqual(st, 200, body)
         self.assertEqual(body["policy"]["max_active_workers"], 2)
-        self.assertEqual(json.loads(Path(os.environ["LOOP_POLICY"]).read_text())["max_active_workers"], 2)
+        self.assertEqual(json.loads(Path(os.environ["LOOP_POLICY"]).read_text(encoding="utf-8"))["max_active_workers"], 2)
         self.assertTrue(any(e.get("actor") == base.ACTOR for e in body["log"]), body["log"])
         st, body = self.request("POST", "/api/policy", {"set": {"max_active_workers": None}})
         self.assertEqual(st, 200, body)

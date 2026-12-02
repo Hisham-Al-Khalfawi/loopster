@@ -254,8 +254,11 @@ def build(mode, loop_dir, workdir, values, home=None, kit_home=None, plat=None, 
         user = []
     else:
         target, wd = repo_root, workdir
-        uid, gid = ids or (os.getuid(), os.getgid())
-        user = ["--user", f"{uid}:{gid}"]
+        if not ids and not hasattr(os, "getuid"):
+            user = []  # Windows host (Docker Desktop maps files itself): no --user
+        else:
+            uid, gid = ids or (os.getuid(), os.getgid())
+            user = ["--user", f"{uid}:{gid}"]
     wrap = [eng, "run", "--rm", "-i", "--init"] + user
     wrap += ["--mount", f"type=bind,source={repo_root},target={target}", "-w", wd,
              "--env-file", state + "/container.env"]
@@ -529,7 +532,8 @@ def _write(path, text):
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8", newline="\n")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:  # Path.write_text(newline=) needs 3.10
+        f.write(text)
     os.replace(tmp, p)
 
 

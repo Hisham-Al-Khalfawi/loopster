@@ -125,7 +125,8 @@ class TypeTests(unittest.TestCase):
 
     def test_tz(self):
         self.ok("LOOP_RUN_TZ", "UTC")
-        self.ok("LOOP_RUN_TZ", "Europe/Istanbul")
+        if os.name != "nt":  # no tzdata on Windows without the tzdata package
+            self.ok("LOOP_RUN_TZ", "Europe/Istanbul")
         self.ok("LOOP_RUN_TZ", "")
         for v in ("Mars/Olympus", "../etc/passwd", "utc+3"):
             self.bad("LOOP_RUN_TZ", v)
@@ -173,7 +174,7 @@ class PlatformCase(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def conf(self, text):
-        (self.loop / "models.conf").write_text(text)
+        (self.loop / "models.conf").write_text(text, encoding="utf-8")
 
     def eff(self):
         return controls.effective(self.loop, environ=self.env)
@@ -221,7 +222,8 @@ class PrecedenceTests(PlatformCase):
         self.assertEqual(self.eff()["SOFT_LIMIT"], ("20m", "env"))
         self.conf('SOFT_LIMIT="25m"\nLOOP_WORKER_MCP="a\nb"\n')
         self.assertEqual(self.eff()["SOFT_LIMIT"], ("25m", "models.conf"))
-        self.assertEqual(self.eff()["LOOP_WORKER_MCP"], ("a b", "models.conf"))
+        if os.name != "nt":  # multi-line quoted values need bash (Windows reader: one line per key)
+            self.assertEqual(self.eff()["LOOP_WORKER_MCP"], ("a b", "models.conf"))
         controls.set_value(self.loop, "SOFT_LIMIT", "30m", environ=self.env)
         self.assertEqual(self.eff()["SOFT_LIMIT"], ("30m", "overlay"))
         self.assertEqual(controls.get_value(self.loop, "SOFT_LIMIT", environ=self.env), "30m")
@@ -232,6 +234,7 @@ class PrecedenceTests(PlatformCase):
         self.conf("# nothing\n")
         self.assertEqual(self.eff()["PAUSE_SECONDS"], ("7", "env"))
 
+    @unittest.skipIf(os.name == "nt", "Windows reads models.conf without bash (test_controls_win)")
     def test_models_conf_runs_only_in_bash(self):
         marker = self.tmp / "marker"
         self.conf(f'touch "{marker}"\nSTALL_LIMIT=5\n')
@@ -245,13 +248,13 @@ class PrecedenceTests(PlatformCase):
         self.assertNotIn("shell", run.call_args[1])
 
     def test_env_defaults_file_used_when_runner_active(self):
-        (self.loop / ".state" / "env-defaults").write_text("SOFT_LIMIT=40m\nNOT_A_KEY=1\n")
+        (self.loop / ".state" / "env-defaults").write_text("SOFT_LIMIT=40m\nNOT_A_KEY=1\n", encoding="utf-8")
         with mock.patch.object(controls, "runner_active", return_value=True):
             e = controls.effective(self.loop)
         self.assertEqual(e["SOFT_LIMIT"], ("40m", "env"))
 
     def test_invalid_overlay_ignored_whole(self):
-        (self.loop / ".state" / "controls.json").write_text("{not json")
+        (self.loop / ".state" / "controls.json").write_text("{not json", encoding="utf-8")
         e, errors = controls.effective(self.loop, environ=self.env, with_errors=True)
         self.assertEqual(e["SOFT_LIMIT"], ("15m", "default"))
         self.assertTrue(any("overlay" in m for m in errors))
@@ -260,7 +263,7 @@ class PrecedenceTests(PlatformCase):
 
     def test_invalid_overlay_key_dropped(self):
         (self.loop / ".state" / "controls.json").write_text(json.dumps(
-            {"version": 1, "values": {"LOOP_DEFAULT_RUNG": "nope-low", "PAUSE_SECONDS": "9"}}))
+            {"version": 1, "values": {"LOOP_DEFAULT_RUNG": "nope-low", "PAUSE_SECONDS": "9"}}), encoding="utf-8")
         e, errors = controls.effective(self.loop, environ=self.env, with_errors=True)
         self.assertEqual(e["PAUSE_SECONDS"], ("9", "overlay"))
         self.assertEqual(e["LOOP_DEFAULT_RUNG"][1], "default")
@@ -271,8 +274,9 @@ class OverlayWriteTests(PlatformCase):
     def test_atomic_write_mode_and_shape(self):
         controls.set_value(self.loop, "PAUSE_SECONDS", "5", environ=self.env)
         path = self.loop / ".state" / "controls.json"
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        data = json.loads(path.read_text())
+        if os.name != "nt":  # POSIX modes (Windows: profile ACL)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        data = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(data["version"], 1)
         self.assertEqual(data["values"], {"PAUSE_SECONDS": "5"})
         self.assertEqual(data["overrides"], {})
@@ -282,20 +286,20 @@ class OverlayWriteTests(PlatformCase):
     def test_crash_before_replace_keeps_old_file(self):
         controls.set_value(self.loop, "PAUSE_SECONDS", "5", environ=self.env)
         path = self.loop / ".state" / "controls.json"
-        before = path.read_text()
+        before = path.read_text(encoding="utf-8")
         with mock.patch.object(controls.os, "replace", side_effect=OSError("crash")):
             with self.assertRaises(OSError):
                 controls.set_value(self.loop, "PAUSE_SECONDS", "6", environ=self.env)
-        self.assertEqual(path.read_text(), before)
+        self.assertEqual(path.read_text(encoding="utf-8"), before)
         leftovers = [p.name for p in (self.loop / ".state").iterdir() if p.name.startswith(".controls")]
         self.assertEqual(leftovers, [])
 
     def test_reset_keeps_overrides(self):
         path = self.loop / ".state" / "controls.json"
         path.write_text(json.dumps({"version": 1, "values": {"PAUSE_SECONDS": "5"},
-                                    "overrides": {"demo": {"S001": "opus-high"}}}))
+                                    "overrides": {"demo": {"S001": "opus-high"}}}), encoding="utf-8")
         controls.reset(self.loop)
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(data["values"], {})
         self.assertEqual(data["overrides"], {"demo": {"S001": "opus-high"}})
         with self.assertRaises(controls.ControlError):
@@ -354,7 +358,7 @@ class CliTests(PlatformCase):
 
 def log_lines(loop):
     p = loop / ".state" / "controls.log"
-    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+    return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
 
 
 class AuditUndoTests(PlatformCase):
@@ -415,7 +419,7 @@ class AuditUndoTests(PlatformCase):
 
     def test_rotation(self):
         p = self.loop / ".state" / "controls.log"
-        p.write_text("{}\n" * (controls.LOG_MAX // 3 + 1))
+        p.write_text("{}\n" * (controls.LOG_MAX // 3 + 1), encoding="utf-8")
         controls.set_value(self.loop, "PAUSE_SECONDS", "5", environ=self.env)
         self.assertTrue((self.loop / ".state" / "controls.log.1").exists())
         self.assertEqual(len(log_lines(self.loop)), 1)
@@ -508,14 +512,14 @@ class PresetTests(PlatformCase):
             controls.save_preset(self.loop, "Mine")
         controls.set_value(self.loop, "PAUSE_SECONDS", "5", environ=self.env)
         controls.save_preset(self.loop, "Mine")
-        data = json.loads(self.pfile.read_text())
+        data = json.loads(self.pfile.read_text(encoding="utf-8"))
         self.assertEqual(data, {"version": 1, "presets": {"Mine": {"PAUSE_SECONDS": "5"}}})
         self.assertIn(("Mine", "owner"), [(n, k) for n, k in controls.list_presets()])
         controls.reset(self.loop)
         controls.apply_preset(self.loop, "Mine", environ=self.env)
         self.assertEqual(self.values(), {"PAUSE_SECONDS": "5"})
         controls.delete_preset("Mine")
-        self.assertEqual(json.loads(self.pfile.read_text())["presets"], {})
+        self.assertEqual(json.loads(self.pfile.read_text(encoding="utf-8"))["presets"], {})
         with self.assertRaises(controls.ControlError):
             controls.delete_preset("Mine")
 
@@ -537,7 +541,7 @@ class PresetTests(PlatformCase):
         self.assertEqual(run_cli(self.loop, "get", "LOOP_RUN_WINDOWS").stdout.strip(), "daily 22:00-07:00")
         r = run_cli(self.loop, "preset", "save", "N2", env={"LOOP_PRESETS": str(self.pfile)})
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("N2", json.loads(self.pfile.read_text())["presets"])
+        self.assertIn("N2", json.loads(self.pfile.read_text(encoding="utf-8"))["presets"])
         r = run_cli(self.loop, "preset", "delete", "N2", env={"LOOP_PRESETS": str(self.pfile)})
         self.assertEqual(r.returncode, 0, r.stderr)
 

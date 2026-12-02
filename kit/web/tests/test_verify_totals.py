@@ -111,7 +111,8 @@ class VerifyTotalsTest(unittest.TestCase):
         for name in ("status.py", "loop_metrics.py", "loop_os.py"):
             shutil.copy(os.path.join(KIT, name), os.path.join(self.loop, name))
         out = subprocess.run([sys.executable, "-B", os.path.join(KIT, "dashboard.py"), "--repo", self.tmp, "--once"],
-                             capture_output=True, text=True, timeout=60, env=dict(os.environ, NO_COLOR="1"))
+                             capture_output=True, text=True, encoding="utf-8", timeout=60,
+                             env=dict(os.environ, NO_COLOR="1"))
         text = re.sub(r"\x1b\[[0-9;]*m", "", out.stdout)
         line = next((l for l in text.splitlines() if "Spent in total" in l), "")
         self.assertIn("$4.50", line, text[-2000:] + out.stderr[-2000:])

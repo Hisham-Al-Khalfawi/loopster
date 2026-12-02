@@ -986,7 +986,7 @@ def restrict_acl(path):
 
 def read_token(path):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return f.read().strip() or None
     except OSError:
         return None
@@ -2042,7 +2042,7 @@ def _is_server(pid, created=None):
 def server_state():
     """(pid, port) of the running server recorded in the state folder, else None."""
     try:
-        with open(_state_file("loop-web.pid")) as f:
+        with open(_state_file("loop-web.pid"), encoding="utf-8") as f:
             vals = [int(x) for x in f.read().split()]
         pid, port = vals[:2]
     except (OSError, ValueError):
@@ -2169,7 +2169,7 @@ def start(port, roots, read_only=False):
 def running_ids():
     """(pid, created) from the pid file, for re-checks while stopping."""
     try:
-        with open(_state_file("loop-web.pid")) as f:
+        with open(_state_file("loop-web.pid"), encoding="utf-8") as f:
             vals = [int(x) for x in f.read().split()]
         return vals[0], (vals[2] if len(vals) > 2 else None)
     except (OSError, ValueError, IndexError):

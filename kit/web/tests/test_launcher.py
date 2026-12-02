@@ -47,7 +47,7 @@ class LauncherTest(unittest.TestCase):
         self.assertIn("stopped", out)
 
     def test_stale_pid_is_not_running(self):
-        with open(os.path.join(self.state, "loop-web.pid"), "w") as f:
+        with open(os.path.join(self.state, "loop-web.pid"), "w", encoding="utf-8") as f:
             f.write("%d 8799\n" % os.getpid())  # alive, but not a loop_web.py server
         with mock.patch.object(loop_web, "_is_server", return_value=False):
             self.assertEqual(self.run_main("--status")[0], 3)
@@ -80,7 +80,7 @@ class LauncherTest(unittest.TestCase):
 
     def test_ssh_hint_and_port_come_from_the_config(self):
         cfg = os.path.join(self.state, "config.env")
-        with open(cfg, "w") as f:
+        with open(cfg, "w", encoding="utf-8") as f:
             f.write("LOOP_SSH_HINT=me@example.org\nLOOP_WEB_PORT=9123\n")
         with mock.patch.dict(os.environ, {"LOOP_CONFIG": cfg}):
             os.environ.pop("LOOP_SSH_HINT", None)

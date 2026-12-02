@@ -13,13 +13,13 @@ out, repo, hook, claudeai, hooks, drop, plist, mcpout, keep = sys.argv[1:10]
 hook_shell = sys.argv[10] if len(sys.argv) > 10 else ""
 os.umask(0o077)  # both files copy user config (env, MCP headers): may hold tokens
 def write_private(p, d):
-    with open(p, "w") as f:
+    with open(p, "w", encoding="utf-8") as f:
         json.dump(d, f, indent=1)
         f.write("\n")
     os.chmod(p, 0o600)
 def load(p):
     try:
-        with open(p) as f:
+        with open(p, encoding="utf-8") as f:
             d = json.load(f)
         return d if isinstance(d, (dict, list)) else {}
     except Exception:

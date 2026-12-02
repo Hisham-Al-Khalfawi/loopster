@@ -343,7 +343,21 @@ def evaluate(cond, rc, out, err, leave=()):
 
 
 def find_bash():
-    return shutil.which("bash")
+    """bash for the checks. Windows: a bash on PATH unless it is System32's WSL launcher, else Git for
+    Windows' bash next to git.exe (as Find-GitBash in run_loop.ps1); None when there is none."""
+    b = shutil.which("bash")
+    if not WINDOWS:
+        return b
+    if b and "\\system32\\" not in os.path.normcase(b):
+        return b
+    g = shutil.which("git")
+    if g:
+        d = os.path.dirname(g)
+        for c in (os.path.join(d, "..", "bin", "bash.exe"), os.path.join(d, "bash.exe"),
+                  os.path.join(d, "..", "usr", "bin", "bash.exe")):
+            if os.path.isfile(c):
+                return os.path.abspath(c)
+    return None
 
 
 def run_check(check, cwd, timeout, wrap=None, env=None, leave=(), bash=None):
@@ -519,7 +533,8 @@ def _log(path, step_id, outcome, results, verifier):
                   verifier["text"].rstrip("\n"), ""]
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    with open(p, "w", encoding="utf-8", newline="\n") as f:  # Path.write_text(newline=) needs 3.10
+        f.write("\n".join(lines) + "\n")
 
 
 def verify_step(step, mode, repo, loop_dir, workdir=None, timeout=1200.0, total_timeout=None,
@@ -555,7 +570,8 @@ def verify_step(step, mode, repo, loop_dir, workdir=None, timeout=1200.0, total_
             return finish("error", "sandbox unavailable: " + sandbox["reason"])
         for path, text in sandbox["files"].items():
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-            Path(path).write_text(text, encoding="utf-8", newline="\n")
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
         wrap = sandbox["wrap"]
     deadline = t0 + (total_timeout or float("inf"))
     for c in checks:
@@ -646,7 +662,8 @@ def reopen(loop_dir, step_id, reason, when, others=(), own=True):
         untick(find(sid), f"ticked during {step_id}'s attempt, not verified")
     if not own and not done:
         return False
-    tasks.write_text("".join(lines), encoding="utf-8", newline="")
+    with open(tasks, "w", encoding="utf-8", newline="") as f:
+        f.write("".join(lines))
     if not own:
         return True
     prog = loop / "PROGRESS.md"

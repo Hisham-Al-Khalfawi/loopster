@@ -77,6 +77,7 @@ class ModelsConfTests(WinCase):
         with self.assertRaises(controls.ControlError):
             controls._owner_queue_rel(self.loop)
 
+    @unittest.skipIf(os.name == "nt", "needs a POSIX bash (bash on Windows runners may be WSL's)")
     def test_posix_still_sources_with_bash(self):
         (self.loop / "models.conf").write_text('STALL_LIMIT=$((2+3))\n', encoding="utf-8")
         with mock.patch.object(loop_os, "IS_WINDOWS", False), \

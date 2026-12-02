@@ -62,7 +62,7 @@ class ServerTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.httpd.shutdown()
         cls.httpd.server_close()
-        shutil.rmtree(cls.tmp)
+        shutil.rmtree(cls.tmp, ignore_errors=os.name == "nt")  # read-only git objects on Windows
 
     @staticmethod
     def files(root):

@@ -176,7 +176,7 @@ class Cli(unittest.TestCase):
         p = self.write(prog(step("S001", tag="{rung:gpt-high est:7m tok:2M}")))
         self.assertEqual(self.run_cli("check", p, "--ladder", "gpt-high sonnet-medium")[0], 0)
         m = os.path.join(self.tmp, "metrics.jsonl")
-        with open(m, "w") as f:
+        with open(m, "w", encoding="utf-8") as f:
             for s in (5, 6, 7, 8, 9):
                 f.write(json.dumps({"outcome": "done", "rung": "opus-medium", "secs": s * 60, "tokens_total": 2_000_000}) + "\n")
         p = self.write(prog(step("S001", tag="{rung:opus-medium est:30m tok:2M}")))
@@ -194,6 +194,7 @@ class ArchivedPrograms(unittest.TestCase):
             self.assertEqual(r["errors"], [], f"{f}: {r['errors'][:3]}")
 
 
+@unittest.skipIf(os.name == "nt", "runs new_program.sh with a POSIX bash (bash on Windows runners may be WSL's)")
 class Callers(unittest.TestCase):
     """new_program.sh --check runs the checker; 3.x messages for a missing Verify: and a bad rung stay."""
 
