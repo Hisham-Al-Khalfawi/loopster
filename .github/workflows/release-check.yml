@@ -1,0 +1,114 @@
+# Release check: installs a published release the way a new user does, on a clean Windows runner,
+# from the release `.zip` (not from this checkout): download, check SHA-256, unpack, setup (with its
+# self-test), check the install, demo (web page loads), status table, uninstall.
+# Run it by hand after a release: Actions > Release check > Run workflow (tag, e.g. v4.0.0).
+# No secrets: the workflow token downloads the release; a fake `claude` first on PATH makes any call
+# to the real Claude Code fail the job.
+name: Release check
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to check (e.g. v4.0.0)
+        required: true
+        default: v4.0.0
+
+permissions:
+  contents: read
+
+jobs:
+  windows-zip:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # The checkout is used only for the fake-claude action; the kit under test comes from the release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+      - uses: ./src/.github/actions/ci-setup
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Download the release .zip and check SHA-256 (docs/install.md)
+        run: |
+          Set-Location $env:RUNNER_TEMP
+          $v = $env:TAG.TrimStart('v')
+          gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p "loopster-$v.zip*"
+          if ($LASTEXITCODE -ne 0) { throw "download failed" }
+          Get-ChildItem loopster-*
+          $want = (Get-Content ".\loopster-$v.zip.sha256").Split(' ')[0]
+          $got  = (Get-FileHash ".\loopster-$v.zip" -Algorithm SHA256).Hash.ToLower()
+          if ($got -eq $want) { 'checksum OK' } else { throw 'checksum MISMATCH: do not use this file' }
+          Expand-Archive ".\loopster-$v.zip" .
+          Get-ChildItem -Recurse ".\loopster-$v" | Unblock-File
+          "LOOPSTER_SRC=$env:RUNNER_TEMP\loopster-$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Setup (runs the self-test)
+        run: |
+          Set-Location $env:LOOPSTER_SRC
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 *>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\setup.log" | Select-Object -Last 25
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0) { throw "setup.ps1 exit $rc" }
+          if (-not (Select-String -Path "$env:RUNNER_TEMP\setup.log" -Pattern 'selftest: ALL PASS' -Quiet)) { throw 'self-test did not print selftest: ALL PASS' }
+
+      - name: Check the install (docs/install.md)
+        run: |
+          $v = & "$HOME\.claude\loop-kit\bin\loop-kit.ps1" version
+          $v
+          if ($v -notmatch [regex]::Escape($env:TAG.TrimStart('v'))) { throw "version mismatch: $v" }
+          $skills = Get-ChildItem "$HOME\.claude\skills" -Name | Select-String loop-
+          $skills
+          if (@($skills).Count -lt 2) { throw 'skills loop-program / loop-status missing' }
+          $n = (Select-String -Path "$HOME\.claude\CLAUDE.md" -Pattern 'loop-kit:begin').Count
+          if ($n -ne 1) { throw "CLAUDE.md block count $n" }
+
+      - name: Demo (web page loads)
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'demo'
+          $log = Join-Path $env:RUNNER_TEMP 'demo.log'
+          $p = Start-Process pwsh -PassThru -NoNewWindow -RedirectStandardOutput $log -RedirectStandardError "$log.err" `
+                 -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$HOME\.claude\loop-kit\bin\loop-kit.ps1", 'demo', '--port', '8799', '--out', $out
+          $code = 0; $body = ''
+          for ($i = 0; $i -lt 60 -and $code -ne 200; $i++) {
+            Start-Sleep -Milliseconds 500
+            try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8799/' -UseBasicParsing -TimeoutSec 5; $code = $r.StatusCode; $body = $r.Content } catch { }
+          }
+          Get-Content $log -TotalCount 5
+          & taskkill /T /F /PID $p.Id | Out-Null
+          "GET / -> $code"
+          if ($code -ne 200) { Get-Content "$log.err" -ErrorAction SilentlyContinue; throw "web page did not load ($code)" }
+          if ($body -notmatch 'Loopster') { throw 'page does not name Loopster' }
+          $global:LASTEXITCODE = 0   # taskkill's own exit code is not the result
+
+      - name: Status table (demo project and a fresh project)
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'demo'
+          Push-Location (Join-Path $out 'acme-shop')
+          python loop\status.py | Select-Object -First 25
+          if ($LASTEXITCODE -ne 0) { throw "status.py exit $LASTEXITCODE" }
+          Pop-Location
+          $app = Join-Path $env:RUNNER_TEMP 'my-app'
+          New-Item -ItemType Directory $app | Out-Null
+          git -C $app init -q; git -C $app commit -q --allow-empty -m init
+          & "$HOME\.claude\loop-kit\install.ps1" $app | Select-Object -Last 3
+          Set-Location $app
+          & .\loop\start.ps1 -Table | Select-Object -First 15
+          if (-not $?) { throw 'start.ps1 -Table failed' }
+
+      - name: Uninstall
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File "$HOME\.claude\loop-kit\uninstall.ps1" -Yes | Select-Object -Last 8
+          if ($LASTEXITCODE -ne 0) { throw "uninstall.ps1 exit $LASTEXITCODE" }
+          if (Test-Path "$HOME\.claude\loop-kit") { throw 'kit home left behind' }
+          if (Get-ChildItem "$HOME\.claude\skills" -Name -ErrorAction SilentlyContinue | Select-String loop-) { throw 'skills left behind' }
+          if ((Test-Path "$HOME\.claude\CLAUDE.md") -and (Select-String -Path "$HOME\.claude\CLAUDE.md" -Pattern 'loop-kit:begin' -Quiet)) { throw 'CLAUDE.md block left behind' }
+          if (-not (Test-Path (Join-Path $env:RUNNER_TEMP 'my-app\loop'))) { throw "the project's loop/ should be kept" }
+          'uninstall OK'
