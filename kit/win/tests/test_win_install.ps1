@@ -158,7 +158,7 @@ Test-Case 'watchdog.ps1: stop flag, no work, boot hook once per boot, starts the
     $m = @(Get-LogMessages $root)
     foreach ($x in 'watchdog: first run since boot; running the boot hook first', 'watchdog: boot: running loop/on_boot.ps1',
         'watchdog: on_boot.ps1 exited 3', 'watchdog: started runner') { Assert-True ($m -contains $x) "log has [$x] in: $($m -join ' | ')" }
-    Assert-Match "(?m)^hook ran in $([regex]::Escape($root))" ([System.IO.File]::ReadAllText($log)) 'hook output in the log'
+    Assert-Match "(?m)^hook ran in $([regex]::Escape($root) -replace '/', '[/\\]')" ([System.IO.File]::ReadAllText($log)) 'hook output in the log'
     Assert-Equal "boot-test`n" ([System.IO.File]::ReadAllText((Join-Path $root 'loop/.state/boot-hook.done'))) 'boot id recorded'
     Assert-True ($m -contains 'archived program fix-prog -> loop/archive/' -or @($m | Where-Object { $_ -like 'archived program fix-prog*' }).Count -eq 1) 'the runner ran the program'
     # same boot, a program queued: the hook does not run twice

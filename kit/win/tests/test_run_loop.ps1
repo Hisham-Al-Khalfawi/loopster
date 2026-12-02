@@ -34,6 +34,8 @@ function New-RunFixture {
         [System.IO.File]::WriteAllText((Join-Path $loop 'TASKS.md'), $tasks)
         Copy-Item (Join-Path $loop 'PROGRESS.template.md') (Join-Path $loop 'PROGRESS.md')
         [System.IO.File]::WriteAllText((Join-Path $root '.gitignore'), "/loop/*.log`n/loop/*.pid`n/loop/.lock`n/loop/.pushguard`n/loop/queue/`n/loop/metrics.jsonl`n/loop/.state/`n/loop/__pycache__/`n")
+        # as install.sh/install.ps1 do: loop files stay LF under core.autocrlf=true (Windows runners), so git prints no CRLF warning into the worker output
+        [System.IO.File]::WriteAllText((Join-Path $root '.gitattributes'), "# loop-kit: loop files are LF on every OS`nloop/** text eol=lf`n")
         git add -A .; git commit -q -m init
     } finally { Pop-Location }
     return (git -C $root rev-parse --show-toplevel).Trim()

@@ -68,7 +68,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, python: "3.9" }
+          - { os: ubuntu-24.04, python: "3.9" }  # setup-python has no 3.9 build for newer Ubuntu images
           - { os: ubuntu-latest, python: "3.13" }
           - { os: macos-latest, python: "3.13" }
           - { os: windows-latest, python: "3.13" }
@@ -77,6 +77,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/ci-setup
+      # Tests compare with lib.sh and use flock: on macOS the kit needs bash >= 4 and these Homebrew tools
+      # (as in selftest-posix). Before setup-python, so its python stays first on PATH.
+      - name: Install tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install bash coreutils flock util-linux
+          p="$(brew --prefix)"
+          echo "$p/bin" >>"$GITHUB_PATH"
+          echo "$(brew --prefix util-linux)/sbin" >>"$GITHUB_PATH"
+          echo "$(brew --prefix util-linux)/bin" >>"$GITHUB_PATH"
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >>"$GITHUB_PATH"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}

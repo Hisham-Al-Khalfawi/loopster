@@ -173,6 +173,7 @@ class TestWindowsFiles(WindowsCase):
             self.assertEqual(loop_os.user_name(), "winuser")
 
 
+@unittest.skipIf(os.name == "nt", "POSIX only: os.kill(pid, 0) on Windows sends CTRL_C_EVENT to the test run")
 class TestPosix(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

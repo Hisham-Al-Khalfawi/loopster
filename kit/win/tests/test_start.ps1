@@ -77,7 +77,7 @@ Test-Case 'start.ps1: start -> status -> stop on a fixture' {
         Assert-True ($lines -contains 'stop flag: not set') 'stop flag line'
         $env1 = [System.IO.File]::ReadAllText((Join-Path $root 'loop/.state/start-env'))
         Assert-Match '(?m)^LOOP_CLAUDE_BIN=.*stub_claude\.py$' $env1 'start-env carries the settings'
-        Assert-Match '(?m)^PATH=' $env1 'start-env carries PATH'
+        Assert-Match '(?mi)^PATH=' $env1 'start-env carries PATH'  # Windows spells it Path
         # a second start finds the runner
         $r2 = Invoke-LoopScript $root 'start.ps1' -Scenario $scen
         Assert-Equal 0 $r2.Code
@@ -234,7 +234,7 @@ Test-Case 'start.ps1 -Undo / start.sh --undo: revert a done step, refuse an open
         $r = Invoke-LoopScript $root $sh.S (& $sh.A 'S002' $false)
         Assert-Equal 3 $r.Code "$($sh.S) open step refused (out: $($r.Out) err: $($r.Err))"
         $r = Invoke-LoopScript $root $sh.S ((& $sh.A 'S001' $true) + @('--reason', 'redo'))
-        Assert-Equal 0 $r.Code "$($sh.S) undo (err: $($r.Err))"
+        Assert-Equal 0 $r.Code "$($sh.S) undo (out: $($r.Out) err: $($r.Err))"
         Assert-True (-not (Test-Path (Join-Path $root 'code.txt'))) "$($sh.S): code reverted"
         Assert-Match '(?m)^- \[ \] \*\*S001\*\*' ([System.IO.File]::ReadAllText($tp)) "$($sh.S): S001 unticked"
         Assert-Equal 'chore(loop): owner undo S001 via cli' (git -C $root log -1 --format=%s).Trim() "$($sh.S): commit"

@@ -169,7 +169,9 @@ else
   st_main "$@"
 fi
 # ---- one section, in this process (the driver above starts one process per section) ----
-T="$(mktemp -d "${TMPDIR:-/tmp}/loopkit-selftest.XXXXXX")"
+# Physical path (pwd -P): on macOS $TMPDIR lives under /var, a symlink to /private/var, and git and the kit
+# print the resolved path, so checks that compare with $PWD or $T would differ.
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/loopkit-selftest.XXXXXX")" && pwd -P)"
 fails=0
 pass() { echo "PASS  $*"; }
 fail() { echo "FAIL  $*"; fails=$((fails + 1)); }
@@ -1960,7 +1962,7 @@ section_env 6
 if [ -d "$KIT/web/tests" ]; then
   check "web: unit tests (kit/web/tests)" python3 -B -m unittest discover -s "$KIT/web/tests"
   if command -v node >/dev/null 2>&1; then
-    check "web: JS tests (node --test kit/web/tests)" node --test "$KIT/web/tests/"
+    check "web: JS tests (node --test kit/web/tests)" node --test "$KIT"/web/tests/*.test.mjs
   else
     echo "SKIP  web: JS tests (node not found)"
   fi

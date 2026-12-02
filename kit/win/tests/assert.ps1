@@ -25,6 +25,9 @@ function Assert-Equal {
 
 function Assert-Match {
     param([string]$Pattern, [AllowNull()][string]$Actual, [string]$Message = '')
+    # CRLF -> LF first: Windows programs (python print to a file, native tools) end lines with CRLF, and .NET's
+    # (?m)$ does not match before a CR. Byte-exact LF checks use Assert-Equal on the file text instead.
+    if ($null -ne $Actual) { $Actual = $Actual -replace "`r`n", "`n" }
     if ($null -eq $Actual -or $Actual -cnotmatch $Pattern) { throw "Assert-Match failed: $Message`n  pattern: $Pattern`n  actual:  [$Actual]" }
 }
 

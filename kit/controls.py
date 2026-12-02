@@ -244,7 +244,9 @@ def window_next(windows, tz="", now=None):
     _check_tz(tz)
     now = int(time.time() if now is None else now)
     zone = None
-    if tz:
+    if tz == "UTC":
+        zone = dt.timezone.utc   # no zoneinfo data needed (Windows has no tzdata unless the package is installed)
+    elif tz:
         from zoneinfo import ZoneInfo
         zone = ZoneInfo(tz)
     today = dt.datetime.fromtimestamp(now, zone).date()

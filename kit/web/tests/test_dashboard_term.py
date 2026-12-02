@@ -118,7 +118,12 @@ class OpenKeysTest(unittest.TestCase):
             os.write(master, b"\x1b[B")
             self.assertEqual(k.read(1.0), "\x1b[B")
             k.restore()
-            self.assertEqual(termios.tcgetattr(slave), before)
+            # macOS sets PENDIN (retype pending input) on its own after a mode change: compare without it
+            def mode(a):
+                a = list(a)
+                a[3] &= ~getattr(termios, "PENDIN", 0)
+                return a
+            self.assertEqual(mode(termios.tcgetattr(slave)), mode(before))
         finally:
             os.close(master)
             os.close(slave)
