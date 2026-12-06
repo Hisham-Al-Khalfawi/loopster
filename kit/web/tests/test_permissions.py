@@ -39,7 +39,7 @@ class Catalogue(unittest.TestCase):
             self.assertEqual(e["admin_only"], e["risk"] == "admin only")
             for i in e["implies"]:
                 self.assertIn(i, self.ids)
-        self.assertEqual(len(self.cat), 61)  # FEATURES § 13.4 table
+        self.assertEqual(len(self.cat), 64)  # FEATURES § 13.4 table + request.retry-now/resolve/skip (§ 14.7)
 
     def test_admin_only(self):
         self.assertEqual(sorted(e["id"] for e in self.cat if e["admin_only"]), ["admin.rotate", "admin.tokens"])

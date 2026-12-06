@@ -24,7 +24,7 @@ See `loop/RULES.md` (shared by every program in this repo): build/test commands 
 Context: `{{AREA}}`; {{FROM}}; {{TO}}.
 
 - [ ] **S001** {rung:opus-high est:10m tok:2.6M} Inventory every use of {{FROM}} in `{{AREA}}` and write the migration plan to `{{PLAN_FILE}}`: order of moves, compatibility layer, backup and rollback for each data change, the switch-over and the removal of {{FROM}}. Files: `{{PLAN_FILE}}`. Verify: `test -s {{PLAN_FILE}}` and the plan has a rollback line per data change.
-- [ ] **S002** {rung:opus-medium est:7m tok:2.2M} Add {{TO}} beside {{FROM}} (both work; nothing switched yet) with tests for the new path. Files: `{{AREA}}`. Verify: `{{TEST_CMD}}` passes.
+- [ ] **S002** {rung:opus-medium est:7m tok:2.2M after:S001} Add {{TO}} beside {{FROM}} (both work; nothing switched yet) with tests for the new path. Files: `{{AREA}}`. Verify: `{{TEST_CMD}}` passes.
 - [ ] **S003** {rung:opus-medium est:7m tok:2.2M} Expand the plan's moves into steps inserted after this one (`loop/RULES.md` § Planning, expansion and follow-up steps), one move or one data change per step, each with its rollback in the step text and `{{TEST_CMD}}` in its Verify clause. Files: `loop/TASKS.md`. Verify: `grep -c '^- \[ \] \*\*S003' loop/TASKS.md` shows the new steps.
 - [ ] **S004** {rung:opus-high est:10m tok:2.6M} Switch over to {{TO}} and remove {{FROM}} and the compatibility layer; the rollback is the commit before this one. Files: `{{AREA}}`. Verify: `{{TEST_CMD}}` passes and `grep -rn` finds no use of {{FROM}} left.
 - [ ] **S005** {rung:opus-high est:10m tok:2.6M} Review of the migration (first step S001): no data lost, every rollback still described, no old path left. May insert follow-up steps. Files: the program's diff. Verify: `{{TEST_CMD}}` passes.

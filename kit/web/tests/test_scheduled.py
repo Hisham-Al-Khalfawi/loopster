@@ -440,5 +440,117 @@ class NextDisplay(Base):
         self.assertEqual(tree["next_scheduled"]["at"], NOW + 7200)
 
 
+class ProblemKinds(Base):
+    """S023b, FEATURES § 14.7: scheduled retry-now, resolve and skip write the § 14.7 request at their time."""
+
+    def block(self, *sids):
+        (self.a / ".state" / "blocked.json").write_text(json.dumps(
+            {"program": "prog-a", "blocked": [{"step": s, "kind": "env_fault", "reason": "probe"} for s in sids]}),
+            encoding="utf-8")
+
+    def requests(self):
+        d = self.a / ".state" / "requests"
+        return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(d.glob("*.json"))] if d.is_dir() else []
+
+    def test_add_checks_step_and_reason(self):
+        E = controls.ControlError
+        for kind, kw, text in (("skip", {"step": "S002"}, "skip needs --reason"),
+                               ("resolve", {}, "resolve needs --step"),
+                               ("skip", {"reason": "x"}, "skip needs --step"),
+                               ("resolve", {"step": "s2"}, "bad step id"),
+                               ("resolve", {"step": "S001"}, "S001 is already done"),
+                               ("resolve", {"step": "S004"}, "S004 is deferred"),
+                               ("skip", {"step": "S009", "reason": "x"}, "not a step of the active program"),
+                               ("retry-now", {"reason": "x"}, "--reason is only for resolve and skip"),
+                               ("pause-at", {"step": "S002"}, "--step is only for retry-now, resolve and skip"),
+                               ("skip", {"step": "S002", "reason": "x" * 201}, "reason is longer than 200"),
+                               ("skip", {"step": "S002", "reason": "<!-- x"}, "reason must not hold")):
+            with self.assertRaises(E, msg=(kind, kw)) as cm:
+                scheduled.add(self.a, kind, ["+1h"], now=NOW, **kw)
+            self.assertIn(text, str(cm.exception))
+        with self.assertRaises(E):
+            scheduled.add(self.a, "skip", ["+1h"], hours="2", step="S002", reason="x", now=NOW)
+        with self.assertRaises(E):
+            scheduled.add(self.a, "retry-now", ["S002"], now=NOW)    # the time is the argument
+        r = scheduled.add(self.a, "retry-now", ["+1h"], now=NOW)
+        self.assertEqual((r["step"], scheduled.args_text(r)), (None, "at 2026-12-06 14:00 GMT+3"))
+        s = scheduled.add(self.a, "skip", ["+1h"], step="S002", reason="probe broken", now=NOW)
+        self.assertEqual((s["step"], s["reason"], scheduled.args_text(s)),
+                         ("S002", "probe broken", "S002 at 2026-12-06 14:00 GMT+3"))
+        v = scheduled.add(self.a, "resolve", ["+1h"], step="S003", now=NOW)
+        self.assertEqual(v["reason"], None)
+        with self.assertRaises(E):   # the same rule twice
+            scheduled.add(self.a, "skip", ["+1h"], step="S002", reason="other words", now=NOW)
+        log = [e for e in controls.read_log(self.a) if e["kind"] == "schedule" and e["key"] == "add"]
+        self.assertEqual(log[1]["new"]["args"], "S002 at 2026-12-06 14:00 GMT+3")
+        self.assertEqual(log[1]["new"]["reason"], "probe broken")
+
+    def test_fire_writes_the_request_with_the_schedule_actor(self):
+        self.block("S003")
+        s = scheduled.add(self.a, "skip", ["+1h"], step="S002", reason="probe broken", now=NOW)
+        v = scheduled.add(self.a, "resolve", ["+1h"], step="S003", reason="fixed the disk", now=NOW)
+        t = scheduled.add(self.a, "retry-now", ["+2h"], step="S003", now=NOW)
+        self.assertEqual(scheduled.fire(self.a, now=NOW + 1800), [])
+        os.environ["LOOP_CONTROLS_ACTOR"] = "someone-else"
+        out = scheduled.fire(self.a, now=NOW + 3600)
+        self.assertEqual([o["line"] for o in out],
+                         [f"schedule fired: skip S002 at 2026-12-06 14:00 GMT+3 ({s['id']})",
+                          f"schedule fired: resolve S003 at 2026-12-06 14:00 GMT+3 ({v['id']})"])
+        reqs = self.requests()
+        self.assertEqual(sorted((q["action"], json.dumps(q["args"], sort_keys=True), q["actor"], q["source"])
+                                for q in reqs),
+                         [("resolve", '{"reason": "fixed the disk", "step": "S003"}', "tester", "cli"),
+                          ("skip", '{"reason": "probe broken", "step": "S002"}', "tester", "cli")])
+        self.assertRegex(out[0]["result"], r"^request [0-9]{8}T[0-9.]+-[0-9a-f]{6} queued$")
+        out = scheduled.fire(self.a, now=NOW + 7200)
+        self.assertEqual(out[0]["do"], "fire")
+        self.assertEqual([q["action"] for q in self.requests()].count("retry-now"), 1)
+        self.assertEqual([r["state"] for r in self.rules(self.a)], ["fired", "fired", "fired"])
+        audit = [e for e in controls.read_log(self.a) if e["kind"] == "request"]
+        self.assertEqual({e["actor"] for e in audit}, {"tester"})
+
+    def test_web_source_and_refusal_at_fire_time(self):
+        os.environ["LOOP_CONTROLS_SRC"] = "web"
+        os.environ["LOOP_CONTROLS_ACTOR"] = "web-abc123"
+        v = scheduled.add(self.a, "resolve", ["+1h"], step="S002", now=NOW)
+        r = scheduled.add(self.a, "retry-now", ["+1h"], now=NOW)
+        out = scheduled.fire(self.a, now=NOW + 3600)
+        self.assertEqual([o["line"] for o in out],
+                         [f"schedule failed: resolve S002 at 2026-12-06 14:00 GMT+3 ({v['id']}): S002 is not blocked",
+                          f"schedule failed: retry-now at 2026-12-06 14:00 GMT+3 ({r['id']}): nothing to retry: "
+                          "no step is blocked and the runner does not wait"])
+        self.assertEqual([x["state"] for x in self.rules(self.a)], ["failed", "failed"])
+        self.assertEqual(self.rules(self.a)[0]["result"], "failed: S002 is not blocked")
+        self.assertEqual(self.requests(), [])
+        self.block("S002")
+        scheduled.add(self.a, "resolve", ["+2h"], step="S002", now=NOW)
+        scheduled.fire(self.a, now=NOW + 7200)
+        q = self.requests()[0]
+        self.assertEqual((q["action"], q["source"], q["actor"], q["args"]),
+                         ("resolve", "web", "web-abc123", {"step": "S002", "reason": "owner resolved"}))
+
+    def test_next_info_and_cli(self):
+        scheduled.add(self.a, "skip", [str(NOW + 3600)], step="S002", reason="x", now=NOW)
+        n = scheduled.next_info(self.a)
+        self.assertEqual((n["kind"], n["args"], n["at"], n["text"]),
+                         ("skip", "2026-12-06 14:00 GMT+3", NOW + 3600, "skip S002 at 2026-12-06 14:00 GMT+3"))
+        scheduled.cancel(self.a, all_=True)
+        scheduled.add(self.a, "retry-now", [str(NOW + 3600)], now=NOW)
+        self.assertEqual(scheduled.next_info(self.a)["text"], "retry now at 2026-12-06 14:00 GMT+3")
+        scheduled.cancel(self.a, all_=True)
+        cli = Cli.ctl
+        self.assertIn("retry-now", cli(self, "schedule", "--help").stdout)
+        self.assertIn("--reason", cli(self, "schedule", "add", "--help").stdout)
+        out = cli(self, "schedule", "add", "skip", "+1h", "--step", "S002", "--reason", "probe broken").stdout
+        self.assertRegex(out, r"^schedule: added r[0-9a-f]{8} skip S002 at ")
+        self.assertNotIn("machine scheduler", out)
+        r = cli(self, "schedule", "add", "skip", "+2h", "--step", "S003", check=False)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("skip needs --reason", r.stderr)
+        rows = json.loads(cli(self, "schedule", "list", "--json").stdout)["rules"]
+        self.assertEqual((rows[0]["step"], rows[0]["reason"]), ("S002", "probe broken"))
+        self.assertIn("skip S002 at", cli(self, "schedule", "list").stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

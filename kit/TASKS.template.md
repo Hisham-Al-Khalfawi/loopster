@@ -2,6 +2,7 @@
 
 Program: <one or two sentences: the outcome the user asked for>.
 Spec / plan: <path under docs/ — or "S001 writes it">. Owner decisions: <list them, or "none needed">.
+<!-- Brief (kit 4.2): the planner also compiles the program's brief (`loop-kit brief skeleton <this file> --out <brief>`, fill it, `loop-kit brief check <brief> --steps <this file>` exits 0) and hands off with `new_program --brief <brief>`, which adds the `Brief:` line here. Do not write that line yourself. -->
 One worker session does exactly one step (see `loop/PROMPT.md`). Steps run top to bottom.
 
 ## Context loading
@@ -11,7 +12,7 @@ One worker session does exactly one step (see `loop/PROMPT.md`). Steps run top t
 
 ## Project rules
 
-See `loop/RULES.md` (shared by every program in this repo): build/test commands and shorthands, long-running jobs, review steps, inserting steps.
+See `loop/RULES.md` (shared by every program in this repo): build/test commands and shorthands, long-running jobs, review steps, inserting steps. With a brief (`Brief:` line above), workers read these rules and the Context loading through the brief (`loop/PROMPT.md` § Brief mode); the review step of each topic refreshes that topic's part of the brief.
 
 ## Step format
 
@@ -36,7 +37,9 @@ Size a step for about 15 minutes of work, but take its `est:` and `tok:` from `p
 
 Defaults (`est` / `tok`): `haiku-low` 4m / 600k; `sonnet-medium` 6m / 1.5M; `sonnet-high` 8m / 2M; `sonnet-xhigh` 10m / 2.5M; `opus-medium` 7m / 2M; `opus-high` 10m / 3M; `opus-xhigh` and `fable-high` 13m / 4M.
 
-Parallel steps (only with `LOOP_PARALLEL` above 1; otherwise the file order holds): `par` in the tag lets a step run beside others once the nearest earlier untagged step is done; `after:S004,S005` makes it wait for exactly those earlier steps. Use them only for steps whose `Files:` share no path with a step that may run beside them, never for planning, expansion, review or record steps (they run alone). `loop/new_program.sh --check` warns on overlaps (W5).
+Dependencies: `after:S004,S005` in the tag is the step's dependency list, its real prerequisites (the earlier steps whose results it needs), at every `LOOP_PARALLEL`. Give every ordinary step after the first one an `after:` list; `par` means "only the nearest earlier untagged step". A step with neither depends on every earlier step and every later step depends on it (a barrier): when it is blocked or deferred, the loop cannot skip ahead past it to work that does not need it, and deferring it defers the rest of the program. Leave untagged only the steps that must stay barriers: the first step, planning, expansion, review, release, install and record steps, any step that inserts steps, and the wrap-up steps right after an expansion step (they wait for steps nobody can name yet). `loop/new_program.sh --check` warns about any other untagged step (W9).
+
+Parallel steps (only with `LOOP_PARALLEL` above 1; otherwise the file order holds): `par`/`after:` steps may also run beside each other, each in its own worktree, once their dependencies are done. Two such steps whose `Files:` share a path conflict: make the later one depend on the earlier (add it to its `after:` list); `loop/new_program.sh --check` warns on overlaps (W5). Planning, expansion, review and record steps never carry `par`/`after:` (they run alone; W6).
 
 Workers may add indented `  - Note from Sxxx: …` lines under later steps (and `- Note from …` lines at the end of `## Context loading`); a note wins over the step's wording. Interactive sessions correcting a running program do the same, right after an iteration starts.
 

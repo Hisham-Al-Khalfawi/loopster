@@ -24,7 +24,12 @@
     ["hold", "Hold, guard, budget or window wait", false, true],
     ["over_time", "Step over k × expected time", false, true],
     ["env_fault", "Environment fault", true, true],
-    ["owner_change", "Change by another actor", false, false]];
+    ["owner_change", "Change by another actor", false, false],
+    // FEATURES § 14.10 (kit 4.2): blocked steps and skip-ahead; a connection wait stays env_fault
+    ["blocked", "Step blocked (set aside)", true, true],
+    ["waiting_blocked", "Waiting on blocked steps", true, true],
+    ["unblocked", "Blocked step back", false, true],
+    ["skip_ahead", "Skipped ahead past a blocked step", false, false]];
   var URGENT = {};
   TYPES.forEach(function (t) { if (t[2]) URGENT[t[0]] = true; });
   var REPEAT_MIN = 1, REPEAT_MAX = 120, REPEAT_DEF = 5, VOL_DEF = 0.5;
@@ -96,12 +101,20 @@
   }
 
   // A parsed loop.log event (model.parse_log_line: {t, type, step, program, text}) → {type, step, text} or null.
+  // MEMO (optional, one object per platform kept by the caller): "waiting on blocked" repeats at every check, so
+  // with a memo it fires once per stretch; the stretch ends when work shows again (or a step comes back).
+  var WAIT_END = { unblocked: 1, iteration_start: 1, step_done: 1, loop_start: 1, program_started: 1 };
   var TEXT_RE = [["verify_failed", /^verify failed: (\S+)/], ["merge_conflict", /^merge conflict: (\S+)/],
     ["limit_fallback", /^limit fallback: (\S+)/]];
-  function logAlert(e) {
+  function logAlert(e, memo) {
     if (!e || typeof e !== "object") return null;
     var text = String(e.text || ""), step = e.step || null;
+    if (memo && typeof memo === "object" && WAIT_END[e.type]) memo.waitingBlocked = false;
     switch (e.type) {
+      case "blocked": case "unblocked": case "skip_ahead": return { type: e.type, step: step, text: text };
+      case "waiting_blocked":
+        if (memo && typeof memo === "object") { if (memo.waitingBlocked) return null; memo.waitingBlocked = true; }
+        return { type: "waiting_blocked", step: step, text: text };
       case "step_done": return { type: "step_done", step: step, text: "step " + (step || "?") + " finished" };
       case "program_archived": return { type: "program_done", step: e.program || null, text: "phase " + (e.program || "?") + " finished" };
       case "stuck": case "deferred": return { type: "stuck", step: step, text: text };

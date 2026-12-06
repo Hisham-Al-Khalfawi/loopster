@@ -24,7 +24,7 @@ See `loop/RULES.md` (shared by every program in this repo): build/test commands 
 Context: `{{TARGET}}`.
 
 - [ ] **S001** {rung:opus-high est:10m tok:2.6M} Map `{{TARGET}}` (callers, public interface, tests that cover it) and write the refactor plan to `{{PLAN_FILE}}`: the end shape, the small moves in order, the gaps in test coverage. Files: `{{PLAN_FILE}}`. Verify: `test -s {{PLAN_FILE}}` and `{{TEST_CMD}}` passes.
-- [ ] **S002** {rung:opus-medium est:7m tok:2.2M} Add characterization tests for the uncovered behaviour the plan names, so the moves below are checked. Files: the test folder for `{{TARGET}}`. Verify: `{{TEST_CMD}}` passes with the new tests.
+- [ ] **S002** {rung:opus-medium est:7m tok:2.2M after:S001} Add characterization tests for the uncovered behaviour the plan names, so the moves below are checked. Files: the test folder for `{{TARGET}}`. Verify: `{{TEST_CMD}}` passes with the new tests.
 - [ ] **S003** {rung:opus-medium est:7m tok:2.2M} Expand the plan's moves into steps inserted after this one (`loop/RULES.md` § Planning, expansion and follow-up steps), one move per step, each verified with `{{TEST_CMD}}`; a review step after every 5 moves. Files: `loop/TASKS.md`. Verify: `grep -c '^- \[ \] \*\*S003' loop/TASKS.md` shows the new steps.
 
 - [ ] **S004** {rung:sonnet-high est:8m tok:1.1M} Remove what the refactor left unused (old helpers, shims, dead imports) and run the whole suite. Files: `{{TARGET}}`. Verify: `{{TEST_CMD}}` passes and `grep -rn` finds no caller of the removed names.

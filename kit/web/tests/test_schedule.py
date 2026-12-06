@@ -29,8 +29,9 @@ def prog(*lines):
     return HEAD + "".join(lines)
 
 
-def ready(text, running=(), slots=8, serial=()):
-    return [s.id for s in schedule.ready(text, running=running, slots=slots, serial=serial)]
+def ready(text, running=(), slots=8, serial=(), blocked=None):
+    kw = {} if blocked is None else {"blocked": blocked}
+    return [s.id for s in schedule.ready(text, running=running, slots=slots, serial=serial, **kw)]
 
 
 def serial_order(text, parallel):
@@ -294,6 +295,38 @@ class Cli(unittest.TestCase):
         with redirect_stdout(buf):
             rc = schedule.main(["ready", "--tasks", str(self.tasks), "--slots", "1", "--json"])
         self.assertEqual((rc, json.loads(buf.getvalue())["ready"]), (0, ["S2"]))
+
+
+class BlockedReady(unittest.TestCase):
+    """§ 14.5 (S009): `ready(blocked=…)` / `--blocked` leave out the blocked steps and every step that depends on
+    one; the safety net never returns a blocked or held-up step."""
+    TEXT = prog(step("S1", "par"), step("S2", "after:S1"), step("S3", "par"), step("S4", "after:S2"), step("S5"))
+
+    def test_blocked_and_dependents_left_out(self):
+        self.assertEqual(ready(self.TEXT), ["S1", "S3"])
+        self.assertEqual(ready(self.TEXT, blocked=["S1"]), ["S3"])
+
+    def test_without_blocked_unchanged(self):
+        self.assertEqual(ready(self.TEXT, blocked=[]), ready(self.TEXT))
+
+    def test_safety_net_skips_blocked_and_held(self):
+        text = prog(step("S1", "par"), step("S2", "after:S1"), step("S3", "par", mark="x"))
+        self.assertEqual(ready(text, blocked=["S1"]), [])
+        self.assertEqual(ready(text), ["S1"])
+
+    def test_unknown_blocked_id_ignored(self):
+        self.assertEqual(ready(self.TEXT, blocked=["S99"]), ["S1", "S3"])
+
+    def test_cli_blocked(self):
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d) / "TASKS.md"
+            t.write_text(self.TEXT, encoding="utf-8")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = schedule.main(["ready", "--tasks", str(t), "--parallel", "4", "--blocked", "S1", "--json"])
+            self.assertEqual((rc, json.loads(buf.getvalue())["ready"]), (0, ["S3"]))
+            self.assertEqual(json.loads(buf.getvalue())["blocked"], ["S1"])
+            self.assertEqual(schedule.main(["ready", "--tasks", str(t), "--blocked", "bad id"]), common.USAGE)
 
 
 if __name__ == "__main__":

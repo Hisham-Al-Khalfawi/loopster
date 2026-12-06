@@ -11,6 +11,8 @@
   loop_metrics.py guard LOOPDIR PROGRAM [KEY=VALUE...]  budget guards before an attempt (kit 3.7, CONTROLS
                                              § 2.2 #4-6): "ok", or "wait <budget|guard> <until|0> <KEY> <reason>";
                                              "warn <stale|nodata> <text>" lines first (plan-usage data)
+  loop_metrics.py rw-backfill [--loop-dir DIR] [--json]  reading and working time of past attempts into the
+                                             sidecar DIR/readwork.jsonl (FEATURES § 17.3; default DIR: loop)
 
 Tokens are all tokens a session processed: input + output + cache writes + cache reads, summed over every
 model it used (subagents included). cost_usd is the CLI's list-price figure: a fair common unit for how
@@ -213,6 +215,41 @@ def cmd_live(raw_path):
     return 0
 
 
+RW_FIELDS = ("read_secs", "work_secs", "read_tokens", "work_tokens", "read_turns", "work_turns",
+             "orient_secs", "orient_tokens", "rw_source")
+
+
+RW_SIDECAR = "readwork.jsonl"  # past attempts of this platform (FEATURES § 17.3), in its own loop/ only
+RW_WINDOW_SLACK = 1  # seconds around (started, ended): both are whole seconds, transcript times are not
+
+
+def _rw_none():
+    none = dict.fromkeys(RW_FIELDS)
+    none["rw_source"] = "none"
+    return none
+
+
+def _readwork_module():
+    """engine/readwork.py beside this file (the kit source has it in kit/engine/, the installed loop in
+    loop/engine/)"""
+    eng = os.path.join(_HERE, "engine")
+    if eng not in sys.path:
+        sys.path.insert(1, eng)
+    import readwork  # noqa: E402
+    return readwork
+
+
+def _readwork_fields(raw):
+    """reading and working time of this run (FEATURES § 17.3); a missing module or any failure gives
+    rw_source "none" and never fails extract"""
+    none = _rw_none()
+    try:
+        f = _readwork_module().from_raw(raw)
+        return {k: f.get(k) for k in RW_FIELDS} if isinstance(f, dict) else none
+    except Exception:  # noqa: BLE001
+        return none
+
+
 def cmd_extract(raw_path, txt_path, info_path):
     raw = _read_raw(raw_path)
     text_parts, result_obj, result_at = [], None, None
@@ -252,6 +289,7 @@ def cmd_extract(raw_path, txt_path, info_path):
                 "live_usage_json": json.dumps({"totals": lu["totals"], "per_model": lu["per_model"]},
                                               separators=(",", ":")),
             })
+    info["rw_json"] = json.dumps(_readwork_fields(raw), separators=(",", ":"))
     with open(info_path, "w", encoding="utf-8", newline="\n") as f:
         for k, v in info.items():
             f.write("%s=%s\n" % (k, str(v).replace("\n", " ")))
@@ -268,6 +306,170 @@ def read_info(path):
     except OSError:
         pass
     return info
+
+
+# ---- reading and working time of past attempts (FEATURES § 17.3) --------------------------------------
+def rw_key(r):
+    """"<session id>@<started>" of an attempt record or sidecar row (a resumed session holds several
+    attempts); None without both"""
+    sid, started = r.get("session_id"), r.get("started")
+    if not sid or isinstance(started, bool):
+        return None
+    try:
+        return "%s@%d" % (sid, int(float(started)))
+    except (TypeError, ValueError):
+        return None
+
+
+def rw_of(r):
+    """the nine fields of a metrics line or row that carries them (rw_source set), else None"""
+    if isinstance(r, dict) and r.get("rw_source"):
+        return {k: r.get(k) for k in RW_FIELDS}
+    return None
+
+
+def rw_compute(r, config_dir=None):
+    """the nine fields of a past attempt record from its session transcript over its time window (§ 17.1);
+    never raises: rw_source "none" without a transcript or on any failure"""
+    try:
+        started, ended = float(r.get("started")), float(r.get("ended"))
+        f = _readwork_module().attempt_fields(r.get("session_id"), config_dir,
+                                              window=(started - RW_WINDOW_SLACK, ended + RW_WINDOW_SLACK))
+        return {k: f.get(k) for k in RW_FIELDS} if isinstance(f, dict) else _rw_none()
+    except Exception:  # noqa: BLE001
+        return _rw_none()
+
+
+def rw_candidates(records):
+    """attempt records the reading/working time can be computed for: an attempt (no `kind`) with a session
+    id, a start and an end"""
+    return [r for r in records if isinstance(r, dict) and not r.get("kind") and rw_key(r)
+            and isinstance(r.get("ended"), (int, float)) and not isinstance(r.get("ended"), bool)]
+
+
+def load_sidecar(loop_dir):
+    """{key: nine fields} of DIR/readwork.jsonl (read only; a broken line is skipped)"""
+    rows = {}
+    for r in load_records([os.path.join(loop_dir, RW_SIDECAR)], kinds=True):
+        k, f = rw_key(r) if isinstance(r, dict) else None, rw_of(r)
+        if k and f:
+            rows[k] = f
+    return rows
+
+
+RW_SUMS = ("read_secs", "work_secs", "read_tokens", "work_tokens", "orient_secs", "orient_tokens",
+           "read_turns", "work_turns")
+RW_COUNTS = ("attempts", "rw_attempts", "rw_timed", "rw_pending")
+
+
+def _rw_int(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def rw_ratios(lvl):
+    """LVL with read_pct_time and read_pct_tokens (fractions from its sums, None when the divisor is 0 or
+    missing) and rw_source (transcript: every attempt has times; none: no attempt has data; else partial)"""
+    for name, a, b in (("read_pct_time", "read_secs", "work_secs"), ("read_pct_tokens", "read_tokens", "work_tokens")):
+        x, y = lvl.get(a), lvl.get(b)
+        lvl[name] = (x / (x + y)) if x is not None and y is not None and x + y > 0 else None
+    n = lvl.get("attempts") or 0
+    lvl["rw_source"] = None if not n else "transcript" if lvl.get("rw_timed") == n else \
+        "none" if not lvl.get("rw_attempts") else "partial"
+    return lvl
+
+
+def rw_level(records, rw_map=None, pending=False):
+    """§ 17.4 level fields of attempt RECORDS (one step, or any list): the six sums and two turn counts (None
+    when no attempt has the value), attempts, rw_attempts (source transcript or stream), rw_timed (source
+    transcript), rw_pending (PENDING: a computable attempt RW_MAP does not hold yet) and the ratios. An
+    attempt's fields: its metrics line, else RW_MAP[rw_key] (the sidecar, the web's cache)."""
+    lvl = dict.fromkeys(RW_SUMS)
+    lvl.update(dict.fromkeys(RW_COUNTS, 0))
+    for r in records:
+        if not isinstance(r, dict) or r.get("kind"):
+            continue
+        lvl["attempts"] += 1
+        f = rw_of(r)
+        if f is None and rw_map is not None:
+            k = rw_key(r)
+            f = rw_map.get(k) if k else None
+            if f is None and pending and rw_candidates([r]):
+                lvl["rw_pending"] += 1
+        src = (f or {}).get("rw_source")
+        if src not in ("transcript", "stream"):
+            continue
+        lvl["rw_attempts"] += 1
+        lvl["rw_timed"] += 1 if src == "transcript" else 0
+        for k in RW_SUMS:
+            v = _rw_int(f.get(k))
+            if v is not None:
+                lvl[k] = (lvl[k] or 0) + v
+    return rw_ratios(lvl)
+
+
+def rw_merge(levels):
+    """one level from several (a topic from its steps, a program from its topics, …): sums and counts added,
+    ratios from the sums, never averaged"""
+    lvl = dict.fromkeys(RW_SUMS)
+    lvl.update(dict.fromkeys(RW_COUNTS, 0))
+    for x in levels:
+        if not isinstance(x, dict):
+            continue
+        for k in RW_SUMS:
+            v = _rw_int(x.get(k))
+            if v is not None:
+                lvl[k] = (lvl[k] or 0) + v
+        for k in RW_COUNTS:
+            lvl[k] += _rw_int(x.get(k)) or 0
+    return rw_ratios(lvl)
+
+
+def rw_backfill(loop_dir, config_dir=None):
+    """append a sidecar row for every attempt of DIR/metrics.jsonl and DIR/archive/*/metrics.jsonl that has no
+    fields in its metrics line and no sidecar row yet; never rewrites a metrics file. -> counts"""
+    known = load_sidecar(loop_dir)
+    counts = {"filled": 0, "no_transcript": 0, "already_known": 0}
+    new = []
+    for r in rw_candidates(load_records(history_files(loop_dir))):
+        k = rw_key(r)
+        if rw_of(r) or k in known:
+            counts["already_known"] += 1
+            continue
+        f = rw_compute(r, config_dir)
+        known[k] = f
+        counts["no_transcript" if f.get("rw_source") == "none" else "filled"] += 1
+        row = {"v": 1, "session_id": r.get("session_id"), "started": int(float(r.get("started"))),
+               "program": r.get("program"), "step": r.get("step")}
+        row.update(f)
+        new.append(json.dumps(row, separators=(",", ":")) + "\n")
+    if new:
+        with open(os.path.join(loop_dir, RW_SIDECAR), "a", encoding="utf-8", newline="\n") as fh:
+            fh.writelines(new)
+    return counts
+
+
+def cmd_rw_backfill(args):
+    loop_dir, as_json, it = "loop", False, iter(args)
+    for a in it:
+        if a == "--json":
+            as_json = True
+        elif a == "--loop-dir":
+            loop_dir = next(it, None)
+            if not loop_dir:
+                print("rw-backfill: --loop-dir needs a directory", file=sys.stderr)
+                return 64
+        else:
+            print("rw-backfill: unknown argument %s" % a, file=sys.stderr)
+            return 64
+    if not os.path.isdir(loop_dir):
+        print("rw-backfill: no loop directory %s" % loop_dir, file=sys.stderr)
+        return 66
+    c = rw_backfill(loop_dir)
+    if as_json:
+        print(json.dumps(c, sort_keys=True))
+    else:
+        print("filled %d, no transcript %d, already known %d" % (c["filled"], c["no_transcript"], c["already_known"]))
+    return 0
 
 
 # ---- history and estimates ------------------------------------------------------------------------------
@@ -721,6 +923,8 @@ def cmd_estimate(loop_dir, rung, tagtext=""):
 INT_KEYS = {"attempt", "rc", "secs", "est_secs", "est_tokens", "started", "ended", "wait_secs", "turns", "base_context", "continues",
             "verify_checks", "verify_secs", "tokens_total", "parallel", "merge_secs"}
 BOOL_KEYS = {"worktree", "fallback"}   # parallel steps (FEATURES § 5.7), limit fallback (§ 6.7): "1"/"0" -> true/false
+# Every other field stays a string, e.g. `brief` (on | stale | off, FEATURES § 15.3), which only attempts of a
+# program with a brief carry (a program without one has no such field).
 
 
 def cmd_record(loop_dir, info_path, pairs):
@@ -776,6 +980,13 @@ def cmd_record(loop_dir, info_path, pairs):
         rec["cost_usd"] = None
     if info.get("base_context", "").isdigit():
         rec["base_context"] = int(info["base_context"])
+    if info.get("rw_json"):  # reading and working time (FEATURES § 17.3): the nine fields from extract
+        try:
+            rw = json.loads(info["rw_json"])
+            if isinstance(rw, dict):
+                rec.update({k: rw.get(k) for k in RW_FIELDS})
+        except ValueError:
+            pass
     # other agents (FEATURES § 6.7): agent absent = claude, cost_source absent = reported, fallback only when true
     if info.get("agent") and info["agent"] != "claude":
         rec.setdefault("agent", info["agent"])
@@ -835,6 +1046,8 @@ def main(argv):
         return cmd_archive(*args)
     if cmd == "trial-check" and len(args) in (1, 2):
         return cmd_trial_check(*args)
+    if cmd == "rw-backfill":
+        return cmd_rw_backfill(args)
     if cmd == "guard" and len(args) >= 2:
         return cmd_guard(args[0], args[1], args[2:])
     print(__doc__.strip(), file=sys.stderr)

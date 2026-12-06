@@ -179,3 +179,26 @@ test("editor bases of a host's project (S037c)", () => {
   assert.deepEqual(H.editorBases(view).map((b) => b.base), ["new", "running", "queued:01-a.md", "queued:02-b.md", "queued:03-c.md"]);
   assert.deepEqual(H.editorBases({}).map((b) => b.base), ["new", "running"]);
 });
+
+test("problem badges on host cards and the drill-down problems, read only (FEATURES § 14.10, S020)", () => {
+  assert.equal(H.problemBadge({ id: "a" }), null); // a 4.1 remote sends no count: nothing, not 0
+  assert.equal(H.problemBadge({ problems: 0, problems_red: 0 }), null);
+  assert.deepEqual(H.problemBadge({ problems: 3, problems_red: 1 }), { text: "3 problems", cls: "pb-badge pb-red" });
+  assert.deepEqual(H.problemBadge({ problems: 1, problems_red: 0 }), { text: "1 problem", cls: "pb-badge pb-amber" });
+  assert.equal(H.hostProblems([{ id: "a" }, { id: "b" }]), null);
+  assert.deepEqual(H.hostProblems([{ problems: 2, problems_red: 0 }, { id: "old" }, { problems: 1, problems_red: 1 }]), { problems: 3, problems_red: 1 });
+  assert.deepEqual(H.problemRows(null), { rows: [], note: "" });
+  assert.deepEqual(H.problemRows({ problems: { unsupported: "kit older than 4.2", items: [] } }), { rows: [], note: "problems need kit 4.2" });
+  const snap = { problems: { counts: { red: 1, amber: 1, info: 0 }, items: [
+    { id: "blocked:S003", kind: "blocked", label: "Blocked", severity: "red", step: "S003", since: 100, reason: "<img src=x onerror=alert(1)>",
+      now: "runs S005 meanwhile", next_check: 400, held_up: ["S004", "S006"], actions: ["retry-now", "resolve", "skip"] },
+    { id: "deferred:S007", kind: "deferred", label: "Deferred", severity: "amber", step: "S007", since: 50, reason: "stuck", now: "", next_check: null, held_up: ["S008"], actions: [] }] } };
+  const r = H.problemRows(snap);
+  assert.equal(r.rows.length, 2);
+  assert.equal(r.rows[0].reason, "<img src=x onerror=alert(1)>"); // text, rendered with textContent
+  assert.equal(r.rows[0].cls, "pb-badge pb-red");
+  assert.deepEqual(r.rows[0].held_up, ["S004", "S006"]);
+  assert.ok(!("actions" in r.rows[0])); // no hub verbs for the problem actions in 4.2
+  assert.deepEqual(H.problemLabels(snap), { S003: ["blocked"], S004: ["held up by S003"], S006: ["held up by S003"], S007: ["deferred"], S008: ["held up by S007"] });
+  assert.ok(!H.FULL_VERBS.includes("retry-now") && !H.FULL_VERBS.includes("resolve") && !H.FULL_VERBS.includes("skip"));
+});

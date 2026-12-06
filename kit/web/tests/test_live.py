@@ -165,8 +165,9 @@ class LiveTest(unittest.TestCase):
             n0 = w.recomputes
             time.sleep(2.5)  # unchanged files: the watcher ticks but never recomputes
             self.assertEqual(w.recomputes, n0)
-            self.assertEqual([e for e, _ in c.drain()], [])
-            self.assertGreater(c.comments, 0)  # heartbeats arrived
+            items = c.drain()
+            self.assertEqual([e for e, _ in items if e != "ping"], [])
+            self.assertTrue(any(e == "ping" for e, _ in items))  # heartbeats arrived (named events, S058)
             os.utime(os.path.join(self.root, "loop", "TASKS.md"), ns=(time.time_ns(), time.time_ns() + 10 ** 9))
             t0 = time.monotonic()
             snap = c.next("snapshot", 3)
@@ -200,6 +201,44 @@ class LiveTest(unittest.TestCase):
             self.assertEqual(log["offset"], os.path.getsize(os.path.join(self.root, "loop", "loop.log")))
         finally:
             c.close()
+
+    def test_2b_heartbeat_is_a_named_ping_event(self):
+        """4.1 S058: the heartbeat reaches JavaScript (an SSE comment does not): `event: ping` with the server
+        time and the watcher's last finished check, so the page can tell a frozen stream or a stuck watcher."""
+        c = SSE(self.port, self.pid)
+        try:
+            self.assertIsNotNone(c.next("snapshot", 5))
+            ping = c.next("ping", 3)
+            self.assertIsNotNone(ping, "no `event: ping` within 3 s (HEARTBEAT is 0.3 s in this test)")
+            self.assertAlmostEqual(ping["t"], time.time(), delta=5)
+            self.assertIsInstance(ping["checked"], (int, float))
+            self.assertLessEqual(ping["checked"], ping["t"] + 0.01)
+            self.assertLess(ping["t"] - ping["checked"], 5)  # the watcher ticks every TICK s
+            again = c.next("ping", 3)
+            self.assertIsNotNone(again)
+            self.assertGreaterEqual(again["t"], ping["t"])
+        finally:
+            c.close()
+
+    def test_2c_pages_load_the_stale_watchdog(self):
+        """4.1 S058: /stale.js is served and both pages load it before their own script and hold the banner."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("GET", "/stale.js", headers={"Host": "127.0.0.1:%d" % self.port})
+            r = conn.getresponse()
+            body = r.read().decode()
+            self.assertEqual(r.status, 200)
+            self.assertTrue(r.getheader("Content-Type").startswith("text/javascript"))
+            self.assertIn("LoopStale", body)
+        finally:
+            conn.close()
+        web = os.path.join(HERE, "..")
+        for page, script in (("index.html", "/app.js"), ("hub.html", "/hub.js")):
+            with open(os.path.join(web, page), encoding="utf-8") as f:
+                html = f.read()
+            self.assertLess(html.index('src="/stale.js"'), html.index('src="%s"' % script), page)
+            for ident in ('id="stale-banner"', 'id="stale-text"', 'id="stale-reload"', 'role="alert"'):
+                self.assertIn(ident, html, page)
 
     def test_3_dead_client_dropped_and_watcher_stops(self):
         c = SSE(self.port, self.pid)

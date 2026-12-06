@@ -88,6 +88,41 @@ class ScheduleApiTest(base.ControlsApiBase):
         code, r = self.add("resume-after", [self.pid_new, "S001"])  # this platform: controls.py refuses it
         self.assertEqual(code, 400, r)
 
+    def test_problem_kinds(self):
+        """S023b, FEATURES § 14.7: retry-now, resolve and skip at a time, with a step and a reason."""
+        at = str(int(time.time()) + 3600)
+        code, r = self.add("skip", [at], step="S001", reason="probe broken")
+        self.assertEqual(code, 200, r)
+        self.assertEqual((r["rule"]["kind"], r["rule"]["step"], r["rule"]["reason"]), ("skip", "S001", "probe broken"))
+        self.assertEqual(r["output"], "added skip")
+        code, r = self.add("retry-now", [at])
+        self.assertEqual((code, r["rule"]["step"]), (200, None), r)
+        code, r = self.add("resolve", [at], step="S002")
+        self.assertEqual(code, 200, r)
+        self.assertEqual(sorted(x["kind"] for x in self.pending()), ["resolve", "retry-now", "skip"])
+        code, r = self.add("skip", [at], step="S002")           # controls.py: skip needs --reason
+        self.assertEqual(code, 400, r)
+        self.assertIn("skip needs --reason", r["error"])
+        for kind, args, extra in (("skip", [at], {"step": "S0;1", "reason": "x"}),
+                                  ("skip", [at], {"step": "S002", "reason": "a\nb"}),
+                                  ("skip", [at], {"step": "S002", "reason": "x" * 201}),
+                                  ("resolve", ["S002"], {}), ("pause-at", [at], {"step": "S002"}),
+                                  ("pause-at", [at], {"reason": "x"}), ("retry-now", [at], {"hours": "1"})):
+            with mock.patch.object(loop_web.Handler, "run_controls", side_effect=AssertionError("child ran")):
+                code, r = self.add(kind, args, **extra)
+            self.assertEqual(code, 400, (kind, args, extra, r))
+
+    def test_problem_kinds_are_not_hub_verbs(self):
+        """FEATURES § 14.8: the hub shows problems read only, scheduled ones included (both sides refuse)."""
+        with self.assertRaises(loop_web.BadRequest):
+            loop_web.hub_precheck({"kind": "skip", "args": ["+1h"], "step": "S001", "reason": "x"}, None, "schedule-add")
+        loop_web.hub_precheck({"kind": "pause-at", "args": ["+1h"]}, None, "schedule-add")
+        raw = json.dumps({"remote_action": 1, "rid": "0" * 16, "verb": "schedule-add", "platform": self.pid_new,
+                          "args": {"kind": "retry-now", "args": ["+1h"]}, "actor": "hub:h:admin"}).encode()
+        code, ans = loop_web._remote_run(raw, {}, None, {})
+        self.assertEqual((code, ans["ok"]), (403, False), ans)
+        self.assertIn("not hub verbs", ans["error"])
+
     def test_cancel(self):
         code, r = self.add("pause-after-step", ["S001"])
         rid = r["rule"]["id"]

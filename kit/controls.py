@@ -116,6 +116,10 @@ CATALOGUE = {
     "LOOP_WORKER_MEMORY": _k("Worker", "bool", "1", "3.1", "next", "worker_launch_prep"),
     "LOOP_WORKER_HOOKS": _k("Worker", "bool", "1", "3.1", "next", "worker_launch_prep"),
     "LOOP_WORKER_PLUGINS_DROP": _k("Worker", "names", "", "3.1", "next", "worker_launch_prep"),
+    # FEATURES § 15.5 (S032): brief mode for programs with a brief; 0 = workers read as in 4.1
+    "LOOP_BRIEF": _k("Worker", "bool", "1", "4.2", "next", "worker_launch_prep"),
+    # FEATURES § 16.5 (S037): project knowledge files (loop/knowledge/) used when present; 0 = left alone
+    "LOOP_KNOWLEDGE": _k("Worker", "bool", "1", "4.2", "next", "worker_launch_prep"),
     # FEATURES § 1.7 (S026): worker sandbox, read by engine/sandbox.py at attempt start; `off` = 3.x argv
     "LOOP_SANDBOX": _k("Safety", "enum", "off", "4.0", "attempt start", "worker_launch_prep",
                        choices=("off", "repo", "strict", "process", "container")),
@@ -143,15 +147,20 @@ CATALOGUE = {
     "LOOP_LIMIT_FALLBACK": _k("Throughput", "agentrung", "", "4.1", "next", "fallback_ok, limit wait"),
     "LOOP_LIMIT_FALLBACK_MAX_RUNG": _k("Throughput", "rung", "sonnet-high", "4.1", "next", "fallback_ok"),
     "LOOP_AGENT_PRICES": _k("Throughput", "prices", "", "4.1", "next", "fallback.py price"),
+    # FEATURES § 14.2 (S007): block clock; 0 = off (no blocked.py call, the 4.1 waits)
+    "LOOP_BLOCK_AFTER": _k("Throughput", "duration", "5m", "4.2", "next", "block clock (blocked.py tick)",
+                           lo=5, hi=24 * H, zero_ok=True),
     # FEATURES § 7.9 (S015): read by engine/notify.py at the next event; LOOP_NOTIFY=off = the runner never calls it
     "LOOP_NOTIFY": _k("Notifications", "enum", "off", "4.1", "next", "notify_bg", choices=("off", "on")),
     "LOOP_NOTIFY_CHANNELS": _k("Notifications", "names", "", "4.1", "next", "notify.py",
                                choices=("ntfy", "telegram", "email", "desktop", "webhook")),
     "LOOP_NOTIFY_EVENTS": _k("Notifications", "names",
-                             "program_done all_done stuck deferred owner_queue env_fault runner_stopped", "4.1", "next",
+                             "program_done all_done stuck deferred owner_queue env_fault runner_stopped "
+                             "blocked waiting_blocked", "4.1", "next",
                              "notify.py", choices=("step_done", "program_done", "all_done", "stuck", "deferred",
                                                    "owner_queue", "verify_failed", "usage_wait", "env_fault",
-                                                   "runner_stopped", "merge_conflict", "limit_fallback")),
+                                                   "runner_stopped", "merge_conflict", "limit_fallback",
+                                                   "blocked", "skip_ahead", "unblocked", "waiting_blocked")),
     "LOOP_NOTIFY_DETAIL": _k("Notifications", "enum", "ids", "4.1", "next", "notify.py", choices=("ids", "full")),
     "LOOP_NOTIFY_RATE": _k("Notifications", "int", "6", "4.1", "next", "notify.py", lo=1, hi=60),
     "LOOP_NOTIFY_DIGEST": _k("Notifications", "duration", "1h", "4.1", "next", "notify.py", lo=60, hi=24 * H),
@@ -1033,7 +1042,8 @@ def delete_preset(name):
 START_LOCK_WAIT = 10                  # seconds apply waits for loop/.state/start.lock (start.sh waits 30)
 TASK_ACTIONS = ("note", "append-step", "defer", "undefer", "undo-step")  # edit loop/TASKS.md, committed
 QUEUE_ACTIONS = ("queue-reorder", "queue-hold", "queue-release", "queue-remove", "queue-restore")  # gitignored
-REQUEST_ACTIONS = TASK_ACTIONS + QUEUE_ACTIONS + ("queue-program", "queue-edit", "save-defaults")
+PROBLEM_ACTIONS = ("retry-now", "resolve", "skip")  # FEATURES § 14.7: blocked steps; the runner applies them
+REQUEST_ACTIONS = TASK_ACTIONS + QUEUE_ACTIONS + ("queue-program", "queue-edit", "save-defaults") + PROBLEM_ACTIONS
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
 PHASE_RE = re.compile(r"^T[0-9]{1,3}[a-z]?\Z")
 PHASE_HEAD_RE = re.compile(r"^## (T[0-9]{1,3}[a-z]?) —")
@@ -1806,7 +1816,120 @@ def _check(loop_dir, action, args, lines, running_check=True):
         return _check_queue_edit(loop_dir, args)
     if action == "save-defaults":
         return _check_save_defaults(loop_dir, args)
+    if action in PROBLEM_ACTIONS:
+        return _check_problem(loop_dir, action, args, lines, running_check)
     raise ControlError(f"unknown request action {action!r} (one of {', '.join(REQUEST_ACTIONS)})")
+
+
+# ---- problem actions (FEATURES § 14.4, § 14.7): retry-now, resolve, skip of blocked steps --------------------
+
+def blocked_entries(loop_dir, program=None):
+    """loop/.state/blocked.json as {step: entry}; a file of another program counts as empty."""
+    try:
+        d = json.loads((state_dir(loop_dir) / "blocked.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(d, dict) or (program and d.get("program") and d.get("program") != program):
+        return {}
+    return {e["step"]: e for e in d.get("blocked") or [] if isinstance(e, dict) and isinstance(e.get("step"), str)}
+
+
+def _block_after_off(loop_dir):
+    try:
+        return duration_secs(str(get_value(loop_dir, "LOOP_BLOCK_AFTER") or "0")) == 0
+    except (ControlError, ValueError, TypeError):
+        return False
+
+
+def _check_problem(loop_dir, action, args, lines, running_check=True):
+    program = active_program(lines) if lines is not None else None
+    blocked = blocked_entries(loop_dir, program)
+    wait = _read_kv(state_dir(loop_dir) / "wait") or {}
+    if action == "retry-now":
+        if not args.get("step"):
+            if not blocked and not wait.get("kind"):
+                raise ControlError("nothing to retry: no step is blocked and the runner does not wait")
+            return {}
+        sid = _step_id(args.get("step"))
+        waits_on = wait.get("kind") in ("env", "blocked") and _running_step(loop_dir, program) in (None, sid)
+        if sid not in blocked and not (waits_on and wait.get("kind") == "env"):
+            raise ControlError(f"{sid} is not blocked")
+        return {"step": sid}
+    sid = _step_id(args.get("step"))
+    if action == "resolve":
+        if sid not in blocked:
+            raise ControlError(f"{sid} is not blocked")
+        return {"step": sid, "reason": _one_line(args.get("reason") or "owner resolved", "reason", REASON_MAX)}
+    # skip
+    if not args.get("reason"):
+        raise ControlError("skip needs --reason (why the step is set aside)")
+    reason = _one_line(args.get("reason"), "reason", REASON_MAX)
+    if lines is None:
+        raise ControlError("loop/TASKS.md is missing")
+    _, mark = _find_step(lines, sid)
+    if mark != " ":
+        raise ControlError(f"{sid} is {'done' if mark == 'x' else 'deferred'}")
+    if sid in blocked:
+        raise ControlError(f"{sid} is already blocked")
+    if running_check and runner_active(loop_dir) and any(
+            k.get("step") == sid and k.get("started") for k in _running_kvs(loop_dir)):
+        raise ControlError(f"{sid} is running: kill it first (mode retry), then skip")
+    if _block_after_off(loop_dir):
+        raise ControlError("skip-ahead is off (LOOP_BLOCK_AFTER=0)")
+    return {"step": sid, "reason": reason}
+
+
+def problem_actions_path(loop_dir):
+    """The runner's hand-over file: one `<action>\t<step|->\t<actor>\t<reason>` line per applied request."""
+    return state_dir(loop_dir) / "problem-actions"
+
+
+def _blocked_py(loop_dir):
+    for eng in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine"), str(Path(loop_dir) / "engine")):
+        if os.path.isfile(os.path.join(eng, "blocked.py")):
+            return os.path.join(eng, "blocked.py")
+    raise ControlError("this loop has no engine/blocked.py (kit 4.2 or later)")
+
+
+def _apply_problem(loop_dir, req, applier, args, lines):
+    """retry-now and skip: the runner only (written to its hand-over file); resolve: the runner, or here with no
+    runner (blocked.py clear, the UNBLOCKED PROGRESS entry, committed; the next start runs the step)."""
+    a = req["action"]
+    clean = lambda t: " ".join(str(t or "").split())
+    if applier == "runner":
+        p = problem_actions_path(loop_dir)
+        old = p.read_text(encoding="utf-8") if p.is_file() else ""
+        loop_os.write_text(p.with_name("problem-actions.tmp"), old + "\t".join(
+            (a, args.get("step") or "-", clean(req.get("actor")) or "owner", clean(args.get("reason")))) + "\n")
+        loop_os.replace(p.with_name("problem-actions.tmp"), p)
+        return "ok", f"{a} {args.get('step') or 'all'}: handed to the runner"
+    if a != "resolve":
+        return "pending", f"waiting: the runner applies {a} (none is active; its next start does)"
+    program = active_program(lines) if lines is not None else ""
+    sid = args["step"]
+    prog = Path(loop_dir) / "PROGRESS.md"
+    prog_rel = _rel(loop_dir, prog)
+    if prog.exists() and _git(loop_dir, "diff", "--quiet", "HEAD", "--", prog_rel, check=False).returncode != 0:
+        return "pending", f"waiting: {prog_rel} has uncommitted changes"
+    since = (blocked_entries(loop_dir, program).get(sid) or {}).get("since")
+    secs = max(0, int(time.time() - since)) if isinstance(since, (int, float)) else 0
+    r = subprocess.run([sys.executable, "-B", _blocked_py(loop_dir), "clear", "--state",
+                        str(state_dir(loop_dir) / "blocked.json"), "--program", program or "", "--step", sid],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return "failed", f"blocked.py clear: {(r.stderr or r.stdout).strip()[:200]}"
+    ret = state_dir(loop_dir) / "returning"
+    rows = [x for x in (ret.read_text(encoding="utf-8").splitlines() if ret.is_file() else [])
+            if not x.startswith(f"{program} {sid} ")]
+    loop_os.write_text(ret, "".join(x + "\n" for x in rows + [f"{program} {sid} {secs}"]))
+    stamp = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+    msg = f"chore(loop): unblocked {sid}"
+    _commit_marker(loop_dir, msg, [prog_rel])
+    old = prog.read_text(encoding="utf-8") if prog.is_file() else ""
+    did = "owner resolved" if args["reason"] == "owner resolved" else f"owner resolved: {args['reason']}"
+    loop_os.write_text(prog, old + f"\n### {sid} — UNBLOCKED — {stamp}\n- Did: {did}\n"
+                       "- Handoff: runs next; parked files come back first\n")
+    return _commit_paths(loop_dir, req, applier, msg, f"step {sid}: {args['reason']}", [prog_rel])
 
 
 # ---- rung overrides (CONTROLS § 7.3, § 8.2): overlay data, no request, no commit ---------------------
@@ -1907,12 +2030,12 @@ def make_request(loop_dir, action, args, source="cli", actor=None):
         norm = _check(loop_dir, action, args, lines)
     except ControlError as e:
         audit(loop_dir, "request", action, None, _cut(json.dumps(args, ensure_ascii=False, sort_keys=True)),
-              result=f"rejected: {e}", src=src or "cli")
+              result=f"rejected: {e}", src=src or "cli", actor=actor or _actor())
         raise
     req = {"id": _request_id(), "action": action, "args": norm, "source": src, "actor": actor or _actor(),
            "created": round(time.time(), 6), "program": active_program(lines) if lines is not None else None}
     _write_json(requests_dir(loop_dir) / (req["id"] + ".json"), req)
-    audit(loop_dir, "request", action, None, _cut_args(norm), result="ok", rid=req["id"], src=src)
+    audit(loop_dir, "request", action, None, _cut_args(norm), result="ok", rid=req["id"], src=src, actor=req["actor"])
     return req
 
 
@@ -1992,6 +2115,73 @@ def _drop_state_rows(loop_dir, program, sid):
         loop_os.replace(tmp, p)
 
 
+def _deps_module():
+    """engine/deps.py (kit 4.2, FEATURES § 14.1) next to this controls.py, or None (an older loop)."""
+    eng = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
+    if not os.path.isfile(os.path.join(eng, "deps.py")):
+        return None
+    if eng not in sys.path:
+        sys.path.insert(0, eng)
+    try:
+        import deps
+    except Exception:
+        return None
+    return deps if hasattr(deps, "Graph") else None
+
+
+def _dependents_line(lines, sid):
+    """lib.sh step_dependents: the ids on the old `  - Dependents:` lines under SID, in order, once each."""
+    i, _ = _find_step(lines, sid)
+    out = []
+    for line in lines[i + 1:_block_end(lines, i)]:
+        if line.startswith("  - Dependents:"):
+            for d in re.findall(r"S[0-9]+[a-z0-9]*", line[len("  - Dependents:"):]):
+                if d not in out:
+                    out.append(d)
+    return out
+
+
+def _defer_set(loop_dir, lines, sid):
+    """run_loop.sh defer_step's set: (own, dependents). own = SID and its open SIDdx; dependents = the open steps
+    of the dependency graph that depend on SID (the old Dependents line adds edges there), or, without
+    engine/deps.py, the open ids on that line (4.1)."""
+    marks = {s: m for _, s, m in _steps(lines)}
+    deps = _deps_module()
+    deps_ids = None
+    if deps is not None:
+        try:
+            sdir = state_dir(loop_dir) / "serial"
+            serial = {n for n in os.listdir(sdir) if re.match(r"^S[0-9a-z]+$", n)} if sdir.is_dir() else set()
+            deps_ids = deps.Graph("".join(lines), serial=serial).dependents(sid)
+        except Exception:
+            deps_ids = None
+    if deps_ids is None:
+        deps_ids = _dependents_line(lines, sid)
+    own = [x for x in (sid, f"{sid}dx") if marks.get(x) == " "]
+    return own, [d for d in deps_ids if d != f"{sid}dx" and d not in own and marks.get(d) == " "]
+
+
+def _newest_deferred(lines, i):
+    """The reason of the newest `  - Deferred <date>: <reason>` line under step line I, or None."""
+    got = None
+    for line in lines[i + 1:_block_end(lines, i)]:
+        m = re.match(r"^  - Deferred [^:]*: (.*)$", line.rstrip("\n"))
+        if m:
+            got = m.group(1)
+    return got
+
+
+def _undefer_set(lines, sid):
+    """SID, its deferred SIDdx and every `- [~]` step whose newest Deferred line says `depends on deferred SID`."""
+    out = []
+    for i, s, m in _steps(lines):
+        if m != "~":
+            continue
+        if s in (sid, f"{sid}dx") or _newest_deferred(lines, i) == f"depends on deferred {sid}":
+            out.append(s)
+    return out
+
+
 def _edit(loop_dir, req, lines):
     """Make REQ's change to LINES. Returns (new lines, extra paths {rel: new text}, commit body)."""
     a, args = req["action"], req["args"]
@@ -2020,8 +2210,17 @@ def _edit(loop_dir, req, lines):
         i, _ = _find_step(lines, sid)
         program = active_program(lines)
         text = _step_text(lines[i])
-        lines[i] = "- [~]" + lines[i][5:]
-        lines.insert(_block_end(lines, i), f"  - Deferred {today}: {args['reason']}\n")
+        own, deps = _defer_set(loop_dir, lines, sid)
+        for ids, why in ((own, args["reason"]), (deps, f"depends on deferred {sid}")):
+            for x in ids:
+                j, _ = _find_step(lines, x)
+                lines[j] = "- [~]" + lines[j][5:]
+                lines.insert(_block_end(lines, j), f"  - Deferred {today}: {why}\n")
+        req["args"]["_cascade"] = own + deps
+        parked = ""
+        if _git(loop_dir, "show-ref", "--verify", "--quiet", f"refs/heads/loop/parked/{sid}",
+                check=False).returncode == 0:
+            parked = f"; its parked work is on branch loop/parked/{sid}"
         done_n = sum(1 for _, _, m in _steps(lines) if m == "x")
         total = len(_steps(lines))
         q = _owner_queue_rel(loop_dir)
@@ -2030,15 +2229,18 @@ def _edit(loop_dir, req, lines):
         if old and not old.endswith("\n"):
             old += "\n"
         extra[q] = old + (f"- {today} · {text or sid} · {program} {sid} · owner: review the deferred step, its "
-                          f"diagnosis {sid}dx and dependents none · meanwhile: {done_n}/{total} steps of "
+                          f"diagnosis {sid}dx and dependents {' '.join(deps) or 'none'}{parked} · meanwhile: {done_n}/{total} steps of "
                           f"{program} completed; the runner moved on\n")
         body = f"step {sid}: {args['reason']}"
     elif a == "undefer":
         sid = args["step"]
-        i, _ = _find_step(lines, sid)
-        lines[i] = "- [ ]" + lines[i][5:]
-        lines.insert(_block_end(lines, i), f"  - Undeferred {today} by owner\n")
-        body = f"step {sid}"
+        ids = _undefer_set(lines, sid)
+        for x in ids:
+            j, _ = _find_step(lines, x)
+            lines[j] = "- [ ]" + lines[j][5:]
+            lines.insert(_block_end(lines, j), f"  - Undeferred {today} by owner\n")
+        req["args"]["_cascade"] = ids
+        body = f"step {sid}" + (f" (with {' '.join(x for x in ids if x != sid)})" if len(ids) > 1 else "")
     else:
         raise ControlError(f"unknown request action {a!r}")
     return lines, extra, body
@@ -2100,10 +2302,31 @@ def _apply_one(loop_dir, req, applier):
         t = p.with_name(p.name + ".tmp")
         loop_os.write_text(t, text)
         loop_os.replace(t, p)
+    cascade = req["args"].get("_cascade") or []
     if req["action"] in ("defer", "undefer"):
-        _drop_state_rows(loop_dir, program, req["args"]["step"])
+        for x in cascade or [req["args"]["step"]]:
+            _drop_state_rows(loop_dir, program, x)
     # on a failed commit the marker stays: the runner's next start commits exactly these paths
-    return _commit_paths(loop_dir, req, applier, msg, body, paths)
+    res = _commit_paths(loop_dir, req, applier, msg, body, paths)
+    if req["action"] == "defer" and cascade:
+        _clear_blocked(loop_dir, program, cascade)   # § 14.4: deferral wins over blocked
+    return res
+
+
+def _clear_blocked(loop_dir, program, ids):
+    """blocked.py clear of IDS (deferred steps leave loop/.state/blocked.json); a missing file or module: nothing."""
+    bj = state_dir(loop_dir) / "blocked.json"
+    if not bj.is_file():
+        return
+    try:
+        bpy = _blocked_py(loop_dir)
+    except ControlError:
+        return
+    r = subprocess.run([sys.executable, "-B", bpy, "clear", "--state", str(bj), "--program", program or "",
+                        "--step", ",".join(ids)], capture_output=True, text=True)
+    if r.returncode != 0:
+        audit(loop_dir, "apply", "defer", "", "", result=f"blocked.py clear failed: "
+              f"{(r.stderr or r.stdout).strip()[:200]}")
 
 
 def _commit_paths(loop_dir, req, applier, msg, body, paths):
@@ -2152,6 +2375,11 @@ def _apply_other(loop_dir, req, applier):
         args = _check(loop_dir, a, req.get("args"), lines)
     except ControlError as e:
         return "failed", str(e)
+    if a in PROBLEM_ACTIONS:
+        try:
+            return _apply_problem(loop_dir, req, applier, args, lines)
+        except (ControlError, OSError) as e:
+            return "failed", str(e)
     q = queue_dir(loop_dir)
     if a == "queue-reorder":
         try:
@@ -2275,7 +2503,8 @@ def _run_pending(loop_dir, applier):
             if status == "ok":
                 res["applied"] += 1
                 done = {k: v for k, v in req.items() if k != "waiting"}
-                key = "commit" if req.get("action") in TASK_ACTIONS + ("save-defaults",) else "info"
+                key = "commit" if req.get("action") in TASK_ACTIONS + ("save-defaults", "resolve") and \
+                    not str(info).endswith("handed to the runner") else "info"
                 _finish(loop_dir, done, "done", result="ok", applied_by=applier, finished=now, **{key: info})
                 audit(loop_dir, "apply", req.get("action"), None, _cut_args(req.get("args")), result="ok",
                       rid=req.get("id"), src=src, **{key: _cut(info)})
@@ -3096,9 +3325,11 @@ def action_kill(loop_dir, mode, step):
         _step_id(step)
         # parallel mode (FEATURES § 5.6): "Kill now…" targets one step; each worker's watchdog matches its own
         running = [k for k in _running_kvs(loop_dir) if k.get("started")] if runner_active(loop_dir) else []
+        cur = next((k for k in running if k["step"] == step), None)
+        if cur is None and step in blocked_entries(loop_dir):
+            raise ConflictError(f"{step} is not running; use skip, resolve or defer")
         if not running:
             raise ConflictError("no step is running")
-        cur = next((k for k in running if k["step"] == step), None)
         if cur is None:
             raise ConflictError(f"step {step} is not running (running: {', '.join(k['step'] for k in running)})")
         old = _read_kv(state_dir(loop_dir) / "owner_kill")
@@ -3273,8 +3504,8 @@ def main(argv=None):
     p.add_argument("--at", choices=("step", "program"))
     p.add_argument("--cancel", action="store_true")
     p = sub.add_parser("schedule", add_help=False,
-                       help="pause, stop, resume or start the runner at a time or after a step: "
-                            "add|list|cancel|due (schedule --help)")
+                       help="pause, stop, resume or start the runner at a time or after a step, or retry, "
+                            "resolve or skip a blocked step at a time: add|list|cancel|due (schedule --help)")
     p.add_argument("-h", "--help", dest="s_help", action="store_true", help="the kinds and options")
     p.add_argument("rest", nargs=argparse.REMAINDER)   # parsed by engine/scheduled.py
     p = sub.add_parser("get", help="print the effective value of KEY")
@@ -3300,7 +3531,7 @@ def main(argv=None):
     p = sub.add_parser("request", help="queue an owner action on loop/TASKS.md, then apply it unless a runner "
                                        "is active (it applies it between attempts)")
     p.add_argument("action", choices=REQUEST_ACTIONS)
-    p.add_argument("--step", help="step id (note, defer, undefer)")
+    p.add_argument("--step", help="step id (note, defer, undefer, retry-now, resolve, skip)")
     p.add_argument("--order", nargs="+", help="queue-reorder: every queued entry, in the new order")
     p.add_argument("--entry", help="queue-hold|release|remove|restore: the queue file name")
     p.add_argument("--slug", help="queue-program: the new program's slug (steps via --text/--text-file/stdin)")
@@ -3309,7 +3540,7 @@ def main(argv=None):
     p.add_argument("--context", action="store_true", help="note: at the end of '## Context loading'")
     p.add_argument("--text", help="note or step text (else --text-file, else stdin)")
     p.add_argument("--text-file", type=Path)
-    p.add_argument("--reason", help="defer, undo-step: why (at most 200 characters)")
+    p.add_argument("--reason", help="defer, undo-step, resolve, skip: why (at most 200 characters)")
     p.add_argument("--force", action="store_true",
                    help="undo-step: override the refusals for later steps on the same files and done inserted steps")
     p.add_argument("--source", default="cli", choices=("web", "cli"))

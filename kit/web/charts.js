@@ -293,7 +293,7 @@
     return null;
   }
   var WAIT_NAMES = { usage_wait: "usage limit", env_fault: "environment fault", stopped: "runner stopped", hold: "owner hold",
-    window: "outside run window", slot: "waiting for a slot", guard: "guard" };
+    window: "outside run window", slot: "waiting for a slot", guard: "guard", blocked: "waiting on blocked steps" };
   function waitLine(w) { var k = WAIT_NAMES[w.kind] || w.kind || "wait"; return "Wait (" + k + ")" + (w.text ? ": " + w.text : ""); }
   function stepLines(st) { // st = [id, title, rung, secs, est_secs, attempts] (CHARTS § 5.1 `steps`)
     if (!st) return [];
@@ -569,7 +569,60 @@
       (!snapProgram || snapProgram === progSlug);
   }
 
+  // Reading and working time (FEATURES § 17.4–17.5): level fields add up, ratios come from the sums.
+  var RW_SUMS = ["read_secs", "work_secs", "read_tokens", "work_tokens", "orient_secs", "orient_tokens", "read_turns", "work_turns"];
+  var RW_COUNTS = ["attempts", "rw_attempts", "rw_timed", "rw_pending"];
+  function rwInt(v) { return typeof v === "number" && isFinite(v) ? v : null; }
+  function rwRatios(l) {
+    [["read_pct_time", "read_secs", "work_secs"], ["read_pct_tokens", "read_tokens", "work_tokens"]].forEach(function (k) {
+      var x = l[k[1]], y = l[k[2]];
+      l[k[0]] = x !== null && y !== null && x + y > 0 ? x / (x + y) : null;
+    });
+    return l;
+  }
+  function rwMerge(levels) { // one level from several (topic from steps, build from programs)
+    var l = {};
+    RW_SUMS.forEach(function (k) { l[k] = null; });
+    RW_COUNTS.forEach(function (k) { l[k] = 0; });
+    (levels || []).forEach(function (x) {
+      if (!x || typeof x !== "object") return;
+      RW_SUMS.forEach(function (k) { var v = rwInt(x[k]); if (v !== null) l[k] = (l[k] || 0) + v; });
+      RW_COUNTS.forEach(function (k) { l[k] += rwInt(x[k]) || 0; });
+    });
+    return rwRatios(l);
+  }
+  // One cell of the table: {text, title}. kind "time" | "tokens" | "pct"; fmt formats a time or token value.
+  // "" without attempts, "…" while attempts wait for the server, "n/a" without data, a trailing "*" when partial.
+  function rwCell(l, field, kind, fmt) {
+    if (!l || !l.attempts) return { text: "", title: "" };
+    var have = kind === "time" ? l.rw_timed || 0 : l.rw_attempts || 0, miss = l.attempts - have - (l.rw_pending || 0);
+    var why = miss > 0 ? miss + " of " + l.attempts + " attempts have no transcript" : "";
+    if (l.rw_pending) return { text: "…", title: l.rw_pending + " of " + l.attempts + " attempts not read yet" };
+    var v = kind === "pct" ? null : l[field];
+    if (kind === "pct") {
+      var t = l.read_pct_time, k = l.read_pct_tokens;
+      if (t === null && k === null) return { text: "n/a", title: "no transcript: the attempts' session transcripts are gone" };
+      var p = function (x) { return x === null ? "n/a" : String(Math.round(100 * x)); };
+      return { text: p(t) + " · " + p(k) + ((l.rw_timed || 0) < l.attempts ? "*" : ""),
+        title: "reading share by time " + (t === null ? "n/a" : (100 * t).toFixed(1) + "%") + " · by tokens " +
+          (k === null ? "n/a" : (100 * k).toFixed(1) + "%") + (why ? "; " + why : "") };
+    }
+    if (v === null || v === undefined) return { text: "n/a", title: "no transcript: the attempts' session transcripts are gone" };
+    var turns = field.indexOf("read") === 0 ? l.read_turns : field.indexOf("work") === 0 ? l.work_turns : null;
+    return { text: fmt(v) + (have < l.attempts ? "*" : ""),
+      title: (kind === "time" ? v + " s" : v + " tokens") + (turns !== null && turns !== undefined ? " · " + turns + " turns" : "") +
+        (why ? "; " + why + " (the sum covers the others)" : "") };
+  }
+  // Column picker state (localStorage loopweb.treecols): {key: false} for hidden columns; junk = all shown.
+  function colsParse(raw, keys) {
+    var o = null, out = {};
+    try { o = JSON.parse(raw || "null"); } catch (e) { o = null; }
+    (keys || []).forEach(function (k) { out[k] = !(o && typeof o === "object" && !Array.isArray(o) && o[k] === false); });
+    return out;
+  }
+
   var api = {
+    rwMerge: rwMerge, rwCell: rwCell, colsParse: colsParse,
     stepFinishing: stepFinishing,
     workOf: workOf, workFill: workFill, workSum: workSum, workFrac: workFrac,
     legendLayout: legendLayout,

@@ -124,7 +124,19 @@
   var STEP_RE = /^S[0-9a-z]{1,16}$/, SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/, PLAT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
   var HOURS_RE = /^\d{1,3}(\.\d{1,2})?$/, MAX_AHEAD = 30 * DAY;
   var VERBS = { "pause-at": "pause at", "resume-at": "resume at", "start-at": "start at", "pause-after-step": "pause after",
-    "stop-after-step": "stop after", "resume-after": "resume after" };
+    "stop-after-step": "stop after", "resume-after": "resume after", "retry-now": "retry now", "resolve": "resolve", "skip": "skip" };
+  // Scheduled problem actions (FEATURES § 14.7, S023b): retry-now [step], resolve <step> [reason], skip <step> <reason>.
+  var PROBLEM_KINDS = { "retry-now": true, "resolve": true, "skip": true }, REASON_MAX = 200;
+  function problemArgs(f, a) {
+    var what = f.what, step = typeof f.step === "string" ? f.step.trim() : "";
+    var reason = typeof f.reason === "string" ? f.reason.replace(/\s+/g, " ").trim() : "";
+    if (step) { if (!STEP_RE.test(step)) return "Step: pick a step from the list"; a.step = step; }
+    else if (what !== "retry-now") return "Step: pick a step from the list";
+    if (what === "skip" && !reason) return "Reason: say why the step is set aside";
+    if (reason.length > REASON_MAX) return "Reason: at most " + REASON_MAX + " characters";
+    if (reason && what !== "retry-now") a.reason = reason;
+    return null;
+  }
   function list_(a) { return Array.isArray(a) ? a : []; }
   function programs_(tree) { return list_(tree && typeof tree === "object" ? tree.programs : null).filter(function (p) { return p && typeof p === "object"; }); }
   // The step picker: running and pending steps of the active program (a done or deferred step is refused).
@@ -175,7 +187,8 @@
   function schedRequest(f, nowEpoch) {
     if (!f || typeof f !== "object") return { error: "Pick what to do and when" };
     var what = f.what, when = f.when, args = {}, err, t;
-    var ok = { pause: ["now", "time", "step", "program"], stop: ["step"], resume: ["now", "time", "other"], start: ["now", "time", "other"] };
+    var ok = { pause: ["now", "time", "step", "program"], stop: ["step"], resume: ["now", "time", "other"], start: ["now", "time", "other"],
+      "retry-now": ["time"], resolve: ["time"], skip: ["time"] };
     if (!ok[what] || ok[what].indexOf(when) < 0) return { error: "Pick what to do and when" };
     if (what === "pause" && when === "now") {
       err = pauseFor(f, nowEpoch, args);
@@ -187,7 +200,8 @@
     if (when === "time") {
       t = timeArg(f.at, nowEpoch, "Time");
       if (t.error) return { error: t.error };
-      a.kind = what + "-at"; a.args = [t.value];
+      a.kind = PROBLEM_KINDS[what] ? what : what + "-at"; a.args = [t.value];
+      if (PROBLEM_KINDS[what]) { err = problemArgs(f, a); if (err) return { error: err }; }
     } else if (when === "step") {
       if (typeof f.step !== "string" || !STEP_RE.test(f.step)) return { error: "Step: pick a step from the list" };
       a.kind = what + "-after-step"; a.args = [f.step];
@@ -217,6 +231,12 @@
       return "Pause the runner " + when() + ", until released.";
     }
     if (act === "pause" || a.kind === "pause-at" || a.kind === "pause-after-step") return pause();
+    if (a.kind === "retry-now") return "At " + f(+v[0]) + (a.step ? ", check blocked step " + a.step + " again (retry now)."
+      : ", check every blocked step again and end the current wait (retry now).");
+    if (a.kind === "resolve") return "At " + f(+v[0]) + ", mark blocked step " + a.step + " resolved: it runs next without a check."
+      + (a.reason ? " Reason: " + a.reason.replace(/\.$/, "") + "." : "");
+    if (a.kind === "skip") return "At " + f(+v[0]) + ", set step " + a.step + " aside (skip): the steps that do not depend on it run first. Reason: "
+      + String(a.reason || "").replace(/\.$/, "") + ".";
     if (act === "stop-after-program") return "Stop the runner when the current phase is finished; it stays stopped until you resume it.";
     if (act === "resume") return "Resume or start the runner now.";
     if (a.kind === "stop-after-step") return "Stop the runner right after step " + v[0] + " is done; it stays stopped until you resume it.";
@@ -236,14 +256,115 @@
     return pend.concat(rest).map(function (r) {
       var p = r.state === "pending";
       return { id: String(r.id || ""), state: String(r.state || ""), cancel: p,
-        text: VERBS[r.kind] + " " + (typeof r.at === "number" && r.at > 0 ? f(r.at) : String(r.args || "")) + (r.note ? " — " + r.note : ""),
+        text: VERBS[r.kind] + " " + (PROBLEM_KINDS[r.kind] && r.step ? r.step + " " : "") + (PROBLEM_KINDS[r.kind] ? "at " : "")
+          + (typeof r.at === "number" && r.at > 0 ? f(r.at) : String(r.args || "")) + (PROBLEM_KINDS[r.kind] && r.reason ? " (" + r.reason + ")" : "")
+          + (r.note ? " — " + r.note : ""),
         result: p ? "" : String(r.result || r.state || "") };
     });
+  }
+
+  // ---------- problems (FEATURES § 14.6, § 14.8): banner lines, step-row badges, action buttons ----------
+  function pbItems(items) {
+    return list_(items).filter(function (p) { return p && typeof p === "object" && typeof p.id === "string" && p.id; });
+  }
+  function problemsAlarming(items) {
+    return pbItems(items).filter(function (p) { return p.severity === "red" || p.severity === "amber"; });
+  }
+  // The red and amber problem ids, sorted: the banner's "Hide" lasts until this set changes.
+  function problemsKey(items) { return problemsAlarming(items).map(function (p) { return p.id; }).sort().join("|"); }
+  // Changes when a problem starts, ends or changes its reason, since or next check: the page then refetches details.
+  function problemsSig(items) {
+    return pbItems(items).map(function (p) {
+      return [p.id, p.since || "", p.reason || "", p.next_check || "", (p.held_up || []).join(",")].join("\u0001");
+    }).join("\u0002");
+  }
+  function cutText(s, n) { s = String(s == null ? "" : s); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
+  // The banner: null without a red or amber problem; else its colour, at most `max` (3) lines
+  // `<label> · <step> <title, 60> · <age> · <now>`, the rest counted, and whether "Hide" collapsed it.
+  function bannerView(items, opts) {
+    var o = opts || {}, al = problemsAlarming(items), max = o.max || 3;
+    if (!al.length) return null;
+    var age = typeof o.age === "function" ? o.age : null, key = problemsKey(items);
+    var lines = al.slice(0, max).map(function (p) {
+      var parts = [String(p.label || p.kind || "Problem")];
+      if (p.step) parts.push(String(p.step) + (p.title ? " " + cutText(p.title, 60) : ""));
+      if (age && typeof p.since === "number" && p.since > 0) parts.push(age(p.since));
+      if (p.now) parts.push(String(p.now));
+      return { id: p.id, step: p.step || null, severity: p.severity, text: parts.join(" · ") };
+    });
+    return { severity: al.some(function (p) { return p.severity === "red"; }) ? "red" : "amber", lines: lines,
+      more: al.length - lines.length, key: key, collapsed: !!o.hidden && o.hidden === key,
+      summary: al.length + (al.length === 1 ? " problem" : " problems") };
+  }
+  var BADGE = { // kind → [text, class, rank]; rank: lower = more severe
+    blocked: ["blocked", "pb-red", 0], stuck: ["stuck", "pb-red", 0], env_fault: ["env fault", "pb-red", 0],
+    diagnosing: ["diagnosing", "pb-amber", 2], killed: ["killed", "pb-amber", 2], merge_conflict: ["conflict", "pb-amber", 2],
+    deferred: ["deferred", "pb-grey", 3], escalation: ["escalated", "pb-info", 4] };
+  // {step id: {badges: [at most 2, most severe first], tip: every label}} for the steps list.
+  // opts.skipAhead = {running id: [blocked ids]} (the running step picked past blocked ones).
+  function stepBadges(items, opts) {
+    var all = {}, holders = {}, order = [];
+    function put(sid, text, cls, rank, tip) {
+      if (!sid) return;
+      if (!all[sid]) { all[sid] = []; order.push(sid); }
+      if (all[sid].some(function (b) { return b.text === text; })) return;
+      all[sid].push({ text: text, cls: cls, rank: rank, tip: tip || "", n: all[sid].length });
+    }
+    pbItems(items).forEach(function (p) {
+      var b = BADGE[p.kind];
+      if (b) put(p.step, b[0], b[1], b[2], p.reason || "");
+      if (p.kind === "blocked" && p.detail && p.detail.parked) {
+        put(p.step, "parked", "pb-red-outline", 1, "work parked on " + (p.detail.parked.ref || "loop/parked/" + p.step));
+      }
+      if ((p.kind === "blocked" || p.kind === "deferred") && p.step) {
+        list_(p.held_up).forEach(function (h) {
+          if (!holders[h]) holders[h] = [];
+          if (holders[h].indexOf(p.step) < 0) holders[h].push(p.step);
+        });
+      }
+    });
+    Object.keys(holders).forEach(function (h) {
+      if ((all[h] || []).some(function (b) { return b.text === "blocked"; })) return;
+      put(h, "held up", "pb-amber", 2, "held up by " + holders[h].join(", "));
+    });
+    var sa = (opts && opts.skipAhead) || {};
+    Object.keys(sa).forEach(function (sid) {
+      var ids = list_(sa[sid]);
+      put(sid, "skip ahead", "pb-blue", 3, "picked past blocked " + (ids.length ? ids.join(", ") : "steps"));
+    });
+    var out = {};
+    order.forEach(function (sid) {
+      var bs = all[sid].slice().sort(function (a, b) { return a.rank - b.rank || a.n - b.n; });
+      out[sid] = { badges: bs.slice(0, 2).map(function (b) { return { text: b.text, cls: b.cls, tip: b.tip }; }),
+        tip: bs.map(function (b) { return b.text + (b.tip ? ": " + b.tip : ""); }).join("; ") };
+    });
+    return out;
+  }
+  var PB_ACTIONS = [["retry-now", "Retry now"], ["resolve", "Mark resolved"], ["skip", "Set aside (skip)"], ["defer", "Defer"],
+    ["undefer", "Un-defer"], ["note", "Add note"]];
+  // The buttons of one problem card, in a fixed order, from its `actions` list (unknown verbs dropped).
+  function problemActions(actions) {
+    var have = list_(actions);
+    return PB_ACTIONS.filter(function (a) { return have.indexOf(a[0]) >= 0; })
+      .map(function (a) { return { verb: a[0], label: a[1], perm: "request." + a[0] }; });
+  }
+  function heldList(ids, max) {
+    var l = list_(ids).map(String), n = max || 8;
+    return { shown: l.slice(0, n), more: Math.max(0, l.length - n) };
+  }
+  var PB_SRC = { progress: "from PROGRESS.md", log: "from loop.log", tasks: "from TASKS.md", wait: "from the runner's wait",
+    owner: "from the owner", "blocked.json": "from blocked.json" };
+  function problemSource(p) {
+    if (!p || !p.reason_source) return "";
+    if (p.reason_source === "blocked.json" && p.detail && p.detail.block_kind === "probe") return "from the probe";
+    return PB_SRC[p.reason_source] || "from " + p.reason_source;
   }
 
   return { BREAK: BREAK, W_DEF: W_DEF, drawerMode: drawerMode, clampWidth: clampWidth, parseState: parseState,
     serializeState: serializeState, parseHash: parseHash, stripControlsHash: stripControlsHash,
     badgeCount: badgeCount, formKeys: formKeys, undoView: undoView, undoCanSubmit: undoCanSubmit,
     schedText: schedText, schedSteps: schedSteps, schedPrograms: schedPrograms, schedRequest: schedRequest,
-    schedSummary: schedSummary, schedRows: schedRows, W_MIN: W_MIN, W_MAX: W_MAX };
+    schedSummary: schedSummary, schedRows: schedRows, W_MIN: W_MIN, W_MAX: W_MAX,
+    problemsAlarming: problemsAlarming, problemsKey: problemsKey, problemsSig: problemsSig, bannerView: bannerView,
+    stepBadges: stepBadges, problemActions: problemActions, heldList: heldList, problemSource: problemSource };
 });

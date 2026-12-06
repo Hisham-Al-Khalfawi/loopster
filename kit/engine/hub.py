@@ -80,7 +80,8 @@ SESSION_KEYS = ("id", "session_id", "name", "kind", "state", "status", "waiting_
 ACCOUNTS_MAX = 20
 SESSIONS_MAX = 500
 ROW_KEYS = ("id", "name", "root", "found", "runner_active", "program", "step", "steps_done", "steps_total",
-            "kit_version", "runner", "done", "total", "running", "wait", "pace", "finish")
+            "kit_version", "runner", "done", "total", "running", "wait", "pace", "finish",
+            "problems", "problems_red")  # FEATURES § 14.10: red + amber, red; a 4.1 remote sends neither
 CMD_NOT_FOUND = "is not recognized as an internal or external command"
 
 

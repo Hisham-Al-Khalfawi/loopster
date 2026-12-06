@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>Loopster — hosts</title>
 <link rel="stylesheet" href="/app.css">
+<script src="/stale.js" defer></script>
 <script src="/sessions.js" defer></script>
 <script src="/drawer.js" defer></script>
 <script src="/editor.js" defer></script>
@@ -21,6 +22,8 @@
   <a class="chip" href="/">This machine's dashboard</a>
 </header>
 <main>
+  <div id="stale-banner" class="stale-banner" role="alert" hidden><span id="stale-text"></span>
+    <button id="stale-reload" class="chip" type="button">Reload page</button></div>
   <p id="hub-ro" class="hub-ro" role="note">Hosts are read-only unless both this hub and the remote machine allow control; each card shows its level.</p>
   <p id="notice" class="notice" hidden></p>
   <section id="hub-overview" aria-label="Hosts overview">

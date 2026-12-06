@@ -17,7 +17,7 @@
 set -u
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ST_SELF="$KIT/$(basename "${BASH_SOURCE[0]}")"
-SECTIONS="install runner escalation lean sandbox metrics watchdog autostart resume faults stuck status markers status-data texts web controls kill upgrade policy web-server config verification parallel agents notify schedule tokens"
+SECTIONS="install runner escalation lean sandbox metrics watchdog autostart resume faults blocked skipahead brief stuck status markers status-data texts web controls kill upgrade policy web-server config verification parallel agents notify schedule tokens"
 
 st_desc() {
   case "$1" in
@@ -31,6 +31,9 @@ st_desc() {
     autostart) echo "autostart.sh manages only this repo's crontab lines (3e)" ;;
     resume) echo 'resume of an interrupted attempt (3f)' ;;
     faults) echo 'environment faults (3g)' ;;
+    blocked) echo 'block clock, parking, skip ahead, return and waiting on blocked in run_loop.sh (4.2 S009-S010)' ;;
+    skipahead) echo 'skip-ahead integration on a 6-step program: diamond, independent branch (4.2 S012)' ;;
+    brief) echo 'program briefs: new_program --brief, stale check, prompt and environment, metrics, promotion, archive; knowledge pointers, LOOP_KNOWLEDGE (4.2 S030, S037)' ;;
     stuck) echo 'stuck steps, diagnose, defer (3h)' ;;
     status) echo 'start.sh --status and status.py facts (3i)' ;;
     markers) echo 'runner-commit marker, tick detection (3j, 3k, 3k2)' ;;
@@ -407,9 +410,9 @@ printf '# Loop tasks — stk\n\n## Context loading\n- none\n\n- [ ] **S001** x. 
 loop/new_program.sh stk "$T/stk.md" --no-start >/dev/null
 printf '#!/usr/bin/env bash\necho STEP_INCOMPLETE\n' >"$T/bin/stuck-claude"; chmod +x "$T/bin/stuck-claude"
 LOOP_CLAUDE_BIN="$T/bin/stuck-claude" STALL_LIMIT=2 loop/run_loop.sh >/dev/null 2>&1; rc=$?
-check "no progress never stops the runner: S000 stuck → S000dx → both deferred, no exit 4 (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'step S000 stuck (2 attempts without progress); inserted S000dx before it' loop/loop.log && grep -q 'step S000 stuck (.*): diagnosis S000dx stuck' loop/loop.log && grep -q 'deferred: S000 S000dx' loop/loop.log && ! grep -q Stalled loop/loop.log"
-check "a program whose steps are all deferred is archived (exit 0) with its record" bash -c "git log --format=%s | grep -qx 'chore(loop): archive program stk (deferred: S000dx S000 S001dx S001)' && grep -q '^### stk — ARCHIVED WITH DEFERRED STEPS — ' loop/archive/*-stk/PROGRESS.md && grep -q '^- \[~\] \*\*S001dx\*\*' loop/archive/*-stk/TASKS.md && [ ! -f loop/TASKS.md ]"
-check "each deferred step has one owner-queue line, committed" bash -c "[ \"\$(grep -c ' · stk S00[01] · owner: review the deferred step' loop/OWNER_QUEUE.md)\" -eq 2 ] && head -n 1 loop/OWNER_QUEUE.md | grep -qx '# Owner queue' && git ls-files --error-unmatch loop/OWNER_QUEUE.md && [ -z \"\$(git status --short)\" ]"
+check "no progress never stops the runner: S000 stuck → S000dx → both deferred with S001 (a barrier program: every later step depends on S000), no exit 4 (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'step S000 stuck (2 attempts without progress); inserted S000dx before it' loop/loop.log && grep -q 'step S000 stuck (.*): diagnosis S000dx stuck' loop/loop.log && grep -qx '\[[^]]*\] deferred: S000 S000dx S001' loop/loop.log && ! grep -q 'S001 stuck' loop/loop.log && ! grep -q Stalled loop/loop.log"
+check "a program whose steps are all deferred is archived (exit 0) with its record" bash -c "git log --format=%s | grep -qx 'chore(loop): archive program stk (deferred: S000dx S000 S001)' && grep -q '^### stk — ARCHIVED WITH DEFERRED STEPS — ' loop/archive/*-stk/PROGRESS.md && grep -A1 '^- \[~\] \*\*S001\*\*' loop/archive/*-stk/TASKS.md | grep -qE '^  - Deferred [0-9-]{10}: depends on deferred S000\$' && ! grep -q S001dx loop/archive/*-stk/TASKS.md && [ ! -f loop/TASKS.md ]"
+check "the deferred step has one owner-queue line naming its dependents, committed" bash -c "[ \"\$(grep -c ' · stk S00[01] · owner: review the deferred step' loop/OWNER_QUEUE.md)\" -eq 1 ] && grep -q ' · stk S000 · owner: review the deferred step, its diagnosis S000dx and dependents S001 · ' loop/OWNER_QUEUE.md && head -n 1 loop/OWNER_QUEUE.md | grep -qx '# Owner queue' && git ls-files --error-unmatch loop/OWNER_QUEUE.md && [ -z \"\$(git status --short)\" ]"
 printf '#!/usr/bin/env bash\nsleep 30\n' >"$T/bin/slow-claude"; chmod +x "$T/bin/slow-claude"
 printf '# Loop tasks — slow\n\n## Context loading\n- none\n\n- [ ] **S001** x. Verify: true\n' >"$T/slow.md"
 loop/new_program.sh slow "$T/slow.md" --no-start >/dev/null
@@ -511,6 +514,10 @@ check "untagged step runs on the default rung (opus-medium)" bash -c "sed -n 2p 
 check "worker stream-json is reduced to the result text for markers and the log" bash -c "grep -q '^did it$' loop/loop.log && ! grep -qE '\"type\":\"(result|system|assistant|user)\"' loop/loop.log"
 am="$(ls -d loop/archive/*-ladder)/metrics.jsonl"
 check "attempt metrics archived with the program (committed)" bash -c "[ \"\$(wc -l <'$am' | tr -d ' ')\" -eq 2 ] && git ls-files --error-unmatch '$am' && [ ! -s loop/metrics.jsonl ]"
+check "metrics: every attempt line the runner wrote carries the reading and working fields (4.2 S044)" python3 -c "
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+sys.exit(0 if rows and all(r.get('rw_source') in ('transcript', 'stream', 'none') and 'read_secs' in r for r in rows) else 1)" "$am"
 check "metrics: tokens summed over every model, rung and estimate recorded" python3 -c "
 import json,sys; r=[json.loads(l) for l in open('$am')]
 assert r[0]['tokens_total']==110 and r[0]['tokens_source']=='result' and r[0]['rung']=='haiku-low' and r[0]['outcome']=='done', r[0]
@@ -881,7 +888,8 @@ EOF
 cp "$SJ/events" "$SJ/killed.raw"
 { cat "$SJ/events"; printf '%s\n' "$RES" | sed -e 's/"is_error":false/"is_error":true/' -e 's/"result":"[^"]*"/"result":"You have hit your usage limit · resets 11:59pm (UTC)"/'; } >"$SJ/limit.raw"
 for f in stream json killed limit; do python3 loop/loop_metrics.py extract "$SJ/$f.raw" "$SJ/$f.txt" "$SJ/$f.info"; done
-check "stream-json: extract gives the same text and info as the json form of the same run" bash -c "cmp -s '$SJ/stream.txt' '$SJ/json.txt' && cmp -s <(grep -v '^base_context=' '$SJ/stream.info') '$SJ/json.info' && [ \"\$(cat '$SJ/stream.txt')\" = \"\$(printf 'warning: a line on stderr\\ndid it\\nSTEP_DONE S001')\" ] && grep -qx 'tokens_total=110' '$SJ/stream.info' && grep -qx 'session_id=sess-sj' '$SJ/stream.info'"
+check "stream-json: extract gives the same text and info as the json form of the same run" bash -c "cmp -s '$SJ/stream.txt' '$SJ/json.txt' && cmp -s <(grep -v '^base_context=\|^rw_json=' '$SJ/stream.info') <(grep -v '^rw_json=' '$SJ/json.info') && [ \"\$(cat '$SJ/stream.txt')\" = \"\$(printf 'warning: a line on stderr\\ndid it\\nSTEP_DONE S001')\" ] && grep -qx 'tokens_total=110' '$SJ/stream.info' && grep -qx 'session_id=sess-sj' '$SJ/stream.info'"
+check "readwork: extract writes rw_json (stream turns without a transcript: rw_source stream; json form and killed-without-events: none) (4.2 S041)" bash -c "CLAUDE_CONFIG_DIR='$SJ/no-cfg' python3 loop/loop_metrics.py extract '$SJ/stream.raw' '$SJ/rw.txt' '$SJ/rw.info' && grep -q '^rw_json={.*\"rw_source\":\"stream\"' '$SJ/rw.info' && grep -q '^rw_json={.*\"rw_source\":\"none\"' '$SJ/json.info' && grep -q '^rw_json=' '$SJ/killed.info' && [ -f loop/engine/readwork.py ]"
 check "stream-json: live sums tokens so far, deduplicated by message.id (last usage wins), subagents included" bash -c "[ \"\$(python3 loop/loop_metrics.py live '$SJ/stream.raw')\" = '57 m-main,m-sub' ] && [ \"\$(python3 loop/loop_metrics.py live '$SJ/killed.raw')\" = '57 m-main,m-sub' ] && [ \"\$(python3 loop/loop_metrics.py live '$SJ/json.raw')\" = '0 -' ] && [ \"\$(python3 loop/loop_metrics.py live '$SJ/missing.raw')\" = '0 -' ]"
 python3 loop/loop_metrics.py record "$SJ/m-live" "$SJ/killed.info" step=S001 outcome=killed rc=124
 python3 loop/loop_metrics.py record "$SJ/m-res" "$SJ/stream.info" step=S001 outcome=done rc=0
@@ -1341,6 +1349,407 @@ cd "$T/a/app" || exit 1
 
 }
 
+# ==== section blocked: block clock, parking, skip ahead, return and waiting on blocked in run_loop.sh (4.2 S009-S010)
+sec_blocked() {
+base_repo
+section_env 5
+# FEATURES §§ 14.2–14.4: S001 faults (LOOP_ENV_FAULT, then a failing probe), S002 after:S001, S003 independent.
+# LOOP_BLOCK_AFTER=5s: S001 is blocked, its own file parked on loop/parked/S001, S003 runs (skip ahead) before
+# S001 and S002; the re-check after S003 unblocks S001 and its parked file comes back. LOOP_BLOCK_AFTER=0: the 4.1
+# order and no engine state. A connection fault, a usage limit and the step's own WAITING job never block it.
+# Only S001 and S002 (S002 after:S001): the loop waits on blocked S001 until its probe passes.
+newrepo "$T/bk/app"; "$KIT/install.sh" "$T/bk/app" >/dev/null 2>&1; cd "$T/bk/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+# Stand-in: does LOOP_STEP_ID (else the first open step). S001 by BK_MODE: fault (default) = while $BK_GATE fails
+# (default: $BK_FLAG missing) writes an attempt file and an ENV_FAULT entry with the probe $BK_PROBE; limit = a
+# usage limit on its first run; waiting = a WAITING handoff until $BK_UNTIL. S001 copies a restored attempt file
+# to $BK_ORDER.restored and commits it. S003 creates $BK_FLAG; every other run ticks. BK_S3=incomplete: S003's first
+# run writes s3-work.txt and an INCOMPLETE handoff; its next run copies a restored s3-work.txt to $BK_ORDER.s3restored
+# and commits it. S001 and S003 save the tree and the resume note they start with ($BK_ORDER.s1tree, .s1note, …).
+cat >"$T/bin/blocked-claude" <<'EOF'
+#!/usr/bin/env bash
+step="${LOOP_STEP_ID:-$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')}"
+echo "$step" >>"$BK_ORDER"
+case "$*" in *"Skip-ahead: this session does step $step; steps S001 are set aside (blocked)"*) echo "$step" >>"$BK_ORDER.skip" ;; esac
+if [ "$step" = S001 ]; then
+  case "${BK_MODE:-fault}" in
+    limit) [ -f "$BK_ORDER.lim" ] || { : >"$BK_ORDER.lim"; echo "You've hit your usage limit"; exit 1; } ;;
+    waiting) if [ "$(date +%s)" -lt "$BK_UNTIL" ]; then
+               printf '\n### S001 — WAITING — now\n- Did: build running\n' >>loop/PROGRESS.md
+               git add loop/PROGRESS.md && git commit -qm "chore(loop): waiting S001" -- loop/PROGRESS.md; echo "STEP_WAITING S001"; exit 0
+             fi ;;
+    *) if ! bash -c "${BK_GATE:-test -f $BK_FLAG}"; then
+         echo "half work" >s1-work.txt
+         printf '\n### S001 — ENV_FAULT — now\n- Error: database down\n- Probe: `%s`\n' "$BK_PROBE" >>loop/PROGRESS.md
+         git add loop/PROGRESS.md && git commit -qm "chore(loop): env fault S001" -- loop/PROGRESS.md; echo LOOP_ENV_FAULT; exit 0
+       fi ;;
+  esac
+  git status --short >"$BK_ORDER.s1tree"; cp loop/.state/resume-note "$BK_ORDER.s1note" 2>/dev/null
+  [ -f s1-work.txt ] && { cp s1-work.txt "$BK_ORDER.restored"; git add s1-work.txt; }
+fi
+[ "$step" = S003 ] && : >"$BK_FLAG"
+if [ "$step" = S003 ] && [ "${BK_S3:-}" = incomplete ]; then
+  if [ ! -f "$BK_ORDER.s3inc" ]; then
+    : >"$BK_ORDER.s3inc"; echo "s3 half" >s3-work.txt; sleep 2
+    printf '\n### S003 — INCOMPLETE — now\n- Did: half\n' >>loop/PROGRESS.md
+    git add loop/PROGRESS.md && git commit -qm "chore(loop): handoff S003" -- loop/PROGRESS.md; echo "STEP_INCOMPLETE S003"; exit 0
+  fi
+  git status --short >"$BK_ORDER.s3tree"; cp loop/.state/resume-note "$BK_ORDER.s3note" 2>/dev/null
+  [ -f s3-work.txt ] && { cp s3-work.txt "$BK_ORDER.s3restored"; git add s3-work.txt; }
+fi
+sed -i.bak "s/^- \[ \] \*\*$step\*\*/- [x] **$step**/" loop/TASKS.md && rm -f loop/TASKS.md.bak
+printf '\n### %s — DONE — now\n- Did: stand-in\n' "$step" >>loop/PROGRESS.md
+git add loop/TASKS.md loop/PROGRESS.md && git commit -qm "feat: $step [$step]" -- loop/TASKS.md loop/PROGRESS.md $([ "$step" = S001 ] && [ -f s1-work.txt ] && echo s1-work.txt) $([ "$step" = S003 ] && [ -f s3-work.txt ] && echo s3-work.txt)
+echo "STEP_DONE $step"
+EOF
+chmod +x "$T/bin/blocked-claude"
+printf '#!/usr/bin/env bash\nn=$(( $(cat "%s" 2>/dev/null || echo 0) + 1 )); echo $n >"%s"; [ $n -ge 3 ] && : >"%s"; [ $n -ge 3 ]\n' "$T/bk.pn" "$T/bk.pn" "$T/bk.flag" >"$T/bin/bk-probe"; chmod +x "$T/bin/bk-probe"
+# bk_prog <slug> [2]: the 3-step program (2: only S001 and S002); s1-work.txt committed by an earlier case is removed
+bk_prog() { printf '# Loop tasks — %s\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high par} One. Verify: true\n- [ ] **S002** {rung:opus-high after:S001} Two. Verify: true\n' "$1" >"$T/$1.md"
+  [ "${2:-3}" = 2 ] || printf -- '- [ ] **S003** {rung:opus-high par} Three. Verify: true\n' >>"$T/$1.md"
+  [ -z "$(git ls-files s1-work.txt)" ] || { git rm -q s1-work.txt && git commit -qm "rm s1-work" -- s1-work.txt; }
+  [ -z "$(git ls-files s3-work.txt)" ] || { git rm -q s3-work.txt && git commit -qm "rm s3-work" -- s3-work.txt; }
+  loop/new_program.sh "$1" "$T/$1.md" --no-start >/dev/null 2>&1; rm -f "$T"/bk.order* "$T/bk.flag" "$T/bk.pn" loop/.state/blocked.json loop/.state/connection.json; }
+# the connection check reads a fresh "ok" from its cache (no test opens a real connection)
+bk_conn_ok() { printf '{"at": %s, "result": {"ok": true, "kind": "connection", "checks": []}}\n' "$(date +%s)" >loop/.state/connection.json; }
+bk_run() { env BK_ORDER="$T/bk.order" BK_FLAG="$T/bk.flag" LOOP_CLAUDE_BIN="$T/bin/blocked-claude" ENV_BACKOFF_MAX=1s LOOP_CONN_MAX_AGE=86400 "$@" loop/run_loop.sh >/dev/null 2>&1; }
+# A: LOOP_BLOCK_AFTER=5s, the probe passes only once S003 has run
+bk_prog bka; bk_conn_ok; n0="$(wc -l <loop/loop.log)"
+bk_run LOOP_BLOCK_AFTER=5s BK_PROBE="test -f $T/bk.flag"; rc=$?; tail -n +$((n0 + 1)) loop/loop.log >"$T/bka.log"
+f0=$fails; check "blocked: S003 runs before S001 and S002 (skip ahead), then S001, then S002 (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\\n' ' ' <'$T/bk.order')\" = 'S001 S003 S001 S002 ' ]"; [ "$fails" = "$f0" ] || show "$T/bka.log" "$T/bk.order"
+check "blocked: the log has blocked:, skip ahead: and unblocked: lines in that order" bash -c "grep -nE 'blocked: S001 — probe: test -f .* exited 1; waited 1 min \\(LOOP_BLOCK_AFTER=5s\\); parked 1 files on loop/parked/S001\$' '$T/bka.log' | grep -q . && grep -qxE '\\[[^]]*\\] skip ahead: S003 \\(S001 blocked; held up: S002\\)' '$T/bka.log' && grep -qE 'unblocked: S001 — probe passed; runs next' '$T/bka.log' && [ \"\$(grep -nE 'blocked: S001 —|skip ahead: S003|unblocked: S001' '$T/bka.log' | cut -d: -f1 | tr '\\n' ' ')\" = \"\$(grep -nE 'blocked: S001 —|skip ahead: S003|unblocked: S001' '$T/bka.log' | cut -d: -f1 | sort -n | tr '\\n' ' ')\" ]"
+f0=$fails; check "blocked: the parked attempt file comes back on S001's return, is committed with it, the branch goes" bash -c "[ \"\$(cat '$T/bk.order.restored')\" = 'half work' ] && grep -qE 'unpark: S001 — restored 1 files from loop/parked/S001\$' '$T/bka.log' && grep -qE 'parked branch loop/parked/S001 removed \\(step done\\)\$' '$T/bka.log' && ! git show-ref --verify --quiet refs/heads/loop/parked/S001 && git log --format=%s -- s1-work.txt | grep -qx 'feat: S001 \\[S001\\]'"; [ "$fails" = "$f0" ] || show "$T/bka.log"
+f0=$fails; check "blocked: UNBLOCKED entry committed; the returning attempt's metrics (returned, unparked); step done names S001 next, not S002" bash -c "p=\$(ls -d loop/archive/*-bka)/PROGRESS.md; grep -qE '^### S001 — UNBLOCKED — ' \$p && grep -qxF -- '- Handoff: runs next; parked files come back first' \$p && git log --format=%s | grep -qx 'chore(loop): unblocked S001' && grep '\"step\": *\"S001\"' loop/archive/*-bka/metrics.jsonl | grep '\"returned\": *\"\\{0,1\\}1' | grep -q '\"unparked\": *\"\\{0,1\\}1' && grep -qE 'step done: S003 .*; next: S001\$' '$T/bka.log' && ! grep -q 'waiting on blocked' '$T/bka.log'"; [ "$fails" = "$f0" ] || show loop/archive/*-bka/metrics.jsonl
+f0=$fails; check "blocked: BLOCKED entry and owner-queue line committed by the runner" bash -c "p=\$(ls -d loop/archive/*-bka)/PROGRESS.md; grep -qE '^### S001 — BLOCKED — ' \$p && grep -qxF -- '- Parked: 1 files on branch loop/parked/S001 (s1-work.txt)' \$p && grep -qxF -- '- Held up: S002 (they depend on it); next: S003 (skip ahead)' \$p && grep -qF 'bka S001 blocked · owner: fix probe: test -f' loop/OWNER_QUEUE.md && grep -qF 'its work is on branch loop/parked/S001' loop/OWNER_QUEUE.md && git log --format=%s | grep -qx 'chore(loop): blocked S001'"; [ "$fails" = "$f0" ] || show loop/archive/*-bka/PROGRESS.md
+f0=$fails; check "blocked: the skip-ahead worker got LOOP_STEP_ID and the prompt line; metrics and blocked.json" bash -c "[ \"\$(cat '$T/bk.order.skip')\" = S003 ] && grep '\"step\": *\"S003\"' loop/archive/*-bka/metrics.jsonl | grep -q '\"skip_ahead\": *\"\\{0,1\\}1' && grep -q '\"blocked\": *\\[\\]' loop/.state/blocked.json"; [ "$fails" = "$f0" ] || show "$T/bk.order.skip" loop/archive/*-bka/metrics.jsonl
+check "blocked: working tree clean after the run" bash -c "[ -z \"\$(git status --short)\" ]"
+# B: LOOP_BLOCK_AFTER=0: 4.1 — S001 waits on its probe (passes on the 3rd run), no engine call, no new lines
+bk_prog bkb; n0="$(wc -l <loop/loop.log)"
+bk_run LOOP_BLOCK_AFTER=0 BK_PROBE="$T/bin/bk-probe"; rc=$?; tail -n +$((n0 + 1)) loop/loop.log >"$T/bkb.log"
+f0=$fails; check "blocked off (0): the 4.1 order S001 S001 S002 S003, probe waits, no blocked/skip/connection lines (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\\n' ' ' <'$T/bk.order')\" = 'S001 S001 S002 S003 ' ] && [ \"\$(grep -c 'environment fault (probe' '$T/bkb.log')\" -eq 2 ] && ! grep -qE 'blocked:|skip ahead|unblocked|connection:|same fault' '$T/bkb.log' && [ ! -e loop/.state/blocked.json ] && [ ! -e loop/.state/connection.json ] && [ ! -e '$T/bk.order.skip' ]"; [ "$fails" = "$f0" ] || show "$T/bkb.log"
+# W: S001 and S002 only: S001 is blocked, nothing is ready, the loop waits on it (re-checks with back-off) until the
+# probe passes, then S001 (its parked file back) and S002 run
+bk_prog bkw 2; bk_conn_ok; n0="$(wc -l <loop/loop.log)"; g="test \$(date +%s) -ge $(( $(date +%s) + 14 ))"
+bk_run LOOP_BLOCK_AFTER=5s BK_PROBE="$g" BK_GATE="$g"; rc=$?; tail -n +$((n0 + 1)) loop/loop.log >"$T/bkw.log"
+f0=$fails; check "waiting on blocked: order S001 S001 S002; wait, failed re-check, unblock and unpark lines (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\\n' ' ' <'$T/bk.order')\" = 'S001 S001 S002 ' ] && grep -qE 'waiting on blocked: S001 \\(held up: 1\\); next check in 1 min \\(until [0-9]{2}:[0-9]{2} UTC\\)\$' '$T/bkw.log' && grep -qE 'blocked check: S001 — still failing \\(probe test .* exited 1\\)\$' '$T/bkw.log' && grep -qE 'unblocked: S001 — probe passed; runs next\$' '$T/bkw.log' && grep -qE 'unpark: S001 — restored 1 files' '$T/bkw.log' && [ \"\$(cat '$T/bk.order.restored')\" = 'half work' ] && [ ! -e loop/.state/wait ]"; [ "$fails" = "$f0" ] || show "$T/bkw.log" "$T/bk.order"
+check "waiting on blocked: owner-queue line once, committed; the program waited (not archived) until S001 was done" bash -c "[ \"\$(grep -c 'the loop waits on blocked steps · bkw S001 · owner: fix them, then retry now or mark resolved, or defer them · meanwhile: nothing runs; held up: 1 steps' loop/OWNER_QUEUE.md)\" -eq 1 ] && git log --format=%s | grep -qx 'chore(loop): waiting on blocked S001' && [ \"\$(grep -n 'unblocked: S001\\|archived' '$T/bkw.log' | head -n 1 | grep -c unblocked)\" -eq 1 ] && [ -z \"\$(git status --short)\" ]"
+# C: the connection is down: the clock does not run, S001 is never blocked (no skip); 4.1 order once the probe passes
+bk_prog bkc; printf '{"at": %s, "result": {"ok": false, "kind": "connection", "checks": [{"host": "api.example.test", "check": "dns", "ok": false, "ms": 0, "error": "no route"}]}}\n' "$(date +%s)" >loop/.state/connection.json
+n0="$(wc -l <loop/loop.log)"; g="test \$(date +%s) -ge $(( $(date +%s) + 8 ))"
+bk_run LOOP_BLOCK_AFTER=5s BK_PROBE="$g" BK_GATE="$g"; rc=$?; tail -n +$((n0 + 1)) loop/loop.log >"$T/bkc.log"
+f0=$fails; check "connection down: no block, no skip; S001 S001 S002 S003; one connection: down line (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\\n' ' ' <'$T/bk.order')\" = 'S001 S001 S002 S003 ' ] && [ \"\$(grep -c 'connection: down (api.example.test dns: no route); the loop waits, no step is blocked' '$T/bkc.log')\" -eq 1 ] && ! grep -qE 'blocked:|skip ahead|unblocked' '$T/bkc.log'"; [ "$fails" = "$f0" ] || show "$T/bkc.log"
+# L: a usage limit wait (15 s here) is longer than LOOP_BLOCK_AFTER and never blocks
+bk_prog bkl; bk_conn_ok; n0="$(wc -l <loop/loop.log)"
+bk_run LOOP_BLOCK_AFTER=5s BK_MODE=limit LIMIT_FALLBACK_WAIT=6s; rc=$?; tail -n +$((n0 + 1)) loop/loop.log >"$T/bkl.log"
+f0=$fails; check "usage limit: no block, no skip; S001 S001 S002 S003 (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\\n' ' ' <'$T/bk.order')\" = 'S001 S001 S002 S003 ' ] && grep -q 'account usage limit reached' '$T/bkl.log' && ! grep -qE 'blocked:|skip ahead|unblocked' '$T/bkl.log'"; [ "$fails" = "$f0" ] || show "$T/bkl.log"
+# J: the step's own WAITING job for longer than LOOP_BLOCK_AFTER: it is progressing, never blocked
+bk_prog bkj; bk_conn_ok; n0="$(wc -l <loop/loop.log)"
+bk_run LOOP_BLOCK_AFTER=5s BK_MODE=waiting BK_UNTIL="$(( $(date +%s) + 7 ))"; rc=$?; tail -n +$((n0 + 1)) loop/loop.log >"$T/bkj.log"
+f0=$fails; check "own WAITING job: no block, no skip; S001 until done, then S002 S003 (rc=$rc)" bash -c "[ $rc -eq 0 ] && tr '\\n' ' ' <'$T/bk.order' | grep -qE '^(S001 ){3,}S002 S003 \$' && ! grep -qE 'blocked:|skip ahead|unblocked' '$T/bkj.log'"; [ "$fails" = "$f0" ] || show "$T/bkj.log" "$T/bk.order"
+# Z: LOOP_BLOCK_AFTER set to 0 while S001 is blocked: it is unblocked at once and the 4.1 order runs
+bk_prog bkz; python3 -B loop/engine/blocked.py mark --step S001 --kind owner --reason "set aside" --state loop/.state/blocked.json --program bkz >/dev/null
+n0="$(wc -l <loop/loop.log)"; bk_run LOOP_BLOCK_AFTER=0 BK_GATE=true; rc=$?; tail -n +$((n0 + 1)) loop/loop.log >"$T/bkz.log"
+f0=$fails; check "LOOP_BLOCK_AFTER=0 with a blocked step: unblocked (LOOP_BLOCK_AFTER=0), then S001 S002 S003 (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\\n' ' ' <'$T/bk.order')\" = 'S001 S002 S003 ' ] && grep -qE 'unblocked: S001 — LOOP_BLOCK_AFTER=0; runs next\$' '$T/bkz.log' && grep -q '\"blocked\": *\\[\\]' loop/.state/blocked.json"; [ "$fails" = "$f0" ] || show "$T/bkz.log"
+# H (S013a): S003 (skip ahead) ends INCOMPLETE with a new file while S001 is blocked; S001's probe then passes: S003's
+# half-work is set aside on loop/parked/S003 (kind switch), S001 starts on a clean tree with nothing "dirty before the
+# step", S003 later gets its file back. Metrics: env_fault rows carry fault_scope and block_secs (none at 0, case B).
+bk_prog bkh; bk_conn_ok; n0="$(wc -l <loop/loop.log)"
+bk_run LOOP_BLOCK_AFTER=5s BK_PROBE="test -f $T/bk.flag" BK_S3=incomplete; rc=$?; tail -n +$((n0 + 1)) loop/loop.log >"$T/bkh.log"
+f0=$fails; check "switch: order S001 S003 S001 S002 S003; S003's half-work set aside before S001 runs (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\\n' ' ' <'$T/bk.order')\" = 'S001 S003 S001 S002 S003 ' ] && grep -qE 'set aside: S003 — 1 files parked on loop/parked/S003 \\(S001 runs first\\)\$' '$T/bkh.log' && [ \"\$(grep -nE 'unblocked: S001|set aside: S003|unpark: S001' '$T/bkh.log' | cut -d: -f1 | tr '\\n' ' ')\" = \"\$(grep -nE 'unblocked: S001|set aside: S003|unpark: S001' '$T/bkh.log' | cut -d: -f1 | sort -n | tr '\\n' ' ')\" ]"; [ "$fails" = "$f0" ] || show "$T/bkh.log" "$T/bk.order"
+f0=$fails; check "switch: S001 starts with only its own restored file; nothing dirty before the step" bash -c "[ \"\$(cat '$T/bk.order.s1tree')\" = '?? s1-work.txt' ] && [ \"\$(sed -n '/^dirty before the step/,/^dirty now/p' '$T/bk.order.s1note' | wc -l)\" -eq 2 ] && grep -qx 's1-work.txt' <(sed -n '/^attempt files/,/^foreign/p' '$T/bk.order.s1note' | cut -c4-)"; [ "$fails" = "$f0" ] || show "$T/bk.order.s1tree" "$T/bk.order.s1note"
+f0=$fails; check "switch: S003 gets its file back (resume note says why), commits it; branch removed" bash -c "[ \"\$(cat '$T/bk.order.s3restored')\" = 's3 half' ] && [ \"\$(cat '$T/bk.order.s3tree')\" = '?? s3-work.txt' ] && grep -qxF 'reason=parked work restored from loop/parked/S003 (the step was set aside: switch: set aside: S001 runs first)' '$T/bk.order.s3note' && [ \"\$(sed -n '/^dirty before the step/,/^dirty now/p' '$T/bk.order.s3note' | wc -l)\" -eq 2 ] && grep -qE 'unpark: S003 — restored 1 files from loop/parked/S003\$' '$T/bkh.log' && git log --format=%s -- s3-work.txt | grep -qx 'feat: S003 \\[S003\\]' && ! git show-ref --verify --quiet refs/heads/loop/parked/S003"; [ "$fails" = "$f0" ] || show "$T/bkh.log" "$T/bk.order.s3note"
+f0=$fails; check "env_fault rows: fault_scope=step and block_secs at 5s; neither at LOOP_BLOCK_AFTER=0" bash -c "r=\$(grep '\"outcome\": *\"env_fault\"' loop/archive/*-bkh/metrics.jsonl | grep '\"step\": *\"S001\"'); [ -n \"\$r\" ] && printf '%s\\n' \"\$r\" | grep -q '\"fault_scope\": *\"step\"' && printf '%s\\n' \"\$r\" | grep -qE '\"block_secs\": *\"?[1-9][0-9]*' && grep -q '\"outcome\": *\"env_fault\"' loop/archive/*-bkb/metrics.jsonl && ! grep -qE 'fault_scope|block_secs' loop/archive/*-bkb/metrics.jsonl"; [ "$fails" = "$f0" ] || show loop/archive/*-bkh/metrics.jsonl
+# O (S016, § 14.7): the owner's skip of S001 (queued before the start) sets it aside at once (kind owner, nothing to
+# park), S003 runs (skip ahead); S003 queues the owner's resolve of S001, which the runner applies next: S001, S002.
+bk_prog bko; bk_conn_ok; n0="$(wc -l <loop/loop.log)"
+python3 -B loop/controls.py --loop-dir loop request skip --step S001 --reason "needs the owner" --actor selftest --no-apply >/dev/null
+printf '#!/usr/bin/env bash\n[ "${LOOP_STEP_ID:-}" = S003 ] && python3 -B loop/controls.py --loop-dir loop request resolve --step S001 --reason "db is back" --actor selftest --no-apply >/dev/null\nexec "%s" "$@"\n' "$T/bin/blocked-claude" >"$T/bin/bko-claude"; chmod +x "$T/bin/bko-claude"
+env BK_ORDER="$T/bk.order" BK_FLAG="$T/bk.flag" LOOP_CLAUDE_BIN="$T/bin/bko-claude" ENV_BACKOFF_MAX=1s LOOP_CONN_MAX_AGE=86400 LOOP_BLOCK_AFTER=5m BK_GATE=true loop/run_loop.sh >/dev/null 2>&1; rc=$?; tail -n +$((n0 + 1)) loop/loop.log >"$T/bko.log"
+f0=$fails; check "owner skip + resolve: S003 S001 S002; blocked (owner), skip ahead, unblocked (owner resolved) in order (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\\n' ' ' <'$T/bk.order')\" = 'S003 S001 S002 ' ] && grep -qE 'blocked: S001 — owner: needs the owner; set aside by selftest \\(skip\\); nothing to park\$' '$T/bko.log' && grep -qE 'skip ahead: S003 \\(S001 blocked; held up: S002\\)' '$T/bko.log' && grep -qE 'unblocked: S001 — owner resolved: db is back; runs next\$' '$T/bko.log' && [ \"\$(grep -nE 'blocked: S001 —|skip ahead: S003|unblocked: S001' '$T/bko.log' | cut -d: -f1 | tr '\\n' ' ')\" = \"\$(grep -nE 'blocked: S001 —|skip ahead: S003|unblocked: S001' '$T/bko.log' | cut -d: -f1 | sort -n | tr '\\n' ' ')\" ]"; [ "$fails" = "$f0" ] || show "$T/bko.log" "$T/bk.order"
+f0=$fails; check "owner skip + resolve: BLOCKED (owner) and UNBLOCKED entries committed, audit lines applied, tree clean" bash -c "p=\$(ls -d loop/archive/*-bko)/PROGRESS.md; grep -qxF -- '- Did: owner set the step aside (skip, by selftest): needs the owner' \$p && grep -qxF -- '- Did: owner resolved: db is back' \$p && [ \"\$(grep -c '\"kind\": \"apply\"' loop/.state/controls.log)\" -ge 2 ] && [ ! -s loop/.state/problem-actions ] && [ -z \"\$(git status --short)\" ]"; [ "$fails" = "$f0" ] || show loop/archive/*-bko/PROGRESS.md "$T/bko.log"
+# P (S013c, § 14.5 LOOP_PARALLEL > 1): S001 par faults in its worktree (half-work s1-work.txt, ENV_FAULT handoff with
+# a probe that passes once S003 is done), S002 after:S001, S003 par sleeps 12 s. S001's clock runs during the dispatch
+# hold; at 5 s it is blocked with no parking (worktree and branch loop/S001 kept), S003 finishes, the re-check after it
+# unblocks S001, which gets the next slot in its kept worktree (its half-work still there), then S002 runs.
+cat >"$T/bin/bkpar-claude" <<'EOF'
+#!/usr/bin/env bash
+id="${LOOP_STEP_ID:-$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')}"
+echo "$id" >>"$BK_ORDER"; echo "$id $PWD" >>"$BK_ORDER.cwd"
+mkdir -p loop/.state/handoff
+if [ "$id" = S001 ] && [ ! -f "$BK_FLAG" ]; then
+  echo "half work" >s1-work.txt
+  printf 'status: ENV_FAULT\nmarker: LOOP_ENV_FAULT\n--- progress\n### S001 — ENV_FAULT — now\n- Error: database down\n- Probe: `test -f %s`\n--- probe\ntest -f %s\n' "$BK_FLAG" "$BK_FLAG" >loop/.state/handoff/S001.md
+  echo LOOP_ENV_FAULT; exit 0
+fi
+if [ "$id" = S003 ]; then
+  sleep 12; cp "$BK_MAIN/loop/.state/blocked.json" "$BK_ORDER.bj" 2>/dev/null
+  [ -d "$BK_MAIN/loop/.worktrees/S001" ] && git -C "$BK_MAIN" show-ref --verify --quiet refs/heads/loop/S001 && : >"$BK_ORDER.kept"
+  : >"$BK_FLAG"
+fi
+[ "$id" = S001 ] && [ -f s1-work.txt ] && cp s1-work.txt "$BK_ORDER.restored"
+echo "$id" >"out-$id.txt"; git add "out-$id.txt" $([ "$id" = S001 ] && [ -f s1-work.txt ] && echo s1-work.txt) && git commit -qm "feat: $id [$id]"
+printf 'status: DONE\nmarker: STEP_DONE %s\n--- progress\n### %s — DONE — now\n- Did: stand-in\n' "$id" "$id" >"loop/.state/handoff/$id.md"
+echo "STEP_DONE $id"
+EOF
+chmod +x "$T/bin/bkpar-claude"
+bk_prog bkp; bk_conn_ok; n0="$(wc -l <loop/loop.log)"
+bk_run LOOP_PARALLEL=2 LOOP_BLOCK_AFTER=5s BK_MAIN="$PWD" LOOP_CLAUDE_BIN="$T/bin/bkpar-claude"; rc=$?; tail -n +$((n0 + 1)) loop/loop.log >"$T/bkp.log"
+f0=$fails; check "parallel blocked: S001 and S003 run, S001 is blocked (work kept in its worktree), returns first, then S002 (rc=$rc)" bash -c "[ $rc -eq 0 ] && tr '\\n' ' ' <'$T/bk.order' | grep -qxE '(S001 S003|S003 S001) S001 S002 ' && grep -qE 'blocked: S001 — worker: worker reported LOOP_ENV_FAULT, see the handoff; waited 1 min \\(LOOP_BLOCK_AFTER=5s\\); work kept in worktree loop/.worktrees/S001\$' '$T/bkp.log' && grep -qE 'unblocked: S001 — probe passed; runs next\$' '$T/bkp.log' && [ \"\$(grep -nE 'blocked: S001 —|step done: S003|unblocked: S001|dispatch: S001|dispatch: S002' '$T/bkp.log' | sed 's/^[0-9]*:\\[[^]]*\\] //; s/ —.*//; s/ \\[.*//; s/ →.*//' | tr '\\n' ',')\" = 'dispatch: S001,blocked: S001,step done: S003,unblocked: S001,dispatch: S001,dispatch: S002,' ]"; [ "$fails" = "$f0" ] || show "$T/bkp.log" "$T/bk.order"
+f0=$fails; check "parallel blocked: no parking; worktree and branch loop/S001 kept while blocked (blocked.json names it); S001 ran again in it with its half-work" bash -c "[ -e '$T/bk.order.kept' ] && grep -q '\"worktree\": *\"loop/.worktrees/S001\"' '$T/bk.order.bj' && ! grep -q '\"ref\"' '$T/bk.order.bj' && [ \"\$(cat '$T/bk.order.restored')\" = 'half work' ] && [ \"\$(grep -c '^S001 $PWD/loop/.worktrees/S001\$' '$T/bk.order.cwd')\" -eq 2 ] && [ -z \"\$(git for-each-ref refs/heads/loop/parked/)\" ] && git log --format=%s -- s1-work.txt | grep -qx 'feat: S001 \\[S001\\]'"; [ "$fails" = "$f0" ] || show "$T/bkp.log" "$T/bk.order.bj" "$T/bk.order.cwd"
+f0=$fails; check "parallel blocked: BLOCKED entry, owner-queue line, runner commit; metrics (fault_scope, returned); worktrees gone, tree clean" bash -c "p=\$(ls -d loop/archive/*-bkp)/PROGRESS.md; grep -qE '^### S001 — BLOCKED — ' \$p && grep -qxF -- '- Parked: work kept in worktree loop/.worktrees/S001 (branch loop/S001)' \$p && grep -qF 'bkp S001 blocked · owner: fix worker: worker reported LOOP_ENV_FAULT, see the handoff, then retry now' loop/OWNER_QUEUE.md && git log --format=%s | grep -qx 'chore(loop): blocked S001' && git log --format=%s | grep -qx 'chore(loop): unblocked S001' && grep '\"outcome\": *\"env_fault\"' loop/archive/*-bkp/metrics.jsonl | grep -q '\"fault_scope\": *\"step\"' && grep '\"step\": *\"S001\"' loop/archive/*-bkp/metrics.jsonl | grep '\"outcome\": *\"done\"' | grep -q '\"returned\": *\"\\{0,1\\}1' && [ ! -e loop/.worktrees/S001 ] && ! git show-ref --verify --quiet refs/heads/loop/S001 && [ -z \"\$(git status --short)\" ]"; [ "$fails" = "$f0" ] || show loop/archive/*-bkp/PROGRESS.md loop/archive/*-bkp/metrics.jsonl
+check "blocked: working tree clean after every case" bash -c "[ -z \"\$(git status --short)\" ]"
+cd "$T/a/app" || exit 1
+}
+
+# ==== section skipahead: skip-ahead integration on a 6-step program: diamond, independent branch (4.2 S012)
+sec_skipahead() {
+section_env 5
+# FEATURES §§ 14.2–14.5 end to end. S001 (top of a diamond S001 → S002, S003 → S004) faults with a probe that
+# passes only once S006 has run; S005 → S006 is an independent branch. LOOP_BLOCK_AFTER=5s: S001 is blocked and
+# its two attempt files parked, S005 and S006 run (skip ahead), the re-check after S006 unblocks S001, its files
+# come back, then S002, S003, S004. An owner's dirty tracked file and untracked file never move. A recording
+# stand-in for loop/engine/notify.py captures the notify events.
+newrepo "$T/sa/app"; "$KIT/install.sh" "$T/sa/app" >/dev/null 2>&1; cd "$T/sa/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+printf 'app v1\n' >app.txt; printf 'notes v1\n' >notes.txt; git add app.txt notes.txt; git commit -qm "app" -- app.txt notes.txt
+printf '# Loop tasks — sad\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high par} Top. Verify: true\n- [ ] **S002** {rung:opus-high after:S001} Left. Verify: true\n- [ ] **S003** {rung:opus-high after:S001} Right. Verify: true\n- [ ] **S004** {rung:opus-high after:S002,S003} Bottom. Verify: true\n- [ ] **S005** {rung:opus-high par} Branch. Verify: true\n- [ ] **S006** {rung:opus-high after:S005} Branch end. Verify: true\n' >"$T/sad.md"
+loop/new_program.sh sad "$T/sad.md" --no-start >/dev/null 2>&1
+# Stand-in: does LOOP_STEP_ID (else the first open step). S001 while $SA_FLAG is missing: writes s1-work.txt and
+# changes app.txt, then an ENV_FAULT entry with the probe; once it passes it records and commits both files. S005
+# records the tree, blocked.json, the parked branch (parking.py list, its diff and contents). S006 creates the flag.
+cat >"$T/bin/sa-claude" <<'EOF'
+#!/usr/bin/env bash
+step="${LOOP_STEP_ID:-$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')}"
+echo "$step" >>"$SA"
+case "$*" in *"Skip-ahead: this session does step $step; steps S001 are set aside (blocked)"*) echo "$step" >>"$SA.skip" ;; esac
+files=""
+if [ "$step" = S001 ]; then
+  if [ ! -f "$SA_FLAG" ]; then
+    echo "half work" >s1-work.txt; echo "app v2" >app.txt
+    printf '\n### S001 — ENV_FAULT — now\n- Error: database down\n- Probe: `test -f %s`\n' "$SA_FLAG" >>loop/PROGRESS.md
+    git add loop/PROGRESS.md && git commit -qm "chore(loop): env fault S001" -- loop/PROGRESS.md; echo LOOP_ENV_FAULT; exit 0
+  fi
+  cat s1-work.txt app.txt >"$SA.restored" 2>&1; git status --short >"$SA.st1"; files="s1-work.txt app.txt"; git add $files
+fi
+if [ "$step" = S005 ]; then
+  git status --short >"$SA.st5"; cp loop/.state/blocked.json "$SA.bj"
+  python3 -B loop/engine/parking.py list --json >"$SA.pl"
+  git diff --name-only loop/parked/S001^ loop/parked/S001 >"$SA.pd"
+  { git show loop/parked/S001:s1-work.txt; git show loop/parked/S001:app.txt; } >"$SA.pk" 2>&1
+fi
+[ "$step" = S006 ] && : >"$SA_FLAG"
+sed -i.bak "s/^- \[ \] \*\*$step\*\*/- [x] **$step**/" loop/TASKS.md && rm -f loop/TASKS.md.bak
+printf '\n### %s — DONE — now\n- Did: stand-in\n' "$step" >>loop/PROGRESS.md
+git add loop/TASKS.md loop/PROGRESS.md && git commit -qm "feat: $step [$step]" -- loop/TASKS.md loop/PROGRESS.md $files
+echo "STEP_DONE $step"
+EOF
+chmod +x "$T/bin/sa-claude"
+cat >"$T/sa_check.py" <<'EOF'
+import json, sys
+mode, path = sys.argv[1], sys.argv[2]
+if mode == "bj":  # blocked.json while S005 ran
+    d = json.load(open(path)); b = d["blocked"]
+    assert d["program"] == "sad" and len(b) == 1, d
+    b = b[0]; p = b["parked"]
+    assert (b["step"], b["kind"], b["by"], b["probe"]) == ("S001", "probe", "runner", "test -f " + sys.argv[3]), b
+    assert b["held_up"] == ["S002", "S003", "S004"], b["held_up"]
+    assert p["ref"] == "loop/parked/S001" and sorted(p["files"]) == ["app.txt", "s1-work.txt"], p
+    assert b["since"] >= b["clock_started"] and b["waited"] >= 5, b
+elif mode == "end":  # blocked.json after the run
+    d = json.load(open(path))
+    assert d["blocked"] == [] and d["clocks"] == {} and d["history"]["S001"]["blocks"] == 1, d
+elif mode == "pl":  # parking.py list --json while S005 ran
+    rows = json.load(open(path))["parked"]
+    assert [(r["branch"], sorted(r["files"]), r["state"]) for r in rows] == [("loop/parked/S001", ["app.txt", "s1-work.txt"], "parked")], rows
+elif mode == "metrics":
+    rows = [json.loads(l) for l in open(path) if l.strip()]
+    att = [r for r in rows if r.get("step")]
+    one = lambda v: str(v) == "1"
+    for s in ("S005", "S006"):
+        r = [x for x in att if x["step"] == s]
+        assert len(r) == 1 and one(r[0].get("skip_ahead")) and r[0].get("blocked_by") == "S001", r
+    for s in ("S002", "S003", "S004"):
+        assert all("skip_ahead" not in x and "returned" not in x for x in att if x["step"] == s), s
+    ret = [x for x in att if x["step"] == "S001" and one(x.get("returned"))]
+    assert len(ret) == 1 and str(ret[0].get("unparked")) == "2" and int(ret[0].get("blocked_secs")) > 0, ret
+    assert "parked_conflict" not in ret[0], ret
+else:
+    sys.exit("unknown mode")
+EOF
+# The owner's own changes, dirty before every step: a modified tracked file and an untracked file
+printf 'owner edit\n' >>notes.txt; printf 'owner draft\n' >owner-draft.txt; git status --short >"$T/sa.st0"
+cp loop/engine/notify.py "$T/sa-notify.keep"; export SA_NOTIFY="$T/sa.notify"; : >"$SA_NOTIFY"
+printf 'import os, sys\nwith open(os.environ["SA_NOTIFY"], "a") as f:\n    f.write(" ".join(sys.argv[1:]) + "\\n")\n' >loop/engine/notify.py
+printf '{"at": %s, "result": {"ok": true, "kind": "connection", "checks": []}}\n' "$(date +%s)" >loop/.state/connection.json
+n0="$(wc -l <loop/loop.log)"
+env SA="$T/sa.order" SA_FLAG="$T/sa.flag" LOOP_CLAUDE_BIN="$T/bin/sa-claude" ENV_BACKOFF_MAX=1s LOOP_CONN_MAX_AGE=86400 \
+  LOOP_BLOCK_AFTER=5s LOOP_NOTIFY=on loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/sa.log"
+for i in $(seq 1 50); do grep -q -- '--event unblocked' "$SA_NOTIFY" && break; sleep 0.2; done
+cp "$T/sa-notify.keep" loop/engine/notify.py
+A="$(ls -d loop/archive/*-sad 2>/dev/null | head -n 1)"
+f0=$fails; check "skip ahead: order S001 S005 S006 S001 S002 S003 S004; S005 and S006 got the skip-ahead prompt (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\\n' ' ' <'$T/sa.order')\" = 'S001 S005 S006 S001 S002 S003 S004 ' ] && [ \"\$(tr '\\n' ' ' <'$T/sa.order.skip')\" = 'S005 S006 ' ]"; [ "$fails" = "$f0" ] || show "$T/sa.log" "$T/sa.order"
+f0=$fails; check "skip ahead: log lines blocked, skip ahead S005, failed re-check (after S005; one before it is optional, timing), skip ahead S006, unblocked, unpark, branch removed, in order" bash -c "
+  grep -qE 'blocked: S001 — probe: test -f .* exited 1; waited 1 min \\(LOOP_BLOCK_AFTER=5s\\); parked 2 files on loop/parked/S001\$' '$T/sa.log' &&
+  grep -qE 'skip ahead: S005 \\(S001 blocked; held up: S002, S003, S004\\)\$' '$T/sa.log' &&
+  grep -qE 'blocked check: S001 — still failing \\(probe test -f .* exited 1\\)\$' '$T/sa.log' &&
+  grep -qE 'skip ahead: S006 \\(S001 blocked; held up: S002, S003, S004\\)\$' '$T/sa.log' &&
+  grep -qE 'unblocked: S001 — probe passed; runs next\$' '$T/sa.log' &&
+  grep -qE 'unpark: S001 — restored 2 files from loop/parked/S001\$' '$T/sa.log' &&
+  grep -qE 'parked branch loop/parked/S001 removed \\(step done\\)\$' '$T/sa.log' &&
+  ! grep -qE 'waiting on blocked|park failed|unpark conflict|same fault' '$T/sa.log' &&
+  o=\"\$(grep -nE 'blocked: S001 —|skip ahead: S00[56]|blocked check: S001|unblocked: S001|unpark: S001|parked branch loop/parked/S001' '$T/sa.log' | sed -E 's/^[0-9]+:\\[[^]]*\\] (blocked: S001 —|skip ahead: S00[56]|blocked check|unblocked|unpark:|parked branch).*/\\1/' | tr '\\n' '|')\" && o=\"\${o/#blocked: S001 —|blocked check|/blocked: S001 —|}\" &&
+  [ \"\$o\" = 'blocked: S001 —|skip ahead: S005|blocked check|skip ahead: S006|unblocked|unpark:|parked branch|' ]"; [ "$fails" = "$f0" ] || { grep -E 'blocked|skip ahead|unpark|parked branch' "$T/sa.log" >"$T/sa.key"; show "$T/sa.key"; }
+f0=$fails; check "skip ahead: while S005 ran, loop/parked/S001 held exactly the 2 attempt files, they were gone from the tree, blocked.json had S001" bash -c "python3 -B '$T/sa_check.py' pl '$T/sa.order.pl' && [ \"\$(sort '$T/sa.order.pd' | tr '\\n' ' ')\" = 'app.txt s1-work.txt ' ] && [ \"\$(tr '\\n' ' ' <'$T/sa.order.pk')\" = 'half work app v2 ' ] && ! grep -qE 's1-work.txt|app.txt' '$T/sa.order.st5' && python3 -B '$T/sa_check.py' bj '$T/sa.order.bj' '$T/sa.flag'"; [ "$fails" = "$f0" ] || show "$T/sa.order.bj" "$T/sa.order.pl" "$T/sa.order.st5"
+f0=$fails; check "skip ahead: S001's parked files came back on its return and are committed with it; the branch is gone; blocked.json is empty" bash -c "[ \"\$(tr '\\n' ' ' <'$T/sa.order.restored')\" = 'half work app v2 ' ] && grep -qx ' M app.txt' '$T/sa.order.st1' && grep -qx '?? s1-work.txt' '$T/sa.order.st1' && c=\$(git log --format=%h --grep='^feat: S001 \\[S001\\]\$') && [ \"\$(git show \$c:s1-work.txt)\" = 'half work' ] && [ \"\$(git show \$c:app.txt)\" = 'app v2' ] && ! git show-ref --verify --quiet refs/heads/loop/parked/S001 && [ -z \"\$(git for-each-ref refs/heads/loop/parked)\" ] && python3 -B '$T/sa_check.py' end loop/.state/blocked.json"; [ "$fails" = "$f0" ] || show "$T/sa.order.restored" "$T/sa.order.st1" loop/.state/blocked.json
+f0=$fails; check "skip ahead: BLOCKED and UNBLOCKED entries, runner commits, one owner-queue line naming the parked branch" bash -c "[ -n '$A' ] && p='$A/PROGRESS.md' && [ \"\$(grep -cE '^### S001 — BLOCKED — ' \$p)\" -eq 1 ] && grep -qxF -- '- Parked: 2 files on branch loop/parked/S001 (app.txt, s1-work.txt)' \$p && grep -qxF -- '- Held up: S002, S003, S004 (they depend on it); next: S005 (skip ahead)' \$p && [ \"\$(grep -cE '^### S001 — UNBLOCKED — ' \$p)\" -eq 1 ] && grep -qxF -- '- Did: probe passed' \$p && git log --format=%s | grep -qx 'chore(loop): blocked S001' && git log --format=%s | grep -qx 'chore(loop): unblocked S001' && [ \"\$(grep -c 'sad S001 blocked · owner: fix probe: test -f' loop/OWNER_QUEUE.md)\" -eq 1 ] && grep -qF 'meanwhile: steps that do not depend on it run; held up: S002, S003, S004; its work is on branch loop/parked/S001' loop/OWNER_QUEUE.md && ! grep -q 'waits on blocked steps' loop/OWNER_QUEUE.md"; [ "$fails" = "$f0" ] || { show "$A/PROGRESS.md" loop/OWNER_QUEUE.md; }
+f0=$fails; check "skip ahead: metrics: S005 and S006 skip_ahead=1 blocked_by=S001; S001's return returned=1 unparked=2 blocked_secs>0" python3 -B "$T/sa_check.py" metrics "$A/metrics.jsonl"; [ "$fails" = "$f0" ] || show "$A/metrics.jsonl"
+f0=$fails; check "skip ahead: notify events blocked S001, skip_ahead S005 and S006, unblocked S001" bash -c "
+  grep -q -- 'emit --event blocked --program sad --step S001 --detail S001 probe; held up: 3\$' '$SA_NOTIFY' &&
+  grep -q -- 'emit --event skip_ahead --program sad --step S005 --detail S005; blocked: S001; held up: 3\$' '$SA_NOTIFY' &&
+  grep -q -- 'emit --event skip_ahead --program sad --step S006 --detail S006; blocked: S001; held up: 3\$' '$SA_NOTIFY' &&
+  grep -q -- 'emit --event unblocked --program sad --step S001 --detail S001; probe passed\$' '$SA_NOTIFY' &&
+  ! grep -q -- '--event waiting_blocked' '$SA_NOTIFY'"; [ "$fails" = "$f0" ] || show "$SA_NOTIFY"
+f0=$fails; check "skip ahead: no foreign file moved: the owner's notes.txt and owner-draft.txt keep content and status, never parked" bash -c "[ \"\$(git status --short)\" = \"\$(cat '$T/sa.st0')\" ] && [ \"\$(cat notes.txt)\" = \"\$(printf 'notes v1\\nowner edit')\" ] && [ \"\$(cat owner-draft.txt)\" = 'owner draft' ] && grep -qx ' M notes.txt' '$T/sa.order.st5' && grep -qx '?? owner-draft.txt' '$T/sa.order.st5' && ! grep -qE 'notes.txt|owner-draft' '$T/sa.order.pd' && [ \"\$(git log --format=%s -- notes.txt | tr '\\n' ' ')\" = 'app ' ] && [ -z \"\$(git log --all --format=%h -- owner-draft.txt)\" ]"; [ "$fails" = "$f0" ] || { git status --short; cat "$T/sa.st0"; }
+cd "$T" || exit 1
+}
+
+# ==== section brief: program briefs: new_program --brief, stale check, prompt and environment, metrics, promotion, archive; knowledge pointers, LOOP_KNOWLEDGE (4.2 S030, S037)
+sec_brief() {
+section_env 5
+# FEATURES § 15.2–15.3. Program bp (brief, two topics) is installed by new_program --brief and bq (brief) queued
+# behind it. S001 of bp changes loop/RULES.md, so S002 runs with a stale brief (report, log, metrics). bq is
+# promoted with its brief, both are archived with theirs. Then bn (no brief) and bo (brief) run with LOOP_BRIEF=0.
+export CLAUDE_CONFIG_DIR="$T/bf-home"; mkdir -p "$CLAUDE_CONFIG_DIR"
+printf '# Owner\n\n- a private line\n\n<!-- loop-kit:begin -->\n## Loop\n\n- Workers follow loop/PROMPT.md and never ask.\n<!-- loop-kit:end -->\n' >"$CLAUDE_CONFIG_DIR/CLAUDE.md"
+newrepo "$T/bf/app"; "$KIT/install.sh" "$T/bf/app" >/dev/null 2>&1; cd "$T/bf/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+bf_steps() { # <file> <title> <step lines…>
+  local f="$1" t="$2"; shift 2
+  { printf '# Loop tasks — %s\n\nProgram: brief self-test.\n\n## Context loading\n- none\n' "$t"; printf '%s\n' "$@"; } >"$f"
+}
+bf_brief() { # <steps file> <slug> <out>: the skeleton with every TODO filled
+  python3 -B loop/engine/brief.py skeleton "$1" --slug "$2" --repo . --out "$3" >/dev/null 2>&1
+  python3 -c 'import sys; p = sys.argv[1]; t = open(p).read().split("\n")
+out = [(l[:-4] + "not needed by this demo program") if l.startswith("- `") and l.endswith(": TODO") else l.replace("— TODO", "— `a`: what the topic does there") for l in t]
+open(p, "w").write("\n".join(out))' "$3"
+}
+bf_steps "$T/bp.md" bp '' '## T1 — First' '' '- [ ] **S001** {rung:opus-high} One. Verify: true' '' '## T2 — Second' '' '- [ ] **S002** {rung:opus-high} Two. Verify: true'
+bf_steps "$T/bq.md" bq '' '## T1 — Only' '' '- [ ] **S001** {rung:opus-high} Q one. Verify: true'
+bf_brief "$T/bp.md" bp "$T/bp-brief.md"; bf_brief "$T/bq.md" bq "$T/bq-brief.md"
+cp "$T/bp-brief.md" "$T/bad-brief.md"; printf '\nTODO fill this\n' >>"$T/bad-brief.md"
+check "brief: the filled skeletons pass brief.py check" bash -c "python3 -B loop/engine/brief.py check '$T/bp-brief.md' --steps '$T/bp.md' && python3 -B loop/engine/brief.py check '$T/bq-brief.md' --steps '$T/bq.md'"
+loop/new_program.sh --check "$T/bp.md" --brief "$T/bad-brief.md" >"$T/bf-bad.out" 2>&1; rc1=$?
+loop/new_program.sh bx "$T/bp.md" --no-start --brief "$T/bp-brief.md" >"$T/bf-slug.out" 2>&1; rc2=$?
+loop/new_program.sh --check "$T/bp.md" --brief "$T/bp-brief.md" >"$T/bf-ok.out" 2>&1; rc3=$?
+f0=$fails; check "brief: --check with a failing brief exits 65, a brief titled for another slug exits 65, nothing installed; --check with a good one says ok" bash -c "[ $rc1 -eq 65 ] && grep -q 'brief check found errors' '$T/bf-bad.out' && [ $rc2 -eq 65 ] && grep -q 'does not name the program bx' '$T/bf-slug.out' && [ $rc3 -eq 0 ] && grep -q '^ok: ' '$T/bf-ok.out' && [ ! -e loop/TASKS.md ] && [ ! -e loop/briefs ] && [ ! -e loop/queue/briefs ]"; [ "$fails" = "$f0" ] || show "$T/bf-bad.out" "$T/bf-slug.out" "$T/bf-ok.out"
+loop/new_program.sh bp "$T/bp.md" --no-start --brief "$T/bp-brief.md" >/dev/null 2>&1
+loop/new_program.sh bq "$T/bq.md" --brief "$T/bq-brief.md" --no-start >/dev/null 2>&1
+f0=$fails; check "brief: installed: loop/briefs/bp.md in the start commit, Brief: line after the title (no Spec / plan line) in the header, snapshots written; bq's brief queued by slug" bash -c "
+  [ \"\$(git log -1 --format=%s -- loop/briefs/bp.md)\" = 'chore(loop): start program bp' ] && cmp -s loop/briefs/bp.md '$T/bp-brief.md' &&
+  [ \"\$(sed -n 2p loop/TASKS.md)\" = '# Loop tasks — bp' ] && [ \"\$(sed -n 3p loop/TASKS.md)\" = 'Brief: \`loop/briefs/bp.md\` (compiled view; loop/RULES.md, CLAUDE.md and the spec stay the source of truth)' ] &&
+  [ \"\$(grep -c '^Brief: ' loop/TASKS.md)\" -eq 1 ] && ls loop/.state/brief-snap/bp/rules.txt && cmp -s loop/queue/briefs/bq.md '$T/bq-brief.md' && [ \"\$(ls loop/queue/*.md | wc -l)\" -eq 1 ]"; [ "$fails" = "$f0" ] || { sed -n 1,8p loop/TASKS.md; ls -R loop/.state/brief-snap loop/queue; }
+cat >"$T/bin/bf-claude" <<'EOF'
+#!/usr/bin/env bash
+step="$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')"; p="$(sed -n 's/^<!-- program: \(.*\) -->$/\1/p' loop/TASKS.md)"
+o="$BF.$p.$step"
+case "$*" in *"Brief mode: this program has a brief (loop/briefs/$p.md). In procedure step 2, run \`python3 -B loop/engine/brief.py topic <step id>\`"*) echo yes ;; *) echo no ;; esac >"$o.prompt"
+case "$*" in *"instead of reading loop/RULES.md and the TASKS header"*) echo yes ;; *) echo no ;; esac >"$o.any" # the runner paragraph, not PROMPT.md's "Brief mode" section
+printf '%s|%s|%s\n' "${LOOP_BRIEF_FILE-unset}" "${LOOP_BRIEF_TOPIC-unset}" "$(env | grep -c '^LOOP_BRIEF_')" >"$o.env"
+printf '%s\n' "${LOOP_KNOWLEDGE-unset}" >"$o.know"
+cp loop/.state/brief-stale "$o.stale" 2>/dev/null
+[ -f loop/briefs/$p.md ] && python3 -B loop/engine/brief.py topic "$step" >"$o.topic" 2>&1
+files=""
+if [ "$p:$step" = bp:S001 ]; then printf '\n- A rule added by S001.\n' >>loop/RULES.md; files=loop/RULES.md; fi
+if [ "$p:$step" = bk:S001 ]; then printf 'def two():\n    return 2\n' >>app.py; files=app.py; fi
+sed -i.bak "s/^- \[ \] \*\*$step\*\*/- [x] **$step**/" loop/TASKS.md && rm -f loop/TASKS.md.bak
+printf '\n### %s — DONE — now\n- Did: stand-in\n' "$step" >>loop/PROGRESS.md
+git add loop/TASKS.md loop/PROGRESS.md $files && git commit -qm "feat: $step [$step]" -- loop/TASKS.md loop/PROGRESS.md $files
+echo "STEP_DONE $step"
+EOF
+chmod +x "$T/bin/bf-claude"
+cat >"$T/bf_check.py" <<'EOF'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
+att = [(r["step"], r.get("brief", "-")) for r in rows if r.get("step")]
+want = [tuple(x.split(":")) for x in sys.argv[3:]]
+assert att == want, (att, want)
+EOF
+n0="$(wc -l <loop/loop.log)"
+env BF="$T/bf" LOOP_CLAUDE_BIN="$T/bin/bf-claude" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/bf.log"
+AP="$(ls -d loop/archive/*-bp 2>/dev/null | head -n 1)"; AQ="$(ls -d loop/archive/*-bq 2>/dev/null | head -n 1)"
+f0=$fails; check "brief: workers got the Brief mode paragraph and LOOP_BRIEF_FILE/LOOP_BRIEF_TOPIC of their topic (rc=$rc)" bash -c "[ $rc -eq 0 ] &&
+  [ \"\$(cat '$T/bf.bp.S001.prompt' '$T/bf.bp.S002.prompt' '$T/bf.bq.S001.prompt' | tr '\\n' ' ')\" = 'yes yes yes ' ] &&
+  [ \"\$(cat '$T/bf.bp.S001.env')\" = 'loop/briefs/bp.md|T1|2' ] && [ \"\$(cat '$T/bf.bp.S002.env')\" = 'loop/briefs/bp.md|T2|2' ] && [ \"\$(cat '$T/bf.bq.S001.env')\" = 'loop/briefs/bq.md|T1|2' ]"; [ "$fails" = "$f0" ] || show "$T/bf.log" "$T/bf.bp.S001.env" "$T/bf.bp.S002.env"
+f0=$fails; check "brief: S001 fresh (no report); S002 saw the stale report with the added RULES line, and brief.py topic gave its T2 section and the report" bash -c "[ ! -e '$T/bf.bp.S001.stale' ] &&
+  grep -q '^Brief stale: 1 of ' '$T/bf.bp.S002.stale' && grep -qxF -- '- rules (loop/RULES.md, whole): changed' '$T/bf.bp.S002.stale' && grep -qxF -- '  + - A rule added by S001.' '$T/bf.bp.S002.stale' &&
+  grep -q '^## Topic T2' '$T/bf.bp.S002.topic' && ! grep -q '^## Topic T1' '$T/bf.bp.S002.topic' && grep -q '^Brief stale: 1 of ' '$T/bf.bp.S002.topic' && grep -q '^## Topic T1' '$T/bf.bp.S001.topic'"; [ "$fails" = "$f0" ] || show "$T/bf.bp.S002.stale" "$T/bf.bp.S002.topic"
+f0=$fails; check "brief: log: brief: stale S002 (rules) once for bp and once for bq, nothing else about briefs" bash -c "
+  [ \"\$(grep -c 'brief: ' '$T/bf.log')\" -eq 2 ] && [ \"\$(grep -cE '\\] brief: stale S002 \\(rules\\)\$' '$T/bf.log')\" -eq 1 ] && [ \"\$(grep -cE '\\] brief: stale S001 \\(rules\\)\$' '$T/bf.log')\" -eq 1 ]"; [ "$fails" = "$f0" ] || show "$T/bf.log"
+f0=$fails; check "brief: metrics brief=on, stale, stale; bq's brief moved to loop/briefs/ in its start commit; both archived with brief.md; snapshots gone" bash -c "
+  python3 -B '$T/bf_check.py' x '$AP/metrics.jsonl' S001:on S002:stale && python3 -B '$T/bf_check.py' x '$AQ/metrics.jsonl' S001:stale &&
+  git show --name-only --format= \"\$(git log --format=%h --grep='^chore(loop): start program bq\$')\" | grep -qx loop/briefs/bq.md &&
+  cmp -s '$AP/brief.md' '$T/bp-brief.md' && cmp -s '$AQ/brief.md' '$T/bq-brief.md' && [ -z \"\$(git ls-files loop/briefs)\" ] && [ ! -e loop/queue/briefs/bq.md ] &&
+  [ -n \"\$(git ls-files '$AP/brief.md')\" ] && [ ! -e loop/.state/brief-snap/bp ] && [ ! -e loop/.state/brief-snap/bq ] && [ ! -e loop/.state/brief-stale ] && [ -z \"\$(git status --short)\" ]"; [ "$fails" = "$f0" ] || { show "$AP/metrics.jsonl" "$AQ/metrics.jsonl"; git status --short; }
+# A program without a brief runs as in 4.1; LOOP_BRIEF=0 turns a brief off (no paragraph, no environment, brief=off)
+bf_steps "$T/bn.md" bn '' '## T1 — N' '' '- [ ] **S001** {rung:opus-high} N one. Verify: true'
+bf_steps "$T/bo.md" bo '' '## T1 — O' '' '- [ ] **S001** {rung:opus-high} O one. Verify: true'
+bf_brief "$T/bo.md" bo "$T/bo-brief.md"
+loop/new_program.sh bn "$T/bn.md" --no-start >/dev/null 2>&1; loop/new_program.sh bo "$T/bo.md" --no-start --brief "$T/bo-brief.md" >/dev/null 2>&1
+n0="$(wc -l <loop/loop.log)"
+env BF="$T/bf" LOOP_CLAUDE_BIN="$T/bin/bf-claude" LOOP_BRIEF=0 loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/bf2.log"
+AN="$(ls -d loop/archive/*-bn 2>/dev/null | head -n 1)"; AO="$(ls -d loop/archive/*-bo 2>/dev/null | head -n 1)"
+f0=$fails; check "brief: no brief: no paragraph, no LOOP_BRIEF_* variable, no brief field, no Brief line; LOOP_BRIEF=0: none either, brief=off; no brief log line (rc=$rc)" bash -c "[ $rc -eq 0 ] &&
+  [ \"\$(cat '$T/bf.bn.S001.any' '$T/bf.bo.S001.any' | tr '\\n' ' ')\" = 'no no ' ] && [ \"\$(cat '$T/bf.bn.S001.env')\" = 'unset|unset|0' ] && [ \"\$(cat '$T/bf.bo.S001.env')\" = 'unset|unset|0' ] &&
+  python3 -B '$T/bf_check.py' x '$AN/metrics.jsonl' S001:- && python3 -B '$T/bf_check.py' x '$AO/metrics.jsonl' S001:off && ! grep -q '^Brief:' '$AN/TASKS.md' && [ ! -e '$AN/brief.md' ] && [ -e '$AO/brief.md' ] &&
+  ! grep -q 'brief' '$T/bf2.log'"; [ "$fails" = "$f0" ] || { show "$T/bf2.log" "$AN/metrics.jsonl" "$AO/metrics.jsonl"; head -n 3 "$T"/bf.b[no].S001.any "$T"/bf.b[no].S001.env "$AN/TASKS.md"; ls "$AN" "$AO"; }
+# Knowledge files (4.2 S037, FEATURES § 16.4–16.5). The project gets loop/knowledge/map.md with an entry for app.py
+# (stamped, committed). Program bk's brief points its topic to map.md#k-app-py; bk S001 changes app.py, so S002 gets
+# the Knowledge stale block (the brief's own sources are fresh), the log names the anchor, metrics say stale, and
+# brief.py topic inlines the section; the worker has no LOOP_KNOWLEDGE. bl (same pointer, entry still stale) runs
+# with LOOP_KNOWLEDGE=0 in models.conf: --no-knowledge, no report, brief=on, the worker gets LOOP_KNOWLEDGE=0, no block.
+# A kit re-install, new_program and the archive leave loop/knowledge/ as it was.
+printf 'def one():\n    return 1\n' >app.py; mkdir -p loop/knowledge
+{ printf '<!-- loop-%s: 1 -->\n' knowledge   # the marker, built so this file holds no marker line (privacy_scan)
+  printf '# Knowledge map: app\n\n## Code {#k-code}\n\nThe code.\n\n### `app.py` — the app {#k-app-py}\n\nSources: `app.py` @000000000000\n\n- For: the demo app.\n'
+} >loop/knowledge/map.md
+python3 -B loop/engine/knowledge.py stamp --all >/dev/null 2>&1; git add app.py loop/knowledge/map.md; git commit -qm knowledge -- app.py loop/knowledge/map.md
+cp loop/knowledge/map.md "$T/bk-map.md"
+bk_point() { # <brief>: a knowledge pointer line under the first topic's ### Files
+  python3 -c 'import sys; p = sys.argv[1]; t = open(p).read().split("\n"); i = t.index("### Files", next(n for n, l in enumerate(t) if l.startswith("## Topic ")))
+t.insert(i + 2, "- knowledge: map.md#k-app-py — the app this topic changes"); open(p, "w").write("\n".join(t))' "$1"
+}
+bf_steps "$T/bk.md" bk '' '## T1 — K' '' '- [ ] **S001** {rung:opus-high} K one. Verify: true' '- [ ] **S002** {rung:opus-high} K two. Verify: true'
+bf_steps "$T/bl.md" bl '' '## T1 — L' '' '- [ ] **S001** {rung:opus-high} L one. Verify: true'
+bf_brief "$T/bk.md" bk "$T/bk-brief.md"; bf_brief "$T/bl.md" bl "$T/bl-brief.md"; bk_point "$T/bk-brief.md"; bk_point "$T/bl-brief.md"
+check "knowledge: briefs with a knowledge pointer pass brief.py check" bash -c "python3 -B loop/engine/brief.py check '$T/bk-brief.md' --steps '$T/bk.md' && python3 -B loop/engine/brief.py check '$T/bl-brief.md' --steps '$T/bl.md'"
+loop/new_program.sh bk "$T/bk.md" --no-start --brief "$T/bk-brief.md" >/dev/null 2>&1
+n0="$(wc -l <loop/loop.log)"
+env BF="$T/bf" LOOP_CLAUDE_BIN="$T/bin/bf-claude" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/bf3.log"
+AK="$(ls -d loop/archive/*-bk 2>/dev/null | head -n 1)"
+f0=$fails; check "knowledge: S001 fresh; S002's report has only the Knowledge stale block for map.md#k-app-py; brief.py topic inlined the section; no LOOP_KNOWLEDGE for the worker (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ ! -e '$T/bf.bk.S001.stale' ] &&
+  [ \"\$(head -n 1 '$T/bf.bk.S002.stale')\" = 'Knowledge stale: 1 of 1 sections this step reads have changed sources.' ] && grep -qxF -- '- map.md#k-app-py: app.py changed' '$T/bf.bk.S002.stale' && ! grep -q '^Brief stale' '$T/bf.bk.S002.stale' &&
+  grep -qxF '## Knowledge (inlined from loop/knowledge/)' '$T/bf.bk.S002.topic' && grep -qxF '<!-- map.md#k-app-py -->' '$T/bf.bk.S002.topic' && grep -q 'the demo app' '$T/bf.bk.S002.topic' &&
+  [ \"\$(cat '$T/bf.bk.S001.know' '$T/bf.bk.S002.know' | tr '\\n' ' ')\" = 'unset unset ' ]"; [ "$fails" = "$f0" ] || show "$T/bf3.log" "$T/bf.bk.S002.stale" "$T/bf.bk.S002.topic" "$T/bf.bk.S002.know"
+f0=$fails; check "knowledge: log brief: stale S002 (map.md#k-app-py) once, nothing else about briefs; metrics brief=on, stale" bash -c "
+  [ \"\$(grep -c 'brief: ' '$T/bf3.log')\" -eq 1 ] && grep -qE '\\] brief: stale S002 \\(map\\.md#k-app-py\\)\$' '$T/bf3.log' && python3 -B '$T/bf_check.py' x '$AK/metrics.jsonl' S001:on S002:stale"; [ "$fails" = "$f0" ] || show "$T/bf3.log" "$AK/metrics.jsonl"
+loop/new_program.sh bl "$T/bl.md" --no-start --brief "$T/bl-brief.md" >/dev/null 2>&1
+echo 'LOOP_KNOWLEDGE=0' >>loop/models.conf; git commit -qm 'knowledge off' -- loop/models.conf   # not exported: the runner passes it
+env BF="$T/bf" LOOP_CLAUDE_BIN="$T/bin/bf-claude" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+AL="$(ls -d loop/archive/*-bl 2>/dev/null | head -n 1)"
+f0=$fails; check "knowledge: LOOP_KNOWLEDGE=0: no report, brief=on, the worker got LOOP_KNOWLEDGE=0 and no inlined block (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ ! -e '$T/bf.bl.S001.stale' ] &&
+  python3 -B '$T/bf_check.py' x '$AL/metrics.jsonl' S001:on && [ \"\$(cat '$T/bf.bl.S001.know')\" = 0 ] &&
+  ! grep -q '^## Knowledge' '$T/bf.bl.S001.topic' && grep -qF -- '- knowledge: map.md#k-app-py' '$T/bf.bl.S001.topic'"; [ "$fails" = "$f0" ] || show "$T/bf.bl.S001.know" "$T/bf.bl.S001.topic" "$AL/metrics.jsonl"
+"$KIT/install.sh" "$T/bf/app" >"$T/bk-install.out" 2>&1; rc=$?
+f0=$fails; check "knowledge: a kit re-install, new_program and two archives left loop/knowledge/ as it was: same bytes, one commit, not ignored (rc=$rc)" bash -c "[ $rc -eq 0 ] &&
+  cmp -s loop/knowledge/map.md '$T/bk-map.md' && [ \"\$(ls -A loop/knowledge)\" = map.md ] && [ \"\$(git log --format=%s -- loop/knowledge | tr '\\n' ' ')\" = 'knowledge ' ] &&
+  [ -z \"\$(git status --short -- loop/knowledge)\" ] && ! git check-ignore -q loop/knowledge/map.md && ! grep -q knowledge .gitignore"; [ "$fails" = "$f0" ] || { show "$T/bk-install.out"; git log --format=%s -- loop/knowledge; git status --short; }
+cd "$T" || exit 1
+}
+
 # ==== section stuck: stuck steps, diagnose, defer (3h)
 sec_stuck() {
 base_repo
@@ -1353,12 +1762,14 @@ sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.b
 stk_prog() { printf '# Loop tasks — %s\n\n## Context loading\n- none\n\n## T1\n\n%s' "$1" "$2" >"$T/$1.md"
   loop/new_program.sh "$1" "$T/$1.md" --no-start >/dev/null; : >"$FAKE_ARGS"; }
 # A: S002 never ticks: opus-xhigh, then fable-high (top) → stuck → S002dx inserted and run on the top
-# rung → S002 retried on the top rung, still fails → S002 and its dependent S003 deferred; S004 runs;
+# rung → S002 retried on the top rung, still fails → S002 and its dependents deferred (kit 4.2, § 14.1:
+# S003 through the old Dependents line S002dx writes, S005 through the graph, after:S003); S004 runs;
 # the program is archived and the queued program stka2 runs (exit 0)
 stk_prog stka '- [ ] **S001** {rung:haiku-low} One. Verify: true
-- [ ] **S002** {rung:opus-xhigh} Two does the thing. Verify: true
-- [ ] **S003** {rung:haiku-low} Three. Verify: true
-- [ ] **S004** {rung:haiku-low} Four. Verify: true
+- [ ] **S002** {rung:opus-xhigh after:S001} Two does the thing. Verify: true
+- [ ] **S003** {rung:haiku-low after:S001} Three. Verify: true
+- [ ] **S004** {rung:haiku-low after:S001} Four. Verify: true
+- [ ] **S005** {rung:haiku-low after:S003} Five. Verify: true
 '
 stk_prog stka2 '- [ ] **S001** {rung:haiku-low} Next program. Verify: true
 '
@@ -1368,10 +1779,10 @@ tail -n +$((n0 + 1)) loop/loop.log >"$T/stka.log"; AT="$(ls -d loop/archive/*-st
 check "stuck: top-rung failure inserts S002dx directly before S002 (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -B1 '^- \\[~\\] \\*\\*S002\\*\\*' '$AT' | head -n 1 | grep -qF -- '- [x] **S002dx** {rung:fable-high est:30m tok:4M} Diagnose and fix why S002 keeps failing: read every PROGRESS entry and loop.log excerpt for S002;' && grep -q 'step S002 stuck (failed on the top rung fable-high); inserted S002dx before it' '$T/stka.log'"
 check "stuck: the insertion is committed as chore(loop): diagnose S002" bash -c "git log --format=%s | grep -qx 'chore(loop): diagnose S002' && git show --stat --format= \"\$(git log --format=%h --grep='^chore(loop): diagnose S002\$')\" | grep -q 'loop/TASKS.md'"
 check "stuck: S002 opus-xhigh, fable-high, S002dx and S002 on the top rung, then S004 and the next program" bash -c "[ \"\$(cut -d' ' -f1 '$FAKE_ARGS' | tr '\\n' ' ')\" = 'S001 S002 S002 S002dx S002 S004 S001 ' ] && sed -n 2p '$FAKE_ARGS' | grep -q -- '--model opus --effort xhigh' && sed -n 3,5p '$FAKE_ARGS' | grep -c -- '--model fable --effort high' | grep -qx 3"
-check "defer: S002 failing after its diagnosis is deferred with its dependent S003" bash -c "grep -q 'step S002 stuck (.*): stuck after diagnosis (S002dx)' '$T/stka.log' && grep -q 'deferred: S002 S003' '$T/stka.log' && grep -A3 '^- \\[~\\] \\*\\*S002\\*\\*' '$AT' | grep -qE '^  - Deferred [0-9-]{10}: stuck after diagnosis \\(S002dx\\)' && grep -A1 '^- \\[~\\] \\*\\*S003\\*\\*' '$AT' | grep -qE '^  - Deferred [0-9-]{10}: depends on deferred S002' && grep -q '^  - Dependents: S003' '$AT' && grep -q '^- \\[x\\] \\*\\*S004\\*\\*' '$AT' && [ \"\$(grep -c '^- \\[.\\] \\*\\*S002dx\\*\\*' '$AT')\" -eq 1 ]"
-check "defer: progress lines count deferred steps" grep -qF 'step done: S004 [stka] — 3/5 steps (60%), 2 deferred' "$T/stka.log"
-check "defer: committed with the owner-queue line" bash -c "git show --stat --format= \"\$(git log --format=%h --grep='^chore(loop): defer S002\$')\" | grep -q OWNER_QUEUE.md && [ \"\$(grep -c ' · stka S002 · ' loop/OWNER_QUEUE.md)\" -eq 1 ] && grep -qE '^- [0-9-]{10} · Two does the thing\\. Verify: true · stka S002 · owner: review the deferred step, its diagnosis S002dx and dependents S003 · meanwhile: 2/5 steps of stka completed; the runner moved on\$' loop/OWNER_QUEUE.md"
-check "defer: the program is archived with its record and the queued program runs" bash -c "git log --format=%s | grep -qx 'chore(loop): archive program stka (deferred: S002 S003)' && grep -q '^### stka — ARCHIVED WITH DEFERRED STEPS — ' \"\$(dirname '$AT')/PROGRESS.md\" && grep -q 'step done: S001 \\[stka2\\]' '$T/stka.log' && [ -z \"\$(git status --short)\" ]"
+check "defer: S002 failing after its diagnosis is deferred with its dependents S003 (Dependents line) and S005 (graph)" bash -c "grep -q 'step S002 stuck (.*): stuck after diagnosis (S002dx)' '$T/stka.log' && grep -q 'deferred: S002 S003 S005' '$T/stka.log' && grep -A3 '^- \\[~\\] \\*\\*S002\\*\\*' '$AT' | grep -qE '^  - Deferred [0-9-]{10}: stuck after diagnosis \\(S002dx\\)' && grep -A1 '^- \\[~\\] \\*\\*S003\\*\\*' '$AT' | grep -qE '^  - Deferred [0-9-]{10}: depends on deferred S002' && grep -A1 '^- \\[~\\] \\*\\*S005\\*\\*' '$AT' | grep -qE '^  - Deferred [0-9-]{10}: depends on deferred S002' && grep -q '^  - Dependents: S003' '$AT' && grep -q '^- \\[x\\] \\*\\*S004\\*\\*' '$AT' && [ \"\$(grep -c '^- \\[.\\] \\*\\*S002dx\\*\\*' '$AT')\" -eq 1 ]"
+check "defer: progress lines count deferred steps" grep -qF 'step done: S004 [stka] — 3/6 steps (50%), 3 deferred' "$T/stka.log"
+check "defer: committed with the owner-queue line" bash -c "git show --stat --format= \"\$(git log --format=%h --grep='^chore(loop): defer S002\$')\" | grep -q OWNER_QUEUE.md && [ \"\$(grep -c ' · stka S002 · ' loop/OWNER_QUEUE.md)\" -eq 1 ] && grep -qE '^- [0-9-]{10} · Two does the thing\\. Verify: true · stka S002 · owner: review the deferred step, its diagnosis S002dx and dependents S003 S005 · meanwhile: 2/6 steps of stka completed; the runner moved on\$' loop/OWNER_QUEUE.md"
+check "defer: the program is archived with its record and the queued program runs" bash -c "git log --format=%s | grep -qx 'chore(loop): archive program stka (deferred: S002 S003 S005)' && grep -q '^### stka — ARCHIVED WITH DEFERRED STEPS — ' \"\$(dirname '$AT')/PROGRESS.md\" && grep -q 'step done: S001 \\[stka2\\]' '$T/stka.log' && [ -z \"\$(git status --short)\" ]"
 # B: the worker prints LOOP_STUCK (attempt cap) on a low rung → stuck at once; heals after the diagnosis
 stk_prog stkb '- [ ] **S001** {rung:haiku-low} One. Verify: true
 '
@@ -1463,6 +1874,11 @@ LOOP_WORKER_LEAN=1 LOOP_WORKER_CLAUDEAI=0 LOOP_WORKER_MEMORY=0 LOOP_WORKER_HOOKS
 check "--status prints lean worker: on (…) and the plugin-hooks-kept line" bash -c "grep -qxF 'lean worker: on (mcp: none; claude.ai: off; memory: off; hooks: off; plugins dropped: caveman x)' '$T/st-lean.out' && grep -qxF 'plugin hooks: kept (the turn budget needs hooks); drop the plugin with LOOP_WORKER_PLUGINS_DROP to remove its hook' '$T/st-lean.out'"
 LOOP_WORKER_LEAN=1 LOOP_TURN_BUDGET=0 LOOP_WORKER_HOOKS=0 loop/start.sh --status >"$T/st-lean.out" 2>&1
 check "--status: lean defaults, no plugin-hooks line when the budget is off" bash -c "grep -qxF 'lean worker: on (mcp: none; claude.ai: on; memory: on; hooks: off; plugins dropped: none)' '$T/st-lean.out' && ! grep -q '^plugin hooks:' '$T/st-lean.out'"
+# 4.2 S015: the controls overlay wins in --status, as in the runner (lean worker set through controls)
+python3 -B loop/controls.py --loop-dir loop set LOOP_WORKER_LEAN 1 >/dev/null 2>&1
+loop/start.sh --status >"$T/st-lean-ov.out" 2>&1
+python3 -B loop/controls.py --loop-dir loop unset LOOP_WORKER_LEAN >/dev/null 2>&1
+check "--status reads lean worker from the controls overlay" grep -q '^lean worker: on (' "$T/st-lean-ov.out"
 # kit 3.1 rung trial status (S002n)
 check "--status prints rung trial: off by default" grep -qxF 'rung trial: off' "$T/st.out"
 cp loop/models.conf "$T/st-trial.bak"; echo 'LOOP_RUNG_TRIAL=alternate' >>loop/models.conf
@@ -1826,11 +2242,11 @@ elif which == "done":
         "| Pace (expected ÷ actual) | 0.86x (14% slower than expected) |", "| Done steps: tokens | 3.5M (cost-eq. $9.00) |",
         "| Done steps: expected tokens | 3.0M |", "| Tokens vs expected | 117% of expected (17% over expected) |",
         "| Usage-limit waits | 1 (0s) |", "| Deferred steps | 1 (S003) |",
-        "| haiku · low | 1 | 1 | 5m | 500k | 8.3% | $1.00 | 7.1% | – |", "| sonnet · high | 1 | 0 | 10m | 1.0M | 16.7% | $2.00 | 14.3% | – |",
-        "| opus · high | 3 | 1 | 45m | 4.5M | 75.0% | $11.00 | 78.6% | – |", "| fable · high | 0 | 0 | 0s | 0 | 0.0% | $0.00 | 0.0% | – |",
-        "| S001 | T1 — Alpha | First step title | haiku · low | haiku · low | 1 | 5m | 10m | 2.00x | 500k | 1.0M | 50% | $1.00 | – | done |",
-        "| S002 | T1 — Alpha | Second step whose title is clearly longer than seventy characters and must never be cut | opus · high | sonnet · high, opus · high | 2 | 30m | 20m | 0.67x | 3.0M | 2.0M | 150% | $8.00 | – | done |",
-        "| S003 | T1 — Alpha | Deferred one | opus · high | opus · high | 1 | 15m | 30m | 2.00x | 1.5M | 3.0M | 50% | $3.00 | – | deferred |")
+        "| haiku · low | 1 | 1 | 5m | 500k | 8.3% | $1.00 | 7.1% | – | n/a | n/a | n/a |", "| sonnet · high | 1 | 0 | 10m | 1.0M | 16.7% | $2.00 | 14.3% | – | n/a | n/a | n/a |",
+        "| opus · high | 3 | 1 | 45m | 4.5M | 75.0% | $11.00 | 78.6% | – | n/a | n/a | n/a |", "| fable · high | 0 | 0 | 0s | 0 | 0.0% | $0.00 | 0.0% | – | n/a | n/a | n/a |",
+        "| S001 | T1 — Alpha | First step title | haiku · low | haiku · low | 1 | 5m | 10m | 2.00x | 500k | n/a | n/a | n/a | 1.0M | 50% | $1.00 | – | done |",
+        "| S002 | T1 — Alpha | Second step whose title is clearly longer than seventy characters and must never be cut | opus · high | sonnet · high, opus · high | 2 | 30m | 20m | 0.67x | 3.0M | n/a | n/a | n/a | 2.0M | 150% | $8.00 | – | done |",
+        "| S003 | T1 — Alpha | Deferred one | opus · high | opus · high | 1 | 15m | 30m | 2.00x | 1.5M | n/a | n/a | n/a | 3.0M | 50% | $3.00 | – | deferred |")
     assert any(x.startswith("| Retries · escalations · Fable fallbacks | 3 · ") for x in lines), text
 elif which == "current":
     started = S.time.strftime("%H:%M UTC", S.time.gmtime(NOW - 600))
@@ -1848,8 +2264,8 @@ elif which == "build":
         "| Build pace (expected ÷ actual) | 0.77x (23% slower than expected) |",
         "| Build tokens vs expected | 110% of expected (10% over expected) |", "| Expected tokens left | 7.5M |",
         "| Projected tokens left | 8.2M |", "| Projected finish | %s |" % S.utc(NOW + 6240),
-        "| fx-a | done | 2 / 2 | 0 | 0 | 0s | 0 |", "| fx | active | 2 / 5 | 2 | 1 | 35m | 4.5M |",
-        "| fx-c | queued | 0 / 2 | 2 | 0 | 45m | 3.0M |")
+        "| fx-a | done | 2 / 2 | 0 | 0 | 0s | 0 | n/a |", "| fx | active | 2 / 5 | 2 | 1 | 35m | 4.5M | n/a |",
+        "| fx-c | queued | 0 / 2 | 2 | 0 | 45m | 3.0M | n/a |")
     assert "`fx-`" in text and "inserted at run time" in text, text
 EOF
 for part in sections done current remaining build; do
@@ -1877,7 +2293,7 @@ cat >"$SG/metrics.jsonl" <<'EOF'
 {"program":"bc","step":"S003","rung":"haiku-low","resumed":"0","outcome":"done","secs":10}
 EOF
 python3 "$SG/status.py" >"$T/sg/out.md" 2>&1; python3 "$SG/status.py" --json >"$T/sg/out.json" 2>&1
-check "status (S002g): Base ctx column per rung and per step (median of non-resumed rows, – when none)" bash -c "grep -q '^| Model · effort | .* | Base ctx |\$' '$T/sg/out.md' && grep -q '^| opus · medium | .* | 200 |\$' '$T/sg/out.md' && grep -q '^| sonnet · high | .* | 40k |\$' '$T/sg/out.md' && grep -q '^| haiku · low | .* | – |\$' '$T/sg/out.md' && grep -q '^| Step | .* | Base ctx | Outcome |\$' '$T/sg/out.md' && grep -q '^| S001 | .* | 200 | done |\$' '$T/sg/out.md' && grep -q '^| S002 | .* | 40k | done |\$' '$T/sg/out.md' && grep -q '^| S003 | .* | – | done |\$' '$T/sg/out.md'"
+check "status (S002g): Base ctx column per rung and per step (median of non-resumed rows, – when none)" bash -c "grep -q '^| Model · effort | .* | Base ctx | Reading | Working | Read % |\$' '$T/sg/out.md' && grep -q '^| opus · medium | .* | 200 | n/a | n/a | n/a |\$' '$T/sg/out.md' && grep -q '^| sonnet · high | .* | 40k | n/a | n/a | n/a |\$' '$T/sg/out.md' && grep -q '^| haiku · low | .* | – | n/a | n/a | n/a |\$' '$T/sg/out.md' && grep -q '^| Step | .* | Base ctx | Outcome |\$' '$T/sg/out.md' && grep -q '^| S001 | .* | 200 | done |\$' '$T/sg/out.md' && grep -q '^| S002 | .* | 40k | done |\$' '$T/sg/out.md' && grep -q '^| S003 | .* | – | done |\$' '$T/sg/out.md'"
 check "status (S002g): retries row adds ', 2 continues'" grep -qxF '| Retries · escalations · Fable fallbacks | 1 · 0 · 0, 2 continues |' "$T/sg/out.md"
 check "status (S002g): --json has base_context_median and continues" python3 -c "
 import json; d=json.load(open('$T/sg/out.json')); s={x['id']:x for x in d['done_steps']}
@@ -2195,7 +2611,8 @@ check "holds: an overlay change wakes the window wait at once and the program fi
 # fallback; the runner logs each change with its reason. At the ceiling a failing step takes the stuck
 # path; LOOP_DIAGNOSE=0 defers a stuck step instead of inserting <id>dx.
 ovrepo "$T/p1/app"
-printf '# Loop tasks — pol\n\n## Context loading\n- none\n\n## T1 — one\n\n- [ ] **S001** {rung:opus-high} One. Verify: true\n- [ ] **S002** {rung:opus-high} Two. Verify: true\n\n## T2 — two\n\n- [ ] **S003** {rung:sonnet-medium} Three. Verify: true\n' >"$T/pol.md"
+# par: no step depends on S001, so deferring it (kit 4.2: with its graph dependents) leaves S002 and S003 to run
+printf '# Loop tasks — pol\n\n## Context loading\n- none\n\n## T1 — one\n\n- [ ] **S001** {rung:opus-high par} One. Verify: true\n- [ ] **S002** {rung:opus-high par} Two. Verify: true\n\n## T2 — two\n\n- [ ] **S003** {rung:sonnet-medium par} Three. Verify: true\n' >"$T/pol.md"
 (cd "$T/p1/app" && loop/new_program.sh pol "$T/pol.md" --no-start >/dev/null 2>&1)
 PU="$T/plan-usage.json"
 pu() { printf '{"updated": %s, "seven_day": {"used_percentage": %s}}\n' "$(( $(date +%s) - $2 ))" "$1" >"$PU"; }
@@ -2327,7 +2744,8 @@ case "${mode:-ok}" in
 esac
 EOF
 chmod +x "$T/bin/kill-claude"
-printf '# Loop tasks — kp\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high est:3s tok:1k} Long step. Verify: true\n- [ ] **S002** {rung:opus-high} Next step. Verify: true\n' >"$T/kp.md"
+# par: S002 does not depend on S001, so a kill in mode defer (kit 4.2: S001 with its graph dependents) leaves S002 to run
+printf '# Loop tasks — kp\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high est:3s tok:1k par} Long step. Verify: true\n- [ ] **S002** {rung:opus-high par} Next step. Verify: true\n' >"$T/kp.md"
 kc_orphans() { ps -A -o stat=,args= | awk '$1 !~ /^Z/' | grep -c '[k]ill-claude' || true; }   # zombies are not alive
 kc_metric() { python3 -c "import json,glob,sys; f=sorted(glob.glob('loop/archive/*-kp/metrics.jsonl'))+glob.glob('loop/metrics.jsonl'); r=[json.loads(l) for p in f for l in open(p) if l.strip()]; print(' '.join('%s/%s/%s' % (x['outcome'], x.get('kill_mode') or '-', x['rung']) for x in r))"; }
 export -f kc_metric kc_orphans

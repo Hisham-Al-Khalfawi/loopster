@@ -332,10 +332,36 @@ class Policy(Base):
     def test_events_filter_and_default_set(self):
         self.assertEqual(notify.DEFAULTS["LOOP_NOTIFY_EVENTS"].split(),
                          ["program_done", "all_done", "stuck", "deferred", "owner_queue", "env_fault",
-                          "runner_stopped"])
+                          "runner_stopped", "blocked", "waiting_blocked"])
         n = self.notifier(settings=dict(notify.DEFAULTS, LOOP_NOTIFY="on"))
         self.assertEqual(n.emit("step_done", "p", "S001"), 0)
         self.assertEqual(n.emit("deferred", "p", "S002"), 1)
+
+    def test_problem_events_4_2(self):
+        # FEATURES § 14.5/14.10: four new events, blocked and waiting_blocked urgent and on by default
+        for ev in ("blocked", "skip_ahead", "unblocked", "waiting_blocked"):
+            self.assertIn(ev, notify.EVENTS)
+        self.assertTrue({"blocked", "waiting_blocked"} <= notify.URGENT)
+        self.assertFalse({"skip_ahead", "unblocked"} & notify.URGENT)
+        self.assertEqual(notify.EVENT_NAMES["skip_ahead"], "skipped ahead")
+        self.assertEqual(notify.EVENT_NAMES["waiting_blocked"], "waiting on blocked")
+        n = self.notifier(settings=dict(notify.DEFAULTS, LOOP_NOTIFY="on"))
+        self.assertEqual(n.emit("skip_ahead", "p", "S005"), 0)
+        self.assertEqual(n.emit("blocked", "p", "S003", "S003 env; held up: 2"), 1)
+
+    def test_problem_message_title_60_no_probe_output(self):
+        ev = {"event": "blocked", "program": "p", "step": "S003", "done": 2, "total": 9, "until": 600,
+              "title": "x" * 100, "detail": "S003 env; held up: 4"}
+        t, b = notify.format_message(ev, "plat", "full", 0)
+        self.assertEqual(t, "[plat] blocked")
+        self.assertIn("\n" + "x" * 60 + "\n", b)
+        self.assertNotIn("x" * 61, b)
+        self.assertIn("held up: 4", b)
+        self.assertIn("until 00:10", b)
+        ev["detail"] = "S003 env; held up: 4; probe output: secret stuff"
+        b = notify.format_message(ev, "plat", "full", 0)[1]
+        self.assertNotIn("probe output", b)
+        self.assertNotIn("secret", b)
 
     def test_unknown_event_refused(self):
         with self.assertRaises(ValueError):

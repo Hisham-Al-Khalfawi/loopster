@@ -172,7 +172,9 @@ Test-Case 'run_loop controls: owner kill stop sets the stop flag and exits 7; de
     Assert-Line $x.Msgs '^owner kill \(mode stop\): step S001 not counted; stop flag set' 'stop line'
     Assert-True (Test-Path (Join-Path $x.Root '.git/loop-stop')) 'stop flag'
     $prep = { param($r) [System.IO.File]::WriteAllText("$(Split-Path -Parent $r)/kill-mode", 'defer') }
-    $x = Invoke-Both 'cq kdefer' -Prep $prep -During $script:OwnerKillOnce -Attempts @(@{ sleep = 30; tick = $true }, @{ tick = $true; marker = 'STEP_DONE {step}' })
+    # par: S002 does not depend on S001, so deferring S001 (kit 4.2: with its graph dependents) leaves S002 to run
+    $two = "- [ ] **S001** {rung:sonnet-high est:5m tok:1M par} one. Verify: true`n- [ ] **S002** {rung:opus-high est:9m tok:2M par} two. Verify: true`n"
+    $x = Invoke-Both 'cq kdefer' -Steps $two -Prep $prep -During $script:OwnerKillOnce -Attempts @(@{ sleep = 30; tick = $true }, @{ tick = $true; marker = 'STEP_DONE {step}' })
     Assert-Match '(?m)^- \[~\] \*\*S001\*\*' ([System.IO.File]::ReadAllText((Join-Path (Get-Archive $x.Root)[0].FullName 'TASKS.md'))) 'S001 deferred'
     Assert-Equal 'S001:owner_kill S002:done' ((Get-Metrics $x.Root | ForEach-Object { "$($_.step):$($_.outcome)" }) -join ' ') 'outcomes'
 }

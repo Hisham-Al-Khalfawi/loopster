@@ -228,12 +228,14 @@ class ApplyTests(Fixture):
         self.assertRegex(lines[i + 1], r"^  - Deferred \d{4}-\d{2}-\d{2}: not now$")
         oq = (self.repo / "loop" / "OWNER_QUEUE.md").read_text(encoding="utf-8").splitlines()
         self.assertEqual(oq[0], "# Owner queue")
+        # S023a: a barrier program — S004 depends on S003 and is deferred with it
         self.assertRegex(oq[-1], r"^- \d{4}-\d{2}-\d{2} · three\. Verify: true · demo S003 · owner: review the "
-                                 r"deferred step, its diagnosis S003dx and dependents none · meanwhile: 0/5 steps "
+                                 r"deferred step, its diagnosis S003dx and dependents S004 · meanwhile: 0/5 steps "
                                  r"of demo completed; the runner moved on$")
         self.assert_clean_owner_commit("defer", ("loop/TASKS.md", "loop/OWNER_QUEUE.md"))
         st = self.loop / ".state"
         (st / "attempts").write_text("demo S003 2 opus-high 0 0 0\ndemo S004 1 opus-high 0 0 0\n", encoding="utf-8")
+        self.assertIn("- [~] **S004**", self.tasks.read_text(encoding="utf-8"))
         (st / "interrupts").write_text("demo S003 1\n", encoding="utf-8")
         self.request("undefer", step="S003")
         self.apply()
@@ -242,7 +244,7 @@ class ApplyTests(Fixture):
         self.assertRegex(lines[i + 1], r"^  - Deferred ")
         self.assertRegex(lines[i + 2], r"^  - Undeferred \d{4}-\d{2}-\d{2} by owner$")
         self.assertEqual(step_texts(self.tasks.read_text(encoding="utf-8")), before)
-        self.assertEqual((st / "attempts").read_text(encoding="utf-8"), "demo S004 1 opus-high 0 0 0\n")
+        self.assertEqual((st / "attempts").read_text(encoding="utf-8"), "")   # S004 came back with S003
         self.assertEqual((st / "interrupts").read_text(encoding="utf-8"), "")
         self.assert_clean_owner_commit("undefer")
 
@@ -334,6 +336,145 @@ QSTEPS = """# Loop tasks — {slug}
 - [ ] **S001** {{rung:sonnet-high est:5m tok:1M}} one. Verify: true
 """
 
+
+
+class DeferCascadeTests(Fixture):
+    """FEATURES § 14.1 / § 14.4 / § 14.7 (S023a): owner defer/undefer follow the dependency graph."""
+
+    def set_tasks(self, text):
+        self.tasks.write_text(text, encoding="utf-8")
+        git(self.repo, "commit", "-qm", "tasks", "--", "loop/TASKS.md")
+
+    def after_program(self):
+        """S002, S003 after S001; S004 after S002; an open S002dx before S002."""
+        t = self.tasks.read_text(encoding="utf-8")
+        for sid, extra in (("S002", " after:S001"), ("S003", " after:S001"), ("S004", " after:S002")):
+            t = re.sub(r"(\*\*%s\*\* \{[^}]*)\}" % sid, r"\1%s}" % extra, t, count=1)
+        t = t.replace("- [ ] **S002**", "- [ ] **S002dx** {rung:opus-high est:5m tok:1M} diagnose two. Verify: true\n"
+                                        "- [ ] **S002**", 1)
+        self.set_tasks(t)
+
+    def marks(self):
+        return {m.group(2): m.group(1) for m in map(controls.STEP_LINE_RE.match,
+                                                     self.tasks.read_text(encoding="utf-8").splitlines(True)) if m}
+
+    def newest_note(self, sid, prefix):
+        lines = self.tasks.read_text(encoding="utf-8").splitlines()
+        i = next(n for n, l in enumerate(lines) if controls.STEP_LINE_RE.match(l) and f"**{sid}**" in l)
+        block = []
+        for l in lines[i + 1:]:
+            if not l.startswith("  "):
+                break
+            block.append(l)
+        got = [l for l in block if l.startswith(prefix)]
+        return got[-1] if got else None
+
+    def defer(self, sid, reason="not now"):
+        self.request("defer", step=sid, reason=reason)
+        res = self.apply()
+        self.assertEqual((res["applied"], res["failed"], res["pending"]), (1, 0, 0), res)
+
+    def undefer(self, sid):
+        self.request("undefer", step=sid)
+        res = self.apply()
+        self.assertEqual((res["applied"], res["failed"], res["pending"]), (1, 0, 0), res)
+
+    def block(self, sid):
+        subprocess.run([sys.executable, "-B", str(KIT / "engine" / "blocked.py"), "mark", "--state",
+                        str(self.loop / ".state" / "blocked.json"), "--program", "demo", "--step", sid, "--kind",
+                        "worker", "--fault", "", "--reason", "db down"], check=True, capture_output=True)
+
+    def owner_queue_last(self):
+        return (self.repo / "loop" / "OWNER_QUEUE.md").read_text(encoding="utf-8").splitlines()[-1]
+
+    def test_barrier_program_defers_every_later_open_step(self):
+        before = step_texts(self.tasks.read_text(encoding="utf-8"))
+        self.defer("S002")
+        self.assertEqual(self.marks(), {"S000": " ", "S001": " ", "S002": "~", "S003": "~", "S004": "~"})
+        self.assertRegex(self.newest_note("S002", "  - Deferred"), r"^  - Deferred \d{4}-\d{2}-\d{2}: not now$")
+        for sid in ("S003", "S004"):
+            self.assertRegex(self.newest_note(sid, "  - Deferred"),
+                             r"^  - Deferred \d{4}-\d{2}-\d{2}: depends on deferred S002$")
+        # the Deferred line goes after the step's own notes
+        lines = self.tasks.read_text(encoding="utf-8").splitlines()
+        i = lines.index("  - Note from S001: keep this note.")
+        self.assertRegex(lines[i + 1], r"^  - Deferred .*: not now$")
+        self.assertRegex(self.owner_queue_last(), r"^- \d{4}-\d{2}-\d{2} · two\. Verify: true · demo S002 · owner: "
+                         r"review the deferred step, its diagnosis S002dx and dependents S003 S004 · meanwhile: "
+                         r"0/5 steps of demo completed; the runner moved on$")
+        self.assertEqual(step_texts(self.tasks.read_text(encoding="utf-8")), before)
+        self.assert_clean_owner_commit("defer", ("loop/TASKS.md", "loop/OWNER_QUEUE.md"))
+
+    def test_after_program_defers_only_real_dependents_and_dx(self):
+        self.after_program()
+        self.defer("S002")
+        self.assertEqual(self.marks(), {"S000": " ", "S001": " ", "S002dx": "~", "S002": "~", "S003": " ",
+                                        "S004": "~"})
+        self.assertRegex(self.newest_note("S002dx", "  - Deferred"), r": not now$")
+        self.assertRegex(self.newest_note("S004", "  - Deferred"), r": depends on deferred S002$")
+        self.assertIn("dependents S004 · meanwhile", self.owner_queue_last())
+        self.undefer("S002")
+        self.assertEqual(self.marks(), {"S000": " ", "S001": " ", "S002dx": " ", "S002": " ", "S003": " ",
+                                        "S004": " "})
+        for sid in ("S002dx", "S002", "S004"):
+            self.assertRegex(self.newest_note(sid, "  - Undeferred"), r"^  - Undeferred \d{4}-\d{2}-\d{2} by owner$")
+        self.assertIsNone(self.newest_note("S003", "  - Undeferred"))
+        self.assert_clean_owner_commit("undefer")
+
+    def test_old_dependents_line_is_honoured(self):
+        t = self.tasks.read_text(encoding="utf-8").replace("  - Note from S001: keep this note.\n",
+                                                           "  - Note from S001: keep this note.\n  - Dependents: S004\n")
+        for sid in ("S002", "S003"):
+            t = re.sub(r"(\*\*%s\*\* \{[^}]*)\}" % sid, r"\1 after:S001}", t, count=1)
+        t = re.sub(r"(\*\*S004\*\* \{[^}]*)\}", r"\1 after:S001}", t, count=1)
+        self.set_tasks(t)
+        self.defer("S002")
+        self.assertEqual(self.marks(), {"S000": " ", "S001": " ", "S002": "~", "S003": " ", "S004": "~"})
+
+    def test_blocked_steps_leave_blocked_json_and_state_rows(self):
+        for sid in ("S001", "S003", "S004"):
+            self.block(sid)
+        st = self.loop / ".state"
+        (st / "attempts").write_text("demo S001 1 opus-high 0 0 0\ndemo S003 2 opus-high 0 0 0\n"
+                                     "demo S004 1 opus-high 0 0 0\n", encoding="utf-8")
+        (st / "interrupts").write_text("demo S004 1\n", encoding="utf-8")
+        git(self.repo, "branch", "loop/parked/S003")
+        self.defer("S003", reason="db gone for good")
+        self.assertEqual(sorted(controls.blocked_entries(self.loop, "demo")), ["S001"])
+        self.assertEqual((st / "attempts").read_text(encoding="utf-8"), "demo S001 1 opus-high 0 0 0\n")
+        self.assertEqual((st / "interrupts").read_text(encoding="utf-8"), "")
+        self.assertRegex(self.owner_queue_last(), r"owner: review the deferred step, its diagnosis S003dx and "
+                         r"dependents S004; its parked work is on branch loop/parked/S003 · meanwhile: ")
+        self.assertEqual(git(self.repo, "status", "--short"), "")
+
+    def test_undefer_reopens_exactly_the_cascade(self):
+        self.defer("S003", reason="first")                   # S003 root, S004 depends on it
+        self.defer("S001", reason="second")                  # S001 root; S002 joins; S003/S004 already deferred
+        self.assertEqual(self.marks(), {"S000": " ", "S001": "~", "S002": "~", "S003": "~", "S004": "~"})
+        self.assertIn("dependents S002 · meanwhile", self.owner_queue_last())
+        self.undefer("S001")
+        self.assertEqual(self.marks(), {"S000": " ", "S001": " ", "S002": " ", "S003": "~", "S004": "~"})
+        self.undefer("S003")
+        self.assertEqual(self.marks(), {"S000": " ", "S001": " ", "S002": " ", "S003": " ", "S004": " "})
+        # a step deferred again on its own after an undefer is a root now: undefer of the old root leaves it
+        self.defer("S003", reason="third")
+        self.request("undefer", step="S004")
+        self.apply()
+        self.request("defer", step="S004", reason="own reason")
+        self.apply()
+        self.undefer("S003")
+        self.assertEqual(self.marks()["S004"], "~")
+
+    def test_without_deps_module_old_behaviour_plus_dependents_line(self):
+        t = self.tasks.read_text(encoding="utf-8").replace("  - Note from S001: keep this note.\n",
+                                                           "  - Note from S001: keep this note.\n  - Dependents: S004\n")
+        self.set_tasks(t)
+        orig = controls._deps_module
+        controls._deps_module = lambda: None
+        self.addCleanup(setattr, controls, "_deps_module", orig)
+        self.defer("S002")
+        self.assertEqual(self.marks(), {"S000": " ", "S001": " ", "S002": "~", "S003": " ", "S004": "~"})
+        self.assertIn("dependents S004 · meanwhile", self.owner_queue_last())
 
 class OverrideTests(Fixture):
     def overrides(self):
@@ -545,10 +686,100 @@ class CliTests(Fixture):
         self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "chore(loop): owner defer via web")
         r = self.cli("request", "note", "--step", "S999", "--text", "x")
         self.assertEqual(r.returncode, 2)
-        r = self.cli("request", "note", "--step", "S002", "--text", "y", "--no-apply")
+        r = self.cli("request", "note", "--step", "S000", "--text", "y", "--no-apply")
         rid = r.stdout.split()[1]
         self.assertEqual(self.cli("request-cancel", "--id", rid).returncode, 0)
         self.assertEqual(self.pending(), [])
+
+
+class ProblemActionTests(Fixture):
+    """FEATURES § 14.7 (S016): retry-now, resolve and skip of blocked steps."""
+
+    def block(self, sid, kind="worker"):
+        subprocess.run([sys.executable, "-B", str(KIT / "engine" / "blocked.py"), "mark", "--state",
+                        str(self.loop / ".state" / "blocked.json"), "--program", "demo", "--step", sid, "--kind", kind,
+                        "--fault", "owner" if kind == "owner" else "", "--reason", "db down"],
+                       check=True, capture_output=True)
+
+    def test_refusals(self):
+        for action, args, text in (("resolve", {"step": "S002"}, "S002 is not blocked"),
+                                   ("retry-now", {"step": "S002"}, "S002 is not blocked"),
+                                   ("retry-now", {}, "nothing to retry"),
+                                   ("skip", {"step": "S002"}, "skip needs --reason")):
+            with self.assertRaisesRegex(controls.ControlError, text, msg=action):
+                self.request(action, **args)
+        text = self.tasks.read_text(encoding="utf-8").replace("- [ ] **S001**", "- [x] **S001**")
+        self.tasks.write_text(text, encoding="utf-8")
+        git(self.repo, "commit", "-qm", "tick", "--", "loop/TASKS.md")
+        with self.assertRaisesRegex(controls.ControlError, "^S001 is done$"):
+            self.request("skip", step="S001", reason="x")
+        self.block("S002")
+        with self.assertRaisesRegex(controls.ControlError, "^S002 is already blocked$"):
+            self.request("skip", step="S002", reason="x")
+        controls.set_value(self.loop, "LOOP_BLOCK_AFTER", "0")
+        with self.assertRaisesRegex(controls.ControlError, r"^skip-ahead is off \(LOOP_BLOCK_AFTER=0\)$"):
+            self.request("skip", step="S003", reason="x")
+        log = (self.loop / ".state" / "controls.log").read_text(encoding="utf-8")
+        self.assertIn("rejected: S002 is not blocked", log)
+
+    def test_resolve_without_runner(self):
+        self.block("S002")
+        git(self.repo, "add", "-f", "--", "loop/PROGRESS.md")
+        self.request("resolve", step="S002", reason="db is back")
+        res = self.apply()
+        self.assertEqual(res["applied"], 1, res)
+        self.assertNotIn("S002", controls.blocked_entries(self.loop))
+        self.assertRegex((self.loop / ".state" / "returning").read_text(encoding="utf-8"), r"^demo S002 \d+\n$")
+        prog = (self.loop / "PROGRESS.md").read_text(encoding="utf-8")
+        self.assertRegex(prog, r"\n### S002 — UNBLOCKED — \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\n- Did: owner resolved: "
+                               r"db is back\n- Handoff: runs next; parked files come back first\n$")
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "chore(loop): unblocked S002")
+        self.assertEqual(git(self.repo, "status", "--short"), "")
+
+    def test_resolve_without_reason_says_owner_resolved_once(self):
+        # S023: the default reason is "owner resolved"; the entry must not read "owner resolved: owner resolved"
+        self.block("S002")
+        git(self.repo, "add", "-f", "--", "loop/PROGRESS.md")
+        self.request("resolve", step="S002")
+        self.assertEqual(self.apply()["applied"], 1)
+        prog = (self.loop / "PROGRESS.md").read_text(encoding="utf-8")
+        self.assertRegex(prog, r"\n- Did: owner resolved\n- Handoff: runs next; parked files come back first\n$")
+        self.assertIn('"kind": "apply"', (self.loop / ".state" / "controls.log").read_text(encoding="utf-8"))
+
+    def test_runner_only_actions_hand_over(self):
+        self.block("S002", kind="owner")
+        self.request("retry-now", step="S002")
+        self.request("skip", step="S003", reason="needs\tthe   owner")
+        self.request("retry-now")
+        res = self.apply()
+        self.assertEqual((res["applied"], res["pending"]), (0, 3), res)
+        self.assertIn("waiting: the runner applies retry-now", res["reasons"][0])
+        res = self.apply(as_runner=True)
+        self.assertEqual(res["applied"], 3, res)
+        lines = (self.loop / ".state" / "problem-actions").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([l.split("\t")[0:2] for l in lines], [["retry-now", "S002"], ["skip", "S003"],
+                                                               ["retry-now", "-"]])
+        self.assertEqual(lines[1].split("\t")[3], "needs the owner")
+        self.assertEqual(git(self.repo, "status", "--short"), "")
+        done = sorted((self.loop / ".state" / "requests" / "done").glob("*.json"))
+        self.assertTrue(all("info" in json.loads(p.read_text(encoding="utf-8")) for p in done))
+
+    def test_env_wait_retry_now_and_kill_refused(self):
+        st = self.loop / ".state"
+        (st / "wait").write_text("kind=env\nuntil=0\nreason=environment fault (probe)\n", encoding="utf-8")
+        self.assertEqual(self.request("retry-now", step="S002")["args"], {"step": "S002"})
+        self.block("S003")
+        with self.assertRaisesRegex(controls.ControlError, "^S003 is not running; use skip, resolve or defer$"):
+            controls.action_kill(self.loop, "retry", "S003")
+
+    def test_permissions(self):
+        sys.path.insert(0, str(KIT / "engine"))
+        import permissions
+        for a in controls.PROBLEM_ACTIONS:
+            self.assertEqual(permissions.REQUEST_PERM[a], "request." + a)
+            self.assertEqual(permissions.by_id()["request." + a]["group"], "Requests")
+        self.assertIn("request.retry-now", permissions.preset("operator"))
+        self.assertNotIn("request.skip", permissions.preset("operator"))
 
 
 if __name__ == "__main__":

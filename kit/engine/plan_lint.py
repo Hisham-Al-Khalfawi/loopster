@@ -3,7 +3,7 @@
     python3 loop/engine/plan_lint.py check <steps-file> [--ladder "<rung> …"] [--metrics <metrics.jsonl>]…
                                           [--loop-dir <loop>] [--allow-untagged] [--json]
 
-Errors E1–E7 and warnings W1–W8 as the tables in FEATURES § 3.1. Only open steps (`- [ ]`) are checked for E3, E4,
+Errors E1–E7 and warnings W1–W9 as the tables in FEATURES § 3.1 (W9: § 14.1). Only open steps (`- [ ]`) are checked for E3, E4,
 E5 and E7 and for the warnings about a single step: done and deferred steps are history and never run again, so a
 3.x program keeps linting clean. E1, E2 and E6 look at every step.
 
@@ -38,11 +38,18 @@ TAG_START_RE = re.compile(r"\{\s*(?:(?:rung|est|tok|after)\s*:|par\b)")
 EST_RE = re.compile(r"^(?=\d)(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$")   # 3.x durations: 12m, 1h30m, 90s
 TOK_RE = re.compile(r"^\d+(?:\.\d+)?[kKmMgG]$")
 ID_RE = re.compile(r"^S[0-9a-z]+$")
-INSERTS_RE = re.compile(r"\b(may insert|inserts? (?:\S+ )?steps|insert(?:ing)? (?:follow-up |new |more )?steps|into steps|planning step)",
+INSERTS_RE = re.compile(r"\b(may insert|inserts? (?:\S+ )?steps|insert(?:ing)? (?:follow-up |new |more )?steps|into (?:\S+ )?steps|planning step|"
+                        r"insert one (?:\S+ )?step per|steps inserted after)",
                         re.I)
 FILES_RE = re.compile(r"\bFiles:\s*(.*?)(?:\bVerify:|$)")
 CODE_RE = re.compile(r"`([^`]+)`")
 SECTION_T_RE = re.compile(r"^T\d")
+# W9 (FEATURES § 14.1): steps that stay barriers on purpose. A step is one when a keyword is among the first
+# BARRIER_WORDS words of its text (after refs and tag): "T2 review (first step …)", "Release 4.2.0", "Record: …".
+BARRIER_KW_RE = re.compile(r"^(?:review|release|install|record|archive|plan|spec|recon)\b", re.I)
+BARRIER_WORDS = 4
+LEAD_SKIP_RE = re.compile(r"^(?:\s*(?:\[[^\]]*\]|\{[^}]*\}))*")    # refs and tag before the text
+W9_MSG = "no `after:`/`par`: depends on every earlier step, skip-ahead cannot pass it"
 
 
 def _unquoted(line):
@@ -152,6 +159,16 @@ def _fmt_tok(n):
     return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k"
 
 
+def _stays_barrier(s):
+    """True for a step that is a barrier on purpose (FEATURES § 14.1): review, release, install, record, plan and
+    step-inserting steps, and a runner-inserted diagnose step `<id>dx` (it inherits `<id>`'s dependencies)."""
+    if s.id.endswith("dx") or s.id == "S000r" or INSERTS_RE.search(s.line):
+        return True
+    rest = LEAD_SKIP_RE.sub("", common.STEP_LINE_RE.sub("", s.line, count=1), count=1)
+    lead = [w.strip("`*_\"'") for w in rest.split() if re.search(r"\w", w)][:BARRIER_WORDS]
+    return any(BARRIER_KW_RE.match(w) for w in lead)
+
+
 def lint(text, ladder=None, records=None, allow_untagged=False):
     """{"errors": [...], "warnings": [...]}, each item {id, step, line, msg}."""
     ladder = list(ladder or LADDER)
@@ -180,7 +197,11 @@ def lint(text, ladder=None, records=None, allow_untagged=False):
     cal = calibration(records)
 
     seen, order, tags = {}, {}, {}
+    first = next((i for i, x in enumerate(steps) if x.id != "S000r"), 0)   # the plan review comes before the first step
+    expanding = set()                       # sections with a step-inserting step so far
     for idx, s in enumerate(steps):
+        if idx and INSERTS_RE.search(steps[idx - 1].line) and steps[idx - 1].section == s.section:
+            expanding.add(s.section)
         if s.id in seen:
             err("E2", s.id, s.line_no, f"duplicate step id (first on line {seen[s.id]})")
         else:
@@ -229,6 +250,11 @@ def lint(text, ladder=None, records=None, allow_untagged=False):
             warn("W1", s.id, s.line_no, f"tok {tag['tok']} outside {tag['rung']} p25–p75 {_fmt_tok(c['tok'][0])}–{_fmt_tok(c['tok'][1])}")
         if tag and (tag["par"] or tag["after"]) and INSERTS_RE.search(s.line):
             warn("W6", s.id, s.line_no, "{par}/after: on a step that may insert steps (such steps run alone)")
+        # W9 also spares the wrap-up steps after a step-inserting step of the same section: they wait for the
+        # inserted steps, whose ids nobody knows when the program is written
+        if idx > first and not (tag and (tag["par"] or tag["after"])) and not _stays_barrier(s) \
+                and s.section not in expanding:
+            warn("W9", s.id, s.line_no, W9_MSG)
 
     # W3: a `## T…` section with 4 or more steps and no review step
     by_sec = {}

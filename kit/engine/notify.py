@@ -40,15 +40,22 @@ import common  # noqa: E402
 
 CHANNELS = ("ntfy", "telegram", "email", "desktop", "webhook")
 EVENTS = ("step_done", "program_done", "all_done", "stuck", "deferred", "owner_queue", "verify_failed",
-          "usage_wait", "env_fault", "runner_stopped", "merge_conflict", "limit_fallback")
+          "usage_wait", "env_fault", "runner_stopped", "merge_conflict", "limit_fallback",
+          "blocked", "skip_ahead", "unblocked", "waiting_blocked")
 EVENT_NAMES = {"step_done": "step done", "program_done": "program done", "all_done": "all done",
                "stuck": "stuck", "deferred": "deferred", "owner_queue": "owner queue",
                "verify_failed": "verify failed", "usage_wait": "usage wait", "env_fault": "environment fault",
                "runner_stopped": "runner stopped", "merge_conflict": "merge conflict",
-               "limit_fallback": "limit fallback", "test": "test"}
-URGENT = {"stuck", "deferred", "env_fault", "runner_stopped"}
+               "limit_fallback": "limit fallback", "blocked": "blocked", "skip_ahead": "skipped ahead",
+               "unblocked": "unblocked", "waiting_blocked": "waiting on blocked", "test": "test"}
+URGENT = {"stuck", "deferred", "env_fault", "runner_stopped", "blocked", "waiting_blocked"}
+# FEATURES § 14.5/14.10 (kit 4.2): step title cut to 60 characters, the detail keeps only the step ids, the kind and
+# the held-up count (a "<word>: <text>" part such as a fault or probe text is dropped, "held up:"/"blocked:" stay).
+PROBLEM_EVENTS = {"blocked", "skip_ahead", "unblocked", "waiting_blocked"}
+_PROBLEM_PART_RE = re.compile(r"^(?:held up|blocked): |^[^:]*$")
 DEFAULTS = {"LOOP_NOTIFY": "off", "LOOP_NOTIFY_CHANNELS": "",
-            "LOOP_NOTIFY_EVENTS": "program_done all_done stuck deferred owner_queue env_fault runner_stopped",
+            "LOOP_NOTIFY_EVENTS": "program_done all_done stuck deferred owner_queue env_fault runner_stopped "
+                                  "blocked waiting_blocked",
             "LOOP_NOTIFY_DETAIL": "ids", "LOOP_NOTIFY_RATE": "6", "LOOP_NOTIFY_DIGEST": "1h",
             "LOOP_NOTIFY_QUIET": "", "LOOP_NOTIFY_LABEL": ""}
 # notify.env keys per channel; the first list = required to count as configured.
@@ -305,10 +312,14 @@ def format_message(ev, label, detail="ids", offset=0):
     if ev.get("until"):
         body += " · until %s" % clock(ev["until"], offset)
     if detail == "full":
+        problem = ev.get("event") in PROBLEM_EVENTS
         if ev.get("title"):
-            body += "\n" + ev["title"]
-        if ev.get("detail"):
-            body += "\n" + ev["detail"]
+            body += "\n" + (ev["title"][:60] if problem else ev["title"])
+        text = ev.get("detail") or ""
+        if problem:
+            text = "; ".join(p for p in text.split("; ") if p.strip() and _PROBLEM_PART_RE.match(p.strip()))
+        if text:
+            body += "\n" + text
     return title, body
 
 

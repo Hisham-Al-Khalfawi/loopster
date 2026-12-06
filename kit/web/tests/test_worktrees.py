@@ -205,6 +205,56 @@ class TestRecover(GitRepo):
         self.assertEqual(worktrees.recover(self.repo), [])
         self.assertTrue({"loop/conflict/S009", "feature"} <= self.branches())
 
+    def test_kept_blocked_step_keeps_worktree_and_branch(self):
+        # kit 4.2 (FEATURES § 14.3): a blocked par step keeps loop/.worktrees/<id> and loop/<id> through recovery
+        wt = worktrees.create(self.repo, "S001")["worktree"]
+        self.commit_in(wt)
+        Path(wt, "half.txt").write_text("half\n", encoding="utf-8")
+        self.write_handoff(wt, "S001", handoff("S001", "ENV_FAULT"))
+        wt2 = worktrees.create(self.repo, "S002")["worktree"]
+        got = worktrees.recover(self.repo, keep=["S001"])
+        self.assertEqual(got, [{"step": "S001", "action": "kept", "branch": "loop/S001", "worktree": wt},
+                               {"step": "S002", "action": "removed", "branch": None, "worktree": wt2}])
+        self.assertTrue(Path(wt, "half.txt").is_file())
+        self.assertIn("loop/S001", self.branches())
+        self.assertNotIn("loop/S002", self.branches())
+
+
+class TestReuse(GitRepo):
+    def test_reuse_returns_the_kept_worktree_and_drops_its_old_handoff(self):
+        wt = worktrees.create(self.repo, "S001")["worktree"]
+        self.commit_in(wt)
+        Path(wt, "half.txt").write_text("half\n", encoding="utf-8")
+        self.write_handoff(wt, "S001", handoff("S001", "ENV_FAULT"))
+        info = worktrees.create(self.repo, "S001", reuse=True)
+        self.assertEqual((info["worktree"], info["branch"], info.get("reused")), (wt, "loop/S001", True))
+        self.assertEqual(info["base"], self.git("rev-parse", "HEAD", cwd=wt))
+        self.assertTrue(Path(wt, "half.txt").is_file(), "the step's work stays")
+        self.assertFalse(Path(worktrees.handoff_path(wt, "S001")).exists(), "an old handoff is never read again")
+
+    def test_reuse_without_a_worktree_creates_one(self):
+        info = worktrees.create(self.repo, "S001", reuse=True)
+        self.assertTrue(Path(info["worktree"], "a.txt").is_file())
+        self.assertFalse(info.get("reused"))
+
+    def test_without_reuse_an_existing_worktree_is_refused(self):
+        worktrees.create(self.repo, "S001")
+        with self.assertRaises(worktrees.WorktreeError):
+            worktrees.create(self.repo, "S001")
+
+    def test_reuse_and_keep_cli(self):
+        wt = worktrees.create(self.repo, "S001")["worktree"]
+        code, obj = self.run_cli("recover", "--repo", self.repo, "--keep", "S001", "--json")
+        self.assertEqual((code, obj["recovered"][0]["action"]), (common.OK, "kept"))
+        code, obj = self.run_cli("create", "--repo", self.repo, "--step", "S001", "--reuse", "--json")
+        self.assertEqual((code, obj["worktree"], obj["reused"]), (common.OK, wt, True))
+
+    def run_cli(self, *args):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = worktrees.main(list(args))
+        return code, json.loads(buf.getvalue())
+
 
 class TestHandoff(unittest.TestCase):
     def test_parse_every_status(self):

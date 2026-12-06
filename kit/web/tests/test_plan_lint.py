@@ -39,7 +39,7 @@ class Rules(unittest.TestCase):
         return plan_lint.lint(text, **kw)
 
     def test_clean_program(self):
-        r = self.lint(prog(step("S001"), step("S002")))
+        r = self.lint(prog(step("S001"), step("S002", tag="{rung:opus-medium est:7m tok:2M after:S001}")))
         self.assertEqual(r["errors"], [])
         self.assertEqual(r["warnings"], [])
 
@@ -91,7 +91,7 @@ class Rules(unittest.TestCase):
 
     def test_w2_oversized(self):
         r = self.lint(prog(step("S001", tag="{rung:opus-medium est:45m tok:2M}"), step("S002", text="x" * 1600)))
-        self.assertEqual(ids(r, "warnings"), [("W2", "S001"), ("W2", "S002")])
+        self.assertEqual([w for w in ids(r, "warnings") if w[0] == "W2"], [("W2", "S001"), ("W2", "S002")])
 
     def test_w3_section_without_review(self):
         body = [step("S00%d" % i) for i in range(1, 5)]
@@ -135,6 +135,41 @@ class Rules(unittest.TestCase):
         r = self.lint(prog(step("S001", tag="{rung:opus-medium}")))
         self.assertIn(("W8", "S001"), ids(r, "warnings"))
 
+    def test_w9_barrier_without_after(self):
+        # FEATURES 14.1: an ordinary step without after:/par depends on every earlier step; skip-ahead cannot pass it
+        r = self.lint(prog(step("S001"), step("S002"), step("S003", tag="{rung:opus-medium est:7m tok:2M after:S001}"),
+                           step("S004", tag="{rung:opus-medium est:7m tok:2M par}"), step("S005", tag="")))
+        w9 = [w for w in r["warnings"] if w["id"] == "W9"]
+        self.assertEqual([w["step"] for w in w9], ["S002", "S005"])
+        self.assertEqual(w9[0]["msg"], "no `after:`/`par`: depends on every earlier step, skip-ahead cannot pass it")
+
+    def test_w9_barrier_steps_are_exempt(self):
+        # the first step, review, release, install, record, plan and step-inserting steps stay barriers;
+        # diagnose steps inherit their step's dependencies; done and deferred steps are history
+        body = [step("S000r", text="Plan review: read every step."), step("S001", text="Build the base."),
+                step("S002", text="💥 T1 review (first step S001): read the diff."),
+                step("S003", text="Release 4.2.0: VERSION and CHANGELOG."),
+                step("S004", text="Install machine-wide: run `./setup.sh --no-test`."),
+                step("S005", text="Plan, part 2: write the spec."),
+                step("S006", text="Learn the build commands; may insert steps."),
+                step("S007dx", text="Diagnose S007 and fix it."),
+                step("S007", text="Done work.", mark="x"), step("S008", text="Deferred work.", mark="~")]
+        r = self.lint(prog(*body))
+        self.assertEqual([w for w in ids(r, "warnings") if w[0] == "W9"], [])
+        r = self.lint(prog(*body, "\n## T2 — more\n\n" + step("S009", text="Build the page; a later review and release ship it.")))
+        self.assertEqual([w for w in ids(r, "warnings") if w[0] == "W9"], [("W9", "S009")])
+
+    def test_w9_spares_wrap_up_after_expansion(self):
+        # steps after a step-inserting step of the same section wait for the inserted steps (ids unknown when planned)
+        r = self.lint(HEAD + step("S001", text="Recon.") + "\n"
+                      + step("S002", text="Expand the plan's tasks into atomic steps inserted after this one.") + "\n"
+                      + step("S003", text="Run the whole suite after the built steps.") + "\n"
+                      + step("S004", text="Insert one fix step per failing test.") + "\n"
+                      + step("S005", text="Run the suite again.") + "\n"
+                      + "\n## T2 — next\n\n" + step("S006", text="Build the next part.") + "\n"
+                      + step("S007", text="Write the record.") + "\n")
+        self.assertEqual([w for w in ids(r, "warnings") if w[0] == "W9"], [("W9", "S006")])
+
     def test_w1_calibration(self):
         recs = [{"outcome": "done", "rung": "opus-medium", "secs": s * 60, "tokens_total": t}
                 for s, t in [(5, 1_000_000), (6, 1_200_000), (7, 1_500_000), (8, 1_800_000), (9, 2_000_000)]]
@@ -164,12 +199,12 @@ class Cli(unittest.TestCase):
         return rc, out.getvalue()
 
     def test_text_output_and_exit(self):
-        p = self.write(prog(step("S001", verify=""), step("S002", tag="{rung:opus-medium est:45m tok:2M}")))
+        p = self.write(prog(step("S001", verify=""), step("S002", tag="{rung:opus-medium est:45m tok:2M after:S001}")))
         rc, out = self.run_cli("check", p)
         self.assertEqual(rc, 65)
         self.assertIn("plan_lint: error E3 S001: no 'Verify:' clause", out)
         self.assertIn("plan_lint: warning W2 S002: est 45m above 30m", out)
-        self.assertTrue(out.rstrip().endswith("plan_lint: 1 errors, 1 warnings"))
+        self.assertTrue(out.rstrip().endswith("plan_lint: 1 errors, 1 warnings"), out)
 
     def test_json_output(self):
         p = self.write(prog(step("S001")))

@@ -39,8 +39,8 @@ kit/engine/plan_review.py       @inst
 
 # Installed, read by their own tests
 kit/run_loop.sh                 test_agents,test_controls,test_live,test_loop_os,test_loop_web_win,test_sandbox,test_series_api,test_server,test_t3_integration
-kit/dashboard.py                test_agent_views,test_dashboard_term,test_limit_time,test_loop_kit_cli,test_parallel_views,test_server,test_status_controls,test_verify_runner,test_verify_totals,test_scheduled
-kit/loop_metrics.py             test_agents,test_parallel_views,test_verify_runner,test_verify_totals
+kit/dashboard.py                test_agent_views,test_dashboard_term,test_problems_cli,test_limit_time,test_loop_kit_cli,test_parallel_views,test_server,test_status_controls,test_verify_runner,test_verify_totals,test_scheduled,test_brief_views
+kit/loop_metrics.py             test_agents,test_parallel_views,test_verify_runner,test_verify_totals,test_readwork,test_rw_views
 kit/autostart.sh                test_controls_api,test_loop_os
 kit/PROMPT.md                   test_agents,test_sandbox,test_verify
 kit/VERIFY_PROMPT.md            test_sandbox,test_verify
@@ -56,14 +56,22 @@ kit/engine/fallback.py          test_fallback
 kit/engine/notify.py            test_notify,test_notify_web,test_loop_kit_cli
 kit/engine/sandbox.py           test_sandbox,test_loop_kit_cli
 kit/engine/container/*          test_sandbox
-kit/engine/schedule.py          test_schedule
+kit/engine/schedule.py          test_schedule,test_deps
+kit/engine/deps.py              test_deps,test_schedule,test_problems_cli,test_problems_web
+kit/engine/connectivity.py      test_connectivity
+kit/engine/blocked.py           test_blocked
+kit/engine/parking.py           test_parking
+kit/engine/problems.py          test_problems,test_problems_cli,test_problems_web
+kit/engine/brief.py             test_brief,test_loop_kit_cli,test_brief_views,test_knowledge
+kit/engine/knowledge.py         test_knowledge,test_brief,test_loop_kit_cli
+kit/engine/readwork.py          test_readwork
 kit/engine/verify.py            test_verify,test_verify_runner,test_verify_totals
 kit/engine/worktrees.py         test_worktrees
-kit/engine/loopkit.py           test_loop_kit_cli,test_token_cli,test_t4_integration
+kit/engine/loopkit.py           test_loop_kit_cli,test_problems_cli,test_token_cli,test_t4_integration,test_brief,test_knowledge
 kit/engine/doctor.py            test_doctor,test_loop_kit_cli
 kit/engine/init_wizard.py       test_init_wizard,test_loop_kit_cli
 kit/engine/templates.py         test_templates,test_loop_kit_cli
-kit/engine/hub.py               test_permissions,test_hub,test_hub_action,test_loop_kit_cli,test_sessions_web,test_t3_integration,test_token_cli,test_t4_integration
+kit/engine/hub.py               test_permissions,test_hub,test_hub_action,test_loop_kit_cli,test_sessions_web,test_t3_integration,test_token_cli,test_t4_integration,test_problems_web
 kit/engine/accounts.py          test_accounts,test_loop_kit_cli,test_sessions_web,test_t3_integration
 kit/engine/sessions.py          test_sessions,test_hook_events,test_loop_kit_cli,test_sessions_web,test_t3_integration
 kit/engine/hookevents.py        test_hook_events,test_accounts
@@ -73,18 +81,21 @@ kit/engine/channels.py          test_channel,test_chat,test_win_acl
 kit/engine/channel/*            test_channel
 kit/engine/scheduled.py         test_scheduled,test_scheduler,test_loop_kit_cli,test_schedule_api,test_win_acl,test_t3_integration
 kit/engine/scheduler.py         test_scheduler,test_loop_kit_cli,test_win_acl,test_t3_integration
-kit/engine/permissions.py       test_permissions,test_tokens,test_doctor,test_token_auth,test_token_cli,test_t4_integration
+kit/engine/permissions.py       test_permissions,test_tokens,test_doctor,test_token_auth,test_token_cli,test_t4_integration,test_problems_web
 kit/engine/tokens.py            test_tokens,test_doctor,test_token_auth,test_token_cli,test_t4_integration
 kit/engine/*                    @inst
 
 # The web page
-kit/web/model.py                @inst,test_agent_views,test_aggregates,test_chart_series,test_logs,test_model,test_parallel_views,test_series,test_timeline,test_verify_runner,test_verify_totals,test_status_controls,test_server,test_scheduled
+kit/web/model.py                @inst,test_agent_views,test_aggregates,test_chart_series,test_logs,test_model,test_parallel_views,test_series,test_timeline,test_verify_runner,test_verify_totals,test_status_controls,test_server,test_scheduled,test_problems_web,test_brief_views,test_rw_views
 kit/web/hub.js                  test_hub_page
 kit/web/hub.html                test_hub_page,test_sessions_web
 kit/web/sessions.js             test_sessions_web,test_cloud
 kit/web/sessions.html           test_sessions_web,test_cloud
 kit/web/chat.js                 test_chat_web
 kit/web/tokens.js               test_token_auth
+kit/web/stale.js                test_live,test_hub_page
+kit/web/depmap.js               test_server
+kit/web/brief.js                test_server,test_brief_views
 kit/web/*                       test_server,test_drawer_page,test_status_controls,test_sessions_web
 
 # The loop-kit command, setup, the demo

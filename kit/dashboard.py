@@ -547,7 +547,9 @@ def pending_lines(items, width, room, lab, skip=0, more="p: the full list"):
         t = x.get("est_tokens")
         body.append("  " + paint("%-7s" % x.get("id", "?"), C["step"]) + " " + paint("%-7s" % model, C["pend_model"])
                     + " " + paint("%-7s" % (effort or "–"), C["pend_effort"]) + " " + paint("%9s" % span(x.get("est_secs") or 0), C["step_exp"])
-                    + " " + paint("%8s" % (tok(t) if t else "–"), C["tok_exp"]) + "  " + (x.get("name") or "")[:name_w])
+                    + " " + paint("%8s" % (tok(t) if t else "–"), C["tok_exp"]) + "  "
+                    + (paint(short_labels(x) + " ", WARN) if x.get("labels") else "")
+                    + (x.get("name") or "")[:max(10, name_w - len(short_labels(x)) - 1) if x.get("labels") else name_w])
         shown += 1
     rest = items[skip + shown:]
     if rest:
@@ -555,6 +557,44 @@ def pending_lines(items, width, room, lab, skip=0, more="p: the full list"):
         body.append(dim("  … and %d more   expected %s   tokens %s   (%s)" % (
             len(rest), span(sum((x.get("est_secs") or 0) for x in rest)), tok(sum(r_tok)) if r_tok else "–", more)))
     return out + body
+
+
+def short_labels(x):
+    """§ 14.7: the pending list's step labels, short (`[blocked, parked]`, `[held up]`, `[deferred]` …)."""
+    labs = []
+    for lab in x.get("labels") or []:
+        lab = "held up" if lab.startswith("held up") else lab
+        if lab not in labs:
+            labs.append(lab)
+    return "[%s]" % ", ".join(labs) if labs else ""
+
+
+def problems_line(st, width):
+    """§ 14.7: one line under the header while a red or amber problem exists, else None."""
+    ps = [p for p in (st.get("problems") or []) if p.get("severity") in ("red", "amber")]
+    if not ps:
+        return None
+    parts = []
+    for p in ps:
+        if p.get("step"):
+            parts.append("%s %s" % (p["step"], (p.get("label") or p.get("kind") or "").lower())
+                         + (" (%s)" % p["reason"] if p.get("reason") else ""))
+        else:
+            parts.append((p.get("label") or p.get("kind") or "").lower()
+                         + (" until %s" % at(p["next_check"]) if p.get("next_check") else ""))
+    head = "Problems: %d — " % len(ps)
+    width = max(30, min(width, 160))
+    text = head + parts[0]
+    for i in range(1, len(parts)):
+        cand = text + " · " + parts[i]
+        tail = " +%d more" % (len(parts) - i - 1) if i < len(parts) - 1 else ""
+        if len(cand) + len(tail) > width:
+            text += " +%d more" % (len(parts) - i)
+            break
+        text = cand
+    if len(text) > width:
+        text = text[:width - 1] + "…"
+    return paint(text, BAD if any(p.get("severity") == "red" for p in ps) else WARN)
 
 
 class Data:
@@ -567,6 +607,7 @@ class Data:
         self.status, self.metrics, self.error, self.read_at = None, [], None, 0.0
         self.all_metrics, self.plan, self.pending = [], None, []
         self.verify_metrics, self.all_verify_metrics = [], []
+        self.problems_text = None   # `loop-kit problems` text while the loop has a problem (key e)
         self.lock = threading.Lock()
 
     def refresh(self):
@@ -607,7 +648,16 @@ class Data:
                         if prefix and str(r.get("program", "")).startswith(prefix):
                             (vrows if kind else rows).append(r)
             pending = pending_steps(self.repo, status)
+            ptext = None
+            pscript = os.path.join(loop, "engine", "problems.py")
+            if status.get("problems") and os.path.isfile(pscript):
+                try:
+                    ptext = subprocess.run([sys.executable, "-B", pscript, "--loop-dir", loop], cwd=self.repo,
+                                           capture_output=True, text=True, timeout=30).stdout or None
+                except (OSError, subprocess.SubprocessError):
+                    ptext = None
             with self.lock:
+                self.problems_text = ptext
                 self.status, self.metrics, self.error, self.read_at = status, rows, None, time.time()
                 self.pending = pending
                 self.build_prefix = prefix
@@ -665,6 +715,9 @@ def render(data, now, width, height=None, view="main", skip=0):
         lines.append("")
         lines.append(err and paint("Cannot read the loop: " + err, BAD) or dim("Reading the loop…"))
         return lines
+    pline = problems_line(st, width)
+    if pline:
+        lines.append(pline)
 
     b = st.get("build") or {}
     slug = st.get("program") or "?"
@@ -694,6 +747,16 @@ def render(data, now, width, height=None, view="main", skip=0):
     lines.append(dim("─" * min(width, 100)))
 
     lab = lambda s: dim("  %-36s" % s)
+    if view == "problems":
+        text = (data.problems_text or "No problems.").rstrip("\n").split("\n")
+        room = len(text) if height is None else max(4, height - 1 - len(lines) - 2 - 2)
+        lines.append(paint("PROBLEMS  (loop-kit problems)", HEAD))
+        if skip:
+            lines.append(dim("  … %d lines above (k or ↑ scrolls up, g to the top)" % skip))
+        lines.extend(text[skip:skip + room])
+        if len(text) > skip + room:
+            lines.append(dim("  … %d more lines (j, ↓ or space scrolls down)" % (len(text) - skip - room)))
+        return footer(lines, now, read_at, err, width, "e back · j/k ↑/↓ space/b scroll")
     if view == "pending":
         cur = st.get("current") or {}
         lines.append(lab("   Program") + paint(title_of(st.get("program") or "?", data.build_prefix), C["program"])
@@ -711,7 +774,11 @@ def render(data, now, width, height=None, view="main", skip=0):
     pace = st.get("pace") or 0
     sd, stot = st.get("steps_done") or 0, st.get("steps_total") or 1
     lines.append(paint("PROGRAM", HEAD))
-    lines.append(lab("1  Program") + paint(("#%d of %d  " % (number, total_progs) + title_of(slug, data.build_prefix))[:room], C["program"]))
+    br = st.get("brief")   # § 15.5: `brief on|off|stale` on the program line; nothing without a brief
+    br_text = ("   brief " + br["state"]) if isinstance(br, dict) and br.get("state") else ""
+    ptitle = ("#%d of %d  " % (number, total_progs) + title_of(slug, data.build_prefix))[:max(room - len(br_text), 10)]
+    lines.append(lab("1  Program") + paint(ptitle, C["program"])
+                 + ((paint(br_text, WARN) if br["state"] == "stale" else dim(br_text)) if br_text else ""))
     live_work = sum(now - c["started"] for c in (st.get("running") or ([cur] if cur else [])) if c.get("started"))
     prog_work = sum(work_secs(r) for r in prog_rows) + live_work
     known = bool(prog_rows or (cur and cur.get("started")))  # no metrics yet: no start time to count from
@@ -735,7 +802,10 @@ def render(data, now, width, height=None, view="main", skip=0):
         est = cur.get("est_secs") or 0
         lines.append(lab("5  Step") + paint(name[:room], C["step"]))
         marks = verify_marks(r for r in prog_rows if r.get("step") == cur.get("id"))
-        lines.append(lab("") + dim("%s · attempt %s" % (rung, cur.get("attempt", "1"))
+        skip_ahead = ""
+        if "skip_ahead" in cur:   # § 14.7: an attempt picked past blocked steps
+            skip_ahead = " · skip ahead" + (" (%s blocked)" % ", ".join(cur["skip_ahead"]) if cur["skip_ahead"] else "")
+        lines.append(lab("") + dim("%s · attempt %s%s" % (rung, cur.get("attempt", "1"), skip_ahead)
                                    + ("   verify so far: " + marks if marks else "")))
         over = est and step_secs > est
         lines.append(lab("6  Step time") + paint(clock(step_secs), C["step_clock"]) + (dim("   over expected") if over else ""))
@@ -784,7 +854,8 @@ def render(data, now, width, height=None, view="main", skip=0):
     # Pending steps fill the rows left; the frame stays one row short of the screen so it never scrolls.
     room = None if height is None else max(4, height - 1 - len(lines) - 4 - 2)
     lines.extend(pending_lines(data.pending, width, room, lab))
-    return footer(lines, now, read_at, err, width, "p lists every pending step")
+    return footer(lines, now, read_at, err, width, "p lists every pending step"
+                  + (" · e problems" if data.problems_text else ""))
 
 
 def main():
@@ -850,7 +921,7 @@ def main():
         while True:
             now = time.time()
             size = term_size()
-            n = len(data.pending)
+            n = len(data.pending) if view != "problems" else len((data.problems_text or "").split("\n"))
             skip = min(skip, max(0, n - 1))
             frame = render(data, now, size.columns, size.lines, view, skip)
             out.write("\x1b[H" + "".join(line + "\x1b[K\n" for line in frame) + "\x1b[J")
@@ -864,7 +935,9 @@ def main():
                     break
                 if key.lower() == "p":
                     view, skip = ("main" if view == "pending" else "pending"), 0
-                elif view == "pending":
+                elif key.lower() == "e":
+                    view, skip = ("main" if view == "problems" else "problems"), 0
+                elif view in ("pending", "problems"):
                     page = max(1, size.lines - 12)
                     step = {"j": 1, "\x1b[B": 1, "k": -1, "\x1b[A": -1, " ": page, "\x1b[6~": page,
                             "b": -page, "\x1b[5~": -page}.get(key)

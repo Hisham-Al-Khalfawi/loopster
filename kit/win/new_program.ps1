@@ -2,12 +2,14 @@
 # Hand a new program (a steps file) to the autonomous loop, then make sure the runner is going (kit 4.0):
 # the counterpart of loop/new_program.sh, with the same messages and exit codes.
 #
-#   loop/new_program.ps1 <slug> <steps-file> [-NoStart]
-#   loop/new_program.ps1 -Check <steps-file>      (validate only; installs and queues nothing)
+#   loop/new_program.ps1 <slug> <steps-file> [-NoStart] [-Brief <file>]
+#   loop/new_program.ps1 -Check <steps-file> [-Brief <file>]      (validate only; installs and queues nothing)
 #
 # No active program (or the active one is finished): the file becomes loop/TASKS.md with a fresh
 # loop/PROGRESS.md, committed. Otherwise it is queued in loop/queue/ and starts automatically when the programs
-# before it finish. Then loop/start.ps1 runs unless -NoStart. The bash spellings --check and --no-start work too.
+# before it finish. Then loop/start.ps1 runs unless -NoStart. The bash spellings --check, --no-start and --brief
+# work too. -Brief <file> (kit 4.2, FEATURES 15.3): the program's brief, checked by loop/engine/brief.py check; it goes
+# to loop/briefs/<slug>.md (queued: loop/queue/briefs/<slug>.md) and a `Brief:` line into the TASKS header.
 # ASCII only.
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
@@ -15,18 +17,26 @@ $env:LOOP_DIR = $PSScriptRoot
 . ([System.IO.Path]::Combine($PSScriptRoot, 'lib.ps1'))
 $script:LOOP_LOG_QUIET = $true
 function fail { param([int]$Code, [string]$Msg) [Console]::Error.WriteLine($Msg); exit $Code }
-function usage { fail 64 'usage: loop/new_program.ps1 <slug> <steps-file> [-NoStart] | -Check <steps-file>' }
+function usage { fail 64 'usage: loop/new_program.ps1 <slug> <steps-file> [-NoStart] [-Brief <file>] | -Check <steps-file> [-Brief <file>]' }
 
 $a = @($args | ForEach-Object { [string]$_ })
 if ($a.Count -lt 2) { usage }
-$check = $false
-if ($a[0] -ceq '-Check' -or $a[0] -ceq '--check') {
-    if ($a.Count -ne 2) { usage }
-    $check = $true; $slug = 'check'; $src = $a[1]; $start = $false
+$check = $false; $start = $true; $brief = ''; $pos = [System.Collections.Generic.List[string]]::new()
+for ($i = 0; $i -lt $a.Count; $i++) {
+    $x = $a[$i]
+    if ($x -ceq '-Check' -or $x -ceq '--check') { if ($pos.Count -or $check) { usage }; $check = $true }
+    elseif ($x -ceq '-NoStart' -or $x -ceq '--no-start') { $start = $false }
+    elseif ($x -ceq '-Brief' -or $x -ceq '--brief') { if ($i + 1 -ge $a.Count -or $brief) { usage }; $i++; $brief = $a[$i] }
+    elseif ($x.StartsWith('--brief=')) { if ($brief) { usage }; $brief = $x.Substring(8); if (-not $brief) { usage } }
+    else { $pos.Add($x) }
+}
+if ($check) {
+    if ($pos.Count -ne 1 -or -not $start) { usage }
+    $slug = 'check'; $src = $pos[0]; $start = $false
 }
 else {
-    $slug = $a[0]; $src = $a[1]; $start = $true
-    if ($a.Count -ge 3 -and ($a[2] -ceq '-NoStart' -or $a[2] -ceq '--no-start')) { $start = $false }
+    if ($pos.Count -ne 2) { usage }
+    $slug = $pos[0]; $src = $pos[1]
 }
 
 if ($slug -cnotmatch '^[a-z0-9][a-z0-9-]{1,60}$') { fail 65 'slug must be kebab-case (a-z, 0-9, -)' }
@@ -68,6 +78,21 @@ if ((Get-Python).Count -and [System.IO.File]::Exists($pl)) {
     if ($r.Err) { [Console]::Error.WriteLine(([string]$r.Err).TrimEnd()) }
     if ($r.Code -ne 0) { fail 65 "${src}: plan_lint found errors" }
 }
+# The brief (kit 4.2, FEATURES 15.3): brief.py check against the steps file must pass, and its title must name the
+# slug; errors install nothing (exit 65, like plan_lint).
+if ($brief) {
+    if (-not [System.IO.File]::Exists($brief)) { fail 66 "no such file: $brief" }
+    $brief = [System.IO.Path]::GetFullPath($brief)
+    $bpy = [System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'brief.py')
+    if (-not (Get-Python).Count -or -not [System.IO.File]::Exists($bpy)) { fail 65 "${brief}: --brief needs python3 and loop/engine/brief.py" }
+    $r = Invoke-Py $bpy @('check', $brief, '--steps', $src, '--repo', $script:REPO_ROOT)
+    if ($r.Out) { [Console]::Error.WriteLine(([string]$r.Out).TrimEnd()) }
+    if ($r.Err) { [Console]::Error.WriteLine(([string]$r.Err).TrimEnd()) }
+    if ($r.Code -ne 0) { fail 65 "${brief}: brief check found errors" }
+    $bslug = ''
+    foreach ($l in (Read-LoopLines $brief)) { if ($l.StartsWith('# Brief:')) { $bslug = $l.Substring(8).Trim(); break } }
+    if (-not $check -and $bslug -cne $slug) { fail 65 "${brief}: its title '# Brief: $bslug' does not name the program $slug" }
+}
 if ($check) { "ok: $src"; exit 0 }
 
 # Stamp the program slug on line 1.
@@ -75,6 +100,7 @@ $tmp = [System.IO.Path]::GetTempFileName()
 $sb = [System.Text.StringBuilder]::new("<!-- program: $slug -->`n")
 foreach ($l in $lines) { if ($l -cnotmatch '^<!-- program: .* -->$') { [void]$sb.Append("$l`n") } }
 [System.IO.File]::WriteAllText($tmp, $sb.ToString(), $script:Utf8NoBom)
+if ($brief) { brief_line_set $tmp "loop/briefs/$slug.md" }
 # Optional plan review (kit 4.0, FEATURES 3.4): LOOP_PLAN_REVIEW=on (models.conf or environment) inserts
 # `## T0 - Plan review` with step S000r before the first step, once. off (default) leaves the file as 3.x.
 $planReview = if ($mc.Contains('LOOP_PLAN_REVIEW')) { $mc['LOOP_PLAN_REVIEW'] } elseif ($env:LOOP_PLAN_REVIEW) { $env:LOOP_PLAN_REVIEW } else { 'off' }
@@ -95,8 +121,15 @@ if ($planReview -ceq 'on') {
 Set-Location -LiteralPath $script:REPO_ROOT
 [void][System.IO.Directory]::CreateDirectory($script:QUEUE_DIR)
 $stamp = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss', [System.Globalization.CultureInfo]::InvariantCulture)
+# queue_brief: a queued program's brief waits in loop/queue/briefs/<slug>.md (keyed by slug, FEATURES 15.1)
+function queue_brief {
+    if (-not $brief) { return }
+    $qd = [System.IO.Path]::Combine($script:QUEUE_DIR, 'briefs'); [void][System.IO.Directory]::CreateDirectory($qd)
+    $qb = [System.IO.Path]::Combine($qd, "$slug.md"); Copy-Item -LiteralPath $brief -Destination $qb -Force; brief_snapshot $qb
+}
 if ([System.IO.File]::Exists($script:TASKS_FILE) -and (unchecked_in $script:TASKS_FILE) -gt 0) {
     $dest = [System.IO.Path]::Combine($script:QUEUE_DIR, "$stamp-$slug.md")
+    queue_brief
     [System.IO.File]::Move($tmp, $dest, $true)
     loop_log "queued program $slug ($(unchecked_in $dest) steps) behind $(program_slug $script:TASKS_FILE)"
     $others = @(Get-ChildItem -LiteralPath $script:QUEUE_DIR -Filter '*.md' -File).Count - 1
@@ -105,13 +138,14 @@ if ([System.IO.File]::Exists($script:TASKS_FILE) -and (unchecked_in $script:TASK
 elseif (loop_runner_active) {
     # A runner is between programs; let it promote from the queue to avoid racing its commits.
     $dest = [System.IO.Path]::Combine($script:QUEUE_DIR, "$stamp-$slug.md")
+    queue_brief
     [System.IO.File]::Move($tmp, $dest, $true)
     "queued: $dest (the running loop picks it up next)"
 }
 else {
     archive_active_program
     $ok = $false
-    try { $ok = install_program $tmp } catch { $ok = $false }
+    try { $ok = install_program $tmp $brief } catch { $ok = $false }
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     if (-not $ok) { fail 1 'could not install program' }
     "installed as loop/TASKS.md ($(unchecked_in $script:TASKS_FILE) steps)"

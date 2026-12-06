@@ -196,6 +196,51 @@ def platform_py(script, *pre, missing=None):
     return h
 
 
+OLD_PROBLEMS = "this loop has no problems view (kit older than 4.2)"
+
+
+def h_problems(ctx, args):
+    """`loop-kit problems` = the platform's own loop/engine/problems.py (§ 14.7)."""
+    repo, rest = resolve_repo(args)
+    p = repo / "loop" / "engine" / "problems.py"
+    if not p.is_file():
+        return die(OLD_PROBLEMS, 1)
+    return ctx.py + [str(p), "--loop-dir", str(repo / "loop")] + rest, str(repo)
+
+
+def h_deps(ctx, args):
+    """`loop-kit deps` = the platform's own `loop/engine/deps.py view` (§ 14.7)."""
+    repo, rest = resolve_repo(args)
+    p = repo / "loop" / "engine" / "deps.py"
+    if not p.is_file() or not (repo / "loop" / "engine" / "problems.py").is_file():
+        return die(OLD_PROBLEMS.replace("problems view", "dependency view"), 1)
+    return ctx.py + [str(p), "view", "--loop-dir", str(repo / "loop")] + rest, str(repo)
+
+
+def h_brief(ctx, args):
+    """`loop-kit brief …` = the platform's own loop/engine/brief.py, else the kit's: the planner builds a brief
+    before its program is installed (§ 15.4). Runs in the current folder, so relative file arguments work."""
+    repo, rest = resolve_repo(args)
+    if not rest or rest[0].startswith("-"):
+        return die("usage: loop-kit brief skeleton|check|stale|topic|stamp|snapshot|gain … [--repo <path>]")
+    p = repo / "loop" / "engine" / "brief.py"
+    if not p.is_file():
+        p = ctx.kit_file("engine", "brief.py")
+    return need(p, "brief.py") or (ctx.py + [str(p)] + rest + ["--repo", str(repo)], None)
+
+
+def h_knowledge(ctx, args):
+    """`loop-kit knowledge …` = the platform's own loop/engine/knowledge.py, else the kit's (§ 16.2): the planner
+    reads and builds a project's knowledge files. Runs in the current folder."""
+    repo, rest = resolve_repo(args)
+    if not rest or rest[0].startswith("-"):
+        return die("usage: loop-kit knowledge skeleton|check|stale|section|stamp … [--repo <path>]")
+    p = repo / "loop" / "engine" / "knowledge.py"
+    if not p.is_file():
+        p = ctx.kit_file("engine", "knowledge.py")
+    return need(p, "knowledge.py") or (ctx.py + [str(p)] + rest + ["--repo", str(repo)], None)
+
+
 def h_start(ctx, args):
     repo, rest = resolve_repo(args)
     return ctx.shell_script(repo / "loop", "start", rest), str(repo)
@@ -353,6 +398,14 @@ SUBCOMMANDS = [
         "status.py", missing="this loop has no status.py (kit older than 2.0): use loop/start.sh --status")),
     Sub("steps", "steps [--repo <path>]", "the short view: done, running and remaining steps", platform_py(
         "status.py", "--steps", missing="this loop has no status.py (kit older than 2.0): use loop/start.sh --status")),
+    Sub("problems", "problems [--repo <path>] [--json]",
+        "every problem of the loop (blocked, waits, stuck, deferred …) with the owner's commands", h_problems),
+    Sub("deps", "deps [--repo <path>] [--step <id>] [--json]",
+        "step dependencies with their states (--program, --depth: see deps --help)", h_deps),
+    Sub("brief", "brief skeleton|check|stale|topic|stamp|gain [--repo <path>]",
+        "program briefs: build, check, stale sources, what a step reads (see brief --help)", h_brief),
+    Sub("knowledge", "knowledge skeleton|check|stale|section|stamp [--repo <path>]",
+        "project knowledge files: build, check, stale entries, read a section (see knowledge --help)", h_knowledge),
     Sub("dashboard", "dashboard [--repo <path>] [--once]", "the terminal dashboard", platform_py("dashboard.py")),
     Sub("controls", "controls <args> [--repo <path>]", "show or change settings, send requests", platform_py("controls.py")),
     Sub("schedule", "schedule add|list|cancel|due [--project <path>]",

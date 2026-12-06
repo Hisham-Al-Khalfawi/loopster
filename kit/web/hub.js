@@ -269,12 +269,64 @@
     return out;
   }
 
+  // ---------- problems (FEATURES § 14.10, kit 4.2): counts on host cards, the drill-down list; read only ----------
+  function cnt(v) { return typeof v === "number" && isFinite(v) && v >= 0 ? Math.floor(v) : null; }
+  function problemBadge(p) { // a dump row → {text, cls} or null (none, or a 4.1 remote that sends no count)
+    var n = cnt(p && p.problems);
+    if (!n) return null;
+    return { text: n + (n === 1 ? " problem" : " problems"), cls: "pb-badge " + (cnt(p.problems_red) ? "pb-red" : "pb-amber") };
+  }
+  function hostProblems(list) { // total of the rows that carry a count; null when none does
+    var out = null;
+    (Array.isArray(list) ? list : []).forEach(function (p) {
+      var n = cnt(p && p.problems);
+      if (n === null) return;
+      out = out || { problems: 0, problems_red: 0 };
+      out.problems += n; out.problems_red += cnt(p.problems_red) || 0;
+    });
+    return out;
+  }
+  var PB_CLS = { red: "pb-badge pb-red", amber: "pb-badge pb-amber", info: "pb-badge pb-info" };
+  function pbItems(snap) {
+    var pb = snap && snap.problems;
+    return pb && Array.isArray(pb.items) ? pb.items.filter(function (x) { return x && typeof x === "object"; }) : [];
+  }
+  function problemRows(snap) { // the snapshot's problems → rows for the read-only panel (no action buttons)
+    var pb = snap && snap.problems;
+    if (pb && pb.unsupported) return { rows: [], note: "problems need kit 4.2" };
+    return { note: "", rows: pbItems(snap).map(function (x) {
+      return { id: str(x.id), label: str(x.label) || str(x.kind), cls: PB_CLS[x.severity] || PB_CLS.info, step: str(x.step),
+               since: num(x.since) ? x.since : null, reason: str(x.reason), now: str(x.now),
+               next_check: num(x.next_check) ? x.next_check : null,
+               held_up: Array.isArray(x.held_up) ? x.held_up.map(str) : [] };
+    }) };
+  }
+  function problemLabels(snap) { // {step id: [label…]} as problems.step_labels: blocked, deferred, … held up by …
+    var out = {}, holders = {};
+    function put(id, l) { if (!id) return; var a = out[id] || (out[id] = []); if (a.indexOf(l) < 0) a.push(l); }
+    pbItems(snap).forEach(function (x) {
+      var k = str(x.kind), id = str(x.step);
+      if (k === "blocked" || k === "deferred" || k === "diagnosing" || k === "stuck") put(id, k);
+      if (k === "blocked" || k === "deferred") {
+        (Array.isArray(x.held_up) ? x.held_up : []).forEach(function (h) {
+          h = str(h); var a = holders[h] || (holders[h] = []); if (a.indexOf(id) < 0) a.push(id);
+        });
+      }
+    });
+    Object.keys(holders).forEach(function (h) {
+      if (out[h] && out[h].indexOf("blocked") >= 0) return;
+      put(h, "held up by " + holders[h].join(", "));
+    });
+    return out;
+  }
+
   var api = { roText: roText, levelOf: levelOf, canControl: canControl, runnerButtons: runnerButtons,
               actionBody: actionBody, actionResult: actionResult, tokenFrom: tokenFrom, LEVEL_TEXT: LEVEL_TEXT, chartRows: chartRows, parseHash: parseHash, makeHash: makeHash, pace: pace,
               ago: ago, frac: frac, stepRows: stepRows, RO_ALL: RO_ALL, FULL_VERBS: FULL_VERBS, verbAllowed: verbAllowed,
               settingGroups: settingGroups, settingRows: settingRows, queueRows: queueRows, requestRows: requestRows,
               overrideRows: overrideRows, appendLine: appendLine, editorVerb: editorVerb, editorAnswer: editorAnswer,
-              editorBases: editorBases };
+              editorBases: editorBases, problemBadge: problemBadge, hostProblems: hostProblems, problemRows: problemRows,
+              problemLabels: problemLabels };
   if (!win) return api;
 
   // ---------- page ----------
@@ -298,10 +350,12 @@
     return e;
   }
   function nowS() { return Date.now() / 1000; }
-  function get(path) {
-    return win.fetch(path, { headers: { "Accept": "application/json" } }).then(function (r) {
+  function get(path, signal) {
+    var o = { headers: { "Accept": "application/json" } };
+    if (signal) o.signal = signal;
+    return win.fetch(path, o).then(function (r) {
       return r.json().catch(function () { return null; }).then(function (d) {
-        if (!r.ok) throw new Error((d && d.error) || path.split("?")[0] + ": HTTP " + r.status);
+        if (!r.ok) { var e = new Error((d && d.error) || path.split("?")[0] + ": HTTP " + r.status); e.http = r.status; throw e; }
         return d;
       });
     });
@@ -318,21 +372,55 @@
     return s;
   }
 
+  // ---------- stale-page watchdog (4.1 S058, stale.js) ----------
+  // A request through a dead tunnel never answers, so the page used to stay "live": no answer for 40 s →
+  // "connection lost", a banner with the age of the data, the hanging request aborted and sent again.
+  var TZ = null; // LOOP_TZ of this server in minutes east of UTC (from /api/config); null = the viewer's zone
+  function whenTz(ts) {
+    if (TZ === null) return when(ts);
+    var d = new Date((ts + TZ * 60) * 1000), a = Math.abs(TZ);
+    function p2(n) { return (n < 10 ? "0" : "") + n; }
+    return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getUTCDay()] + " " + d.getUTCDate() + " " +
+      p2(d.getUTCHours()) + ":" + p2(d.getUTCMinutes()) + " GMT" + (TZ < 0 ? "−" : "+") + Math.floor(a / 60) + (a % 60 ? ":" + p2(a % 60) : "");
+  }
+  var SW = win.LoopStale ? win.LoopStale.create({ fmtTime: whenTz, onLost: function () { hostsNow(true); } }) : null;
+  function renderStale() {
+    if (!SW) return;
+    var v = SW.view(), b = $("stale-banner");
+    if (v.state === "lost") setConn(false, "connection lost");
+    if (b) { b.hidden = !v.banner; $("stale-text").textContent = v.banner || ""; }
+  }
+  function hostsNow(force) { // the watchdog fired (force), the tab is visible again or the network is back: ask now
+    if (H.abort) { // a request is out: abort it when the watchdog fired or it hangs for 10 s; the catch polls again
+      if (force === true || nowS() - H.reqAt > 10) H.abort.abort();
+      return;
+    }
+    win.clearTimeout(H.timer);
+    loadHosts();
+  }
+
   // ---------- overview ----------
   function loadHosts() {
     if (H.busy) return;
     H.busy = true;
-    get("/api/hub/hosts").then(function (d) {
+    var ctl = typeof win.AbortController === "function" ? new win.AbortController() : null;
+    H.abort = ctl; H.reqAt = nowS();
+    get("/api/hub/hosts", ctl && ctl.signal).then(function (d) {
       H.data = d; H.at = nowS(); setConn(true, "live");
+      if (SW) SW.snapshot();
       notice(d && d.error ? "hosts.conf: " + d.error : "");
       if (d && d.read_only !== true) notice("This hub did not confirm it is read-only.");
       renderOverview();
       if (H.view) renderDetail(); // the host's level may have changed (or arrived after the drill-down opened)
     }).catch(function (e) {
+      if (SW) { if (e && e.http) SW.alive(); else SW.lose(); } // an HTTP error is an answer: the notice says it
       setConn(false, "connection lost");
+      if (e && e.name === "AbortError") return; // the banner says it
       notice(/not a hub/.test(e.message) ? "This server is not a hub. Start it with `loop-kit hub start`." : e.message);
     }).then(function () {
-      H.busy = false;
+      H.busy = false; H.abort = null;
+      renderStale();
+      win.clearTimeout(H.timer);
       H.timer = win.setTimeout(loadHosts, HOSTS_EVERY);
     });
   }
@@ -372,6 +460,8 @@
     head.appendChild(el("span", "dot " + (h.ok ? "dot-green" : h.platforms && h.platforms.length ? "dot-amber" : "dot-red")));
     head.appendChild(el("h2", "hub-host-name", hostName(h)));
     if (h.label && h.name && !h.local) head.appendChild(el("span", "muted small", h.name));
+    var hp = problemBadge(hostProblems(h.platforms));
+    if (hp) { var hb = el("span", hp.cls, hp.text); hb.title = "Problems on this host (red + amber): open a project for the list"; head.appendChild(hb); }
     c.appendChild(head);
     var meta = [h.host_label ? "machine " + str(h.host_label) : "", h.kit_version ? "kit " + str(h.kit_version) : "",
                 h.tz && h.tz.label ? "zone " + str(h.tz.label) : "", h.os && !h.local ? str(h.os) : ""].filter(Boolean);
@@ -395,6 +485,8 @@
       b.title = "Open " + (str(p.name) || str(p.id)) + " on " + hostName(h) + (canControl(h) ? " (controls: " + levelOf(h) + ")" : " (read-only)");
       b.addEventListener("click", function () { win.location.hash = makeHash(str(h.name), str(p.id)); });
       name.appendChild(b);
+      var pb = problemBadge(p);
+      if (pb) { name.appendChild(doc.createTextNode(" ")); name.appendChild(el("span", pb.cls, pb.text)); }
       if (p.program) name.appendChild(el("div", "card-sub", p.program));
       tr.appendChild(name);
       tr.appendChild(el("td", p.runner ? "st-ok" : "muted", p.runner ? "● running" : "○ stopped"));
@@ -419,6 +511,7 @@
     return c;
   }
   function tickUpdated() {
+    if (SW) { SW.tick(); $("updated").textContent = win.LoopStale.updatedText(SW.view().age); renderStale(); return; }
     $("updated").textContent = H.at ? "updated " + ago(nowS() - H.at) : "not updated yet";
   }
 
@@ -1186,7 +1279,8 @@
     if (d.error) root.appendChild(el("p", "hub-err", d.error + (snap ? " (showing the last good data from " + ago(nowS() - d.updated) + ")" : "")));
     if (num(d.updated)) root.appendChild(el("p", "card-sub", "read " + ago(nowS() - d.updated)));
     if (snap) root.appendChild(statusCards(snap));
-    if (d.tree) root.appendChild(stepsView(d.tree));
+    if (snap && snap.problems) root.appendChild(problemsView(snap));
+    if (d.tree) root.appendChild(stepsView(d.tree, problemLabels(snap)));
     if (d.log) root.appendChild(logView(d.log));
   }
   function statusCards(s) {
@@ -1207,7 +1301,30 @@
     card("Finish", when(s.eta_busy), num(s.remaining_steps) ? s.remaining_steps + " steps left" : "");
     return wrap;
   }
-  function stepsView(tree) {
+  function problemsView(snap) { // FEATURES § 14.10: the Problems panel, read only (no hub verbs for its actions in 4.2)
+    var sec = el("section", "panel hub-problems"), r = problemRows(snap); sec.setAttribute("aria-label", "Problems");
+    sec.appendChild(el("h3", null, "Problems"));
+    if (r.note) { sec.appendChild(el("p", "muted", r.note)); return sec; }
+    if (!r.rows.length) { sec.appendChild(el("p", "muted", "No problems.")); return sec; }
+    var ul = el("ul", "hub-problem-list");
+    r.rows.forEach(function (x) {
+      var li = el("li"), head = el("div");
+      head.appendChild(el("span", x.cls, x.label));
+      if (x.step) head.appendChild(el("span", "mono", " " + x.step));
+      if (x.since !== null) head.appendChild(el("span", "muted", " · since " + when(x.since)));
+      li.appendChild(head);
+      if (x.reason) li.appendChild(el("div", "card-sub", x.reason));
+      var more = [x.now ? "the loop " + x.now : "", x.next_check !== null ? "next check " + when(x.next_check) : "",
+                  x.held_up.length ? "holds up " + x.held_up.slice(0, 8).join(", ") + (x.held_up.length > 8 ? " +" + (x.held_up.length - 8) : "") : ""].filter(Boolean);
+      if (more.length) li.appendChild(el("div", "card-sub", more.join(" · ")));
+      ul.appendChild(li);
+    });
+    sec.appendChild(ul);
+    sec.appendChild(el("p", "muted small", "Read only here: retry, resolve and skip are on the project's own page."));
+    return sec;
+  }
+  function stepsView(tree, labels) {
+    labels = labels || {};
     var sec = el("section", "panel hub-steps"); sec.setAttribute("aria-label", "Steps");
     sec.appendChild(el("h3", null, "Steps"));
     var rows = stepRows(tree);
@@ -1228,7 +1345,12 @@
       var s = r.step, tr = el("tr", "st-" + str(s.state));
       tr.appendChild(el("td", "mono", s.id));
       tr.appendChild(el("td", null, s.name));
-      tr.appendChild(el("td", null, s.state));
+      var stc = el("td", null, s.state);
+      (labels[s.id] || []).slice(0, 2).forEach(function (l) {
+        stc.appendChild(doc.createTextNode(" "));
+        stc.appendChild(el("span", "pb-badge " + (l === "blocked" || l === "stuck" ? "pb-red" : "pb-amber"), l));
+      });
+      tr.appendChild(stc);
       tr.appendChild(el("td", null, s.final_rung || s.rung || "–"));
       tr.appendChild(el("td", "num", num(s.est_secs) ? Math.round(s.est_secs / 60) + " min" : "–"));
       tr.appendChild(el("td", "num", num(s.secs) ? Math.round(s.secs / 60) + " min" : "–"));
@@ -1257,7 +1379,13 @@
     $("hub-ro").textContent = RO_ALL;
     get("/api/config").then(function (cfg) { // the Loopster version next to the title
       var v = $("brand-ver"); if (v && cfg && cfg.version) v.textContent = "v" + cfg.version;
+      var d = cfg && cfg.display_tz, m = d && d.mode !== "local" ? parseInt(d.offset_min, 10) : NaN;
+      if (isFinite(m)) TZ = m;
     }).catch(function () {});
+    $("stale-reload").addEventListener("click", function () { win.location.reload(); });
+    doc.addEventListener("visibilitychange", function () { if (doc.visibilityState === "visible") hostsNow(); });
+    win.addEventListener("online", function () { hostsNow(); });
+    if (SW) SW.arm();
     renderLock();
     win.addEventListener("hashchange", route);
     route();

@@ -603,7 +603,9 @@ function archive_active_program {
     $stamp = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmm', [System.Globalization.CultureInfo]::InvariantCulture)
     $relDest = "loop/archive/$stamp-$slug"
     $dest = [System.IO.Path]::Combine($script:ARCHIVE_DIR, "$stamp-$slug")
-    runner_commit_begin $msg @('loop/TASKS.md', 'loop/PROGRESS.md', $relDest)
+    # Kit 4.2 (FEATURES 15.3): the program's brief moves with it (no brief: nothing changes).
+    $bpath = @(); if ([System.IO.File]::Exists([System.IO.Path]::Combine($script:LOOP_DIR, 'briefs', "$slug.md"))) { $bpath = @("loop/briefs/$slug.md") }
+    runner_commit_begin $msg (@('loop/TASKS.md', 'loop/PROGRESS.md', $relDest) + $bpath)
     if ($deferred -and [System.IO.File]::Exists($script:PROGRESS_FILE)) {
         $now = [DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
         Add-LoopText $script:PROGRESS_FILE ("`n### $slug " + [char]0x2014 + " ARCHIVED WITH DEFERRED STEPS " + [char]0x2014 + " $now UTC`n- Deferred: $deferred (marked ``- [~]`` in TASKS.md, each with its reason)`n- Owner queue: $($script:LOOP_OWNER_QUEUE) (one line per deferred step)`n- Done: $(progress_of $script:TASKS_FILE)`n")
@@ -611,22 +613,38 @@ function archive_active_program {
     [void][System.IO.Directory]::CreateDirectory($dest)
     [void](Invoke-Git @('mv', '-f', 'loop/TASKS.md', "$relDest/TASKS.md"))
     if ([System.IO.File]::Exists($script:PROGRESS_FILE)) { [void](Invoke-Git @('mv', '-f', 'loop/PROGRESS.md', "$relDest/PROGRESS.md")) }
+    if ($bpath.Count) {
+        if ((Invoke-Git @('mv', '-f', "loop/briefs/$slug.md", "$relDest/brief.md")).Code -ne 0) {
+            [System.IO.File]::Move([System.IO.Path]::Combine($script:LOOP_DIR, 'briefs', "$slug.md"), [System.IO.Path]::Combine($dest, 'brief.md'), $true)
+            [void](Invoke-Git @('add', '--', "$relDest/brief.md"))
+        }
+        Remove-Item -LiteralPath ([System.IO.Path]::Combine($script:STATE_DIR, 'brief-snap', $slug)) -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath ([System.IO.Path]::Combine($script:STATE_DIR, 'brief-stale')) -Force -ErrorAction SilentlyContinue
+    }
     $lm = [System.IO.Path]::Combine($script:LOOP_DIR, 'loop_metrics.py')
     if ((Get-Python).Count -and [System.IO.File]::Exists($lm) -and [System.IO.File]::Exists($script:METRICS_FILE)) {
         $r = Invoke-Py $lm @('archive', $script:LOOP_DIR, $slug, $dest)
         if ($r.Out.Trim() -eq '1') { [void](Invoke-Git @('add', '--', "$relDest/metrics.jsonl")) }
     }
-    $ok = (Invoke-Git @('commit', '-q', '-m', $msg, '--', 'loop/TASKS.md', 'loop/PROGRESS.md', $relDest)).Code -eq 0
-    if (-not $ok) { $ok = (Invoke-Git @('commit', '-q', '-m', $msg, '--', 'loop/TASKS.md', $relDest)).Code -eq 0 }
+    $ok = (Invoke-Git (@('commit', '-q', '-m', $msg, '--', 'loop/TASKS.md', 'loop/PROGRESS.md', $relDest) + $bpath)).Code -eq 0
+    if (-not $ok) { $ok = (Invoke-Git (@('commit', '-q', '-m', $msg, '--', 'loop/TASKS.md', $relDest) + $bpath)).Code -eq 0 }
     if ($ok) { runner_commit_end }
     else { loop_log "could not commit the archive of $slug; the next start completes it (loop/.state/runner-commit)" }
     loop_log "archived program $slug -> $relDest$(if ($deferred) { " (deferred: $deferred)" })"
 }
+# install_program <src> [<brief file>]: kit 4.2 (FEATURES 15.3): with a brief it becomes loop/briefs/<slug>.md in
+# the same start commit and its source snapshots are written; without it nothing changes.
 function install_program {
-    param([string]$Src)
+    param([string]$Src, [string]$Brief = '')
     $slug = program_slug $Src
-    runner_commit_begin "chore(loop): start program $slug" @('loop/TASKS.md', 'loop/PROGRESS.md')
+    $bpath = @(); if ($Brief -and [System.IO.File]::Exists($Brief)) { $bpath = @("loop/briefs/$slug.md") }
+    runner_commit_begin "chore(loop): start program $slug" (@('loop/TASKS.md', 'loop/PROGRESS.md') + $bpath)
     Copy-Item -LiteralPath $Src -Destination $script:TASKS_FILE -Force
+    $bdest = [System.IO.Path]::Combine($script:LOOP_DIR, 'briefs', "$slug.md")
+    if ($bpath.Count) {
+        [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::Combine($script:LOOP_DIR, 'briefs'))
+        if ([System.IO.Path]::GetFullPath($Brief) -ne [System.IO.Path]::GetFullPath($bdest)) { Copy-Item -LiteralPath $Brief -Destination $bdest -Force }
+    }
     $rules = [System.IO.Path]::Combine($script:LOOP_DIR, 'RULES.md')
     $lines = @(Read-LoopLines $script:TASKS_FILE)
     if ([System.IO.File]::Exists($rules) -and [System.IO.File]::ReadAllText($rules).Contains('PROJECT-SPECIFICS-PENDING') -and
@@ -639,10 +657,48 @@ function install_program {
         Write-LoopFile $script:TASKS_FILE $sb.ToString()
     }
     Copy-Item -LiteralPath $script:PROGRESS_TEMPLATE -Destination $script:PROGRESS_FILE -Force
-    if (loop_commit "chore(loop): start program $slug" @('loop/TASKS.md', 'loop/PROGRESS.md')) { runner_commit_end }
+    if (loop_commit "chore(loop): start program $slug" (@('loop/TASKS.md', 'loop/PROGRESS.md') + $bpath)) { runner_commit_end }
     else { loop_log "could not commit the start of program $slug; the next start completes it (loop/.state/runner-commit)" }
+    if ($bpath.Count) { brief_snapshot $bdest }
     loop_log "started program $slug ($(unchecked_in $script:TASKS_FILE) steps)"
     return $true
+}
+
+# ---- program briefs (kit 4.2, FEATURES 15; lib.sh brief_of / brief_line_set / brief_snapshot) ----------------
+# brief_of <tasks file>: the brief path its header's `Brief:` line names (relative to the repository), else ''.
+function brief_of {
+    param([string]$Path)
+    foreach ($l in (Read-LoopLines $Path)) {
+        if ($l.StartsWith('## ')) { break }
+        if ($l -cmatch '^Brief: `([^`]+)`') { return $Matches[1] }
+    }
+    return ''
+}
+# brief_line_set <tasks file> <brief path>: the header's `Brief:` line, directly after `Spec / plan:`, else after the
+# `# ` title line, else first; an existing `Brief:` line of the header is replaced.
+function brief_line_set {
+    param([string]$Path, [string]$Brief)
+    $line = 'Brief: `' + $Brief + '` (compiled view; loop/RULES.md, CLAUDE.md and the spec stay the source of truth)'
+    $a = [System.Collections.Generic.List[string]]::new(); $hdr = $true; $spec = 0; $title = 0
+    foreach ($l in (Read-LoopLines $Path)) {
+        if ($hdr -and $l.StartsWith('## ')) { $hdr = $false }
+        if ($hdr -and $l.StartsWith('Brief: `')) { continue }
+        $a.Add($l)
+        if ($hdr -and -not $spec -and $l.StartsWith('Spec / plan:')) { $spec = $a.Count }
+        if ($hdr -and -not $title -and $l.StartsWith('# ')) { $title = $a.Count }
+    }
+    $at = if ($spec) { $spec } else { $title }
+    $sb = [System.Text.StringBuilder]::new(); if (-not $at) { [void]$sb.Append("$line`n") }
+    for ($i = 0; $i -lt $a.Count; $i++) { [void]$sb.Append("$($a[$i])`n"); if ($i + 1 -eq $at) { [void]$sb.Append("$line`n") } }
+    Write-LoopFile $Path $sb.ToString()
+}
+# brief_snapshot <brief file>: the snapshots of its sources (loop/.state/brief-snap/<slug>/); a failure only costs
+# the old text of the stale report.
+function brief_snapshot {
+    param([string]$Path)
+    $bp = [System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'brief.py')
+    if (-not (Get-Python).Count -or -not [System.IO.File]::Exists($bp)) { return }
+    try { [void](Invoke-Py $bp @('snapshot', $Path, '--repo', $script:REPO_ROOT)) } catch { }
 }
 
 

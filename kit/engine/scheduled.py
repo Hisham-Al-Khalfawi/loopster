@@ -35,11 +35,12 @@ import loop_config  # noqa: E402
 import loop_os  # noqa: E402
 
 VERSION = 1
-TIME_KINDS = ("pause-at", "resume-at", "start-at")
+PROBLEM_KINDS = ("retry-now", "resolve", "skip")   # FEATURES § 14.7: write the § 14.7 request at their time
+TIME_KINDS = ("pause-at", "resume-at", "start-at") + PROBLEM_KINDS
 STEP_KINDS = ("pause-after-step", "stop-after-step")
 PAUSE_KINDS = ("pause-at", "pause-after-step")
 START_KINDS = ("resume-at", "start-at", "resume-after")
-KINDS = ("pause-at", "pause-after-step", "stop-after-step", "resume-at", "start-at", "resume-after")
+KINDS = ("pause-at", "pause-after-step", "stop-after-step", "resume-at", "start-at", "resume-after") + PROBLEM_KINDS
 STATES = ("pending", "fired", "failed", "cancelled", "expired", "missed")
 MAX_PENDING = 20
 KEEP_DONE = 50
@@ -374,6 +375,8 @@ def scheduler_running():
 
 def args_text(rule, tz=None):
     k = rule.get("kind")
+    if k in PROBLEM_KINDS:   # "S010 at <time>", "at <time>" (retry-now without a step)
+        return (f"{rule['step']} " if rule.get("step") else "") + "at " + args_text(dict(rule, kind="pause-at"), tz)
     if k in TIME_KINDS:
         return show_time(rule["at"], tz) if isinstance(rule.get("at"), int) else "?"
     if k in STEP_KINDS:
@@ -383,7 +386,10 @@ def args_text(rule, tz=None):
 
 
 def _summary(rule):
-    return {"id": rule["id"], "kind": rule["kind"], "args": args_text(rule)}
+    out = {"id": rule["id"], "kind": rule["kind"], "args": args_text(rule)}
+    if rule.get("reason"):
+        out["reason"] = rule["reason"]
+    return out
 
 
 def _same(a, b):
@@ -410,10 +416,43 @@ def _check_pending(sid, prog, marks, where=""):
         raise _err(f"{sid} is deferred{where}")
 
 
-def _new_rule(loop_dir, kind, args, hours, until, indefinite, note, now, roots):
+def _problem_args(loop_dir, kind, step, reason):
+    """retry-now [--step], resolve --step [--reason], skip --step --reason (FEATURES § 14.7). The step must be
+    open in the active program; whether it is blocked is checked when the rule fires (controls.make_request)."""
+    if kind not in PROBLEM_KINDS:
+        if step not in (None, ""):
+            raise _err("--step is only for retry-now, resolve and skip")
+        if reason not in (None, ""):
+            raise _err("--reason is only for resolve and skip")
+        return {}
+    if kind == "retry-now" and reason not in (None, ""):
+        raise _err("--reason is only for resolve and skip")
+    if kind != "retry-now" and step in (None, ""):
+        raise _err(f"{kind} needs --step (the step id)")
+    if kind == "skip" and reason in (None, ""):
+        raise _err("skip needs --reason (why the step is set aside)")
+    out = {"step": None}
+    if step not in (None, ""):
+        sid = _step_arg(step)
+        prog, marks = read_steps(Path(loop_dir) / "TASKS.md")
+        if prog is None:
+            raise _err("no active program")
+        m = marks.get(sid)
+        if m is None:
+            raise _err(f"{sid} is not a step of the active program {prog}")
+        if m != " ":
+            raise _err(f"{sid} is {'already done' if m == 'x' else 'deferred'}")
+        out.update(step=sid, program=prog)
+    if kind != "retry-now":
+        out["reason"] = _ctl()._one_line(reason, "reason", _ctl().REASON_MAX) if reason else None
+    return out
+
+
+def _new_rule(loop_dir, kind, args, hours, until, indefinite, note, now, roots, step=None, reason=None):
     ctl = _ctl()
     if kind not in KINDS:
         raise _err(f"unknown kind {kind!r} (one of {', '.join(KINDS)})")
+    extra = _problem_args(loop_dir, kind, step, reason)
     forms = [x for x in (hours, until, indefinite or None) if x not in (None, False, "")]
     if forms and kind not in PAUSE_KINDS:
         raise _err("--hours, --until and --indefinite are only for pause-at and pause-after-step")
@@ -426,6 +465,7 @@ def _new_rule(loop_dir, kind, args, hours, until, indefinite, note, now, roots):
         if len(args) != 1:
             raise _err(f"{kind} takes one time")
         rule["at"] = parse_time(args[0], now, check=True)
+        rule.update(extra)
     elif kind in STEP_KINDS:
         if len(args) != 1:
             raise _err(f"{kind} takes one step id")
@@ -475,11 +515,13 @@ def _new_rule(loop_dir, kind, args, hours, until, indefinite, note, now, roots):
     return rule
 
 
-def add(loop_dir, kind, args, hours=None, until=None, indefinite=False, note="", now=None, roots=None):
-    """Validate and store one pending rule; returns it. Audit `schedule add`."""
+def add(loop_dir, kind, args, hours=None, until=None, indefinite=False, note="", now=None, roots=None,
+        step=None, reason=None):
+    """Validate and store one pending rule; returns it. Audit `schedule add`. STEP and REASON: the problem kinds
+    (retry-now, resolve, skip; FEATURES § 14.7)."""
     loop_dir = Path(loop_dir)
     now = int(time.time() if now is None else now)
-    rule = _new_rule(loop_dir, kind, list(args or []), hours, until, indefinite, note, now, roots)
+    rule = _new_rule(loop_dir, kind, list(args or []), hours, until, indefinite, note, now, roots, step, reason)
     with loop_os.lock(lock_path(loop_dir)):
         data = read(loop_dir)
         pend = [r for r in data["rules"] if r.get("state") == "pending"]
@@ -533,7 +575,8 @@ def next_rule(rules):
 
 
 VERBS = {"pause-at": "pause at", "resume-at": "resume at", "start-at": "start at", "pause-after-step": "pause after",
-         "stop-after-step": "stop after", "resume-after": "resume after"}
+         "stop-after-step": "stop after", "resume-after": "resume after", "retry-now": "retry now",
+         "resolve": "resolve", "skip": "skip"}
 
 
 def next_info(loop_dir, tz=None):
@@ -549,8 +592,11 @@ def next_info(loop_dir, tz=None):
         return None
     args = args_text(r, tz)
     more = len(rules) - 1
+    text = f"{VERBS[r['kind']]} {args}"
+    if r["kind"] in PROBLEM_KINDS:   # "args" stays the time alone: the page and the dashboard re-show it in their zone
+        args = args_text(dict(r, kind="pause-at"), tz)
     return {"id": r["id"], "kind": r["kind"], "args": args, "at": r["at"] if isinstance(r.get("at"), int) else None,
-            "text": f"{VERBS[r['kind']]} {args}" + (f" (+{more} more)" if more else ""), "pending": len(rules)}
+            "text": text + (f" (+{more} more)" if more else ""), "pending": len(rules)}
 
 
 def due(now, state):
@@ -628,6 +674,13 @@ def _act(loop_dir, rule, now):
     """The 3.7 action of one due rule; returns its result text, raises ControlError on failure."""
     ctl = _ctl()
     k = rule["kind"]
+    if k in PROBLEM_KINDS:   # the § 14.7 request, with the schedule's actor; a refusal raises (the rule fails)
+        args = {"step": rule["step"]} if rule.get("step") else {}
+        if rule.get("reason"):
+            args["reason"] = rule["reason"]
+        src = rule.get("src") if rule.get("src") in ("web", "cli", "hub") else "cli"
+        req = ctl.make_request(loop_dir, k, args, source=src, actor=rule.get("by") or None)
+        return f"request {req['id']} queued"
     if k in PAUSE_KINDS:
         p = rule.get("pause") or {}
         reason = f"schedule {rule['id']}"
@@ -707,11 +760,14 @@ def _row(r):
 
 def main(argv, loop_dir):
     ap = argparse.ArgumentParser(prog="controls.py schedule",
-                                 description="Scheduled controls: pause, stop, resume or start the runner later.")
+                                 description="Scheduled controls: pause, stop, resume or start the runner later; "
+                                             "retry, resolve or skip a blocked step at a time.")
     sub = ap.add_subparsers(dest="op", required=True, metavar="add|list|cancel|due")
     p = sub.add_parser("add", help="add a rule: " + " | ".join(KINDS))
     p.add_argument("kind", help=" | ".join(KINDS))
     p.add_argument("args", nargs="*", help="<time> | <step id> | <platform id> <step id|program slug>")
+    p.add_argument("--step", help="retry-now (optional), resolve, skip: the step id")
+    p.add_argument("--reason", help="skip (required), resolve (optional): why, one line")
     p.add_argument("--hours", help="pause kinds: pause for 0.25-720 hours")
     p.add_argument("--until", help="pause kinds: pause until this time")
     p.add_argument("--indefinite", action="store_true", help="pause kinds: until released (the default)")
@@ -732,7 +788,8 @@ def main(argv, loop_dir):
     a = ap.parse_args(argv)
     loop_dir = Path(loop_dir)
     if a.op == "add":
-        r = add(loop_dir, a.kind, a.args, hours=a.hours, until=a.until, indefinite=a.indefinite, note=a.note)
+        r = add(loop_dir, a.kind, a.args, hours=a.hours, until=a.until, indefinite=a.indefinite, note=a.note,
+                step=a.step, reason=a.reason)
         if a.json:
             print(json.dumps(_row(r), sort_keys=True))
         else:

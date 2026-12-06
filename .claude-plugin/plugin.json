@@ -1,7 +1,7 @@
 {
   "name": "loopster",
   "displayName": "Loopster",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "description": "Autonomous loop for Claude Code: turns long work into small steps, each run by a fresh claude -p session on the cheapest model that does it reliably, with status tables, a web dashboard and a native Windows port.",
   "author": { "name": "halkhalfawi-cpu" },
   "homepage": "https://halkhalfawi-cpu.github.io/loopster/",

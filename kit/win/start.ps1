@@ -68,6 +68,16 @@ function turn_budget_line {
 function lean_worker_lines {
     $v = conf_values ([ordered]@{ LOOP_WORKER_LEAN = '0'; LOOP_WORKER_MCP = ''; LOOP_WORKER_CLAUDEAI = '1'; LOOP_WORKER_MEMORY = '1'
             LOOP_WORKER_HOOKS = '1'; LOOP_WORKER_PLUGINS_DROP = ''; LOOP_TURN_BUDGET = '50' })
+    # the controls overlay wins, as in the runner (`controls.py env`; 4.2 S015: the overlay was ignored)
+    if ([System.IO.File]::Exists([System.IO.Path]::Combine($script:LOOP_DIR, 'controls.py'))) {
+        $r = Invoke-LoopPy 'controls.py' @('--loop-dir', $script:LOOP_DIR, 'env')
+        if ($r.Code -eq 0) {
+            foreach ($line in ($r.Out -split "`r?`n")) {
+                $k, $val = $line -split '=', 2
+                if ($null -ne $val -and $v.Contains($k)) { $v[$k] = $val }
+            }
+        }
+    }
     $b = if (is_uint $v.LOOP_TURN_BUDGET) { [long]$v.LOOP_TURN_BUDGET } else { 50 }
     if ($v.LOOP_WORKER_LEAN -cne '1') { 'lean worker: off'; return }
     if (-not (Get-LoopPython).Count) { 'lean worker: off (needs python3)'; return }

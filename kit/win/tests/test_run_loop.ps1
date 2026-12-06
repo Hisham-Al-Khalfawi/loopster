@@ -24,7 +24,7 @@ function New-RunFixture {
         }
         foreach ($f in 'lib.ps1', 'run_loop.ps1', 'turn_budget.ps1') { Copy-Item (Join-Path $script:WinDir $f) (Join-Path $loop $f) }
         New-Item -ItemType Directory -Path (Join-Path $loop 'engine') -Force | Out-Null
-        foreach ($f in '__init__.py', 'common.py', 'sandbox.py', 'verify.py') { Copy-Item (Join-Path $script:KitDir "engine/$f") (Join-Path $loop "engine/$f") }
+        foreach ($f in '__init__.py', 'common.py', 'sandbox.py', 'verify.py', 'deps.py') { Copy-Item (Join-Path $script:KitDir "engine/$f") (Join-Path $loop "engine/$f") }
         Copy-Item (Join-Path $script:KitDir 'VERIFY_PROMPT.md') (Join-Path $loop 'VERIFY_PROMPT.md')
         if (-not $Steps) {
             $Steps = "- [ ] **S001** {rung:sonnet-high est:5m tok:1M} one. Verify: true`n" +

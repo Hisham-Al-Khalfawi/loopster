@@ -247,3 +247,118 @@ test("schedRows: pending first with Cancel, then the 5 newest others", () => {
   assert.equal(rows[1].result, "paused");
   assert.deepEqual(D.schedRows(null), []);
 });
+
+test("scheduled retry-now, resolve and skip: request, refusals, summary, rows and next (S023b)", () => {
+  const now = 1800000000, at = now + 600, fmt = (t) => "T" + t;
+  assert.deepEqual(D.schedRequest({ what: "skip", when: "time", at, step: "S004", reason: " probe broken ", note: "lunch" }, now),
+    { action: "schedule-add", args: { kind: "skip", args: [String(at)], step: "S004", reason: "probe broken", note: "lunch" } });
+  assert.deepEqual(D.schedRequest({ what: "resolve", when: "time", at, step: "S004", reason: "" }, now),
+    { action: "schedule-add", args: { kind: "resolve", args: [String(at)], step: "S004" } });
+  assert.deepEqual(D.schedRequest({ what: "retry-now", when: "time", at, step: "" }, now),
+    { action: "schedule-add", args: { kind: "retry-now", args: [String(at)] } });
+  assert.deepEqual(D.schedRequest({ what: "retry-now", when: "time", at, step: "S004" }, now).args.step, "S004");
+  for (const f of [{ what: "skip", when: "time", at, step: "S004", reason: "" }, { what: "skip", when: "time", at, step: "", reason: "x" },
+    { what: "resolve", when: "time", at, step: "" }, { what: "resolve", when: "time", at, step: "S0;4" },
+    { what: "skip", when: "time", at, step: "S004", reason: "x".repeat(201) }, { what: "skip", when: "step", step: "S004", reason: "x" },
+    { what: "resolve", when: "time", at: now - 1, step: "S004" }]) {
+    const r = D.schedRequest(f, now);
+    assert.equal(typeof r.error, "string", JSON.stringify(f));
+  }
+  const sum = (args) => D.schedSummary({ action: "schedule-add", args }, fmt);
+  assert.equal(sum({ kind: "retry-now", args: [String(at)], step: "S004" }), "At T" + at + ", check blocked step S004 again (retry now).");
+  assert.equal(sum({ kind: "retry-now", args: [String(at)] }), "At T" + at + ", check every blocked step again and end the current wait (retry now).");
+  assert.equal(sum({ kind: "resolve", args: [String(at)], step: "S004" }), "At T" + at + ", mark blocked step S004 resolved: it runs next without a check.");
+  assert.equal(sum({ kind: "skip", args: [String(at)], step: "S004", reason: "probe broken" }),
+    "At T" + at + ", set step S004 aside (skip): the steps that do not depend on it run first. Reason: probe broken.");
+  const rows = D.schedRows([{ id: "r00000001", kind: "skip", args: "S004 at x", step: "S004", reason: "probe broken", at, state: "pending", note: "n" },
+    { id: "r00000002", kind: "retry-now", args: "at x", step: null, at, state: "failed", result: "failed: nothing to retry" }], fmt);
+  assert.deepEqual(rows.map((r) => r.text), ["skip S004 at T" + at + " (probe broken) — n", "retry now at T" + at]);
+  assert.equal(rows[1].result, "failed: nothing to retry");
+  assert.equal(D.schedText({ kind: "skip", args: "2026-12-06 14:00 GMT+3", at, text: "skip S004 at 2026-12-06 14:00 GMT+3" }, fmt),
+    "next scheduled: skip S004 at T" + at);
+});
+
+// ---------- problems (FEATURES § 14.8, S018) ----------
+const PB = [
+  { id: "blocked:S010", kind: "blocked", label: "Blocked", severity: "red", step: "S010", title: "Bash runner, return and waiting: re-check blocked steps after every finished step",
+    since: 1000, reason: "probe exited 2", now: "runs the steps that do not depend on it (now: S012)", held_up: ["S011", "S014"],
+    actions: ["retry-now", "resolve", "defer", "note"], detail: { parked: { ref: "loop/parked/S010", files: ["a", "b"] } } },
+  { id: "deferred:S005", kind: "deferred", label: "Deferred", severity: "amber", step: "S005", title: "Five", since: 2000, reason: "no db",
+    now: "goes on without it", held_up: ["S014"], actions: ["undefer", "note"] },
+  { id: "escalation:S012", kind: "escalation", label: "Escalated", severity: "info", step: "S012", title: "Twelve", since: 3000, reason: "x", now: "y", held_up: [], actions: ["note"] },
+];
+
+test("problemsAlarming keeps red and amber; problemsKey is the sorted id set", () => {
+  assert.deepEqual(D.problemsAlarming(PB).map((p) => p.id), ["blocked:S010", "deferred:S005"]);
+  assert.equal(D.problemsKey(PB), "blocked:S010|deferred:S005");
+  assert.equal(D.problemsKey([PB[1], PB[0], PB[2]]), "blocked:S010|deferred:S005");
+  assert.deepEqual(D.problemsAlarming(null), []);
+  assert.deepEqual(D.problemsAlarming([null, 3, { kind: "x" }]), []);
+});
+
+test("bannerView: severity, one line per problem (60-char title), at most 3 then 'and n more', hide key", () => {
+  assert.equal(D.bannerView([PB[2]], { age: () => "1m" }), null);
+  const v = D.bannerView(PB, { age: (s) => (s === 1000 ? "25m" : "5m") });
+  assert.equal(v.severity, "red");
+  assert.equal(v.lines.length, 2);
+  assert.equal(v.lines[0].id, "blocked:S010");
+  assert.equal(v.lines[0].text, "Blocked · S010 " + PB[0].title.slice(0, 59) + "… · 25m · runs the steps that do not depend on it (now: S012)");
+  assert.equal(v.lines[1].text, "Deferred · S005 Five · 5m · goes on without it");
+  assert.equal(v.more, 0);
+  assert.equal(v.collapsed, false);
+  assert.equal(v.summary, "2 problems");
+  assert.equal(D.bannerView(PB, { hidden: v.key }).collapsed, true);
+  assert.equal(D.bannerView(PB, { hidden: "blocked:S010" }).collapsed, false);
+  const many = [1, 2, 3, 4, 5].map((i) => ({ id: "killed:S" + i, kind: "killed", label: "Killed", severity: "amber", step: "S" + i, since: i }));
+  const m = D.bannerView(many, {});
+  assert.equal(m.severity, "amber");
+  assert.equal(m.lines.length, 3);
+  assert.equal(m.more, 2);
+  assert.equal(D.bannerView([many[0]], {}).summary, "1 problem");
+  assert.equal(D.bannerView([{ id: "connection:-", kind: "connection", label: "Connection lost", severity: "red", step: null, now: "waits" }], {}).lines[0].text,
+    "Connection lost · waits");
+});
+
+test("stepBadges: at most 2 per step, most severe first, every label in the tip; held up; skip ahead", () => {
+  const b = D.stepBadges(PB, { skipAhead: { S012: ["S010"] } });
+  assert.deepEqual(b.S010.badges.map((x) => [x.text, x.cls]), [["blocked", "pb-red"], ["parked", "pb-red-outline"]]);
+  assert.match(b.S010.tip, /blocked: probe exited 2/);
+  assert.deepEqual(b.S011.badges.map((x) => x.text), ["held up"]);
+  assert.equal(b.S011.badges[0].tip, "held up by S010");
+  assert.equal(b.S014.badges[0].tip, "held up by S010, S005");
+  assert.deepEqual(b.S005.badges.map((x) => [x.text, x.cls]), [["deferred", "pb-grey"]]);
+  assert.equal(b.S005.badges[0].tip, "no db");
+  // S012: escalated (info) + skip ahead (blue): both shown, skip ahead tip names the blocked step
+  assert.deepEqual(b.S012.badges.map((x) => x.text).sort(), ["escalated", "skip ahead"]);
+  const three = D.stepBadges([
+    { id: "env_fault:S3", kind: "env_fault", severity: "red", step: "S3", reason: "db down" },
+    { id: "killed:S3", kind: "killed", severity: "amber", step: "S3", reason: "cap" },
+    { id: "escalation:S3", kind: "escalation", severity: "info", step: "S3", reason: "r" }], {});
+  assert.deepEqual(three.S3.badges.map((x) => x.text), ["env fault", "killed"]);
+  assert.match(three.S3.tip, /escalated/);
+  // a blocked step is not also "held up"
+  const hb = D.stepBadges([PB[0], { id: "blocked:S011", kind: "blocked", severity: "red", step: "S011", held_up: [] }], {});
+  assert.deepEqual(hb.S011.badges.map((x) => x.text), ["blocked"]);
+});
+
+test("problemActions maps known verbs to button labels and permissions; heldList cuts at 8", () => {
+  assert.deepEqual(D.problemActions(["retry-now", "resolve", "skip", "defer", "undefer", "note", "bogus"]).map((a) => [a.verb, a.label, a.perm]), [
+    ["retry-now", "Retry now", "request.retry-now"], ["resolve", "Mark resolved", "request.resolve"], ["skip", "Set aside (skip)", "request.skip"],
+    ["defer", "Defer", "request.defer"], ["undefer", "Un-defer", "request.undefer"], ["note", "Add note", "request.note"]]);
+  assert.deepEqual(D.problemActions(null), []);
+  const ids = Array.from({ length: 11 }, (_, i) => "S" + i);
+  assert.deepEqual(D.heldList(ids), { shown: ids.slice(0, 8), more: 3 });
+  assert.deepEqual(D.heldList(null), { shown: [], more: 0 });
+});
+
+test("problemSource names where a reason came from; problemsSig changes with since, reason and next check", () => {
+  assert.equal(D.problemSource({ reason_source: "progress" }), "from PROGRESS.md");
+  assert.equal(D.problemSource({ reason_source: "log" }), "from loop.log");
+  assert.equal(D.problemSource({ reason_source: "blocked.json", detail: { block_kind: "probe" } }), "from the probe");
+  assert.equal(D.problemSource({ reason_source: "owner" }), "from the owner");
+  assert.equal(D.problemSource({}), "");
+  const a = D.problemsSig(PB);
+  assert.equal(D.problemsSig(PB.map((p) => Object.assign({}, p))), a);
+  assert.notEqual(D.problemsSig([Object.assign({}, PB[0], { next_check: 5 })].concat(PB.slice(1))), a);
+  assert.equal(D.problemsSig(null), "");
+});

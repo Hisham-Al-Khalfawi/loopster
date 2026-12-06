@@ -179,7 +179,7 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 
 ## Settings
 
-71 settings in 9 groups. **Applies** says when a change takes effect; **Web** names the panel of the Controls drawer that edits the key (every key is also in the drawer's **All settings** table).
+74 settings in 9 groups. **Applies** says when a change takes effect; **Web** names the panel of the Controls drawer that edits the key (every key is also in the drawer's **All settings** table).
 
 ### Time
 
@@ -254,6 +254,8 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 | `LOOP_WORKER_MEMORY` | `0`: a lean worker does not load the auto-memory index. | bool | `0`, `1` | `1` | 3.1 | next attempt | Worker settings |
 | `LOOP_WORKER_HOOKS` | `0`: a lean worker runs no user or project hooks (the kit's turn-budget hook still runs). | bool | `0`, `1` | `1` | 3.1 | next attempt | Worker settings |
 | `LOOP_WORKER_PLUGINS_DROP` | Plugins (the name before `@`) disabled for lean workers. | names | — | empty | 3.1 | next attempt | Worker settings |
+| `LOOP_BRIEF` | `0`: workers read the rules and Context loading as in 4.1 even when the program has a brief (`1`: they read the brief's shared part and their topic instead). | bool | `0`, `1` | `1` | 4.2 | next attempt | Worker settings |
+| `LOOP_KNOWLEDGE` | `0`: the project's knowledge files (`loop/knowledge/`) are left alone: briefs do not inline them, the runner does not report their stale entries and workers do not keep them current (`1`: used when `loop/knowledge/map.md` exists; a project without them is not affected). | bool | `0`, `1` | `1` | 4.2 | next attempt | Worker settings |
 
 ### Safety
 
@@ -283,6 +285,7 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 | `LOOP_LIMIT_FALLBACK` | Rung of another agent (e.g. `codex:gpt-6.2-sol-medium`) that runs cheap, checkable steps while Claude waits out a usage limit; empty = wait (3.x). | agentrung | — | empty | 4.1 | next attempt | All settings (read only) |
 | `LOOP_LIMIT_FALLBACK_MAX_RUNG` | Highest planned rung a step may have to run on the limit fallback. | rung | a ladder rung | `sonnet-high` | 4.1 | next attempt | All settings (read only) |
 | `LOOP_AGENT_PRICES` | Prices for agents that report no cost: `<agent>:<model>=<in>/<out>[/<cached>]` in $ per million tokens, space-separated. | prices | — | empty | 4.1 | next attempt | All settings (read only) |
+| `LOOP_BLOCK_AFTER` | How long the loop waits on one step (a fault only that step has) before it sets the step aside and runs the next step that does not depend on it. 0 = off: wait on the step as 4.1 did. | duration | 0, 5s–24h | `5m` | 4.2 | next attempt | All settings (read only) |
 
 ### Notifications
 
@@ -290,7 +293,7 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 |---|---|---|---|---|---|---|---|
 | `LOOP_NOTIFY` | `on`: send this platform's events to the channels set up in the machine file `notify.env` (`loop-kit notify setup <channel>`). `off` = the runner never calls the notifier. | enum | `off`, `on` | `off` | 4.1 | next attempt | Notifications settings |
 | `LOOP_NOTIFY_CHANNELS` | Channels to use (`ntfy telegram email desktop webhook`); empty = every configured channel. | names | — | empty | 4.1 | next attempt | Notifications settings |
-| `LOOP_NOTIFY_EVENTS` | Events sent: `step_done program_done all_done stuck deferred owner_queue verify_failed usage_wait env_fault runner_stopped merge_conflict limit_fallback`. | names | — | `program_done all_done stuck deferred owner_queue env_fault runner_stopped` | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY_EVENTS` | Events sent: `step_done program_done all_done stuck deferred owner_queue verify_failed usage_wait env_fault runner_stopped merge_conflict limit_fallback blocked skip_ahead unblocked waiting_blocked`. | names | — | `program_done all_done stuck deferred owner_queue env_fault runner_stopped blocked waiting_blocked` | 4.1 | next attempt | Notifications settings |
 | `LOOP_NOTIFY_DETAIL` | `ids`: ids and counts only. `full`: also the step title, the reason line and the owner-queue line. | enum | `ids`, `full` | `ids` | 4.1 | next attempt | Notifications settings |
 | `LOOP_NOTIFY_RATE` | Messages per hour per channel; events above it go out later as one digest. | int | 1–60 | `6` | 4.1 | next attempt | Notifications settings |
 | `LOOP_NOTIFY_DIGEST` | Shortest gap between two digests of held events. | duration | 1m–24h | `1h` | 4.1 | next attempt | Notifications settings |
@@ -381,6 +384,9 @@ Queued under `loop/.state/requests/` and applied by one writer between steps (`a
 | `queue-program` | `request queue-program --slug <slug>, --text-file <steps file>` | Check a steps file with `new_program` and queue it (or install it at once when the loop has nothing to do). |
 | `queue-edit` | `request queue-edit --entry <name>, --sha256 <hash>, --text-file <steps file>` | Replace a queued program that has not started with new steps (the program editor). Refused when the file changed since the editor opened it, or when the loop has started it. |
 | `save-defaults` | `request save-defaults [--keys <KEY> …]` | Write the changed settings into `loop/models.conf` and commit; they leave the overlay. |
+| `retry-now` | `request retry-now [--step <id>]` | Check a blocked step now instead of at its next check (without `--step`: every blocked step, or the step the runner waits on). The runner applies it, also during its waits. |
+| `resolve` | `request resolve --step <id> [--reason <text>]` | Mark a blocked step's problem as fixed: it leaves the blocked list and runs again next. With no runner active, applied at once (a `PROGRESS` entry, committed). |
+| `skip` | `request skip --step <id>, --reason <text>` | Set a pending step aside now, as if it had been blocked for `LOOP_BLOCK_AFTER`: its work is parked and the loop goes on with the steps that do not depend on it. Refused when skip-ahead is off (`LOOP_BLOCK_AFTER=0`) or the step is running. |
 
 ## Every controls.py command
 
@@ -392,7 +398,7 @@ Queued under `loop/.state/requests/` and applied by one writer between steps (`a
 | `release` | end a pause |
 | `kill` | kill the running step now |
 | `upgrade` | install the newer machine kit at the next step or program boundary |
-| `schedule` | pause, stop, resume or start the runner at a time or after a step: add\|list\|cancel\|due (schedule --help) |
+| `schedule` | pause, stop, resume or start the runner at a time or after a step, or retry, resolve or skip a blocked step at a time: add\|list\|cancel\|due (schedule --help) |
 | `get` | print the effective value of KEY |
 | `set` | set KEY to VALUE in the overlay (validated) |
 | `unset` | remove KEY from the overlay |

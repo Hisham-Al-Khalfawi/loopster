@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Hand a new program (a steps file) to the autonomous loop, then make sure the runner is going.
 #
-#   loop/new_program.sh <slug> <steps-file> [--no-start]
-#   loop/new_program.sh --check <steps-file>     (kit 3.7: validate only; installs and queues nothing)
+#   loop/new_program.sh <slug> <steps-file> [--no-start] [--brief <file>]
+#   loop/new_program.sh --check <steps-file> [--brief <file>]     (kit 3.7: validate only; installs and queues nothing)
 #
 # <slug>        kebab-case program name (archive folder name, commit messages)
 # <steps-file>  markdown in the loop/TASKS.template.md format (header + `- [ ] **S001** …` steps)
@@ -10,21 +10,33 @@
 # No active program (or the active one is finished): the file becomes loop/TASKS.md with a fresh
 # loop/PROGRESS.md, committed. Otherwise it is queued in loop/queue/ and starts automatically
 # when the programs before it finish. Then loop/start.sh runs unless --no-start.
+# --brief <file> (kit 4.2, FEATURES § 15.3): the program's brief, checked by loop/engine/brief.py check; it goes
+# to loop/briefs/<slug>.md (queued: loop/queue/briefs/<slug>.md) and a `Brief:` line into the TASKS header.
 set -uo pipefail
 
 LOOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=loop/lib.sh
 . "$LOOP_DIR/lib.sh"
 
-usage() { echo "usage: loop/new_program.sh <slug> <steps-file> [--no-start] | --check <steps-file>" >&2; exit 64; }
+usage() { echo "usage: loop/new_program.sh <slug> <steps-file> [--no-start] [--brief <file>] | --check <steps-file> [--brief <file>]" >&2; exit 64; }
 [ $# -ge 2 ] || usage
-check=0
-if [ "$1" = "--check" ]; then
-  [ $# -eq 2 ] || usage
-  check=1; slug="check"; src="$2"; start=0
+check=0; start=1; brief=""; pos=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --check) [ "${#pos[@]}" -eq 0 ] && [ "$check" -eq 0 ] || usage; check=1 ;;
+    --no-start) start=0 ;;
+    --brief) [ $# -ge 2 ] && [ -z "$brief" ] || usage; brief="$2"; shift ;;
+    --brief=*) [ -z "$brief" ] || usage; brief="${1#--brief=}"; [ -n "$brief" ] || usage ;;
+    *) pos+=("$1") ;;
+  esac
+  shift
+done
+if [ "$check" -eq 1 ]; then
+  [ "${#pos[@]}" -eq 1 ] && [ "$start" -eq 1 ] || usage
+  slug="check"; src="${pos[0]}"; start=0
 else
-  slug="$1"; src="$2"; start=1
-  [ "${3:-}" = "--no-start" ] && start=0
+  [ "${#pos[@]}" -eq 2 ] || usage
+  slug="${pos[0]}"; src="${pos[1]}"
 fi
 
 [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{1,60}$ ]] || { echo "slug must be kebab-case (a-z, 0-9, -)" >&2; exit 65; }
@@ -56,12 +68,27 @@ if command -v python3 >/dev/null 2>&1 && [ -f "$LOOP_DIR/engine/plan_lint.py" ];
   python3 -B "$LOOP_DIR/engine/plan_lint.py" check "$src" --ladder "$LOOP_LADDER" --loop-dir "$LOOP_DIR" --allow-untagged >&2 \
     || { echo "$src: plan_lint found errors" >&2; exit 65; }
 fi
+# The brief (kit 4.2, FEATURES § 15.3): brief.py check against the steps file must pass, and its title must name
+# the slug; errors install nothing (exit 65, like plan_lint).
+if [ -n "$brief" ]; then
+  [ -f "$brief" ] || { echo "no such file: $brief" >&2; exit 66; }
+  brief="$(cd "$(dirname "$brief")" && pwd)/$(basename "$brief")"
+  if ! command -v python3 >/dev/null 2>&1 || [ ! -f "$LOOP_DIR/engine/brief.py" ]; then
+    echo "$brief: --brief needs python3 and loop/engine/brief.py" >&2; exit 65
+  fi
+  python3 -B "$LOOP_DIR/engine/brief.py" check "$brief" --steps "$src" --repo "$REPO_ROOT" >&2 \
+    || { echo "$brief: brief check found errors" >&2; exit 65; }
+  bslug="$(sed -n 's/^# Brief:[[:space:]]*//p' "$brief" | head -n 1 | tr -d '[:space:]')"
+  [ "$check" -eq 1 ] || [ "$bslug" = "$slug" ] \
+    || { echo "$brief: its title '# Brief: $bslug' does not name the program $slug" >&2; exit 65; }
+fi
 # --check (kit 3.7, used by controls.py append-step): the validation above is the whole job.
 [ "$check" -eq 1 ] && { echo "ok: $src"; exit 0; }
 
 # Stamp the program slug on line 1.
 tmp="$(mktemp)"
 { echo "<!-- program: $slug -->"; grep -v '^<!-- program: .* -->$' "$src"; } >"$tmp"
+[ -n "$brief" ] && brief_line_set "$tmp" "loop/briefs/$slug.md"
 # Optional plan review (kit 4.0, FEATURES § 3.4): LOOP_PLAN_REVIEW=on (models.conf or environment) inserts
 # `## T0 — Plan review` with step S000r before the first step, once. off (default) leaves the file as 3.x.
 if [ "${LOOP_PLAN_REVIEW:-off}" = on ]; then
@@ -78,19 +105,26 @@ fi
 cd "$REPO_ROOT" || exit 1
 mkdir -p "$QUEUE_DIR"
 
+# queue_brief: a queued program's brief waits in loop/queue/briefs/<slug>.md (keyed by slug, § 15.1)
+queue_brief() {
+  [ -n "$brief" ] || return 0
+  mkdir -p "$QUEUE_DIR/briefs" && cp "$brief" "$QUEUE_DIR/briefs/$slug.md" && brief_snapshot "$QUEUE_DIR/briefs/$slug.md"
+}
 if [ -f "$TASKS_FILE" ] && [ "$(unchecked_in "$TASKS_FILE")" -gt 0 ]; then
   dest="$QUEUE_DIR/$(date -u +%Y%m%d%H%M%S)-$slug.md"
+  queue_brief
   mv "$tmp" "$dest"
   loop_log "queued program $slug ($(unchecked_in "$dest") steps) behind $(program_slug "$TASKS_FILE")"
   echo "queued: $dest (starts after $(program_slug "$TASKS_FILE") and $(($(ls "$QUEUE_DIR"/*.md | wc -l) - 1)) other queued program(s))"
 elif loop_runner_active; then
   # A runner is between programs; let it promote from the queue to avoid racing its commits.
   dest="$QUEUE_DIR/$(date -u +%Y%m%d%H%M%S)-$slug.md"
+  queue_brief
   mv "$tmp" "$dest"
   echo "queued: $dest (the running loop picks it up next)"
 else
   archive_active_program
-  install_program "$tmp" || { rm -f "$tmp"; echo "could not install program" >&2; exit 1; }
+  install_program "$tmp" "$brief" || { rm -f "$tmp"; echo "could not install program" >&2; exit 1; }
   rm -f "$tmp"
   echo "installed as loop/TASKS.md ($(unchecked_in "$TASKS_FILE") steps)"
 fi

@@ -6,12 +6,15 @@
 <meta name="color-scheme" content="light dark">
 <title>Loopster — loop dashboard</title>
 <link rel="stylesheet" href="/app.css">
+<script src="/stale.js" defer></script>
 <script src="/charts.js" defer></script>
 <script src="/drawer.js" defer></script>
 <script src="/alerts.js" defer></script>
 <script src="/editor.js" defer></script>
 <script src="/chat.js" defer></script>
 <script src="/tokens.js" defer></script>
+<script src="/depmap.js" defer></script>
+<script src="/brief.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -26,12 +29,17 @@
   <span id="updated" class="muted">not updated yet</span>
   <button id="alert-sound" class="chip alert-sound" type="button" hidden>🔈 Click to enable sound</button>
   <button id="alert-mute" class="chip alert-mute" type="button" aria-pressed="false" aria-label="Mute alert sounds and pop-ups">🔔</button>
+  <button id="deps-open" class="chip deps-open" type="button" hidden aria-haspopup="dialog">Dependencies</button>
   <a id="hub-link" class="chip" href="/hub" hidden>🖧 Hosts</a>
   <a id="sessions-link" class="chip" href="/sessions">Accounts and sessions</a>
   <span id="lock" class="lock"></span>
   <button id="ctl-open" class="chip ctl-open" type="button" aria-controls="ctl-drawer" aria-expanded="false">⚙ Controls<span id="ctl-badge" class="badge ctl-badge" hidden></span></button>
 </header>
 <main>
+  <div id="pb-banner" class="pb-banner" role="status" aria-live="off" aria-label="Problems" hidden></div>
+  <p id="pb-announce" class="sr-only" aria-live="polite"></p>
+  <div id="stale-banner" class="stale-banner" role="alert" hidden><span id="stale-text"></span>
+    <button id="stale-reload" class="chip" type="button">Reload page</button></div>
   <p id="notice" class="notice" hidden></p>
   <section id="cards" class="cards" aria-label="Live status"></section>
   <section id="chips" class="chips" aria-label="Views"></section>

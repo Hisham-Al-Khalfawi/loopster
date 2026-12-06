@@ -60,6 +60,10 @@ _TABLE = (
     ("request.undefer", "Requests", "bring a deferred step back", CHANGE, PLATFORM),
     ("request.undo-step", "Requests", "undo a finished step (revert its commit, untick it)", CHANGE, PLATFORM),
     ("request.cancel", "Requests", "cancel a pending request", CHANGE, PLATFORM),
+    ("request.retry-now", "Requests", "re-check a blocked step now, or end the current wait's back-off", CHANGE,
+     PLATFORM),
+    ("request.resolve", "Requests", "mark a blocked step resolved: it runs next without a check", CHANGE, PLATFORM),
+    ("request.skip", "Requests", "set a step aside now (block it, park its work, skip ahead)", CHANGE, PLATFORM),
     ("queue.reorder", "Queue", "reorder queued programs", CHANGE, PLATFORM),
     ("queue.hold", "Queue", "hold a queued program", CHANGE, PLATFORM),
     ("queue.release", "Queue", "release a held program", CHANGE, PLATFORM),
@@ -113,12 +117,14 @@ ACTION_PERM = {
     "queue-release": "queue.release", "queue-remove": "queue.remove", "queue-restore": "queue.restore",
     "queue-program": "queue.program", "save-defaults": "settings.save-defaults", "notify-test": "notify.test",
     "schedule-add": "schedule.add", "schedule-cancel": "schedule.cancel", "scheduler-start": "scheduler.start",
+    "retry-now": "request.retry-now", "resolve": "request.resolve", "skip": "request.skip",
 }
 # controls.REQUEST_ACTIONS (request files, whichever route writes them)
 REQUEST_PERM = {a: p for a, p in ACTION_PERM.items() if a in (
     "note", "append-step", "defer", "undefer", "undo-step", "queue-reorder", "queue-hold", "queue-release",
     "queue-remove", "queue-restore", "queue-program", "save-defaults")}
 REQUEST_PERM["queue-edit"] = "queue.edit"
+REQUEST_PERM.update({a: ACTION_PERM[a] for a in ("retry-now", "resolve", "skip")})
 # POST /api/control {op}: set and unset go by the key's controls group (settings_perm)
 CONTROL_OP_PERM = {"reset": "settings.reset", "undo": "settings.reset", "preset": "settings.presets",
                    "override": "settings.overrides"}
@@ -146,7 +152,7 @@ _HUB_READ = frozenset(_HUB_VIEW + ("drafts", "draft-get", "draft-base", "templat
 PRESETS_BASE = {
     "viewer": ("view.work", "view.live", "chat.view", "sessions.view", "hub.view"),
     "operator": ("runner.pause", "runner.release", "runner.resume", "runner.stop", "runner.stop-after-program",
-                 "runner.kill", "schedule.add", "schedule.cancel", "notify.test", "hub.actions"),
+                 "runner.kill", "schedule.add", "schedule.cancel", "notify.test", "hub.actions", "request.retry-now"),
 }
 _EDITOR_NOT = ("settings.worker", "settings.safety")
 
@@ -287,7 +293,8 @@ def preset(name):
     if name == "editor":
         extra = [e["id"] for e in catalogue()
                  if (e["group"] == "Settings" and e["id"] not in _EDITOR_NOT) or e["group"] in ("Requests", "Queue")]
-        return preset("operator") + extra + ["editor.drafts", "chat.note", "hub.full"]
+        base = preset("operator")
+        return base + [x for x in extra if x not in base] + ["editor.drafts", "chat.note", "hub.full"]
     raise GrantError("unknown preset %s (viewer, operator, editor)" % str(name)[:40])
 
 

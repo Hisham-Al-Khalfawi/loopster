@@ -425,7 +425,9 @@ archive_active_program() {
   [ -n "$deferred" ] && msg="chore(loop): archive program $slug (deferred: $deferred)"
   dest="$ARCHIVE_DIR/$(date -u +%Y%m%d-%H%M)-$slug"
   rel_dest="${dest#"$REPO_ROOT"/}"
-  runner_commit_begin "$msg" "loop/TASKS.md" "loop/PROGRESS.md" "$rel_dest"
+  # Kit 4.2 (FEATURES § 15.3): the program's brief moves with it (no brief: nothing changes).
+  local -a bpath=(); [ -f "$LOOP_DIR/briefs/$slug.md" ] && bpath=("loop/briefs/$slug.md")
+  runner_commit_begin "$msg" "loop/TASKS.md" "loop/PROGRESS.md" "$rel_dest" ${bpath[@]+"${bpath[@]}"}
   if [ -n "$deferred" ]; then
     [ -f "$PROGRESS_FILE" ] && printf '\n### %s — ARCHIVED WITH DEFERRED STEPS — %s\n- Deferred: %s (marked `- [~]` in TASKS.md, each with its reason)\n- Owner queue: %s (one line per deferred step)\n- Done: %s\n' \
       "$slug" "$(date -u '+%Y-%m-%d %H:%M UTC')" "$deferred" "$LOOP_OWNER_QUEUE" "$(progress_of "$TASKS_FILE")" >>"$PROGRESS_FILE"
@@ -435,6 +437,11 @@ archive_active_program() {
   if [ -f "$PROGRESS_FILE" ]; then
     git -C "$REPO_ROOT" mv -f "loop/PROGRESS.md" "$rel_dest/PROGRESS.md"
   fi
+  if [ "${#bpath[@]}" -gt 0 ]; then
+    git -C "$REPO_ROOT" mv -f "loop/briefs/$slug.md" "$rel_dest/brief.md" 2>/dev/null \
+      || { mv -f "$LOOP_DIR/briefs/$slug.md" "$dest/brief.md" && git -C "$REPO_ROOT" add -- "$rel_dest/brief.md" 2>/dev/null; }
+    rm -rf "$STATE_DIR/brief-snap/$slug" "$STATE_DIR/brief-stale"
+  fi
   # Kit 2.0: the program's attempt records travel with it (committed history for calibration and reports).
   if command -v python3 >/dev/null 2>&1 && [ -f "$LOOP_DIR/loop_metrics.py" ] && [ -f "$METRICS_FILE" ]; then
     if [ "$(python3 "$LOOP_DIR/loop_metrics.py" archive "$LOOP_DIR" "$slug" "$dest" 2>/dev/null)" = "1" ]; then
@@ -442,8 +449,8 @@ archive_active_program() {
     fi
   fi
   if git -C "$REPO_ROOT" commit -q -m "$msg" -- \
-    "loop/TASKS.md" "loop/PROGRESS.md" "$rel_dest" 2>/dev/null \
-    || git -C "$REPO_ROOT" commit -q -m "$msg" -- "loop/TASKS.md" "$rel_dest"; then
+    "loop/TASKS.md" "loop/PROGRESS.md" "$rel_dest" ${bpath[@]+"${bpath[@]}"} 2>/dev/null \
+    || git -C "$REPO_ROOT" commit -q -m "$msg" -- "loop/TASKS.md" "$rel_dest" ${bpath[@]+"${bpath[@]}"}; then
     runner_commit_end
   else
     loop_log "could not commit the archive of $slug; the next start completes it (loop/.state/runner-commit)"
@@ -451,21 +458,55 @@ archive_active_program() {
   loop_log "archived program $slug -> $rel_dest${deferred:+ (deferred: $deferred)}"
 }
 
-# Install a tasks file as the active program (fresh PROGRESS.md) and commit.
+# Install a tasks file as the active program (fresh PROGRESS.md) and commit. Kit 4.2 (FEATURES § 15.3): with
+# <brief file> (new_program --brief, or the queued copy at promotion) the brief becomes loop/briefs/<slug>.md in
+# the same start commit and its source snapshots are written; without it nothing changes.
 install_program() {
-  local src="$1" slug
+  local src="$1" brief="${2:-}" slug; local -a bpath=()
   slug="$(program_slug "$src")"
-  runner_commit_begin "chore(loop): start program $slug" "loop/TASKS.md" "loop/PROGRESS.md"
+  [ -n "$brief" ] && [ -f "$brief" ] && bpath=("loop/briefs/$slug.md")
+  runner_commit_begin "chore(loop): start program $slug" "loop/TASKS.md" "loop/PROGRESS.md" ${bpath[@]+"${bpath[@]}"}
   cp "$src" "$TASKS_FILE"
+  if [ "${#bpath[@]}" -gt 0 ]; then
+    mkdir -p "$LOOP_DIR/briefs"
+    [ "$brief" -ef "$LOOP_DIR/briefs/$slug.md" ] || cp "$brief" "$LOOP_DIR/briefs/$slug.md"
+  fi
   # A freshly bootstrapped repo: the first program starts by teaching loop/RULES.md the project.
   if grep -q 'PROJECT-SPECIFICS-PENDING' "$LOOP_DIR/RULES.md" 2>/dev/null && ! grep -qE '^- \[[ x~]\] \*\*S000\*\*' "$TASKS_FILE"; then
     awk -v step="$S000_STEP" '!done && /^- \[ \] \*\*S/ { print step; done=1 } { print }' "$TASKS_FILE" >"$TASKS_FILE.tmp" \
       && mv "$TASKS_FILE.tmp" "$TASKS_FILE"
   fi
   cp "$PROGRESS_TEMPLATE" "$PROGRESS_FILE"
-  if loop_commit "chore(loop): start program $slug" "loop/TASKS.md" "loop/PROGRESS.md"; then runner_commit_end
+  if loop_commit "chore(loop): start program $slug" "loop/TASKS.md" "loop/PROGRESS.md" ${bpath[@]+"${bpath[@]}"}; then runner_commit_end
   else loop_log "could not commit the start of program $slug; the next start completes it (loop/.state/runner-commit)"; fi
+  [ "${#bpath[@]}" -gt 0 ] && brief_snapshot "$LOOP_DIR/briefs/$slug.md"
   loop_log "started program $slug ($(unchecked_in "$TASKS_FILE") steps)"
+}
+
+# ---- program briefs (kit 4.2, FEATURES § 15) ----------------------------------------------------------------
+# brief_of <tasks file>: the brief path its header's `Brief:` line names (relative to the repository), else nothing.
+brief_of() {
+  [ -f "$1" ] || return 0
+  awk '/^## /{exit} {print}' "$1" | sed -nE 's/^Brief: `([^`]+)`.*/\1/p' | head -n 1
+}
+# brief_line_set <tasks file> <brief path>: the header's `Brief:` line, directly after `Spec / plan:`, else after the
+# `# ` title line, else first; an existing `Brief:` line of the header is replaced.
+brief_line_set() {
+  local line="Brief: \`$2\` (compiled view; loop/RULES.md, CLAUDE.md and the spec stay the source of truth)"
+  awk -v L="$line" '
+    hdr == 0 && /^## / { hdr = 1 }
+    hdr == 0 && /^Brief: `/ { next }
+    { a[++n] = $0 }
+    hdr == 0 && !spec && /^Spec \/ plan:/ { spec = n }
+    hdr == 0 && !title && /^# / { title = n }
+    END { at = spec ? spec : title; if (!at) print L
+          for (i = 1; i <= n; i++) { print a[i]; if (i == at) print L } }' "$1" >"$1.brief.tmp" && mv -f "$1.brief.tmp" "$1"
+}
+# brief_snapshot <brief file>: the snapshots of its sources (loop/.state/brief-snap/<slug>/, for the changed-lines
+# report); a failure only costs the old text of the report.
+brief_snapshot() {
+  command -v python3 >/dev/null 2>&1 && [ -f "$LOOP_DIR/engine/brief.py" ] || return 0
+  python3 -B "$LOOP_DIR/engine/brief.py" snapshot "$1" --repo "$REPO_ROOT" >/dev/null 2>&1 6>&- 9>&- || true
 }
 
 next_queued() { ls "$QUEUE_DIR"/*.md 2>/dev/null | sort | head -n 1; }
@@ -492,5 +533,7 @@ advance_program() {
   fi
   next="$(next_queued)"
   [ -n "$next" ] || return 1
-  install_program "$next" && rm -f "$next" || return 1
+  # kit 4.2: a queued brief (loop/queue/briefs/<slug>.md) moves to loop/briefs/ with the start (§ 15.3)
+  local qb; qb="$QUEUE_DIR/briefs/$(program_slug "$next").md"; [ -f "$qb" ] || qb=""
+  install_program "$next" "$qb" && rm -f "$next" ${qb:+"$qb"} || return 1
 }

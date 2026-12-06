@@ -21,3 +21,5 @@ loop/** text eol=lf
 tools/screenshots/ export-ignore
 .claude-plugin/ export-ignore
 commands/ export-ignore
+# This repository's own loop (tasks, progress, archive, briefs, knowledge) never goes into a bundle (FEATURES § 15.4, § 16.5).
+loop/ export-ignore

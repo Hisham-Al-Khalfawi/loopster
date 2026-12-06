@@ -49,6 +49,10 @@
 #   5f schedule  scheduled controls fired by the runner          -> schedule (run_loop.ps1 schedule_due, S033)
 #   5g t3        T3 commands, owner-only ACLs, Windows scheduler -> t3 (loop-kit.ps1, loop_os.private_dir, S041)
 #   5h tokens    token CLI, a revoked token refused by a server  -> tokens (loop-kit.ps1 token, tokens.json ACL, S053)
+#   blocked      block clock, parking, skip ahead, return         -> blocked (run_loop.ps1 block_*, 4.2 S011)
+#   skipahead    skip-ahead integration: diamond, branch, parking -> skipahead (run_loop.ps1 block_*, 4.2 S012)
+#   brief        program briefs: -Brief, stale check, archive    -> brief (run_loop.ps1 brief_*, lib.ps1, 4.2 S030;
+#                knowledge pointers, LOOP_KNOWLEDGE, installers leave loop/knowledge/ alone: S037)
 param([switch]$List, [string[]]$Only = @(), [string[]]$Skip = @(), [string]$Jobs = '1', [switch]$Changed,
     [string]$Range = '', [string]$Section = '')
 Set-StrictMode -Version 3.0
@@ -62,6 +66,9 @@ $Sections = [ordered]@{
     stop     = 'graceful stop, the stop flag persists until start clears it (3, 3a)'
     detach   = 'detach and waitpid, Note lines, metrics line, status table (3b, 5)'
     faults   = 'claude missing (3g)'
+    blocked  = 'block clock, parking, skip ahead, return and waiting on blocked in run_loop.ps1 (4.2 S011)'
+    skipahead = 'skip-ahead integration on a 6-step program: diamond, independent branch (4.2 S012)'
+    brief    = 'program briefs: new_program -Brief, stale check, prompt and environment, metrics, promotion, archive; knowledge pointers, LOOP_KNOWLEDGE (4.2 S030, S037)'
     parallel = 'parallel steps in worktrees: dispatch, handoff records, per-worker caps, merge-back, conflicts, crash recovery (5c parallel)'
     agents   = 'other agents as rungs: mixed ladder, LOOP_LIMIT_FALLBACK while Claude waits (5d agents)'
     notify   = 'notification hooks: asynchronous emit, events, LOOP_NOTIFY=off makes no call (5e notify)'
@@ -441,6 +448,11 @@ try {
         $done = @($rows | Where-Object { $_.program -eq 'notes' -and $_.outcome -eq 'done' -and $_.rung -and $_.tokens_source -eq 'result' })
         ($rows.Count -eq $done.Count) -and ((@($done.step) -join ' ') -match 'S001 S002$')
     }
+    Check '5 every metrics line the PowerShell runner wrote carries the reading and working fields (4.2 S044)' {
+        $mf = @(Get-ChildItem loop/archive -Directory -Filter '*-notes')[0].FullName
+        $rows = @(Get-Content (Join-Path $mf 'metrics.jsonl') | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
+        ($rows.Count -gt 0) -and (@($rows | Where-Object { $_.rw_source -in @('transcript', 'stream', 'none') -and ($_.PSObject.Properties.Name -contains 'read_secs') }).Count -eq $rows.Count)
+    }
     Check '5 status.py prints the table for a ps1-run loop' { $s = & $Python -B loop/status.py 2>&1 | Out-String; ($LASTEXITCODE -eq 0) -and ($s -match '\|') }
 
   }
@@ -453,6 +465,685 @@ try {
     $env:LOOP_CLAUDE_BIN = $fixed.LOOP_CLAUDE_BIN
     Check "3g a missing claude stops the runner with a message (rc=$($r.Code))" { ($r.Code -ne 0) -and ((Get-Content -Raw loop/loop.log) -match 'no-such-claude not found on PATH') }
 
+  }
+  'blocked' {
+    # kit 4.2 (S011, FEATURES 14.2-14.4; the twins of selftest.sh section blocked): S001 faults (LOOP_ENV_FAULT, then a
+    # failing probe), S002 after:S001, S003 independent. LOOP_BLOCK_AFTER=5s: S001 is blocked, its own file parked on
+    # loop/parked/S001, S003 runs (skip ahead) before S001 and S002; the re-check after S003 unblocks S001 and its
+    # parked file comes back. LOOP_BLOCK_AFTER=0: the 4.1 order and no engine state. A connection fault, a usage limit
+    # and the step's own WAITING job never block it. Only S001 and S002: the loop waits on blocked S001 until its probe
+    # passes. The connection check reads a fresh "ok" (or "down") from its cache: no test opens a real connection.
+    BaseRepo -Ready
+    # Stand-in: does LOOP_STEP_ID (else the first open step). S001 by BK_MODE: fault (default) = while BK_FLAG is
+    # missing (BK_GATE=pass: never) writes an attempt file and an ENV_FAULT entry with the probe BK_PROBE; limit = a
+    # usage limit on its first run; waiting = a WAITING handoff (after 2 s) on its first BK_WAIT_RUNS runs. S001 copies a
+    # restored attempt file to <BK_ORDER>.restored and commits it. S003 creates BK_FLAG. BK_S3=incomplete: S003's first
+    # run writes s3-work.txt and an INCOMPLETE handoff; its next run copies a restored s3-work.txt to <BK_ORDER>.s3restored
+    # and commits it. S001 and S003 save the tree and the resume note they start with (<BK_ORDER>.s1tree, .s1note, ...).
+    # No gate reads the wall clock of the test (a loaded machine starts the runner late): the probes count their runs
+    # or read blocked.json.
+    @'
+import json, os, re, shutil, subprocess, sys, time
+DN = subprocess.DEVNULL
+prompt = sys.stdin.read() if sys.stdin is not None and not sys.stdin.isatty() else ""
+def out(text, err=False):
+    print(json.dumps({"type": "result", "subtype": "error" if err else "success", "is_error": err, "num_turns": 1, "result": text,
+                      "session_id": "sess-bk", "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+    sys.stdout.flush()
+def git(*a):
+    subprocess.run(["git"] + list(a), stdout=DN, check=True)
+tp, pp = os.path.join("loop", "TASKS.md"), os.path.join("loop", "PROGRESS.md")
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]*)\*\*", open(tp, encoding="utf-8").read())
+step = os.environ.get("LOOP_STEP_ID") or (m.group(1) if m else "-")
+order = os.environ["BK_ORDER"]
+open(order, "a").write(step + "\n")
+if ("Skip-ahead: this session does step %s; steps S001 are set aside (blocked)" % step) in prompt:
+    open(order + ".skip", "a").write(step + "\n")
+def note(text, msg):
+    with open(pp, "a", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    git("add", pp); git("commit", "-qm", msg, "--", pp)
+def save(sfx):
+    with open(order + sfx + "tree", "w") as f:
+        subprocess.run(["git", "status", "--short"], stdout=f, check=True)
+    if os.path.exists(os.path.join("loop", ".state", "resume-note")):
+        shutil.copy(os.path.join("loop", ".state", "resume-note"), order + sfx + "note")
+if step == "S001":
+    mode = os.environ.get("BK_MODE") or "fault"
+    if mode == "limit":
+        if not os.path.exists(order + ".lim"):
+            open(order + ".lim", "w").close(); out("You've hit your usage limit", True); sys.exit(1)
+    elif mode == "waiting":
+        if open(order).read().split().count("S001") <= int(os.environ["BK_WAIT_RUNS"]):
+            time.sleep(2)
+            note("\n### S001 — WAITING — now\n- Did: build running\n", "chore(loop): waiting S001"); out("STEP_WAITING S001"); sys.exit(0)
+    else:
+        if os.environ.get("BK_GATE") != "pass" and not os.path.exists(os.environ["BK_FLAG"]):
+            open("s1-work.txt", "w").write("half work\n")
+            note("\n### S001 — ENV_FAULT — now\n- Error: database down\n- Probe: `%s`\n" % os.environ["BK_PROBE"], "chore(loop): env fault S001")
+            out("LOOP_ENV_FAULT"); sys.exit(0)
+    save(".s1")
+    if os.path.exists("s1-work.txt"):
+        open(order + ".restored", "w").write(open("s1-work.txt").read()); git("add", "s1-work.txt")
+if step == "S003" and os.environ.get("BK_RESOLVE"):
+    subprocess.run([sys.executable, "-B", "loop/controls.py", "--loop-dir", "loop", "request", "resolve", "--step", "S001",
+                    "--reason", "db is back", "--actor", "selftest", "--no-apply"], stdout=subprocess.DEVNULL)
+if step == "S003":
+    open(os.environ["BK_FLAG"], "w").close()
+if step == "S003" and os.environ.get("BK_S3") == "incomplete":
+    if not os.path.exists(order + ".s3inc"):
+        open(order + ".s3inc", "w").close(); open("s3-work.txt", "w").write("s3 half\n"); time.sleep(2)
+        note("\n### S003 — INCOMPLETE — now\n- Did: half\n", "chore(loop): handoff S003"); out("STEP_INCOMPLETE S003"); sys.exit(0)
+    save(".s3")
+    if os.path.exists("s3-work.txt"):
+        open(order + ".s3restored", "w").write(open("s3-work.txt").read()); git("add", "s3-work.txt")
+s = open(tp, encoding="utf-8", newline="").read()
+open(tp, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % step, "- [x] **%s**" % step, s, count=1))
+with open(pp, "a", encoding="utf-8", newline="\n") as f:
+    f.write("\n### %s — DONE — now\n- Did: stand-in\n" % step)
+paths = [tp, pp] + (["s1-work.txt"] if step == "S001" and os.path.exists("s1-work.txt") else []) + \
+    (["s3-work.txt"] if step == "S003" and os.path.exists("s3-work.txt") else [])
+git("add", *paths); git("commit", "-qm", "feat: %s [%s]" % (step, step), "--", *paths)
+out("STEP_DONE " + step)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/bk_claude.py') -Encoding utf8NoBOM
+    # probe of cases B and C: <counter> <flag> <n>: fails n-1 times, then passes and creates BK_FLAG
+    @'
+import os, sys
+p, f, k = sys.argv[1], sys.argv[2], int(sys.argv[3])
+n = (int(open(p).read()) if os.path.exists(p) else 0) + 1
+open(p, "w").write(str(n))
+if n >= k:
+    open(f, "w").close()
+sys.exit(0 if n >= k else 1)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/bk_probe.py') -Encoding utf8NoBOM
+    # probe of case W: <blocked.json> <flag>: passes (and creates BK_FLAG) once S001 is blocked and one re-check failed
+    @'
+import json, sys
+try:
+    e = [b for b in json.load(open(sys.argv[1])).get("blocked") or [] if b.get("step") == "S001"]
+except Exception:
+    e = []
+ok = bool(e) and int(e[0].get("checks") or 0) >= 1
+if ok:
+    open(sys.argv[2], "w").close()
+sys.exit(0 if ok else 1)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/bk_wprobe.py') -Encoding utf8NoBOM
+    $Tf = $T -replace '\\', '/'; $PyF = $Python -replace '\\', '/'
+    $em = [char]0x2014; $md = [char]0xB7
+    $env:LOOP_CLAUDE_BIN = Join-Path $T 'bin/bk_claude.py'
+    $env:BK_ORDER = "$Tf/bk.order"; $env:BK_FLAG = "$Tf/bk.flag"; $env:ENV_BACKOFF_MAX = '1s'; $env:LOOP_CONN_MAX_AGE = '86400'
+    function BkProg { # <slug> [2]: the 3-step program (2: only S001 and S002); s1-work.txt committed by an earlier case goes
+        param([string]$Name, [int]$Steps = 3)
+        $txt = "# Loop tasks - $Name`n`n## Context loading`n- none`n`n## T1`n`n- [ ] **S001** {rung:opus-high par} One. Verify: true`n- [ ] **S002** {rung:opus-high after:S001} Two. Verify: true`n"
+        if ($Steps -eq 3) { $txt += "- [ ] **S003** {rung:opus-high par} Three. Verify: true`n" }
+        [System.IO.File]::WriteAllText((Join-Path $T "$Name.md"), $txt)
+        if (git ls-files s1-work.txt) { git rm -q s1-work.txt; git commit -qm 'rm s1-work' -- s1-work.txt | Out-Null }
+        if (git ls-files s3-work.txt) { git rm -q s3-work.txt; git commit -qm 'rm s3-work' -- s3-work.txt | Out-Null }
+        [void](Invoke-KitScript loop/new_program.ps1 $Name (Join-Path $T "$Name.md") -NoStart)
+        Remove-Item -Path "$T/bk.order*", "$T/bk.flag", "$T/bk.pn", 'loop/.state/blocked.json', 'loop/.state/connection.json' -Force -ErrorAction SilentlyContinue
+    }
+    function BkConn { param([string]$Result = '"ok": true, "kind": "connection", "checks": []')
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $PWD 'loop/.state'))
+        [System.IO.File]::WriteAllText((Join-Path $PWD 'loop/.state/connection.json'), "{`"at`": $([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()), `"result`": {$Result}}`n")
+    }
+    function BkRun { # <env hashtable>: the runner in a fresh pwsh with these variables, at most 180 s; its exit code (-1 = killed)
+        param([hashtable]$E)
+        foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$E[$k]) }
+        $p = Start-Process -FilePath $Pwsh -ArgumentList "-NoProfile -NonInteractive -File `"$(Join-Path $PWD 'loop/run_loop.ps1')`"" -RedirectStandardOutput (Join-Path $T 'bk.out') -NoNewWindow -PassThru
+        $null = $p.Handle
+        $code = if ($p.WaitForExit(180000)) { $p.ExitCode } else { try { $p.Kill($true) } catch { }; -1 }
+        foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $null) }
+        return $code
+    }
+    function BkLog { param([int]$From) @(Get-Content -LiteralPath loop/loop.log | Select-Object -Skip $From) }
+    function BkOrder { param([string]$Sfx = '') if (Test-Path -LiteralPath "$T/bk.order$Sfx") { (@(Get-Content -LiteralPath "$T/bk.order$Sfx") -join ' ') } else { '' } }
+    function BkArch { param([string]$Name) $d = @(Get-ChildItem loop/archive -Directory -Filter "*-$Name" -ErrorAction SilentlyContinue); if ($d.Count) { $d[0].FullName } else { Join-Path $PWD 'loop' } }
+    function BkRows { param([string]$Name, [string]$Step) @(Get-Content (Join-Path (BkArch $Name) 'metrics.jsonl') -ErrorAction SilentlyContinue | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { -not ($_.PSObject.Properties.Name -contains 'kind') -and $_.step -eq $Step }) }
+    function BkHas { param($Rows, [string]$K) @($Rows | Where-Object { $_.PSObject.Properties.Name -contains $K -and "$($_.$K)" -eq '1' }).Count -gt 0 }
+    function BkMatch { param([string[]]$L, [string]$Re) @($L | Where-Object { $_ -cmatch $Re }).Count }
+    function BkFirst { param([string[]]$L, [string]$Re) for ($i = 0; $i -lt $L.Count; $i++) { if ($L[$i] -cmatch $Re) { return $i } }; return -1 }
+    function BkSect { param([string[]]$L, [string]$From, [string]$To) # resume-note lines between the two headings
+        $in = $false; @(foreach ($l in $L) { if ($l.StartsWith($To)) { $in = $false }; if ($in) { $l }; if ($l.StartsWith($From)) { $in = $true } }) }
+    function BkBlockedEmpty { (Get-Content -Raw -LiteralPath loop/.state/blocked.json -ErrorAction SilentlyContinue) -match '"blocked": *\[\]' }
+
+    # A: LOOP_BLOCK_AFTER=5s, the probe passes only once S003 has run
+    BkProg bka; BkConn; $n0 = LogLines
+    $rc = BkRun @{ LOOP_BLOCK_AFTER = '5s'; BK_PROBE = "test -f $Tf/bk.flag" }; $L = BkLog $n0
+    Check "blocked: S003 runs before S001 and S002 (skip ahead), then S001, then S002 (rc=$rc)" { ($rc -eq 0) -and ((BkOrder) -ceq 'S001 S003 S001 S002') } { "order: $(BkOrder)"; $L }
+    Check 'blocked: the log has blocked:, skip ahead: and unblocked: lines in that order' {
+        $a = BkFirst $L "blocked: S001 $em probe: test -f .* exited 1; waited 1 min \(LOOP_BLOCK_AFTER=5s\); parked 1 files on loop/parked/S001$"
+        $b = BkFirst $L '^\[[^]]*\] skip ahead: S003 \(S001 blocked; held up: S002\)$'
+        $c = BkFirst $L "unblocked: S001 $em probe passed; runs next"
+        ($a -ge 0) -and ($b -gt $a) -and ($c -gt $b) } { $L }
+    Check "blocked: the parked attempt file comes back on S001's return, is committed with it, the branch goes" {
+        ((Get-Content -Raw -LiteralPath "$T/bk.order.restored") -ceq "half work`n") -and (BkMatch $L "unpark: S001 $em restored 1 files from loop/parked/S001$") -and
+        (BkMatch $L 'parked branch loop/parked/S001 removed \(step done\)$') -and -not (git branch --list 'loop/parked/S001') -and
+        (@(git log --format=%s -- s1-work.txt) -ccontains 'feat: S001 [S001]') } { $L; git branch --list 'loop/*' }
+    $pa = Join-Path (BkArch bka) 'PROGRESS.md'; $pl = @(Get-Content -LiteralPath $pa -ErrorAction SilentlyContinue); $subj = @(git log --format=%s)
+    Check "blocked: UNBLOCKED entry committed; the returning attempt's metrics (returned, unparked); step done names S001 next, not S002" {
+        (BkMatch $pl "^### S001 $em UNBLOCKED $em ") -and ($pl -ccontains '- Handoff: runs next; parked files come back first') -and ($subj -ccontains 'chore(loop): unblocked S001') -and
+        (BkHas (BkRows bka S001) 'returned') -and (BkHas (BkRows bka S001) 'unparked') -and (BkMatch $L 'step done: S003 .*; next: S001$') -and -not (BkMatch $L 'waiting on blocked') } { BkRows bka S001 | ConvertTo-Json -Compress; $L }
+    Check 'blocked: BLOCKED entry and owner-queue line committed by the runner' {
+        $oq = Get-Content -Raw -LiteralPath loop/OWNER_QUEUE.md
+        (BkMatch $pl "^### S001 $em BLOCKED $em ") -and ($pl -ccontains '- Parked: 1 files on branch loop/parked/S001 (s1-work.txt)') -and
+        ($pl -ccontains '- Held up: S002 (they depend on it); next: S003 (skip ahead)') -and $oq.Contains("bka S001 blocked $md owner: fix probe: test -f") -and
+        $oq.Contains('its work is on branch loop/parked/S001') -and ($subj -ccontains 'chore(loop): blocked S001') } { $pl; Get-Content -LiteralPath loop/OWNER_QUEUE.md }
+    Check 'blocked: the skip-ahead worker got LOOP_STEP_ID and the prompt line; metrics and blocked.json' {
+        ((BkOrder '.skip') -ceq 'S003') -and (BkHas (BkRows bka S003) 'skip_ahead') -and (BkBlockedEmpty) } { "skip: $(BkOrder '.skip')"; BkRows bka S003 | ConvertTo-Json -Compress; Get-Content -LiteralPath loop/.state/blocked.json }
+    Check 'blocked: working tree clean after the run' { IsClean } { git status --short }
+
+    # B: LOOP_BLOCK_AFTER=0: 4.1 - S001 waits on its probe (passes on the 3rd run), no engine call, no new lines
+    BkProg bkb; $n0 = LogLines
+    $rc = BkRun @{ LOOP_BLOCK_AFTER = '0'; BK_PROBE = "`"$PyF`" `"$Tf/bin/bk_probe.py`" `"$Tf/bk.pn`" `"$Tf/bk.flag`" 3" }; $L = BkLog $n0
+    Check "blocked off (0): the 4.1 order S001 S001 S002 S003, probe waits, no blocked/skip/connection lines (rc=$rc)" {
+        ($rc -eq 0) -and ((BkOrder) -ceq 'S001 S001 S002 S003') -and ((BkMatch $L 'environment fault \(probe') -eq 2) -and
+        -not (BkMatch $L 'blocked:|skip ahead|unblocked|connection:|same fault') -and -not (Test-Path loop/.state/blocked.json) -and
+        -not (Test-Path loop/.state/connection.json) -and -not (Test-Path -LiteralPath "$T/bk.order.skip") } { "order: $(BkOrder)"; $L }
+
+    # W: S001 and S002 only: S001 is blocked, nothing is ready, the loop waits on it (re-checks with back-off) until the
+    # probe passes, then S001 (its parked file back) and S002 run
+    BkProg bkw 2; BkConn; $n0 = LogLines; $bj = (Join-Path $PWD 'loop/.state/blocked.json') -replace '\\', '/'
+    $rc = BkRun @{ LOOP_BLOCK_AFTER = '5s'; BK_PROBE = "`"$PyF`" `"$Tf/bin/bk_wprobe.py`" `"$bj`" `"$Tf/bk.flag`"" }; $L = BkLog $n0
+    Check "waiting on blocked: order S001 S001 S002; wait, failed re-check, unblock and unpark lines (rc=$rc)" {
+        ($rc -eq 0) -and ((BkOrder) -ceq 'S001 S001 S002') -and (BkMatch $L 'waiting on blocked: S001 \(held up: 1\); next check in 1 min \(until [0-9]{2}:[0-9]{2} UTC\)$') -and
+        (BkMatch $L "blocked check: S001 $em still failing \(probe .*bk_wprobe\.py.* exited 1\)$") -and (BkMatch $L "unblocked: S001 $em probe passed; runs next$") -and
+        (BkMatch $L "unpark: S001 $em restored 1 files") -and ((Get-Content -Raw -LiteralPath "$T/bk.order.restored") -ceq "half work`n") -and -not (Test-Path loop/.state/wait) } { "order: $(BkOrder)"; $L }
+    Check 'waiting on blocked: owner-queue line once, committed; the program waited (not archived) until S001 was done' {
+        $q = "the loop waits on blocked steps $md bkw S001 $md owner: fix them, then retry now or mark resolved, or defer them $md meanwhile: nothing runs; held up: 1 steps"
+        (@(Get-Content -LiteralPath loop/OWNER_QUEUE.md | Where-Object { $_.Contains($q) }).Count -eq 1) -and (@(git log --format=%s) -ccontains 'chore(loop): waiting on blocked S001') -and
+        ((BkFirst $L 'unblocked: S001') -ge 0) -and ((BkFirst $L 'unblocked: S001') -lt (BkFirst $L 'archived')) -and (IsClean) } { Get-Content -LiteralPath loop/OWNER_QUEUE.md; $L; git status --short }
+
+    # C: the connection is down: the clock does not run, S001 is never blocked (no skip); 4.1 order once the probe passes
+    # (on its 8th run: the waits add up to more than LOOP_BLOCK_AFTER)
+    BkProg bkc; BkConn '"ok": false, "kind": "connection", "checks": [{"host": "api.example.test", "check": "dns", "ok": false, "ms": 0, "error": "no route"}]'
+    $n0 = LogLines
+    $rc = BkRun @{ LOOP_BLOCK_AFTER = '5s'; BK_PROBE = "`"$PyF`" `"$Tf/bin/bk_probe.py`" `"$Tf/bk.pn`" `"$Tf/bk.flag`" 8" }; $L = BkLog $n0
+    Check "connection down: no block, no skip; S001 S001 S002 S003; one connection: down line (rc=$rc)" {
+        ($rc -eq 0) -and ((BkOrder) -ceq 'S001 S001 S002 S003') -and ((BkMatch $L 'connection: down \(api\.example\.test dns: no route\); the loop waits, no step is blocked') -eq 1) -and
+        -not (BkMatch $L 'blocked:|skip ahead|unblocked') } { "order: $(BkOrder)"; $L }
+
+    # L: a usage limit wait (6 s here) is longer than LOOP_BLOCK_AFTER and never blocks
+    BkProg bkl; BkConn; $n0 = LogLines
+    $rc = BkRun @{ LOOP_BLOCK_AFTER = '5s'; BK_MODE = 'limit'; LIMIT_FALLBACK_WAIT = '6s' }; $L = BkLog $n0
+    Check "usage limit: no block, no skip; S001 S001 S002 S003 (rc=$rc)" {
+        ($rc -eq 0) -and ((BkOrder) -ceq 'S001 S001 S002 S003') -and (BkMatch $L 'account usage limit reached') -and -not (BkMatch $L 'blocked:|skip ahead|unblocked') } { "order: $(BkOrder)"; $L }
+
+    # J: the step's own WAITING job for longer than LOOP_BLOCK_AFTER: it is progressing, never blocked
+    BkProg bkj; BkConn; $n0 = LogLines
+    $rc = BkRun @{ LOOP_BLOCK_AFTER = '5s'; BK_MODE = 'waiting'; BK_WAIT_RUNS = '4' }; $L = BkLog $n0
+    Check "own WAITING job: no block, no skip; S001 until done, then S002 S003 (rc=$rc)" {
+        ($rc -eq 0) -and ((BkOrder) -ceq 'S001 S001 S001 S001 S001 S002 S003') -and -not (BkMatch $L 'blocked:|skip ahead|unblocked') } { "order: $(BkOrder)"; $L }
+
+    # Z: LOOP_BLOCK_AFTER set to 0 while S001 is blocked: it is unblocked at once and the 4.1 order runs
+    BkProg bkz
+    & $Python -B loop/engine/blocked.py mark --step S001 --kind owner --reason 'set aside' --state loop/.state/blocked.json --program bkz | Out-Null
+    $n0 = LogLines
+    $rc = BkRun @{ LOOP_BLOCK_AFTER = '0'; BK_GATE = 'pass' }; $L = BkLog $n0
+    Check "LOOP_BLOCK_AFTER=0 with a blocked step: unblocked (LOOP_BLOCK_AFTER=0), then S001 S002 S003 (rc=$rc)" {
+        ($rc -eq 0) -and ((BkOrder) -ceq 'S001 S002 S003') -and (BkMatch $L "unblocked: S001 $em LOOP_BLOCK_AFTER=0; runs next$") -and (BkBlockedEmpty) } { "order: $(BkOrder)"; $L }
+
+    # H (S013a/S013b): S003 (skip ahead) ends INCOMPLETE with a new file while S001 is blocked; S001's probe then passes:
+    # S003's half-work is set aside on loop/parked/S003 (kind switch), S001 starts on a clean tree with nothing "dirty
+    # before the step", S003 later gets its file back. Metrics: env_fault rows carry fault_scope and block_secs (none at 0, case B).
+    BkProg bkh; BkConn; $n0 = LogLines
+    $rc = BkRun @{ LOOP_BLOCK_AFTER = '5s'; BK_PROBE = "test -f $Tf/bk.flag"; BK_S3 = 'incomplete' }; $L = BkLog $n0
+    Check "switch: order S001 S003 S001 S002 S003; S003's half-work set aside before S001 runs (rc=$rc)" {
+        $u = BkFirst $L "unblocked: S001 $em "; $s = BkFirst $L "set aside: S003 $em 1 files parked on loop/parked/S003 \(S001 runs first\)$"; $p = BkFirst $L "unpark: S001 $em "
+        ($rc -eq 0) -and ((BkOrder) -ceq 'S001 S003 S001 S002 S003') -and ($u -ge 0) -and ($s -gt $u) -and ($p -gt $s) } { "order: $(BkOrder)"; $L }
+    Check 'switch: S001 starts with only its own restored file; nothing dirty before the step' {
+        $nt = @(Get-Content -LiteralPath "$T/bk.order.s1note" -ErrorAction SilentlyContinue)
+        ((BkOrder '.s1tree') -ceq '?? s1-work.txt') -and ($nt.Count -gt 0) -and (@(BkSect $nt 'dirty before the step' 'dirty now').Count -eq 0) -and
+        (@(BkSect $nt 'attempt files' 'foreign') -ccontains '?? s1-work.txt') } { "tree: $(BkOrder '.s1tree')"; Get-Content -LiteralPath "$T/bk.order.s1note" -ErrorAction SilentlyContinue }
+    Check 'switch: S003 gets its file back (resume note says why), commits it; branch removed' {
+        $nt = @(Get-Content -LiteralPath "$T/bk.order.s3note" -ErrorAction SilentlyContinue)
+        ("$(Get-Content -Raw -LiteralPath "$T/bk.order.s3restored" -ErrorAction SilentlyContinue)".TrimEnd() -ceq 's3 half') -and ((BkOrder '.s3tree') -ceq '?? s3-work.txt') -and
+        ($nt -ccontains 'reason=parked work restored from loop/parked/S003 (the step was set aside: switch: set aside: S001 runs first)') -and
+        (@(BkSect $nt 'dirty before the step' 'dirty now').Count -eq 0) -and (BkMatch $L "unpark: S003 $em restored 1 files from loop/parked/S003$") -and
+        (@(git log --format=%s -- s3-work.txt) -ccontains 'feat: S003 [S003]') -and -not (git branch --list 'loop/parked/S003') } { $L; Get-Content -LiteralPath "$T/bk.order.s3note" -ErrorAction SilentlyContinue }
+    Check 'env_fault rows: fault_scope=step and block_secs at 5s; neither at LOOP_BLOCK_AFTER=0' {
+        $h = @(BkRows bkh S001 | Where-Object { "$($_.outcome)" -ceq 'env_fault' }); $b = @(BkRows bkb S001 | Where-Object { "$($_.outcome)" -ceq 'env_fault' })
+        (@($h | Where-Object { "$($_.fault_scope)" -ceq 'step' -and "$($_.block_secs)" -match '^[1-9][0-9]*$' }).Count -ge 1) -and ($b.Count -ge 1) -and
+        -not ("$(Get-Content -Raw -LiteralPath (Join-Path (BkArch bkb) 'metrics.jsonl') -ErrorAction SilentlyContinue)" -match 'fault_scope|block_secs') } { BkRows bkh S001 | ConvertTo-Json -Compress; BkRows bkb S001 | ConvertTo-Json -Compress }
+
+    # O (S016, 14.7): the owner's skip of S001 (queued before the start) sets it aside at once (kind owner, nothing to
+    # park), S003 runs (skip ahead); S003 queues the owner's resolve of S001, which the runner applies next: S001, S002.
+    BkProg bko; BkConn; $n0 = LogLines
+    $bkOld = $env:LOOP_BLOCK_AFTER; $env:LOOP_BLOCK_AFTER = '5m'   # an earlier case's 0 would refuse the skip
+    & $Python -B loop/controls.py --loop-dir loop request skip --step S001 --reason 'needs the owner' --actor selftest --no-apply *> "$T/bko.req"
+    $env:LOOP_BLOCK_AFTER = $bkOld
+    $rc = BkRun @{ LOOP_BLOCK_AFTER = '5m'; BK_GATE = 'pass'; BK_RESOLVE = '1' }; $L = BkLog $n0
+    Check "owner skip + resolve: S003 S001 S002; blocked (owner), skip ahead, unblocked (owner resolved) in order (rc=$rc)" {
+        $b = BkFirst $L "blocked: S001 $em owner: needs the owner; set aside by selftest \(skip\); nothing to park$"; $k = BkFirst $L 'skip ahead: S003 \(S001 blocked; held up: S002\)'; $u = BkFirst $L "unblocked: S001 $em owner resolved: db is back; runs next$"
+        ($rc -eq 0) -and ((BkOrder) -ceq 'S003 S001 S002') -and ($b -ge 0) -and ($k -gt $b) -and ($u -gt $k) } { "order: $(BkOrder)"; Get-Content -LiteralPath "$T/bko.req" -ErrorAction SilentlyContinue; $L }
+    Check 'owner skip + resolve: BLOCKED (owner) and UNBLOCKED entries committed, audit lines applied, tree clean' {
+        $pg = @(Get-Content -LiteralPath (Join-Path (BkArch bko) 'PROGRESS.md') -ErrorAction SilentlyContinue)
+        ($pg -ccontains '- Did: owner set the step aside (skip, by selftest): needs the owner') -and ($pg -ccontains '- Did: owner resolved: db is back') -and
+        (@(Get-Content -LiteralPath loop/.state/controls.log | Where-Object { $_ -match '"kind": "apply"' }).Count -ge 2) -and
+        -not (Test-Path -LiteralPath loop/.state/problem-actions) -and -not (git status --short) } { $pg; $L }
+
+    # P (S013c/S013d, 14.5 LOOP_PARALLEL > 1): S001 par faults in its worktree (half-work s1-work.txt, ENV_FAULT handoff with a
+    # probe that passes once S003 is done), S002 after:S001, S003 par waits until blocked.json lists S001 (no wall-clock gate).
+    # S001's clock runs during the dispatch hold; at 5 s it is blocked with no parking (worktree and branch loop/S001 kept),
+    # S003 finishes, the re-check after it unblocks S001, which gets the next slot in its kept worktree (its half-work still
+    # there), then S002 runs.
+    @'
+import json, os, shutil, subprocess, sys, time
+DN = subprocess.DEVNULL
+prompt = sys.stdin.read() if sys.stdin is not None and not sys.stdin.isatty() else ""
+def out(text):
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": text,
+                      "session_id": "sess-bkp", "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+    sys.stdout.flush()
+def git(*a):
+    subprocess.run(["git"] + list(a), stdout=DN, check=True)
+step, order, main, flag = os.environ["LOOP_STEP_ID"], os.environ["BK_ORDER"], os.environ["BK_MAIN"], os.environ["BK_FLAG"]
+open(order, "a").write(step + "\n")
+wt = os.path.join(main, "loop", ".worktrees", step)
+open(order + ".cwd", "a").write("%s %s\n" % (step, "wt" if os.path.isdir(wt) and os.path.samefile(os.getcwd(), wt) else os.getcwd()))
+hd = os.path.join("loop", ".state", "handoff"); os.makedirs(hd, exist_ok=True)
+def handoff(text):
+    with open(os.path.join(hd, step + ".md"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+if step == "S001" and not os.path.exists(flag):
+    open("s1-work.txt", "w").write("half work\n")
+    handoff("status: ENV_FAULT\nmarker: LOOP_ENV_FAULT\n--- progress\n### S001 \u2014 ENV_FAULT \u2014 now\n- Error: database down\n- Probe: `test -f %s`\n--- probe\ntest -f %s\n" % (flag, flag))
+    out("LOOP_ENV_FAULT"); sys.exit(0)
+if step == "S003":
+    bj = os.path.join(main, "loop", ".state", "blocked.json")
+    for _ in range(240):
+        try:
+            if any(b.get("step") == "S001" for b in json.load(open(bj)).get("blocked") or []):
+                break
+        except Exception:
+            pass
+        time.sleep(0.5)
+    if os.path.exists(bj):
+        shutil.copy(bj, order + ".bj")
+    if os.path.isdir(os.path.join(main, "loop", ".worktrees", "S001")) and \
+            subprocess.run(["git", "-C", main, "show-ref", "--verify", "--quiet", "refs/heads/loop/S001"]).returncode == 0:
+        open(order + ".kept", "w").close()
+    open(flag, "w").close()
+paths = ["out-%s.txt" % step]
+open(paths[0], "w").write(step + "\n")
+if step == "S001" and os.path.exists("s1-work.txt"):
+    shutil.copy("s1-work.txt", order + ".restored"); paths.append("s1-work.txt")
+git("add", *paths); git("commit", "-qm", "feat: %s [%s]" % (step, step), "--", *paths)
+handoff("status: DONE\nmarker: STEP_DONE %s\n--- progress\n### %s \u2014 DONE \u2014 now\n- Did: stand-in\n" % (step, step))
+out("STEP_DONE " + step)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/bkpar_claude.py') -Encoding utf8NoBOM
+    BkProg bkp; BkConn; $n0 = LogLines
+    $rc = BkRun @{ LOOP_PARALLEL = '2'; LOOP_BLOCK_AFTER = '5s'; BK_MAIN = (Get-Location).Path; LOOP_CLAUDE_BIN = (Join-Path $T 'bin/bkpar_claude.py') }; $L = BkLog $n0
+    Check "parallel blocked: S001 and S003 run, S001 is blocked (work kept in its worktree), returns first, then S002 (rc=$rc)" {
+        $seq = @(foreach ($x in $L) { if ($x -cmatch "^\[[^]]*\] (dispatch: S00[12]|blocked: S001 $em|step done: S003|unblocked: S001 $em)") { $Matches[1] -replace " $em$", '' } }) -join ','
+        ($rc -eq 0) -and ((BkOrder) -cmatch '^(S001 S003|S003 S001) S001 S002$') -and
+        (BkMatch $L "blocked: S001 $em worker: worker reported LOOP_ENV_FAULT, see the handoff; waited 1 min \(LOOP_BLOCK_AFTER=5s\); work kept in worktree loop/\.worktrees/S001$") -and
+        (BkMatch $L "unblocked: S001 $em probe passed; runs next$") -and ($seq -ceq 'dispatch: S001,blocked: S001,step done: S003,unblocked: S001,dispatch: S001,dispatch: S002') } { "order: $(BkOrder)"; $L }
+    Check 'parallel blocked: no parking; worktree and branch loop/S001 kept while blocked (blocked.json names it); S001 ran again in it with its half-work' {
+        $bj = "$(Get-Content -Raw -LiteralPath "$T/bk.order.bj" -ErrorAction SilentlyContinue)"
+        (Test-Path -LiteralPath "$T/bk.order.kept") -and ($bj -match '"worktree": *"loop/\.worktrees/S001"') -and -not ($bj -match '"ref"') -and
+        ("$(Get-Content -Raw -LiteralPath "$T/bk.order.restored" -ErrorAction SilentlyContinue)".TrimEnd() -ceq 'half work') -and
+        (@(Get-Content -LiteralPath "$T/bk.order.cwd" | Where-Object { $_ -ceq 'S001 wt' }).Count -eq 2) -and -not (git for-each-ref refs/heads/loop/parked/) -and
+        (@(git log --format=%s -- s1-work.txt) -ccontains 'feat: S001 [S001]') } { $bj; Get-Content -LiteralPath "$T/bk.order.cwd" -ErrorAction SilentlyContinue; $L }
+    Check 'parallel blocked: BLOCKED entry, owner-queue line, runner commit; metrics (fault_scope, returned); worktrees gone, tree clean' {
+        $pl = @(Get-Content -LiteralPath (Join-Path (BkArch bkp) 'PROGRESS.md') -ErrorAction SilentlyContinue); $subj = @(git log --format=%s); $rs = @(BkRows bkp S001)
+        (BkMatch $pl "^### S001 $em BLOCKED $em ") -and ($pl -ccontains '- Parked: work kept in worktree loop/.worktrees/S001 (branch loop/S001)') -and
+        (Get-Content -Raw -LiteralPath loop/OWNER_QUEUE.md).Contains("bkp S001 blocked $md owner: fix worker: worker reported LOOP_ENV_FAULT, see the handoff, then retry now") -and
+        ($subj -ccontains 'chore(loop): blocked S001') -and ($subj -ccontains 'chore(loop): unblocked S001') -and
+        (@($rs | Where-Object { "$($_.outcome)" -ceq 'env_fault' -and "$($_.fault_scope)" -ceq 'step' }).Count -ge 1) -and
+        (BkHas @($rs | Where-Object { "$($_.outcome)" -ceq 'done' }) 'returned') -and -not (Test-Path -LiteralPath loop/.worktrees/S001) -and
+        -not (git branch --list 'loop/S001') -and (IsClean) } { $pl; $rs | ConvertTo-Json -Compress; git status --short }
+    Check 'blocked: working tree clean after every case' { IsClean } { git status --short }
+    $env:LOOP_CLAUDE_BIN = $fixed.LOOP_CLAUDE_BIN
+    foreach ($k in 'BK_ORDER', 'BK_FLAG', 'ENV_BACKOFF_MAX', 'LOOP_CONN_MAX_AGE') { [Environment]::SetEnvironmentVariable($k, $null) }
+  }
+  'skipahead' {
+    # kit 4.2 (S012, FEATURES 14.2-14.5; the twin of selftest.sh section skipahead): skip-ahead end to end on a 6-step
+    # program. S001 (top of a diamond S001 -> S002, S003 -> S004) faults with a probe that passes only once S006 has run;
+    # S005 -> S006 is an independent branch. LOOP_BLOCK_AFTER=5s: S001 is blocked and its two attempt files parked, S005
+    # and S006 run (skip ahead), the re-check after S006 unblocks S001, its files come back, then S002, S003, S004. An
+    # owner's dirty tracked file and untracked file never move. A recording stand-in for loop/engine/notify.py.
+    BaseRepo -Ready
+    [System.IO.File]::WriteAllText((Join-Path $PWD 'app.txt'), "app v1`n"); [System.IO.File]::WriteAllText((Join-Path $PWD 'notes.txt'), "notes v1`n")
+    git add app.txt notes.txt; git commit -qm app -- app.txt notes.txt | Out-Null
+    $txt = "# Loop tasks - sad`n`n## Context loading`n- none`n`n## T1`n`n- [ ] **S001** {rung:opus-high par} Top. Verify: true`n- [ ] **S002** {rung:opus-high after:S001} Left. Verify: true`n" +
+        "- [ ] **S003** {rung:opus-high after:S001} Right. Verify: true`n- [ ] **S004** {rung:opus-high after:S002,S003} Bottom. Verify: true`n" +
+        "- [ ] **S005** {rung:opus-high par} Branch. Verify: true`n- [ ] **S006** {rung:opus-high after:S005} Branch end. Verify: true`n"
+    [System.IO.File]::WriteAllText((Join-Path $T 'sad.md'), $txt)
+    [void](Invoke-KitScript loop/new_program.ps1 sad (Join-Path $T 'sad.md') -NoStart)
+    # Stand-in (prompt on stdin): does LOOP_STEP_ID. S001 while SA_FLAG is missing: writes s1-work.txt and changes
+    # app.txt, then an ENV_FAULT entry with the probe; once it passes it records and commits both files. S005 records
+    # the tree, blocked.json, the parked branch (parking.py list, its diff and contents). S006 creates the flag.
+    @'
+import json, os, re, shutil, subprocess, sys
+DN = subprocess.DEVNULL
+prompt = sys.stdin.read() if sys.stdin is not None and not sys.stdin.isatty() else ""
+def out(text):
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": text,
+                      "session_id": "sess-sa", "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+    sys.stdout.flush()
+def git(*a):
+    subprocess.run(["git"] + list(a), stdout=DN, check=True)
+def capture(path, *cmd):
+    r = subprocess.run(list(cmd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    open(path, "wb").write(r.stdout.replace(b"\r\n", b"\n"))
+tp, pp = os.path.join("loop", "TASKS.md"), os.path.join("loop", "PROGRESS.md")
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]*)\*\*", open(tp, encoding="utf-8").read())
+step = os.environ.get("LOOP_STEP_ID") or (m.group(1) if m else "-")
+sa, flag = os.environ["SA"], os.environ["SA_FLAG"]
+open(sa, "a").write(step + "\n")
+if ("Skip-ahead: this session does step %s; steps S001 are set aside (blocked)" % step) in prompt:
+    open(sa + ".skip", "a").write(step + "\n")
+files = []
+if step == "S001":
+    if not os.path.exists(flag):
+        open("s1-work.txt", "w", newline="\n").write("half work\n"); open("app.txt", "w", newline="\n").write("app v2\n")
+        with open(pp, "a", encoding="utf-8", newline="\n") as f:
+            f.write("\n### S001 — ENV_FAULT — now\n- Error: database down\n- Probe: `%s`\n" % os.environ["SA_PROBE"])
+        git("add", pp); git("commit", "-qm", "chore(loop): env fault S001", "--", pp)
+        out("LOOP_ENV_FAULT"); sys.exit(0)
+    open(sa + ".restored", "w").write(open("s1-work.txt").read() + open("app.txt").read())
+    capture(sa + ".st1", "git", "status", "--short"); files = ["s1-work.txt", "app.txt"]; git("add", *files)
+if step == "S005":
+    capture(sa + ".st5", "git", "status", "--short"); shutil.copy(os.path.join("loop", ".state", "blocked.json"), sa + ".bj")
+    capture(sa + ".pl", sys.executable, "-B", os.path.join("loop", "engine", "parking.py"), "list", "--json")
+    capture(sa + ".pd", "git", "diff", "--name-only", "loop/parked/S001^", "loop/parked/S001")
+    capture(sa + ".pk", "git", "show", "loop/parked/S001:s1-work.txt", "loop/parked/S001:app.txt")
+if step == "S006":
+    open(flag, "w").close()
+s = open(tp, encoding="utf-8", newline="").read()
+open(tp, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % step, "- [x] **%s**" % step, s, count=1))
+with open(pp, "a", encoding="utf-8", newline="\n") as f:
+    f.write("\n### %s — DONE — now\n- Did: stand-in\n" % step)
+paths = [tp, pp] + files
+git("add", *paths); git("commit", "-qm", "feat: %s [%s]" % (step, step), "--", *paths)
+out("STEP_DONE " + step)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/sa_claude.py') -Encoding utf8NoBOM
+    @'
+import json, sys
+mode, path = sys.argv[1], sys.argv[2]
+if mode == "bj":  # blocked.json while S005 ran
+    d = json.load(open(path, encoding="utf-8")); b = d["blocked"]
+    assert d["program"] == "sad" and len(b) == 1, d
+    b = b[0]; p = b["parked"]
+    assert (b["step"], b["kind"], b["by"], b["probe"]) == ("S001", "probe", "runner", "test -f " + sys.argv[3]), b
+    assert b["held_up"] == ["S002", "S003", "S004"], b["held_up"]
+    assert p["ref"] == "loop/parked/S001" and sorted(p["files"]) == ["app.txt", "s1-work.txt"], p
+    assert b["since"] >= b["clock_started"] and b["waited"] >= 5, b
+elif mode == "end":  # blocked.json after the run
+    d = json.load(open(path, encoding="utf-8"))
+    assert d["blocked"] == [] and d["clocks"] == {} and d["history"]["S001"]["blocks"] == 1, d
+elif mode == "pl":  # parking.py list --json while S005 ran
+    rows = json.load(open(path, encoding="utf-8"))["parked"]
+    assert [(r["branch"], sorted(r["files"]), r["state"]) for r in rows] == [("loop/parked/S001", ["app.txt", "s1-work.txt"], "parked")], rows
+elif mode == "metrics":
+    rows = [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()]
+    att = [r for r in rows if r.get("step")]
+    one = lambda v: str(v) == "1"
+    for s in ("S005", "S006"):
+        r = [x for x in att if x["step"] == s]
+        assert len(r) == 1 and one(r[0].get("skip_ahead")) and r[0].get("blocked_by") == "S001", r
+    for s in ("S002", "S003", "S004"):
+        assert all("skip_ahead" not in x and "returned" not in x for x in att if x["step"] == s), s
+    ret = [x for x in att if x["step"] == "S001" and one(x.get("returned"))]
+    assert len(ret) == 1 and str(ret[0].get("unparked")) == "2" and int(ret[0].get("blocked_secs")) > 0, ret
+    assert "parked_conflict" not in ret[0], ret
+else:
+    sys.exit("unknown mode")
+'@ | Set-Content -LiteralPath (Join-Path $T 'sa_check.py') -Encoding utf8NoBOM
+    function SaPy { param([string[]]$A) $o = & $Python -B (Join-Path $T 'sa_check.py') @A 2>&1; if ($LASTEXITCODE -ne 0) { $script:SaErr = ($o | Out-String) }; $LASTEXITCODE -eq 0 }
+    function SaText { param([string]$Sfx) if (Test-Path -LiteralPath "$T/sa.order$Sfx") { (@(Get-Content -LiteralPath "$T/sa.order$Sfx") -join ' ') } else { '' } }
+    $Tf = $T -replace '\\', '/'; $em = [char]0x2014; $md = [char]0xB7; $script:SaErr = ''
+    # the owner's own changes, dirty before every step: a modified tracked file and an untracked file
+    [System.IO.File]::AppendAllText((Join-Path $PWD 'notes.txt'), "owner edit`n"); [System.IO.File]::WriteAllText((Join-Path $PWD 'owner-draft.txt'), "owner draft`n")
+    $st0 = @(git status --short)
+    $nf = Join-Path $PWD 'loop/engine/notify.py'; $keep = [System.IO.File]::ReadAllText($nf)
+    "import os, sys`nwith open(os.environ[`"SA_NOTIFY`"], `"a`") as f:`n    f.write(`" `".join(sys.argv[1:]) + `"\n`")`n" | Set-Content -LiteralPath $nf -Encoding utf8NoBOM -NoNewline
+    $calls = Join-Path $T 'sa.notify'; [System.IO.File]::WriteAllText($calls, '')
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $PWD 'loop/.state'))
+    [System.IO.File]::WriteAllText((Join-Path $PWD 'loop/.state/connection.json'), "{`"at`": $([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()), `"result`": {`"ok`": true, `"kind`": `"connection`", `"checks`": []}}`n")
+    $n0 = LogLines
+    $E = @{ SA = "$Tf/sa.order"; SA_FLAG = "$Tf/sa.flag"; SA_PROBE = "test -f $Tf/sa.flag"; SA_NOTIFY = $calls; LOOP_CLAUDE_BIN = (Join-Path $T 'bin/sa_claude.py')
+        ENV_BACKOFF_MAX = '1s'; LOOP_CONN_MAX_AGE = '86400'; LOOP_BLOCK_AFTER = '5s'; LOOP_NOTIFY = 'on' }
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$E[$k]) }
+    $p = Start-Process -FilePath $Pwsh -ArgumentList "-NoProfile -NonInteractive -File `"$(Join-Path $PWD 'loop/run_loop.ps1')`"" -RedirectStandardOutput (Join-Path $T 'sa.out') -NoNewWindow -PassThru
+    $null = $p.Handle
+    $rc = if ($p.WaitForExit(240000)) { $p.ExitCode } else { try { $p.Kill($true) } catch { }; -1 }
+    $L = @(Get-Content -LiteralPath loop/loop.log | Select-Object -Skip $n0)
+    for ($i = 0; $i -lt 50; $i++) { if ((Get-Content -Raw -LiteralPath $calls) -match '--event unblocked') { break }; Start-Sleep -Milliseconds 200 }
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $null) }
+    $env:LOOP_CLAUDE_BIN = $fixed.LOOP_CLAUDE_BIN
+    [System.IO.File]::WriteAllText($nf, $keep)
+    $d = @(Get-ChildItem loop/archive -Directory -Filter '*-sad' -ErrorAction SilentlyContinue); $A = if ($d.Count) { $d[0].FullName } else { Join-Path $PWD 'loop' }
+    Check "skip ahead: order S001 S005 S006 S001 S002 S003 S004; S005 and S006 got the skip-ahead prompt (rc=$rc)" {
+        ($rc -eq 0) -and ((SaText '') -ceq 'S001 S005 S006 S001 S002 S003 S004') -and ((SaText '.skip') -ceq 'S005 S006') } { "order: $(SaText ''); skip: $(SaText '.skip')"; $L }
+    Check 'skip ahead: log lines blocked, skip ahead S005, failed re-check (after S005; one before it is optional, timing), skip ahead S006, unblocked, unpark, branch removed, in order' {
+        $keys = @($L | ForEach-Object { if ($_ -cmatch "^\[[^]]*\] (blocked: S001 $em|skip ahead: S00[56]|blocked check: S001|unblocked: S001|unpark: S001|parked branch loop/parked/S001)") { $Matches[1] } })
+        $o = ($keys -join '|') -replace "^blocked: S001 $em\|blocked check: S001\|", "blocked: S001 $em|"
+        ($o -ceq "blocked: S001 $em|skip ahead: S005|blocked check: S001|skip ahead: S006|unblocked: S001|unpark: S001|parked branch loop/parked/S001") -and
+        (@($L | Where-Object { $_ -cmatch "blocked: S001 $em probe: test -f .* exited 1; waited 1 min \(LOOP_BLOCK_AFTER=5s\); parked 2 files on loop/parked/S001$" }).Count -eq 1) -and
+        (@($L | Where-Object { $_ -cmatch 'skip ahead: S005 \(S001 blocked; held up: S002, S003, S004\)$' }).Count -eq 1) -and
+        (@($L | Where-Object { $_ -cmatch 'skip ahead: S006 \(S001 blocked; held up: S002, S003, S004\)$' }).Count -eq 1) -and
+        (@($L | Where-Object { $_ -cmatch "blocked check: S001 $em still failing \(probe test -f .* exited 1\)$" }).Count -ge 1) -and
+        (@($L | Where-Object { $_ -cmatch "unblocked: S001 $em probe passed; runs next$" }).Count -eq 1) -and
+        (@($L | Where-Object { $_ -cmatch "unpark: S001 $em restored 2 files from loop/parked/S001$" }).Count -eq 1) -and
+        (@($L | Where-Object { $_ -cmatch 'parked branch loop/parked/S001 removed \(step done\)$' }).Count -eq 1) -and
+        -not @($L | Where-Object { $_ -cmatch 'waiting on blocked|park failed|unpark conflict|same fault' }).Count } { $L | Where-Object { $_ -match 'blocked|skip ahead|unpark|parked branch' } }
+    Check 'skip ahead: while S005 ran, loop/parked/S001 held exactly the 2 attempt files, they were gone from the tree, blocked.json had S001' {
+        (SaPy @('pl', "$T/sa.order.pl")) -and ((@(Get-Content -LiteralPath "$T/sa.order.pd" | Sort-Object) -join ' ') -ceq 'app.txt s1-work.txt') -and
+        ((SaText '.pk') -ceq 'half work app v2') -and -not ((Get-Content -Raw -LiteralPath "$T/sa.order.st5") -match 's1-work.txt|app.txt') -and
+        (SaPy @('bj', "$T/sa.order.bj", "$Tf/sa.flag")) } { $script:SaErr; Get-Content -LiteralPath "$T/sa.order.bj", "$T/sa.order.pl", "$T/sa.order.st5" -ErrorAction SilentlyContinue }
+    Check "skip ahead: S001's parked files came back on its return and are committed with it; the branch is gone; blocked.json is empty" {
+        $c = git log --format=%h --grep='^feat: S001 \[S001\]$'
+        ((SaText '.restored') -ceq 'half work app v2') -and (@(Get-Content -LiteralPath "$T/sa.order.st1") -ccontains ' M app.txt') -and (@(Get-Content -LiteralPath "$T/sa.order.st1") -ccontains '?? s1-work.txt') -and
+        $c -and ((git show "${c}:s1-work.txt") -ceq 'half work') -and ((git show "${c}:app.txt") -ceq 'app v2') -and -not (git for-each-ref refs/heads/loop/parked) -and
+        (SaPy @('end', 'loop/.state/blocked.json')) } { $script:SaErr; Get-Content -LiteralPath "$T/sa.order.restored", "$T/sa.order.st1", loop/.state/blocked.json -ErrorAction SilentlyContinue }
+    Check 'skip ahead: BLOCKED and UNBLOCKED entries, runner commits, one owner-queue line naming the parked branch' {
+        $pl = @(Get-Content -LiteralPath (Join-Path $A 'PROGRESS.md')); $subj = @(git log --format=%s); $oq = @(Get-Content -LiteralPath loop/OWNER_QUEUE.md)
+        (@($pl -cmatch "^### S001 $em BLOCKED $em ").Count -eq 1) -and ($pl -ccontains '- Parked: 2 files on branch loop/parked/S001 (app.txt, s1-work.txt)') -and
+        ($pl -ccontains '- Held up: S002, S003, S004 (they depend on it); next: S005 (skip ahead)') -and (@($pl -cmatch "^### S001 $em UNBLOCKED $em ").Count -eq 1) -and
+        ($pl -ccontains '- Did: probe passed') -and ($subj -ccontains 'chore(loop): blocked S001') -and ($subj -ccontains 'chore(loop): unblocked S001') -and
+        (@($oq | Where-Object { $_.Contains("sad S001 blocked $md owner: fix probe: test -f") }).Count -eq 1) -and
+        (@($oq | Where-Object { $_.Contains('meanwhile: steps that do not depend on it run; held up: S002, S003, S004; its work is on branch loop/parked/S001') }).Count -eq 1) -and
+        -not @($oq | Where-Object { $_.Contains('waits on blocked steps') }).Count } { Get-Content -LiteralPath (Join-Path $A 'PROGRESS.md') | Select-Object -Last 25; Get-Content -LiteralPath loop/OWNER_QUEUE.md }
+    Check "skip ahead: metrics: S005 and S006 skip_ahead=1 blocked_by=S001; S001's return returned=1 unparked=2 blocked_secs>0" {
+        SaPy @('metrics', (Join-Path $A 'metrics.jsonl')) } { $script:SaErr }
+    Check 'skip ahead: notify events blocked S001, skip_ahead S005 and S006, unblocked S001' {
+        $c = Get-Content -Raw -LiteralPath $calls
+        ($c -cmatch '(?m)emit --event blocked --program sad --step S001 --detail S001 probe; held up: 3\r?$') -and
+        ($c -cmatch '(?m)emit --event skip_ahead --program sad --step S005 --detail S005; blocked: S001; held up: 3\r?$') -and
+        ($c -cmatch '(?m)emit --event skip_ahead --program sad --step S006 --detail S006; blocked: S001; held up: 3\r?$') -and
+        ($c -cmatch '(?m)emit --event unblocked --program sad --step S001 --detail S001; probe passed\r?$') -and -not $c.Contains('--event waiting_blocked') } { Get-Content -LiteralPath $calls }
+    Check "skip ahead: no foreign file moved: the owner's notes.txt and owner-draft.txt keep content and status, never parked" {
+        $st5 = @(Get-Content -LiteralPath "$T/sa.order.st5")
+        ((@(git status --short) -join "`n") -ceq ($st0 -join "`n")) -and ([System.IO.File]::ReadAllText((Join-Path $PWD 'notes.txt')).Replace("`r", '') -ceq "notes v1`nowner edit`n") -and
+        ([System.IO.File]::ReadAllText((Join-Path $PWD 'owner-draft.txt')).Replace("`r", '') -ceq "owner draft`n") -and ($st5 -ccontains ' M notes.txt') -and ($st5 -ccontains '?? owner-draft.txt') -and
+        -not ((Get-Content -Raw -LiteralPath "$T/sa.order.pd") -match 'notes.txt|owner-draft') -and ((@(git log --format=%s -- notes.txt) -join ' ') -ceq 'app') -and
+        -not (git log --all --format=%h -- owner-draft.txt) } { git status --short; $st0 }
+  }
+  'brief' {
+    # kit 4.2 (S030, FEATURES 15.2-15.3; the twin of selftest.sh section brief). Program bp (brief, two topics) is
+    # installed by new_program.ps1 -Brief and bq (brief) queued behind it. S001 of bp changes loop/RULES.md, so S002
+    # runs with a stale brief (report, log, metrics). bq is promoted with its brief, both are archived with theirs.
+    # Then bn (no brief) and bo (brief) run with LOOP_BRIEF=0: no paragraph, no environment; bn no field, bo off.
+    BaseRepo -Ready
+    $em = [char]0x2014; $script:BfErr = ''
+    $env:CLAUDE_CONFIG_DIR = Join-Path $T 'bf-home'; [void][System.IO.Directory]::CreateDirectory($env:CLAUDE_CONFIG_DIR)
+    [System.IO.File]::WriteAllText((Join-Path $env:CLAUDE_CONFIG_DIR 'CLAUDE.md'), "# Owner`n`n- a private line`n`n<!-- loop-kit:begin -->`n## Loop`n`n- Workers follow loop/PROMPT.md and never ask.`n<!-- loop-kit:end -->`n")
+    function BfSteps { param([string]$Name, [string[]]$Lines)
+        [System.IO.File]::WriteAllText((Join-Path $T "$Name.md"), "# Loop tasks - $Name`n`nProgram: brief self-test.`n`n## Context loading`n- none`n" + (@($Lines | ForEach-Object { "$_`n" }) -join '')) }
+    function BfBrief { param([string]$Name)   # the skeleton with every TODO filled
+        $bf = Join-Path $T "$Name-brief.md"
+        & $Python -B loop/engine/brief.py skeleton (Join-Path $T "$Name.md") --slug $Name --repo . --out $bf 2>&1 | Out-Null
+        $o = foreach ($l in ([System.IO.File]::ReadAllText($bf) -split "`n")) {
+            if ($l.StartsWith('- `') -and $l.EndsWith(': TODO')) { $l.Substring(0, $l.Length - 4) + 'not needed by this demo program' }
+            else { $l.Replace("$em TODO", "$em ``a``: what the topic does there") } }
+        [System.IO.File]::WriteAllText($bf, ($o -join "`n")) }
+    function BfPy { param([string[]]$A) $o = & $Python -B (Join-Path $T 'bf_check.py') @A 2>&1; if ($LASTEXITCODE -ne 0) { $script:BfErr = ($o | Out-String) }; $LASTEXITCODE -eq 0 }
+    function BfText { param([string]$Sfx) $p = Join-Path $T "bf.$Sfx"; if (Test-Path -LiteralPath $p) { [System.IO.File]::ReadAllText($p).Replace("`r", '').TrimEnd("`n") } else { '<none>' } }
+    function BfRun { param([hashtable]$E, [string]$OutName)
+        foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$E[$k]) }
+        $p = Start-Process -FilePath $Pwsh -ArgumentList "-NoProfile -NonInteractive -File `"$(Join-Path $PWD 'loop/run_loop.ps1')`"" -RedirectStandardOutput (Join-Path $T $OutName) -NoNewWindow -PassThru
+        $null = $p.Handle
+        $rc = if ($p.WaitForExit(240000)) { $p.ExitCode } else { try { $p.Kill($true) } catch { }; -1 }
+        foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $null) }
+        $env:LOOP_CLAUDE_BIN = $fixed.LOOP_CLAUDE_BIN
+        return $rc }
+    function BfArch { param([string]$Slug) $d = @(Get-ChildItem loop/archive -Directory -Filter "*-$Slug" -ErrorAction SilentlyContinue); if ($d.Count) { $d[0].FullName } else { Join-Path $T 'none' } }
+    BfSteps bp @('', '## T1 - First', '', '- [ ] **S001** {rung:opus-high} One. Verify: true', '', '## T2 - Second', '', '- [ ] **S002** {rung:opus-high} Two. Verify: true')
+    BfSteps bq @('', '## T1 - Only', '', '- [ ] **S001** {rung:opus-high} Q one. Verify: true')
+    BfBrief bp; BfBrief bq
+    [System.IO.File]::WriteAllText((Join-Path $T 'bad-brief.md'), [System.IO.File]::ReadAllText((Join-Path $T 'bp-brief.md')) + "`nTODO fill this`n")
+    Check 'brief: the filled skeletons pass brief.py check' {
+        & $Python -B loop/engine/brief.py check (Join-Path $T 'bp-brief.md') --steps (Join-Path $T 'bp.md') 2>&1 | Out-Null; $a = $LASTEXITCODE
+        & $Python -B loop/engine/brief.py check (Join-Path $T 'bq-brief.md') --steps (Join-Path $T 'bq.md') 2>&1 | Out-Null
+        ($a -eq 0) -and ($LASTEXITCODE -eq 0) } { & $Python -B loop/engine/brief.py check (Join-Path $T 'bp-brief.md') --steps (Join-Path $T 'bp.md') 2>&1 }
+    $r1 = Invoke-KitScript loop/new_program.ps1 -Check (Join-Path $T 'bp.md') -Brief (Join-Path $T 'bad-brief.md')
+    $r2 = Invoke-KitScript loop/new_program.ps1 bx (Join-Path $T 'bp.md') -NoStart -Brief (Join-Path $T 'bp-brief.md')
+    $r3 = Invoke-KitScript loop/new_program.ps1 -Check (Join-Path $T 'bp.md') --brief (Join-Path $T 'bp-brief.md')
+    Check 'brief: -Check with a failing brief exits 65, a brief titled for another slug exits 65, nothing installed; -Check with a good one says ok' {
+        ($r1.Code -eq 65) -and ($r1.Out -match 'brief check found errors') -and ($r2.Code -eq 65) -and ($r2.Out -match 'does not name the program bx') -and
+        ($r3.Code -eq 0) -and ($r3.Out -match '(?m)^ok: ') -and -not (Test-Path loop/TASKS.md) -and -not (Test-Path loop/briefs) -and -not (Test-Path loop/queue/briefs) } { $r1.Out; $r2.Out; $r3.Out }
+    [void](Invoke-KitScript loop/new_program.ps1 bp (Join-Path $T 'bp.md') -NoStart -Brief (Join-Path $T 'bp-brief.md'))
+    [void](Invoke-KitScript loop/new_program.ps1 bq (Join-Path $T 'bq.md') -Brief (Join-Path $T 'bq-brief.md') -NoStart)
+    Check "brief: installed: loop/briefs/bp.md in the start commit, Brief: line after the title (no Spec / plan line) in the header, snapshots written; bq's brief queued by slug" {
+        $tl = @(Get-Content -LiteralPath loop/TASKS.md)
+        ((git log -1 --format=%s -- loop/briefs/bp.md) -ceq 'chore(loop): start program bp') -and
+        ([System.IO.File]::ReadAllText((Join-Path $PWD 'loop/briefs/bp.md')) -ceq [System.IO.File]::ReadAllText((Join-Path $T 'bp-brief.md'))) -and
+        ($tl[1] -ceq '# Loop tasks - bp') -and ($tl[2] -ceq 'Brief: `loop/briefs/bp.md` (compiled view; loop/RULES.md, CLAUDE.md and the spec stay the source of truth)') -and
+        (@($tl -cmatch '^Brief: ').Count -eq 1) -and (Test-Path loop/.state/brief-snap/bp/rules.txt) -and
+        ([System.IO.File]::ReadAllText((Join-Path $PWD 'loop/queue/briefs/bq.md')) -ceq [System.IO.File]::ReadAllText((Join-Path $T 'bq-brief.md'))) -and (@(Get-ChildItem loop/queue -Filter '*.md' -File).Count -eq 1) } { Get-Content loop/TASKS.md -TotalCount 6; Get-ChildItem -Recurse loop/.state/brief-snap, loop/queue -Name }
+    @'
+import json, os, re, shutil, subprocess, sys
+DN = subprocess.DEVNULL
+prompt = sys.stdin.read() if sys.stdin is not None and not sys.stdin.isatty() else ""
+tp, pp, rp = os.path.join("loop", "TASKS.md"), os.path.join("loop", "PROGRESS.md"), os.path.join("loop", "RULES.md")
+t = open(tp, encoding="utf-8").read()
+step = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]*)\*\*", t).group(1); prog = re.search(r"(?m)^<!-- program: (.*) -->$", t).group(1)
+o = os.path.join(os.environ["BF"], "bf.%s.%s" % (prog, step))
+want = "Brief mode: this program has a brief (loop/briefs/%s.md). In procedure step 2, run `python3 -B loop/engine/brief.py topic <step id>`" % prog
+open(o + ".prompt", "w").write("yes" if want in prompt else "no")
+open(o + ".any", "w").write("yes" if "instead of reading loop/RULES.md and the TASKS header" in prompt else "no")  # the runner paragraph, not PROMPT.md's section
+e = os.environ
+open(o + ".env", "w").write("%s|%s|%d" % (e.get("LOOP_BRIEF_FILE", "unset"), e.get("LOOP_BRIEF_TOPIC", "unset"), len([k for k in e if k.startswith("LOOP_BRIEF_")])))
+open(o + ".know", "w").write(e.get("LOOP_KNOWLEDGE", "unset"))
+if os.path.exists(os.path.join("loop", ".state", "brief-stale")):
+    shutil.copy(os.path.join("loop", ".state", "brief-stale"), o + ".stale")
+if os.path.exists(os.path.join("loop", "briefs", prog + ".md")):
+    r = subprocess.run([sys.executable, "-B", os.path.join("loop", "engine", "brief.py"), "topic", step], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    open(o + ".topic", "wb").write(r.stdout.replace(b"\r\n", b"\n"))
+files = []
+if (prog, step) == ("bp", "S001"):
+    with open(rp, "a", encoding="utf-8", newline="\n") as f:
+        f.write("\n- A rule added by S001.\n")
+    files = [rp]
+if (prog, step) == ("bk", "S001"):
+    with open("app.py", "a", encoding="utf-8", newline="\n") as f:
+        f.write("def two():\n    return 2\n")
+    files = ["app.py"]
+s = open(tp, encoding="utf-8", newline="").read()
+open(tp, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % step, "- [x] **%s**" % step, s, count=1))
+with open(pp, "a", encoding="utf-8", newline="\n") as f:
+    f.write("\n### %s — DONE — now\n- Did: stand-in\n" % step)
+paths = [tp, pp] + files
+subprocess.run(["git", "add"] + paths, stdout=DN, check=True); subprocess.run(["git", "commit", "-qm", "feat: %s [%s]" % (step, step), "--"] + paths, stdout=DN, check=True)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": "STEP_DONE " + step,
+                  "session_id": "sess-bf", "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/bf_claude.py') -Encoding utf8NoBOM
+    @'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+att = [(r["step"], r.get("brief", "-")) for r in rows if r.get("step")]
+want = [tuple(x.split(":")) for x in sys.argv[2:]]
+assert att == want, (att, want)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bf_check.py') -Encoding utf8NoBOM
+    $n0 = LogLines
+    $rc = BfRun @{ BF = $T; LOOP_CLAUDE_BIN = (Join-Path $T 'bin/bf_claude.py') } 'bf.out'
+    $L = @(Get-Content -LiteralPath loop/loop.log | Select-Object -Skip $n0)
+    $AP = BfArch bp; $AQ = BfArch bq
+    Check "brief: workers got the Brief mode paragraph and LOOP_BRIEF_FILE/LOOP_BRIEF_TOPIC of their topic (rc=$rc)" {
+        ($rc -eq 0) -and ("$(BfText 'bp.S001.prompt') $(BfText 'bp.S002.prompt') $(BfText 'bq.S001.prompt')" -ceq 'yes yes yes') -and
+        ((BfText 'bp.S001.env') -ceq 'loop/briefs/bp.md|T1|2') -and ((BfText 'bp.S002.env') -ceq 'loop/briefs/bp.md|T2|2') -and ((BfText 'bq.S001.env') -ceq 'loop/briefs/bq.md|T1|2') } { BfText 'bp.S001.env'; BfText 'bp.S002.env'; $L }
+    Check 'brief: S001 fresh (no report); S002 saw the stale report with the added RULES line, and brief.py topic gave its T2 section and the report' {
+        $st = @((BfText 'bp.S002.stale') -split "`n"); $tp = BfText 'bp.S002.topic'
+        ((BfText 'bp.S001.stale') -ceq '<none>') -and ($st[0] -cmatch '^Brief stale: 1 of ') -and ($st -ccontains '- rules (loop/RULES.md, whole): changed') -and ($st -ccontains '  + - A rule added by S001.') -and
+        ($tp -cmatch '(?m)^## Topic T2') -and -not ($tp -cmatch '(?m)^## Topic T1') -and ($tp -cmatch '(?m)^Brief stale: 1 of ') -and ((BfText 'bp.S001.topic') -cmatch '(?m)^## Topic T1') } { BfText 'bp.S002.stale'; BfText 'bp.S002.topic' }
+    Check 'brief: log: brief: stale S002 (rules) once for bp and once for bq, nothing else about briefs' {
+        (@($L -cmatch 'brief: ').Count -eq 2) -and (@($L -cmatch '\] brief: stale S002 \(rules\)$').Count -eq 1) -and (@($L -cmatch '\] brief: stale S001 \(rules\)$').Count -eq 1) } { $L }
+    Check "brief: metrics brief=on, stale, stale; bq's brief moved to loop/briefs/ in its start commit; both archived with brief.md; snapshots gone" {
+        $sc = git log --format=%h --grep='^chore(loop): start program bq$'
+        (BfPy @((Join-Path $AP 'metrics.jsonl'), 'S001:on', 'S002:stale')) -and (BfPy @((Join-Path $AQ 'metrics.jsonl'), 'S001:stale')) -and
+        (@(git show --name-only --format= $sc) -ccontains 'loop/briefs/bq.md') -and
+        ([System.IO.File]::ReadAllText((Join-Path $AP 'brief.md')) -ceq [System.IO.File]::ReadAllText((Join-Path $T 'bp-brief.md'))) -and
+        ([System.IO.File]::ReadAllText((Join-Path $AQ 'brief.md')) -ceq [System.IO.File]::ReadAllText((Join-Path $T 'bq-brief.md'))) -and
+        -not (git ls-files loop/briefs) -and -not (Test-Path loop/queue/briefs/bq.md) -and (git ls-files (Join-Path $AP 'brief.md')) -and
+        -not (Test-Path loop/.state/brief-snap/bp) -and -not (Test-Path loop/.state/brief-snap/bq) -and -not (Test-Path loop/.state/brief-stale) -and (IsClean) } { $script:BfErr; git status --short; $L }
+    BfSteps bn @('', '## T1 - N', '', '- [ ] **S001** {rung:opus-high} N one. Verify: true')
+    BfSteps bo @('', '## T1 - O', '', '- [ ] **S001** {rung:opus-high} O one. Verify: true')
+    BfBrief bo
+    [void](Invoke-KitScript loop/new_program.ps1 bn (Join-Path $T 'bn.md') -NoStart)
+    [void](Invoke-KitScript loop/new_program.ps1 bo (Join-Path $T 'bo.md') -NoStart -Brief (Join-Path $T 'bo-brief.md'))
+    $n0 = LogLines
+    $rc = BfRun @{ BF = $T; LOOP_CLAUDE_BIN = (Join-Path $T 'bin/bf_claude.py'); LOOP_BRIEF = '0' } 'bf2.out'
+    $L = @(Get-Content -LiteralPath loop/loop.log | Select-Object -Skip $n0)
+    $AN = BfArch bn; $AO = BfArch bo
+    Check "brief: no brief: no paragraph, no LOOP_BRIEF_* variable, no brief field, no Brief line; LOOP_BRIEF=0: none either, brief=off; no brief log line (rc=$rc)" {
+        ($rc -eq 0) -and ("$(BfText 'bn.S001.any') $(BfText 'bo.S001.any')" -ceq 'no no') -and ((BfText 'bn.S001.env') -ceq 'unset|unset|0') -and ((BfText 'bo.S001.env') -ceq 'unset|unset|0') -and
+        (BfPy @((Join-Path $AN 'metrics.jsonl'), 'S001:-')) -and (BfPy @((Join-Path $AO 'metrics.jsonl'), 'S001:off')) -and -not (@(Get-Content (Join-Path $AN 'TASKS.md')) -cmatch '^Brief:') -and
+        -not (Test-Path (Join-Path $AN 'brief.md')) -and (Test-Path (Join-Path $AO 'brief.md')) -and -not @($L -cmatch 'brief').Count } { $script:BfErr; $L }
+    # Knowledge files (4.2 S037, FEATURES 16.4-16.5). The project gets loop/knowledge/map.md with an entry for app.py
+    # (stamped, committed). Program bk's brief points its topic to map.md#k-app-py; bk S001 changes app.py, so S002 gets
+    # the Knowledge stale block (the brief's own sources are fresh), the log names the anchor, metrics say stale, and
+    # brief.py topic inlines the section; the worker has no LOOP_KNOWLEDGE. bl (same pointer, entry still stale) runs
+    # with LOOP_KNOWLEDGE=0 in models.conf: -no-knowledge, no report, brief=on, the worker gets LOOP_KNOWLEDGE=0, no block.
+    # A kit re-install, new_program and the archive leave loop/knowledge/ as it was.
+    [System.IO.File]::WriteAllText((Join-Path $PWD 'app.py'), "def one():`n    return 1`n")
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $PWD 'loop/knowledge'))
+    $km = ('<!-- loop-{0}: 1 -->' -f 'knowledge') + "`n# Knowledge map: app`n`n## Code {#k-code}`n`nThe code.`n`n### ``app.py`` $em the app {#k-app-py}`n`nSources: ``app.py`` @000000000000`n`n- For: the demo app.`n"
+    [System.IO.File]::WriteAllText((Join-Path $PWD 'loop/knowledge/map.md'), $km)
+    & $Python -B loop/engine/knowledge.py stamp --all 2>&1 | Out-Null
+    git add app.py loop/knowledge/map.md; git commit -qm knowledge -- app.py loop/knowledge/map.md
+    $kmap = [System.IO.File]::ReadAllText((Join-Path $PWD 'loop/knowledge/map.md'))
+    function BkPoint { param([string]$Name)   # a knowledge pointer line under the first topic's ### Files
+        $bf = Join-Path $T "$Name-brief.md"; $tl = [System.Collections.Generic.List[string]]([System.IO.File]::ReadAllText($bf) -split "`n")
+        $i0 = 0; while (-not $tl[$i0].StartsWith('## Topic ')) { $i0++ }
+        $tl.Insert($tl.IndexOf('### Files', $i0) + 2, "- knowledge: map.md#k-app-py $em the app this topic changes")
+        [System.IO.File]::WriteAllText($bf, ($tl -join "`n")) }
+    BfSteps bk @('', '## T1 - K', '', '- [ ] **S001** {rung:opus-high} K one. Verify: true', '- [ ] **S002** {rung:opus-high} K two. Verify: true')
+    BfSteps bl @('', '## T1 - L', '', '- [ ] **S001** {rung:opus-high} L one. Verify: true')
+    BfBrief bk; BfBrief bl; BkPoint bk; BkPoint bl
+    Check 'knowledge: briefs with a knowledge pointer pass brief.py check' {
+        & $Python -B loop/engine/brief.py check (Join-Path $T 'bk-brief.md') --steps (Join-Path $T 'bk.md') 2>&1 | Out-Null; $a = $LASTEXITCODE
+        & $Python -B loop/engine/brief.py check (Join-Path $T 'bl-brief.md') --steps (Join-Path $T 'bl.md') 2>&1 | Out-Null
+        ($a -eq 0) -and ($LASTEXITCODE -eq 0) } { & $Python -B loop/engine/brief.py check (Join-Path $T 'bk-brief.md') --steps (Join-Path $T 'bk.md') 2>&1 }
+    [void](Invoke-KitScript loop/new_program.ps1 bk (Join-Path $T 'bk.md') -NoStart -Brief (Join-Path $T 'bk-brief.md'))
+    $n0 = LogLines
+    $rc = BfRun @{ BF = $T; LOOP_CLAUDE_BIN = (Join-Path $T 'bin/bf_claude.py') } 'bf3.out'
+    $L = @(Get-Content -LiteralPath loop/loop.log | Select-Object -Skip $n0)
+    $AK = BfArch bk
+    Check "knowledge: S001 fresh; S002's report has only the Knowledge stale block for map.md#k-app-py; brief.py topic inlined the section; no LOOP_KNOWLEDGE for the worker (rc=$rc)" {
+        $st = @((BfText 'bk.S002.stale') -split "`n"); $tp = @((BfText 'bk.S002.topic') -split "`n")
+        ($rc -eq 0) -and ((BfText 'bk.S001.stale') -ceq '<none>') -and ($st[0] -ceq 'Knowledge stale: 1 of 1 sections this step reads have changed sources.') -and
+        ($st -ccontains '- map.md#k-app-py: app.py changed') -and -not ($st -cmatch '^Brief stale') -and
+        ($tp -ccontains '## Knowledge (inlined from loop/knowledge/)') -and ($tp -ccontains '<!-- map.md#k-app-py -->') -and (@($tp -cmatch 'the demo app').Count -gt 0) -and
+        ("$(BfText 'bk.S001.know') $(BfText 'bk.S002.know')" -ceq 'unset unset') } { BfText 'bk.S002.stale'; BfText 'bk.S002.topic'; BfText 'bk.S002.know'; $L }
+    Check 'knowledge: log brief: stale S002 (map.md#k-app-py) once, nothing else about briefs; metrics brief=on, stale' {
+        (@($L -cmatch 'brief: ').Count -eq 1) -and (@($L -cmatch '\] brief: stale S002 \(map\.md#k-app-py\)$').Count -eq 1) -and
+        (BfPy @((Join-Path $AK 'metrics.jsonl'), 'S001:on', 'S002:stale')) } { $script:BfErr; $L }
+    [void](Invoke-KitScript loop/new_program.ps1 bl (Join-Path $T 'bl.md') -NoStart -Brief (Join-Path $T 'bl-brief.md'))
+    [System.IO.File]::AppendAllText((Join-Path $PWD 'loop/models.conf'), "LOOP_KNOWLEDGE=0`n"); git commit -qm 'knowledge off' -- loop/models.conf   # not in the environment: the runner passes it
+    $rc = BfRun @{ BF = $T; LOOP_CLAUDE_BIN = (Join-Path $T 'bin/bf_claude.py') } 'bf4.out'
+    $AL = BfArch bl
+    Check "knowledge: LOOP_KNOWLEDGE=0: no report, brief=on, the worker got LOOP_KNOWLEDGE=0 and no inlined block (rc=$rc)" {
+        $tp = BfText 'bl.S001.topic'
+        ($rc -eq 0) -and ((BfText 'bl.S001.stale') -ceq '<none>') -and (BfPy @((Join-Path $AL 'metrics.jsonl'), 'S001:on')) -and ((BfText 'bl.S001.know') -ceq '0') -and
+        -not ($tp -cmatch '(?m)^## Knowledge') -and $tp.Contains('- knowledge: map.md#k-app-py') } { $script:BfErr; BfText 'bl.S001.know'; $tp }
+    $ri = Invoke-KitScript (Join-Path $Here 'install.ps1') $App
+    Check "knowledge: a kit re-install, new_program and two archives left loop/knowledge/ as it was: same bytes, one commit, not ignored (rc=$($ri.Code))" {
+        ($ri.Code -eq 0) -and ([System.IO.File]::ReadAllText((Join-Path $PWD 'loop/knowledge/map.md')) -ceq $kmap) -and
+        ((@(Get-ChildItem -Force loop/knowledge -Name) -join ',') -ceq 'map.md') -and ((@(git log --format=%s -- loop/knowledge) -join ',') -ceq 'knowledge') -and
+        -not (git status --short -- loop/knowledge) -and -not (git check-ignore loop/knowledge/map.md) -and
+        -not ((Test-Path .gitignore) -and (Select-String -LiteralPath .gitignore -Pattern knowledge -Quiet)) } { $ri.Out; git log --format=%s -- loop/knowledge; git status --short }
+    Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
   }
   'parallel' {
     # 5c. kit 4.1 parallel mode in run_loop.ps1 (S005, FEATURES 5.5-5.7; the twins of selftest.sh section parallel):

@@ -521,3 +521,39 @@ test("rung names keep an agent prefix and group by agent (FEATURES § 6.7, S013)
   assert.equal(C.rungAgent("codex:gpt-6.2"), "codex");
   assert.equal(C.rungAgent("opus-high"), "claude");
 });
+
+test("rwMerge: sums and counts add up, ratios come from the sums (FEATURES § 17.4)", () => {
+  const a = { read_secs: 30, work_secs: 70, read_tokens: 100, work_tokens: 300, read_turns: 3, work_turns: 4, attempts: 1, rw_attempts: 1, rw_timed: 1, rw_pending: 0 };
+  const b = { read_secs: null, work_secs: null, read_tokens: 10, work_tokens: 30, attempts: 2, rw_attempts: 1, rw_timed: 0, rw_pending: 0 };
+  const m = C.rwMerge([a, b, null]);
+  assert.equal(m.read_secs, 30); assert.equal(m.read_tokens, 110); assert.equal(m.attempts, 3); assert.equal(m.rw_timed, 1);
+  assert.equal(m.read_pct_time, 0.3); assert.equal(m.read_pct_tokens, 110 / 440);
+  const e = C.rwMerge([]);
+  assert.equal(e.read_secs, null); assert.equal(e.read_pct_time, null); assert.equal(e.attempts, 0);
+});
+
+test("rwCell: empty, pending, n/a, partial star and tooltips", () => {
+  const fmt = (v) => "<" + v + ">";
+  assert.deepEqual(C.rwCell(null, "read_secs", "time", fmt), { text: "", title: "" });
+  assert.deepEqual(C.rwCell(C.rwMerge([]), "read_secs", "time", fmt), { text: "", title: "" });
+  assert.equal(C.rwCell({ attempts: 2, rw_pending: 1, read_secs: 5 }, "read_secs", "time", fmt).text, "…");
+  const none = C.rwMerge([{ attempts: 2 }]);
+  assert.equal(C.rwCell(none, "read_secs", "time", fmt).text, "n/a");
+  assert.equal(C.rwCell(none, null, "pct", null).text, "n/a");
+  const full = C.rwMerge([{ read_secs: 25, work_secs: 75, read_tokens: 50, work_tokens: 50, read_turns: 4, attempts: 1, rw_attempts: 1, rw_timed: 1 }]);
+  const c = C.rwCell(full, "read_secs", "time", fmt);
+  assert.equal(c.text, "<25>"); assert.match(c.title, /25 s · 4 turns/);
+  assert.equal(C.rwCell(full, null, "pct", null).text, "25 · 50");
+  const part = C.rwMerge([full, { attempts: 1 }]);
+  const p = C.rwCell(part, "read_tokens", "tokens", fmt);
+  assert.equal(p.text, "<50>*"); assert.match(p.title, /1 of 2 attempts have no transcript/);
+  assert.equal(C.rwCell(part, null, "pct", null).text, "25 · 50*");
+});
+
+test("colsParse: hidden columns kept, junk shows every column", () => {
+  const keys = ["state", "reading", "worktok"];
+  assert.deepEqual(C.colsParse(JSON.stringify({ reading: false, other: false }), keys), { state: true, reading: false, worktok: true });
+  for (const raw of [null, "", "{", "[]", "5", JSON.stringify({ reading: 0 })]) {
+    assert.deepEqual(C.colsParse(raw, keys), { state: true, reading: true, worktok: true });
+  }
+});

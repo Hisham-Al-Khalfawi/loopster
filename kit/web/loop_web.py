@@ -2,10 +2,12 @@
 """Loop web dashboard server (PLAN §§ 4-7, 10).
 
 A read-only HTTP server on 127.0.0.1 (port 8765 or --port) for every platform loop on this machine. Fixed
-routes only: "/", "/hub", "/hub.js", "/charts.js", "/drawer.js", "/alerts.js", "/editor.js", "/app.js", "/app.css" (static whitelist), "/api/platforms", "/api/snapshot?p=<id>",
+routes only: "/", "/hub", "/hub.js", "/charts.js", "/drawer.js", "/alerts.js", "/stale.js", "/editor.js", "/brief.js", "/app.js", "/app.css" (static whitelist), "/api/platforms", "/api/snapshot?p=<id>",
 "/api/tree?p=<id>" (ETag / 304), "/api/log?p=<id>&n=<lines>", "/api/step?p=<id>&program=<key>&step=<id>",
 "/api/series", "/api/series/projects", "/api/timeline" (CHARTS § 5: chart series, ETag / 304),
 "/api/undo-plan?p=<id>&step=<id>" (FEATURES § 4.5: the undo dry run),
+"/api/problems?p=<id>", "/api/deps?p=<id>[&program=<key>]" (FEATURES § 14.8: the problems model, the dependency graph),
+"/api/brief?p=<id>[&program=<key>]" (FEATURES § 15.5: a program's brief, read only, masked),
 "/api/hub/hosts", "/api/hub/platform?h=<host>&p=<id>" (FEATURES § 10: only with --hub; GET only, read over SSH by
 engine/hub.py). `--dump summary|platform <id>` prints the JSON a hub reads (scope also from SSH_ORIGINAL_COMMAND).
 `--remote-action` (FEATURES § 12.7) runs one hub control request read from stdin through the same route code, under
@@ -15,7 +17,7 @@ this machine's own `remote_control` cap; `POST /api/hub/action` (hub only, token
 POST "/api/cloud" (token; FEATURES § 12.5: Claude Code cloud sessions through engine/cloud.py).
 "/chat.js", "/api/chat?p=" (token-only read) and POST "/api/chat" (token; FEATURES § 12.8: the chat box through
 engine/chat.py).
-"/events?p=<id>" (Server-Sent Events: snapshot, log, tree, platforms, controls, chat (no text), heartbeat comment
+"/events?p=<id>" (Server-Sent Events: snapshot, log, tree, platforms, controls, chat (no text), ping heartbeat
 every 15 s).
 Platforms are discovered from tmux runner sessions, autostart crontab lines and a scan of $LOOP_WEB_ROOTS.
 A watcher polls each platform's fixed file set every 1 s only while that platform has SSE clients.
@@ -91,6 +93,7 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/charts.js": ("charts.js", "text/javascript; charset=utf-8"),
           "/drawer.js": ("drawer.js", "text/javascript; charset=utf-8"),
           "/alerts.js": ("alerts.js", "text/javascript; charset=utf-8"),
+          "/stale.js": ("stale.js", "text/javascript; charset=utf-8"),
           "/editor.js": ("editor.js", "text/javascript; charset=utf-8"),
           "/hub": ("hub.html", "text/html; charset=utf-8"),
           "/hub.js": ("hub.js", "text/javascript; charset=utf-8"),
@@ -98,6 +101,8 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/sessions.js": ("sessions.js", "text/javascript; charset=utf-8"),
           "/chat.js": ("chat.js", "text/javascript; charset=utf-8"),
           "/tokens.js": ("tokens.js", "text/javascript; charset=utf-8"),
+          "/depmap.js": ("depmap.js", "text/javascript; charset=utf-8"),
+          "/brief.js": ("brief.js", "text/javascript; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8")}
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
@@ -137,12 +142,16 @@ CONTROLS_MIN = (3, 7, 0)
 OLD_ACTIONS = ("stop", "resume", "autostart")
 REQUEST_ACTIONS = ("note", "append-step", "defer", "undefer", "queue-reorder", "queue-hold", "queue-release",
                    "queue-remove", "queue-restore", "queue-program", "save-defaults", "undo-step")
+PROBLEM_ACTIONS = ("retry-now", "resolve", "skip")  # FEATURES § 14.8: request actions on blocked steps (kit 4.2)
+REQUEST_ACTIONS += PROBLEM_ACTIONS
+PROBLEMS_UNSUPPORTED = "kit older than 4.2"
 SCHEDULE_ACTIONS = ("schedule-add", "schedule-cancel", "scheduler-start")
 FULL_ACTIONS = OLD_ACTIONS + ("stop-after-program", "pause", "release", "kill", "upgrade") + REQUEST_ACTIONS + (
     "request-cancel", "notify-test") + SCHEDULE_ACTIONS
 # Scheduled controls (FEATURES § 12.6, S035): shapes only; the platform's engine/scheduled.py checks the rest.
 SCHED_KINDS = {"pause-at": "time", "resume-at": "time", "start-at": "time", "pause-after-step": "step",
-               "stop-after-step": "step", "resume-after": "watch"}
+               "stop-after-step": "step", "resume-after": "watch",
+               "retry-now": "time", "resolve": "time", "skip": "time"}   # S023b: + step, reason (FEATURES § 14.7)
 SCHED_TIME_RE = re.compile(r"^([0-9]{9,11}|\+[0-9]{1,5}[mh]|[0-2]?[0-9]:[0-5][0-9]|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+Z-]{4,30})\Z")
 SCHED_RULE_RE = re.compile(r"^r[0-9a-f]{8}\Z")
 SCHED_PLAT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\Z")
@@ -192,7 +201,13 @@ SNAPSHOT_KEYS = (
     "remaining_projected_tokens", "eta_busy", "eta_wall", "wait_ratio", "next_steps", "build")
 # compact step rows of /api/tree (PLAN § 3): one list per step, field names sent once
 STEP_FIELDS = ("id", "state", "rung", "est_secs", "est_tokens", "secs", "tokens", "cost", "attempts",
-               "final_rung", "ended", "name")
+               "final_rung", "ended", "name",
+               # reading and working time (FEATURES § 17.5): the step sums, then what the cells' tooltips and the
+               # topic sums need (§ 17.4); a step's rw_source is transcript | partial | none
+               "read_secs", "work_secs", "read_tokens", "work_tokens", "rw_source",
+               "read_turns", "work_turns", "orient_secs", "orient_tokens", "rw_n", "rw_attempts", "rw_timed", "rw_pending")
+# step field -> its key in the step's § 17.4 level (rw_n = the level's attempts: every metrics record of the step)
+RW_STEP_FIELDS = dict((f, "attempts" if f == "rw_n" else f) for f in STEP_FIELDS[STEP_FIELDS.index("read_secs"):])
 NAME_MAX = 160
 
 # lib.sh status_facts with the lock probe replaced by the value the server already knows: never flock (PLAN § 6)
@@ -418,6 +433,9 @@ class Platform:
         self._tree = (None, None, None)  # (version, tree, payload bytes)
         self._avg = (None, None)  # (version, running program's overall averages row)
         self._recs = (None, [])  # (tree version, deduplicated metrics records of every program)
+        self._rw = None  # reading/working time cache (FEATURES § 17.3): {"rows", "retry", "sidecar"}, loaded lazily
+        self._rw_gen = 0  # bumped whenever the cache gains rows: part of the tree version
+        self._rw_pending = False  # attempts left uncomputed by the last fill (2 s budget)
         self._probe = (0, False)  # lib.sh probe result where /proc/locks and .lock.d are missing
         self._series_lock = threading.Lock()
         self._series = collections.OrderedDict()  # (args) -> (moving, time, body bytes), for _series_ver only
@@ -493,7 +511,7 @@ class Platform:
 
     def tree_version(self, active=None):
         active = self.runner_active() if active is None else active
-        keys = [_stat_key(p) for p in self.watched_files()] + ["active=%d" % bool(active)]
+        keys = [_stat_key(p) for p in self.watched_files()] + ["active=%d" % bool(active), "rw=%d" % self._rw_gen]
         return hashlib.sha1("|".join(keys).encode()).hexdigest()[:16]
 
     def facts(self, active):
@@ -551,9 +569,16 @@ class Platform:
             cur = S.read_kv(os.path.join(self.loop, ".state", "current")) or {}
             step = cur.get("step") if cur.get("program") == slug else None
         kit = kit_gate(self.loop)[0]
-        return {"id": self.id, "name": self.name, "root": self.root, "found": self.found, "runner_active": active,
-                "program": slug if steps else None, "step": step, "steps_done": sum(1 for s in steps if s["done"]),
-                "steps_total": len(steps), "kit_version": kit}
+        row = {"id": self.id, "name": self.name, "root": self.root, "found": self.found, "runner_active": active,
+               "program": slug if steps else None, "step": step, "steps_done": sum(1 for s in steps if s["done"]),
+               "steps_total": len(steps), "kit_version": kit}
+        if self.has_problems():  # FEATURES § 14.8: the overview's problem dot (red + amber, and red alone)
+            try:
+                c = _engine("problems").build(self.loop).get("counts") or {}
+                row.update(problems=c.get("red", 0) + c.get("amber", 0), problems_red=c.get("red", 0))
+            except Exception:  # noqa: BLE001 — a damaged state file never fails the list
+                pass
+        return row
 
     # ---- figures -----------------------------------------------------------------------------------------
     def status(self, active, now=None):
@@ -572,7 +597,83 @@ class Platform:
         snap["tokens"] = token_panel(self.records(version), st, snap["plan"], st.get("generated") or int(time.time()))
         snap["tree_version"] = version
         snap["log_offset"] = self.log_offset()
+        snap["problems"] = self.snapshot_problems(st)
         return snap
+
+    # ---- problems and dependencies (FEATURES § 14.8) -------------------------------------------------------
+    def has_problems(self):
+        """Kit 4.2 or later: the platform's loop/engine/problems.py exists (its own code is never imported)."""
+        return os.path.isfile(os.path.join(self.loop, "engine", "problems.py"))
+
+    def snapshot_problems(self, st):
+        """The snapshot's {"counts", "items"}: status.py's problem list (the kit's problems.py, no detail)."""
+        counts = {"red": 0, "amber": 0, "info": 0}
+        if not self.has_problems():
+            return {"counts": counts, "items": [], "unsupported": PROBLEMS_UNSUPPORTED}
+        items = st.get("problems") or []
+        for p in items:
+            if p.get("severity") in counts:
+                counts[p["severity"]] += 1
+        return {"counts": counts, "items": items}
+
+    def problems(self):
+        """GET /api/problems: the § 14.6 dict with `detail` (the kit's engine/problems.py on this loop)."""
+        if not self.has_problems():
+            return {"version": 1, "unsupported": PROBLEMS_UNSUPPORTED, "problems": []}
+        try:
+            return _engine("problems").build(self.loop)
+        except Exception:  # noqa: BLE001 — a damaged state file never fails the page
+            raise ChildFailed(500, "the problems of this loop could not be read")
+
+    def deps_model(self, prog):
+        """(graph, display state per id, [problems] per id, facts) of a tree program (its key came from the tree)."""
+        dp = _engine("deps")
+        key = prog["key"]
+        origin = "active" if key.startswith("active:") else "queued" if key.startswith("q:") else "archived"
+        per = {}
+        if origin == "active" and self.has_problems():
+            g, states, _, facts = dp.view_model(self.loop)
+            for p in self.problems().get("problems") or []:
+                if p.get("step"):
+                    per.setdefault(p["step"], []).append(p["id"])
+            return g, states, per, facts
+        try:
+            with open(self.tasks_path(key), encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            raise NotFound("unknown program")
+        g = dp.Graph(text)
+        states = {s.id: "done" if origin == "archived" else g.state(s.id) for s in g.steps}
+        return g, states, per, {"origin": origin, "blocked": [], "running": [], "skip_ahead": False}
+
+    def program(self, key=None):
+        _, tree, _ = self.tree()
+        progs = tree["programs"]
+        prog = next((p for p in progs if (p["key"] == key if key else p["key"].startswith("active:"))), None)
+        if prog is None:
+            raise NotFound("unknown program" if key else "no active program")
+        return prog
+
+    def deps(self, key=None):
+        """GET /api/deps: the § 14.1 graph JSON of a program, each step with its display state and `problem`."""
+        prog = self.program(key)
+        g, states, per, facts = self.deps_model(prog)
+        obj = _engine("deps").view_json(g, states, facts)
+        for s in obj["steps"]:
+            s["problem"] = (per.get(s["id"]) or [None])[0]
+        obj["key"] = prog["key"]
+        return obj
+
+    def step_deps(self, prog, step_id):
+        """/api/step `deps`: direct (reduced) dependencies and dependents with their states, the closure size and
+        the step's problem ids; None when the step is not in the graph."""
+        g, states, per, _ = self.deps_model(prog)
+        if g.kind(step_id) is None:
+            return None
+        down = [s.id for s in g.steps if step_id in g.deps(s.id)]
+        return {"kind": g.kind(step_id), "depends_on": [{"id": d, "state": states[d]} for d in g.deps(step_id)],
+                "holds_up": [{"id": d, "state": states[d]} for d in down],
+                "holds_up_total": len(g.dependents(step_id)), "problems": per.get(step_id, [])}
 
     def records(self, version):
         """Every metrics record (active + archived programs), deduplicated as kit/dashboard.py does; cached per
@@ -601,27 +702,110 @@ class Platform:
         self._recs = (version, rows)
         return rows
 
+    # ---- reading and working time (FEATURES § 17.3) -----------------------------------------------------
+    RW_BUDGET = 2.0  # seconds of transcript reading per tree rebuild
+
+    def rw_cache_path(self):
+        return os.path.join(state_dir(), "readwork", "%s.json" % self.id)
+
+    def _rw_load(self):
+        """the cache file once per server run; its rw_source "none" rows are tried again once (§ 17.3)"""
+        if self._rw is not None:
+            return self._rw
+        rows = {}
+        try:
+            with open(self.rw_cache_path(), encoding="utf-8") as f:
+                doc = json.load(f)
+            if isinstance(doc, dict) and doc.get("version") == 1 and isinstance(doc.get("rows"), dict):
+                rows = {k: v for k, v in doc["rows"].items() if isinstance(v, dict) and v.get("rw_source")}
+        except (OSError, ValueError):
+            rows = {}
+        retry = {k for k, v in rows.items() if v.get("rw_source") == "none"}
+        self._rw = {"rows": rows, "retry": retry, "sidecar": (None, {})}
+        return self._rw
+
+    def _rw_sidecar(self):
+        """the platform's own loop/readwork.jsonl (read only), re-read when it changes"""
+        c = self._rw_load()
+        path = os.path.join(self.loop, S.lm.RW_SIDECAR)
+        key = _stat_key(path)
+        if c["sidecar"][0] != key:
+            c["sidecar"] = (key, S.lm.load_sidecar(self.loop) if os.path.isfile(path) else {})
+        return c["sidecar"][1]
+
+    def _rw_save(self):
+        path = self.rw_cache_path()
+        try:
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            write_private(path, json.dumps({"version": 1, "rows": self._rw["rows"]}, sort_keys=True,
+                                           separators=(",", ":")))
+        except OSError:
+            pass  # the cache is an optimisation: the next rebuild computes the rows again
+
+    def rw_fill(self, records, budget=None):
+        """compute the fields of attempts that neither their metrics line, the sidecar nor the cache holds,
+        newest first, for at most BUDGET seconds; True when the cache gained rows (the tree version moves)"""
+        c = self._rw_load()
+        side = self._rw_sidecar()
+        budget = self.RW_BUDGET if budget is None else budget
+        t0, changed, pending = time.monotonic(), False, False
+        for r in reversed(S.lm.rw_candidates(records)):
+            k = S.lm.rw_key(r)
+            if S.lm.rw_of(r) or k in side or (k in c["rows"] and k not in c["retry"]):
+                continue
+            if time.monotonic() - t0 >= budget:
+                pending = True
+                break
+            c["rows"][k] = S.lm.rw_compute(r)
+            c["retry"].discard(k)
+            changed = True
+        self._rw_pending = pending
+        if changed:
+            self._rw_gen += 1
+            self._rw_save()
+        return changed
+
+    def readwork(self, records):
+        """{"<session id>@<started>": nine fields} for RECORDS: metrics line, then sidecar, then cache; an
+        attempt not computed yet is absent (shown as "…")"""
+        c, side, out = self._rw_load(), self._rw_sidecar(), {}
+        for r in S.lm.rw_candidates(records):
+            k = S.lm.rw_key(r)
+            f = S.lm.rw_of(r) or side.get(k) or c["rows"].get(k)
+            if f is not None:
+                out[k] = f
+        return out
+
     def tree(self):
         """(version, tree dict, JSON bytes), rebuilt only when the version changed."""
         with self._lock:
             active = self.runner_active()
             version = self.tree_version(active)
+            if self._tree[0] == version and not self._rw_pending:
+                return self._tree
+            if self.rw_fill(self.records(version)):  # § 17.3: at most 2 s of transcripts per rebuild
+                version = self.tree_version(active)
             if self._tree[0] == version:
                 return self._tree
             now = int(time.time())
             st = self.status(active, now) or {}
-            tree = model.build_tree(self.loop, runner_active=active, now=now)
+            tree = model.build_tree(self.loop, runner_active=active, now=now,
+                                    rw=self.readwork(self.records(version)))
             aggs = model.aggregates(tree, self.loop, now=now,
                                     projected_finish=(st.get("build") or {}).get("projected_finish"), status=st)
             programs = []
             for p in tree["programs"]:
                 phases = [{"key": ph["key"], "name": ph["name"], "context": ph["context"],
-                           "steps": [[(s.get(f) or "")[:NAME_MAX] if f == "name" else s.get(f) for f in STEP_FIELDS]
-                                     for s in ph["steps"]]} for ph in p["phases"]]
-                programs.append({"key": p["key"], "slug": p["slug"], "state": p["state"], "title": p["title"],
-                                 "figures": p["figures"], "phases": phases})
+                           "steps": [[(s.get(f) or "")[:NAME_MAX] if f == "name" else
+                                      (s.get("rw") or {}).get(RW_STEP_FIELDS[f]) if f in RW_STEP_FIELDS else s.get(f) for f in STEP_FIELDS]
+                                     for s in ph["steps"]], "rw": ph.get("rw")} for ph in p["phases"]]
+                programs.append(dict({"key": p["key"], "slug": p["slug"], "state": p["state"], "title": p["title"],
+                                      "figures": p["figures"], "phases": phases},
+                                     **({"brief": True} if p.get("brief") else {})))   # § 15.5 "Brief" button
             wire = {"version": version, "prefix": tree["prefix"], "step_fields": list(STEP_FIELDS),
-                    "programs": programs, "owner_queue": model.owner_queue(self.loop)[-200:], "status": {k: v for k, v in st.items() if k not in SNAPSHOT_KEYS or k == "build"},
+                    "programs": programs, "owner_queue": model.owner_queue(self.loop)[-200:],
+                    "status": {k: v for k, v in st.items()
+                               if (k not in SNAPSHOT_KEYS or k == "build") and k not in ("problems", "problems_tz")},
                     "aggregates": aggs,
                     # parallel mode (FEATURES § 5.7): every running attempt beside the snapshot's `current`
                     "running": model.running_attempts(self.loop, st.get("program")) if active else []}
@@ -724,6 +908,39 @@ class Platform:
     def log(self, n):
         return {"events": model.last_events(os.path.join(self.loop, "loop.log"), n), "offset": self.log_offset()}
 
+    def brief(self, key=None):
+        """GET /api/brief (FEATURES § 15.5): the program's brief read only, every text masked; NotFound (404)
+        when the program has none; `unsupported` for a loop without loop/engine/brief.py (kit older than 4.2)."""
+        if not os.path.isfile(os.path.join(self.loop, "engine", "brief.py")):
+            return {"version": 1, "unsupported": PROBLEMS_UNSUPPORTED}
+        prog = self.program(key)
+        pkey = prog["key"]   # came from the tree (archive dir names, queue file names), never from the request
+        origin = "active" if pkey.startswith("active:") else "queued" if pkey.startswith("q:") else "archived"
+        br = _engine("brief")
+        tasks = self.tasks_path(pkey)
+        found = br.program_brief(self.root, tasks, origin)
+        if not found:
+            raise NotFound("this program has no brief")
+        path, shown = found
+        try:
+            with open(tasks, encoding="utf-8", errors="replace") as f:
+                tasks_text = f.read()
+            with open(path, encoding="utf-8", errors="replace") as f:
+                b = br.parse(f.read())
+            obj = br.view(br.Ctx(self.root), b, shown, tasks_text=tasks_text)
+        except (OSError, ValueError):
+            raise ChildFailed(500, "the brief of this program could not be read")
+        mask = _engine("sessions").mask
+        env = dict(os.environ)
+        m = lambda t: mask(t, env) if isinstance(t, str) else t   # noqa: E731
+        for k in ("built", "shared", "file"):
+            obj[k] = m(obj[k])
+        obj["not_applicable"] = [m(x) for x in obj["not_applicable"]]
+        obj["sources"] = [{k: m(v) for k, v in src.items()} for src in obj["sources"]]
+        obj["topics"] = [{k: m(v) for k, v in t.items()} for t in obj["topics"]]
+        obj["key"] = pkey
+        return obj
+
     def tasks_path(self, key):
         if key.startswith("a:"):
             return os.path.join(self.loop, "archive", key[2:], "TASKS.md")
@@ -754,9 +971,14 @@ class Platform:
             else:
                 inside = False
         commits = model.map_commits(model.git_commits(self.root), tree["programs"]).get(skey, [])
-        return {"program": program_key, "step": step_id, "row": row, "text": "\n".join(lines),
+        try:
+            deps = self.step_deps(prog, step_id)
+        except NotFound:
+            deps = None
+        return {"program": program_key, "step": step_id, "row": row, "text": "\n".join(lines), "deps": deps,
                 "progress": model.program_progress(self.loop, prog).get(skey, []),
-                "attempts": model.step_attempts(self.loop, prog, step_id),
+                "attempts": model.step_attempts(self.loop, prog, step_id,
+                                                rw=self.readwork(self.records(self.tree_version()))),
                 "commits": [{"sha": c["sha"], "time": c["t"], "subject": c["subject"]} for c in commits]}
 
 
@@ -791,17 +1013,21 @@ class Watch:
         self.keys = self.log_key = self.tail = self.last = self.version = None
         self.ctl = {}
         self.chat = None
+        self.checked = None  # time.time() of the last finished tick (sent in `ping`: a stuck watcher shows)
 
     def log_path(self):
         return os.path.join(self.plat.loop, "loop.log")
 
     def state(self, locks=None):
         active = self.plat.runner_active(locks)
-        files = self.plat.watched_files() + [D.PLAN_FILE]
+        # the problems' own inputs (FEATURES § 14.8): a new, changed or ended problem broadcasts a snapshot
+        st = os.path.join(self.plat.loop, ".state")
+        files = self.plat.watched_files() + [D.PLAN_FILE, os.path.join(st, "wait"), os.path.join(st, "blocked.json")]
         return (tuple(_stat_key(f) for f in files), active), _stat_key(self.log_path())
 
     def start(self, snap):
         """Baseline at the first client: the keys now, the log tail at the snapshot's offset."""
+        self.checked = snap.get("generated") or time.time()
         self.keys, self.log_key = self.state()
         self.ctl = self.plat.controls_keys()
         self.chat = self.chat_key()
@@ -929,6 +1155,7 @@ class Hub:
             for plat in plats:
                 try:
                     plat.watch.tick(locks)
+                    plat.watch.checked = time.time()
                 except Exception:  # one bad platform or file must not stop the others
                     pass
             if time.time() - self._disc >= REDISCOVER_LIVE:
@@ -1012,7 +1239,14 @@ class Registry:
 
 def write_token(path, token):
     """Write `token` to `path` atomically; the file never exists with a mode wider than 0600."""
-    tmp = os.path.join(os.path.dirname(path), ".token.%d.tmp" % os.getpid())
+    write_private(path, token + "\n", ".token")
+
+
+def write_private(path, text, tmp_prefix=None):
+    """Write TEXT to PATH atomically; the file never exists with a mode wider than 0600 (owner-only ACL on
+    Windows)."""
+    tmp = os.path.join(os.path.dirname(path), "%s.%d.%d.tmp" % (
+        tmp_prefix or "." + os.path.basename(path), os.getpid(), threading.get_ident()))
     try:
         os.unlink(tmp)
     except FileNotFoundError:
@@ -1027,7 +1261,7 @@ def write_token(path, token):
             fd = os.open(tmp, os.O_WRONLY | os.O_TRUNC | loop_os.O_BINARY)
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             fd = None
-            f.write(token + "\n")
+            f.write(text)
         loop_os.replace(tmp, path)
     except BaseException:
         if fd is not None:
@@ -1951,7 +2185,9 @@ class Handler(BaseHTTPRequestHandler):
         if not full and action not in OLD_ACTIONS:
             raise Conflict(needs_kit(ver))
         confirm = data.get("confirm")
-        if action in ("kill", "defer", "undo-step"):
+        if action in PROBLEM_ACTIONS and not plat.has_problems():
+            raise Conflict("problem actions need kit 4.2 on this platform")
+        if action in ("kill", "defer", "undo-step", "skip"):
             step = ctl_match(args.get("step"), CTL_STEP_RE, "step")
             if confirm != step:
                 raise field_error("type the step id to confirm", "confirm")
@@ -2074,6 +2310,14 @@ class Handler(BaseHTTPRequestHandler):
         form = SCHED_KINDS[kind]
         if not isinstance(vals, list) or len(vals) != (2 if form == "watch" else 1):
             raise field_error("args must be a list of %d value(s)" % (2 if form == "watch" else 1), "args")
+        opts = ["--json"]
+        for k in ("step", "reason"):
+            if args.get(k) is not None and kind not in PROBLEM_ACTIONS:
+                raise field_error(k + " is for retry-now, resolve and skip only", k)
+        if args.get("step") is not None:
+            opts.append("--step=" + ctl_match(args["step"], CTL_STEP_RE, "step"))
+        if args.get("reason") is not None:
+            opts.append("--reason=" + ctl_text(args["reason"], "reason", 200))
         if form == "time":
             pos = [ctl_match(vals[0], SCHED_TIME_RE, "time")]
         elif form == "step":
@@ -2083,7 +2327,6 @@ class Handler(BaseHTTPRequestHandler):
             if not (isinstance(target, str) and (CTL_STEP_RE.match(target) or CTL_SLUG_RE.match(target))):
                 raise field_error("bad step or program", "target")
             pos = [ctl_match(vals[0], SCHED_PLAT_RE, "platform"), target]
-        opts = ["--json"]
         forms = [k for k in ("hours", "until", "indefinite") if args.get(k) not in (None, False)]
         if forms and not kind.startswith("pause-"):
             raise field_error("hours, until and indefinite are for the pause kinds only", forms[0])
@@ -2174,6 +2417,11 @@ class Handler(BaseHTTPRequestHandler):
         elif action in ("defer", "undefer"):
             cli.append("--step=" + ctl_match(args.get("step"), CTL_STEP_RE, "step"))
             if action == "defer" and args.get("reason") not in (None, ""):
+                cli.append("--reason=" + ctl_text(args.get("reason"), "reason", 200))
+        elif action in PROBLEM_ACTIONS:  # FEATURES § 14.7: controls.py gives the refusal texts (exit 2 → 400)
+            if action != "retry-now" or args.get("step") not in (None, ""):
+                cli.append("--step=" + ctl_match(args.get("step"), CTL_STEP_RE, "step"))
+            if action != "retry-now" and args.get("reason") not in (None, ""):
                 cli.append("--reason=" + ctl_text(args.get("reason"), "reason", 200))
         elif action == "undo-step":  # FEATURES § 4.5: the platform's controls.py checks refusals 1–8
             cli.append("--step=" + ctl_match(args.get("step"), CTL_STEP_RE, "step"))
@@ -2592,8 +2840,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(plat.log(n))
 
     def events(self, q):
-        """SSE stream (PLAN § 5): `retry`, a first `snapshot`, then what the watcher sends; a `: hb` comment every
-        HEARTBEAT s. A failed write ends the stream and drops the client."""
+        """SSE stream (PLAN § 5): `retry`, a first `snapshot`, then what the watcher sends; a `ping` event
+        {t: server time, checked: the watcher's last finished check} every HEARTBEAT s (4.1 S058: a named event
+        reaches the page's JavaScript, a comment does not, so the page can tell a half-open connection). A failed
+        write ends the stream and drops the client."""
         plat = self.platform(q)
         snap = plat.snapshot()
         self.close_connection = True
@@ -2611,18 +2861,40 @@ class Handler(BaseHTTPRequestHandler):
         hub.add(plat, client, snap)
         try:
             self.wfile.write(b"retry: 3000\n\n" + sse("snapshot", _json(snap)))
+            ping_at = time.monotonic() + HEARTBEAT
             while client.alive and not hub.closing.is_set():
-                try:
-                    event, data = client.q.get(timeout=HEARTBEAT)
+                try:  # a ping every HEARTBEAT s, also while other events flow
+                    event, data = client.q.get(timeout=max(0.05, ping_at - time.monotonic()))
+                    self.wfile.write(sse(event, data))
                 except queue.Empty:
-                    self.wfile.write(b": hb\n\n")
-                    continue
-                self.wfile.write(sse(event, data))
+                    pass
+                if time.monotonic() >= ping_at:
+                    ping_at = time.monotonic() + HEARTBEAT
+                    checked = plat.watch.checked
+                    self.wfile.write(sse("ping", _json({"t": round(time.time(), 1),
+                                                        "checked": round(checked, 1) if checked else None})))
         except OSError:  # client gone
             pass
         finally:
             client.alive = False
             hub.remove(plat, client)
+
+    def api_problems(self, q):
+        self.send_json(self.platform(q).problems())
+
+    def api_deps(self, q):
+        plat = self.platform(q)
+        program = one(q, "program")
+        if program is not None and not re.match(r"^(a|q|active):[A-Za-z0-9._-]{1,200}$", program):
+            raise BadRequest("bad program")
+        self.send_json(plat.deps(program))
+
+    def api_brief(self, q):
+        plat = self.platform(q)
+        program = one(q, "program")
+        if program is not None and not re.match(r"^(a|q|active):[A-Za-z0-9._-]{1,200}$", program):
+            raise BadRequest("bad program")
+        self.send_json(plat.brief(program))
 
     def api_step(self, q):
         plat = self.platform(q)
@@ -3092,6 +3364,7 @@ def old_kit_view(plat):
 
 ROUTES = {"/api/notify": Handler.api_notify, "/api/platforms": Handler.api_platforms, "/api/config": Handler.api_config, "/api/snapshot": Handler.api_snapshot,
           "/api/tree": Handler.api_tree, "/api/log": Handler.api_log, "/api/step": Handler.api_step,
+          "/api/problems": Handler.api_problems, "/api/deps": Handler.api_deps, "/api/brief": Handler.api_brief,
           "/events": Handler.events, "/api/controls": Handler.api_controls, "/api/policy": Handler.api_policy,
           "/api/series": Handler.api_series, "/api/series/projects": Handler.api_series_projects,
           "/api/timeline": Handler.api_timeline, "/api/undo-plan": Handler.api_undo_plan,
@@ -3127,7 +3400,7 @@ ROUTE_PERMS = {
     "GET /api/timeline": "none", "GET /api/notify": "none", "GET /api/controls": "none", "GET /api/policy": "none",
     "GET /api/schedule": "none", "GET /api/undo-plan": "none", "GET /events": "none", "GET /api/drafts": "none",
     "GET /api/draft": "none", "GET /api/draft/base": "none", "GET /api/templates": "none",
-    "GET /api/template": "none", "GET /api/permissions": "none",
+    "GET /api/template": "none", "GET /api/permissions": "none", "GET /api/problems": "none", "GET /api/deps": "none", "GET /api/brief": "none",
     "GET /api/hub/hosts": "none", "GET /api/hub/platform": "none",  # accounts/sessions parts: sessions.view
     "GET /api/accounts": "sessions.view", "GET /api/sessions": "sessions.view",
     "GET /api/sessions/events": "sessions.view", "GET /api/cloud": "sessions.view",
@@ -3394,6 +3667,9 @@ def dump_row(plat, locks):
     run = [r.get("id") for r in snap.get("running") or [] if isinstance(r, dict) and r.get("id")]
     row.update({"running": run or row["running"], "wait": snap.get("wait"), "pace": snap.get("pace"),
                 "finish": snap.get("eta_busy")})
+    pr = snap.get("problems") or {}
+    if pr.get("counts") and not pr.get("unsupported"):  # FEATURES § 14.10: red + amber, and red alone
+        row.update(problems=pr["counts"]["red"] + pr["counts"]["amber"], problems_red=pr["counts"]["red"])
     return row
 
 
@@ -3487,10 +3763,15 @@ def hub_label():
     return re.sub(r"[^A-Za-z0-9._-]", "-", socket.gethostname())[:40] or "hub"
 
 
+NO_HUB_PROBLEMS = "retry-now, resolve and skip are not hub verbs: the hub shows problems read only"
+
+
 def hub_precheck(args, confirm, verb=None):
     """The hub's own check before anything is sent (FEATURES § 12.7): the local routes' regexes for the
     argument names they share; free text only by size. BadRequest on a bad shape. `draft-submit`'s target is
     the editor's (queue, running, queued:<file>), not a step or phase id."""
+    if verb == "schedule-add" and args.get("kind") in PROBLEM_ACTIONS:
+        raise field_error(NO_HUB_PROBLEMS, "kind")
     for k, rx in HUB_ARG_RES.items():
         if k in args:
             v = args[k]
@@ -3611,6 +3892,8 @@ def _remote_run(raw, env, roots, row):
     confirm = req.get("confirm")
     if confirm is not None and (not isinstance(confirm, str) or len(confirm) > CONFIRM_MAX):
         return _remote_fail(400, "bad confirm", "confirm")
+    if verb == "schedule-add" and args.get("kind") in PROBLEM_ACTIONS:
+        return _remote_fail(403, NO_HUB_PROBLEMS, "kind")
     cap = remote_cap()
     if not H.verb_allowed(verb, cap):
         return _remote_fail(403, "remote control is off on this machine" if cap == "off" else

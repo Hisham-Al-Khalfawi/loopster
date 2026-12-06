@@ -134,13 +134,16 @@ Test-Case 'run_loop outcome: environment faults back off and retry on the same r
 }
 
 Test-Case 'run_loop outcome: a stuck step gets a diagnose step; a stuck diagnosis defers it and its dependents' {
-    $steps = "- [ ] **S001** {rung:sonnet-high est:5m tok:1M} one. Verify: true`n  - Dependents: S002`n" +
-        "- [ ] **S002** {rung:opus-high est:9m tok:2M} two. Verify: true`n- [ ] **S003** {rung:sonnet-high est:5m tok:1M} three. Verify: true`n"
+    # kit 4.2 (FEATURES 14.1): S002 depends on S001 through the old Dependents line, S003 on S002 through the
+    # graph (after:S002), so both are deferred; S004 (par) depends on nothing and runs.
+    $steps = "- [ ] **S001** {rung:sonnet-high est:5m tok:1M par} one. Verify: true`n  - Dependents: S002`n" +
+        "- [ ] **S002** {rung:opus-high est:9m tok:2M par} two. Verify: true`n- [ ] **S003** {rung:sonnet-high est:5m tok:1M after:S002} three. Verify: true`n" +
+        "- [ ] **S004** {rung:sonnet-high est:5m tok:1M par} four. Verify: true`n"
     $x = Invoke-Both 'oc stuck' -Steps $steps -Attempts @(@{ marker = 'LOOP_STUCK' }, @{ marker = 'LOOP_STUCK' }, @{ tick = $true; marker = 'STEP_DONE {step}' })
     Assert-True ($x.Msgs -contains 'step S001 stuck (worker printed LOOP_STUCK); inserted S001dx before it') 'diagnose inserted'
-    Assert-Line $x.Msgs '^--- iteration 2 \[fix-prog\]: step S001dx \(4 unchecked\) on [a-z]+-[a-z]+, attempt 1 ---$' 'diagnose step runs next'
+    Assert-Line $x.Msgs '^--- iteration 2 \[fix-prog\]: step S001dx \(5 unchecked\) on [a-z]+-[a-z]+, attempt 1 ---$' 'diagnose step runs next'
     Assert-True ($x.Msgs -contains 'step S001 stuck (worker printed LOOP_STUCK): diagnosis S001dx stuck') 'defer reason'
-    Assert-True ($x.Msgs -contains 'deferred: S001 S001dx S002') 'deferred list'
+    Assert-True ($x.Msgs -contains 'deferred: S001 S001dx S002 S003') 'deferred list'
     $subj = @(git -C $x.Root log --format=%s)
     Assert-True ($subj -contains 'chore(loop): diagnose S001') 'diagnose commit'
     Assert-True ($subj -contains 'chore(loop): defer S001') 'defer commit'
@@ -153,10 +156,12 @@ Test-Case 'run_loop outcome: a stuck step gets a diagnose step; a stuck diagnosi
     Assert-Equal '  - Dependents: S002' $t[$j + 1]
     Assert-Equal "  - Deferred ${today}: diagnosis S001dx stuck" $t[$j + 2] 'deferred line after the notes'
     Assert-True ($t -contains "  - Deferred ${today}: depends on deferred S001") 'dependent deferred'
-    Assert-True (@($t | Where-Object { $_ -like '- `[x`] `*`*S003`*`* *' }).Count -eq 1) 'runner moved on to S003'
+    $k = [array]::IndexOf($t, ($t | Where-Object { $_ -like '- `[~`] `*`*S003`*`* *' }))
+    Assert-Equal "  - Deferred ${today}: depends on deferred S001" $t[$k + 1] 'graph dependent S003 deferred'
+    Assert-True (@($t | Where-Object { $_ -like '- `[x`] `*`*S004`*`* *' }).Count -eq 1) 'runner moved on to S004'
     $q = Get-TaskLines (Join-Path $x.Root 'loop/OWNER_QUEUE.md')
     Assert-Equal '# Owner queue' $q[0]
-    Assert-Equal "- $today $([char]0xB7) one. Verify: true $([char]0xB7) fix-prog S001 $([char]0xB7) owner: review the deferred step, its diagnosis S001dx and dependents S002 $([char]0xB7) meanwhile: 0/4 steps of fix-prog completed; the runner moved on" $q[-1] 'owner-queue line'
+    Assert-Equal "- $today $([char]0xB7) one. Verify: true $([char]0xB7) fix-prog S001 $([char]0xB7) owner: review the deferred step, its diagnosis S001dx and dependents S002 S003 $([char]0xB7) meanwhile: 0/5 steps of fix-prog completed; the runner moved on" $q[-1] 'owner-queue line'
     Assert-Equal 'clean' $(if ($null -eq (git -C $x.Root status --porcelain)) { 'clean' } else { 'dirty' }) 'tree clean'
 }
 

@@ -5,7 +5,7 @@ Append-only. One entry per worker session, newest at the bottom. Never edit or d
 Entry format (at most 10 lines, not counting `Defect:` lines):
 
 ```
-### <step id> — <DONE | INCOMPLETE | CONTINUE | WAITING | FAILED | ENV_FAULT | STUCK> — <YYYY-MM-DD HH:MM UTC>
+### <step id> — <DONE | INCOMPLETE | CONTINUE | WAITING | FAILED | ENV_FAULT | STUCK | BLOCKED | UNBLOCKED> — <YYYY-MM-DD HH:MM UTC>
 - Did: <what changed, files>
 - Verified: <commands run and their result, e.g. "go test … -run TestX → ok">
 - Commit: <short sha or "none">
@@ -14,5 +14,7 @@ Entry format (at most 10 lines, not counting `Defect:` lines):
 ```
 
 `INCOMPLETE` / `CONTINUE` / `WAITING` / `ENV_FAULT` / `STUCK` entries must name the modified files, what is left, and the next command to run.
+
+`BLOCKED` / `UNBLOCKED` entries are written by the runner, never by a worker: a step set aside after it could not proceed for `LOOP_BLOCK_AFTER` (its parked files and the steps it holds up), and its return. They are not attempts and never count toward the attempt cap.
 
 ---

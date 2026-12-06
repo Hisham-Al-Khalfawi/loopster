@@ -267,8 +267,8 @@ Usage text at the top of `kit/new_program.sh`:
 ```text
 Hand a new program (a steps file) to the autonomous loop, then make sure the runner is going.
 
-  loop/new_program.sh <slug> <steps-file> [--no-start]
-  loop/new_program.sh --check <steps-file>     (kit 3.7: validate only; installs and queues nothing)
+  loop/new_program.sh <slug> <steps-file> [--no-start] [--brief <file>]
+  loop/new_program.sh --check <steps-file> [--brief <file>]     (kit 3.7: validate only; installs and queues nothing)
 
 <slug>        kebab-case program name (archive folder name, commit messages)
 <steps-file>  markdown in the loop/TASKS.template.md format (header + `- [ ] **S001** …` steps)
@@ -276,6 +276,8 @@ Hand a new program (a steps file) to the autonomous loop, then make sure the run
 No active program (or the active one is finished): the file becomes loop/TASKS.md with a fresh
 loop/PROGRESS.md, committed. Otherwise it is queued in loop/queue/ and starts automatically
 when the programs before it finish. Then loop/start.sh runs unless --no-start.
+--brief <file> (kit 4.2, FEATURES § 15.3): the program's brief, checked by loop/engine/brief.py check; it goes
+to loop/briefs/<slug>.md (queued: loop/queue/briefs/<slug>.md) and a `Brief:` line into the TASKS header.
 ```
 
 Usage text at the top of `kit/win/new_program.ps1`:
@@ -284,12 +286,14 @@ Usage text at the top of `kit/win/new_program.ps1`:
 Hand a new program (a steps file) to the autonomous loop, then make sure the runner is going (kit 4.0):
 the counterpart of loop/new_program.sh, with the same messages and exit codes.
 
-  loop/new_program.ps1 <slug> <steps-file> [-NoStart]
-  loop/new_program.ps1 -Check <steps-file>      (validate only; installs and queues nothing)
+  loop/new_program.ps1 <slug> <steps-file> [-NoStart] [-Brief <file>]
+  loop/new_program.ps1 -Check <steps-file> [-Brief <file>]      (validate only; installs and queues nothing)
 
 No active program (or the active one is finished): the file becomes loop/TASKS.md with a fresh
 loop/PROGRESS.md, committed. Otherwise it is queued in loop/queue/ and starts automatically when the programs
-before it finish. Then loop/start.ps1 runs unless -NoStart. The bash spellings --check and --no-start work too.
+before it finish. Then loop/start.ps1 runs unless -NoStart. The bash spellings --check, --no-start and --brief
+work too. -Brief <file> (kit 4.2, FEATURES 15.3): the program's brief, checked by loop/engine/brief.py check; it goes
+to loop/briefs/<slug>.md (queued: loop/queue/briefs/<slug>.md) and a `Brief:` line into the TASKS header.
 ASCII only.
 ```
 
@@ -393,8 +397,9 @@ positional arguments:
     release             end a pause
     kill                kill the running step now
     upgrade             install the newer machine kit at the next step or program boundary
-    schedule            pause, stop, resume or start the runner at a time or after a step:
-                        add|list|cancel|due (schedule --help)
+    schedule            pause, stop, resume or start the runner at a time or after a step, or
+                        retry, resolve or skip a blocked step at a time: add|list|cancel|due
+                        (schedule --help)
     get                 print the effective value of KEY
     set                 set KEY to VALUE in the overlay (validated)
     unset               remove KEY from the overlay
@@ -587,14 +592,14 @@ usage: controls.py request [-h] [--step STEP] [--order ORDER [ORDER ...]] [--ent
                            [--slug SLUG] [--keys KEYS [KEYS ...]] [--sha256 SHA256] [--context]
                            [--text TEXT] [--text-file TEXT_FILE] [--reason REASON] [--force]
                            [--source {web,cli}] [--actor ACTOR] [--no-apply] [--json]
-                           {note,append-step,defer,undefer,undo-step,queue-reorder,queue-hold,queue-release,queue-remove,queue-restore,queue-program,queue-edit,save-defaults}
+                           {note,append-step,defer,undefer,undo-step,queue-reorder,queue-hold,queue-release,queue-remove,queue-restore,queue-program,queue-edit,save-defaults,retry-now,resolve,skip}
 
 positional arguments:
-  {note,append-step,defer,undefer,undo-step,queue-reorder,queue-hold,queue-release,queue-remove,queue-restore,queue-program,queue-edit,save-defaults}
+  {note,append-step,defer,undefer,undo-step,queue-reorder,queue-hold,queue-release,queue-remove,queue-restore,queue-program,queue-edit,save-defaults,retry-now,resolve,skip}
 
 options:
   -h, --help            show this help message and exit
-  --step STEP           step id (note, defer, undefer)
+  --step STEP           step id (note, defer, undefer, retry-now, resolve, skip)
   --order ORDER [ORDER ...]
                         queue-reorder: every queued entry, in the new order
   --entry ENTRY         queue-hold|release|remove|restore: the queue file name
@@ -605,7 +610,7 @@ options:
   --context             note: at the end of '## Context loading'
   --text TEXT           note or step text (else --text-file, else stdin)
   --text-file TEXT_FILE
-  --reason REASON       defer, undo-step: why (at most 200 characters)
+  --reason REASON       defer, undo-step, resolve, skip: why (at most 200 characters)
   --force               undo-step: override the refusals for later steps on the same files and
                         done inserted steps
   --source {web,cli}
@@ -750,12 +755,13 @@ options:
 ```text
 usage: controls.py schedule [-h] add|list|cancel|due ...
 
-Scheduled controls: pause, stop, resume or start the runner later.
+Scheduled controls: pause, stop, resume or start the runner later; retry, resolve or skip a
+blocked step at a time.
 
 positional arguments:
   add|list|cancel|due
     add                add a rule: pause-at | pause-after-step | stop-after-step | resume-at |
-                       start-at | resume-after
+                       start-at | resume-after | retry-now | resolve | skip
     list               pending rules (--all: also fired, failed, cancelled, expired, missed)
     cancel             cancel a pending rule (or --all)
     due                the due rules (runner and tests); --fire fires them
@@ -917,31 +923,35 @@ usage: loop-kit <subcommand> [args…]
 Platform subcommands work on the git repository you are in, or the one given with --repo <path>.
 
 Subcommands:
-  doctor [--json]                                           check this machine for what the loop needs
-  init [<repo>] [--yes …]                                   set up a repository for the loop (wizard)
-  new [--template <t>] [--set K=V …] [--out <f>] [--queue]  write a steps file from a template
-  templates [show <t>]                                      list the templates, or print one
-  demo [--port 8799] [build]                                try the dashboards on fictional demo platforms
-  web [start|stop|status|token] [--read-only]               the web dashboard (foreground without an action)
-  hub key [--control]|test|start [<hosts.conf>]             other machines' loops over SSH (read-only; control only where both sides allow it)
-  accounts list|add|remove|test [<label>]                   Claude accounts (CLAUDE_CONFIG_DIR) and plan usage
-  sessions [hooks install|remove] [--account <a>] [--json]  Claude Code sessions of every account (view); hooks: live events
-  cloud new|add|list|send|remove                            Claude Code cloud sessions on claude.ai/code
-  chat send|targets|log [--project <path>]                  a message to a loop step, a background or cloud session of one project
-  token create|list|show|revoke|revoke-all|catalog          scoped tokens for loop web (admin): create, list, revoke; the permission catalogue
-  start [--repo <path>]                                     start the platform's runner
-  stop [--repo <path>]                                      stop the runner after the current step
-  status [--repo <path>] [--json]                           the detailed status table
-  steps [--repo <path>]                                     the short view: done, running and remaining steps
-  dashboard [--repo <path>] [--once]                        the terminal dashboard
-  controls <args> [--repo <path>]                           show or change settings, send requests
-  schedule add|list|cancel|due [--project <path>]           pause, stop, resume or start the runner at a time or after a step
-  scheduler start|stop|status|boot on|off                   the machine scheduler: starts stopped runners for scheduled resume and start rules
-  notify setup|test|status [<channel>]                      notification channels
-  sandbox build|check [--repo <path>]                       the worker sandbox: container image and checks
-  update [--from <folder|tarball>]                          reinstall the kit from its source or a release
-  uninstall [--yes]                                         remove the kit from this machine (asks first)
-  version [--repo <path>]                                   the kit version and this platform's loop version
+  doctor [--json]                                               check this machine for what the loop needs
+  init [<repo>] [--yes …]                                       set up a repository for the loop (wizard)
+  new [--template <t>] [--set K=V …] [--out <f>] [--queue]      write a steps file from a template
+  templates [show <t>]                                          list the templates, or print one
+  demo [--port 8799] [build]                                    try the dashboards on fictional demo platforms
+  web [start|stop|status|token] [--read-only]                   the web dashboard (foreground without an action)
+  hub key [--control]|test|start [<hosts.conf>]                 other machines' loops over SSH (read-only; control only where both sides allow it)
+  accounts list|add|remove|test [<label>]                       Claude accounts (CLAUDE_CONFIG_DIR) and plan usage
+  sessions [hooks install|remove] [--account <a>] [--json]      Claude Code sessions of every account (view); hooks: live events
+  cloud new|add|list|send|remove                                Claude Code cloud sessions on claude.ai/code
+  chat send|targets|log [--project <path>]                      a message to a loop step, a background or cloud session of one project
+  token create|list|show|revoke|revoke-all|catalog              scoped tokens for loop web (admin): create, list, revoke; the permission catalogue
+  start [--repo <path>]                                         start the platform's runner
+  stop [--repo <path>]                                          stop the runner after the current step
+  status [--repo <path>] [--json]                               the detailed status table
+  steps [--repo <path>]                                         the short view: done, running and remaining steps
+  problems [--repo <path>] [--json]                             every problem of the loop (blocked, waits, stuck, deferred …) with the owner's commands
+  deps [--repo <path>] [--step <id>] [--json]                   step dependencies with their states (--program, --depth: see deps --help)
+  brief skeleton|check|stale|topic|stamp|gain [--repo <path>]   program briefs: build, check, stale sources, what a step reads (see brief --help)
+  knowledge skeleton|check|stale|section|stamp [--repo <path>]  project knowledge files: build, check, stale entries, read a section (see knowledge --help)
+  dashboard [--repo <path>] [--once]                            the terminal dashboard
+  controls <args> [--repo <path>]                               show or change settings, send requests
+  schedule add|list|cancel|due [--project <path>]               pause, stop, resume or start the runner at a time or after a step
+  scheduler start|stop|status|boot on|off                       the machine scheduler: starts stopped runners for scheduled resume and start rules
+  notify setup|test|status [<channel>]                          notification channels
+  sandbox build|check [--repo <path>]                           the worker sandbox: container image and checks
+  update [--from <folder|tarball>]                              reinstall the kit from its source or a release
+  uninstall [--yes]                                             remove the kit from this machine (asks first)
+  version [--repo <path>]                                       the kit version and this platform's loop version
 
 loop-kit <subcommand> --help shows the options of the script it runs.
 ```

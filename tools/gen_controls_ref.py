@@ -99,6 +99,11 @@ MEANING = {
     "LOOP_WORKER_HOOKS": "`0`: a lean worker runs no user or project hooks (the kit's turn-budget hook still "
                          "runs).",
     "LOOP_WORKER_PLUGINS_DROP": "Plugins (the name before `@`) disabled for lean workers.",
+    "LOOP_BRIEF": "`0`: workers read the rules and Context loading as in 4.1 even when the program has a brief "
+                  "(`1`: they read the brief's shared part and their topic instead).",
+    "LOOP_KNOWLEDGE": "`0`: the project's knowledge files (`loop/knowledge/`) are left alone: briefs do not inline "
+                      "them, the runner does not report their stale entries and workers do not keep them current "
+                      "(`1`: used when `loop/knowledge/map.md` exists; a project without them is not affected).",
     "LOOP_SANDBOX": "Worker confinement: `off` (no confinement, as in 3.x), `repo` (writes only in the "
                     "repository, network allowlist), `strict` (reads limited too), `process` (whole worker under "
                     "the sandbox runtime), `container` (Docker or Podman). See [Sandbox](sandbox.md).",
@@ -128,6 +133,9 @@ MEANING = {
     "LOOP_LIMIT_FALLBACK": "Rung of another agent (e.g. `codex:gpt-6.2-sol-medium`) that runs cheap, checkable steps "
                            "while Claude waits out a usage limit; empty = wait (3.x).",
     "LOOP_LIMIT_FALLBACK_MAX_RUNG": "Highest planned rung a step may have to run on the limit fallback.",
+    "LOOP_BLOCK_AFTER": "How long the loop waits on one step (a fault only that step has) before it sets the step "
+                        "aside and runs the next step that does not depend on it. 0 = off: wait on the step as 4.1 "
+                        "did.",
     "LOOP_AGENT_PRICES": "Prices for agents that report no cost: `<agent>:<model>=<in>/<out>[/<cached>]` in $ per "
                          "million tokens, space-separated.",
     "LOOP_NOTIFY": "`on`: send this platform's events to the channels set up in the machine file `notify.env` "
@@ -135,7 +143,8 @@ MEANING = {
     "LOOP_NOTIFY_CHANNELS": "Channels to use (`ntfy telegram email desktop webhook`); empty = every configured "
                             "channel.",
     "LOOP_NOTIFY_EVENTS": "Events sent: `step_done program_done all_done stuck deferred owner_queue verify_failed "
-                          "usage_wait env_fault runner_stopped merge_conflict limit_fallback`.",
+                          "usage_wait env_fault runner_stopped merge_conflict limit_fallback blocked skip_ahead "
+                          "unblocked waiting_blocked`.",
     "LOOP_NOTIFY_DETAIL": "`ids`: ids and counts only. `full`: also the step title, the reason line and the "
                           "owner-queue line.",
     "LOOP_NOTIFY_RATE": "Messages per hour per channel; events above it go out later as one digest.",
@@ -217,6 +226,16 @@ REQUESTS = {
                    "when the file changed since the editor opened it, or when the loop has started it."),
     "save-defaults": ("[--keys <KEY> …]",
                       "Write the changed settings into `loop/models.conf` and commit; they leave the overlay."),
+    "retry-now": ("[--step <id>]",
+                  "Check a blocked step now instead of at its next check (without `--step`: every blocked step, "
+                  "or the step the runner waits on). The runner applies it, also during its waits."),
+    "resolve": ("--step <id> [--reason <text>]",
+                "Mark a blocked step's problem as fixed: it leaves the blocked list and runs again next. With no "
+                "runner active, applied at once (a `PROGRESS` entry, committed)."),
+    "skip": ("--step <id>, --reason <text>",
+             "Set a pending step aside now, as if it had been blocked for `LOOP_BLOCK_AFTER`: its work is parked "
+             "and the loop goes on with the steps that do not depend on it. Refused when skip-ahead is off "
+             "(`LOOP_BLOCK_AFTER=0`) or the step is running."),
 }
 
 POLICY = [

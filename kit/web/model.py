@@ -83,15 +83,18 @@ def _step_row(key, st, recs, running):
         "secs": st["secs"], "tokens": st["tokens"], "cost": st["cost"], "tracked": st["tracked"],
         "outcome": rs[-1].get("outcome") if rs else None, "base_context_median": st["base_context_median"],
         "continues": st["continues"], "verify": lm.verify_marks(rs), "started": min(starts) if starts else None, "ended": max(ends) if ends else None,
+        "rw": st.get("rw"),
     }
 
 
-def _program(loop_dir, key, slug, state, tasks_path, recs, cal, drung, prefix, current=None, vrecs=()):
+def _program(loop_dir, key, slug, state, tasks_path, recs, cal, drung, prefix, current=None, vrecs=(), rw=None, rw_pending=False):
     """One program: phases with annotated steps and its figures. `current` = (step id, rung) of the running
     attempt, or a list of them in parallel mode (active program, runner active), else None. `vrecs` = its verifier-session records (kind: verify,
-    FEATURES § 2.5): in tokens_total and cost only, never in attempts, pace or the token ratio."""
+    FEATURES § 2.5): in tokens_total and cost only, never in attempts, pace or the token ratio. `rw` = the
+    reading and working fields by attempt key (FEATURES § 17.3; `rw_pending`: an attempt it lacks is not read
+    yet): each step, phase and the figures carry the § 17.4 level `rw`."""
     _, steps = S.parse_tasks(tasks_path)
-    S.annotate(loop_dir, steps, recs, cal, drung)
+    S.annotate(loop_dir, steps, recs, cal, drung, rw, rw_pending)
     runs = list(current) if isinstance(current, list) else ([current] if current else [])
     run_ids = {c[0] for c in runs}
     for sid, rung in runs:
@@ -112,6 +115,8 @@ def _program(loop_dir, key, slug, state, tasks_path, recs, cal, drung, prefix, c
         i = j
         phases[j]["steps"].append(_step_row(key, st, recs, st["id"] in run_ids and not st["done"]))
     phases = ([loose] if loose else []) + [p for p in phases if p["steps"]]
+    for ph in phases:
+        ph["rw"] = lm.rw_merge(s["rw"] for s in ph["steps"])
     e_s, a_s, e_t, a_t = S.pace_of(steps)
     left = [s for s in steps if not s["done"] and not s.get("deferred")]
     costs = [s["cost"] for s in steps if s["cost"] is not None]
@@ -127,9 +132,34 @@ def _program(loop_dir, key, slug, state, tasks_path, recs, cal, drung, prefix, c
         "actual_tokens": actual_tokens, "verify_tokens": verify_tokens, "tokens_total": actual_tokens + verify_tokens,
         "cost": sum(costs) if costs else None,
         "pace": (e_s / a_s) if a_s else None, "token_ratio": (a_t / e_t) if e_t else None,
+        "rw": lm.rw_merge(ph["rw"] for ph in phases),
     }
-    return {"key": key, "slug": slug, "state": state, "title": title_of(slug or "", prefix),
-            "figures": figures, "phases": phases}
+    out = {"key": key, "slug": slug, "state": state, "title": title_of(slug or "", prefix),
+           "figures": figures, "phases": phases}
+    if _has_brief(loop_dir, slug, state, tasks_path):   # FEATURES § 15.5: the panel's "Brief" button
+        out["brief"] = True
+    return out
+
+
+def _has_brief(loop_dir, slug, state, tasks_path):
+    """A program's brief exists: the active program's `Brief:` line (its file present), a queued program's
+    loop/queue/briefs/<slug>.md, an archived program's brief.md (FEATURES § 15.1). No brief: no key at all."""
+    if state == "queued":
+        return bool(slug) and os.path.isfile(os.path.join(loop_dir, "queue", "briefs", slug + ".md"))
+    if state != "active":
+        return os.path.isfile(os.path.join(os.path.dirname(tasks_path), "brief.md"))
+    try:
+        with open(tasks_path, encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                if ln.startswith("Brief: `"):
+                    rel = ln[len("Brief: `"):].split("`")[0]
+                    return bool(rel) and ".." not in rel.split("/") and not os.path.isabs(rel) and \
+                        os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(loop_dir)), rel))
+                if ln.startswith("- [") or ln.startswith("## "):
+                    return False
+    except OSError:
+        pass
+    return False
 
 
 def _program_records(path, slug):
@@ -138,12 +168,14 @@ def _program_records(path, slug):
     return [r for r in spend if not r.get("kind")], [r for r in spend if r.get("kind")]
 
 
-def build_tree(loop_dir, runner_active=None, now=None):
+def build_tree(loop_dir, runner_active=None, now=None, rw=None):
     """The whole tree of the loop in `loop_dir` (read-only). `runner_active` (bool) skips the lib.sh probe;
-    `now` is accepted for symmetry with status.collect (the tree has no time-dependent field yet)."""
+    `now` is accepted for symmetry with status.collect (the tree has no time-dependent field yet); `rw` = the
+    reading and working fields by attempt key (loop_web Platform.readwork; None = metrics lines and sidecar)."""
     all_hist = lm.load_records(lm.history_files(loop_dir))
     cal = lm.calibration(loop_dir, all_hist)
     drung = S.default_rung(loop_dir)
+    rw, rwp = (lm.load_sidecar(loop_dir), False) if rw is None else (rw, True)
     active_slug, active_steps = S.parse_tasks(os.path.join(loop_dir, "TASKS.md"))
     has_active = bool(active_steps)
     prefix = active_slug.split("-", 1)[0] + "-" if has_active and active_slug and "-" in active_slug else ""
@@ -157,7 +189,7 @@ def build_tree(loop_dir, runner_active=None, now=None):
         tp = os.path.join(d, "TASKS.md")
         slug = S.archive_slug(d, S.parse_tasks(tp)[0])
         recs, vrecs = _program_records(os.path.join(d, "metrics.jsonl"), slug)
-        programs.append(_program(loop_dir, "a:" + name, slug, "done", tp, recs, cal, drung, prefix, vrecs=vrecs))
+        programs.append(_program(loop_dir, "a:" + name, slug, "done", tp, recs, cal, drung, prefix, vrecs=vrecs, rw=rw, rw_pending=rwp))
 
     if has_active:
         active = bool(runner_active) if runner_active is not None else S.runner_active(loop_dir)
@@ -165,7 +197,7 @@ def build_tree(loop_dir, runner_active=None, now=None):
                    if k.get("program") == active_slug] or None
         recs, vrecs = _program_records(os.path.join(loop_dir, "metrics.jsonl"), active_slug)
         programs.append(_program(loop_dir, "active:%s" % active_slug, active_slug, "active",
-                                 os.path.join(loop_dir, "TASKS.md"), recs, cal, drung, prefix, current, vrecs))
+                                 os.path.join(loop_dir, "TASKS.md"), recs, cal, drung, prefix, current, vrecs, rw, rwp))
 
     qdir = os.path.join(loop_dir, "queue")
     for name in sorted(os.listdir(qdir)) if os.path.isdir(qdir) else []:
@@ -173,7 +205,7 @@ def build_tree(loop_dir, runner_active=None, now=None):
             continue
         tp = os.path.join(qdir, name)
         slug = S.parse_tasks(tp)[0] or re.sub(r"^\d{14}-|\.md$", "", name)
-        programs.append(_program(loop_dir, "q:" + name[:-3], slug, "queued", tp, [], cal, drung, prefix))
+        programs.append(_program(loop_dir, "q:" + name[:-3], slug, "queued", tp, [], cal, drung, prefix, rw=rw, rw_pending=rwp))
     return {"prefix": prefix, "programs": programs, "next_scheduled": S.next_scheduled(loop_dir)}
 
 
@@ -376,6 +408,16 @@ _EVENTS = [
     ("trial", r"^trial(?: stopped)?: (?P<step>" + _SID + r")?"),
     ("continue", r"^continue: (?P<step>\S+)"),
     ("no_progress", r"^no progress this iteration"),
+    # FEATURES § 14.5: blocked steps, skip-ahead and the connection check (kit 4.2)
+    ("blocked", r"^blocked: (?P<step>" + _SID + r") "),
+    ("blocked_check", r"^blocked check: (?P<step>" + _SID + r")"),
+    ("unblocked", r"^unblocked: (?P<step>" + _SID + r")"),
+    ("skip_ahead", r"^skip ahead: (?P<step>" + _SID + r")"),
+    ("waiting_blocked", r"^waiting on blocked: (?P<step>" + _SID + r")"),
+    ("unpark", r"^unpark(?: conflict)?: (?P<step>" + _SID + r")"),
+    ("park_failed", r"^park failed: (?P<step>" + _SID + r")"),
+    ("same_fault", r"^same fault: (?P<step>" + _SID + r")"),
+    ("connection", r"^connection: (?:down|back)"),
 ]
 _EVENTS = [(t, re.compile(rx)) for t, rx in _EVENTS]
 _ACTIVE_RE = re.compile(r"^active program: (\S+)")
@@ -603,10 +645,13 @@ PACE_FIRST = 3        # first rolling point after 3 steps
 ACTIVITY_DAYS = 28    # activity heatmap: at most the last 28 days
 
 
-def step_attempts(loop_dir, program, step_id):
+def step_attempts(loop_dir, program, step_id, rw=None):
     """Step details (FEATURES § 6.7): one row per attempt record of `step_id` in the program's metrics, in file
-    order, with its agent (absent = claude), fallback marker, cost (None for cost_source=none) and outcome."""
+    order, with its agent (absent = claude), fallback marker, cost (None for cost_source=none) and outcome; and
+    its reading and working fields (§ 17.5, `rw` = the web's lookup by attempt key, None = metrics line and
+    sidecar), `rw_source` "pending" when the lookup does not hold it yet."""
     path = _metrics_path(loop_dir, program)
+    side = lm.load_sidecar(loop_dir) if rw is None else rw
     out = []
     for r in lm.load_records([path]) if path else []:
         if r.get("program") != program.get("slug") or r.get("step") != step_id:
@@ -619,6 +664,10 @@ def step_attempts(loop_dir, program, step_id):
                     "secs": r.get("secs"), "tokens": r.get("tokens_total"), "cost_source": src,
                     "cost": None if src == "none" or not isinstance(c, (int, float)) else c,
                     "worker": r.get("worker"), "verify": r.get("verify")})
+        lv = lm.rw_level([r], side, rw is not None)
+        out[-1].update({k: lv[k] for k in lm.RW_SUMS + ("read_pct_time", "read_pct_tokens")},
+                       rw_source="pending" if lv["rw_pending"] else ((lm.rw_of(r) or side.get(lm.rw_key(r)) or {})
+                                                                     .get("rw_source") or "none"))
     return out
 
 
@@ -779,7 +828,9 @@ def aggregates(tree, loop_dir, now=None, projected_finish=None, prefix=None, rec
         "quality_bars": quality_bars(status),
         "trial_bars": trial_bars(status),
     }
-    return {"running": running, "build": bavg, "series": series}
+    rw = {"project": lm.rw_merge(p["figures"].get("rw") for p in tree["programs"]),   # FEATURES § 17.4
+          "build": lm.rw_merge(p["figures"].get("rw") for p in build)}
+    return {"running": running, "build": bavg, "series": series, "rw": rw}
 
 
 # ---- progress series (CHARTS § 4; S003) ------------------------------------------------------------------
@@ -1069,7 +1120,7 @@ _GATE = [("hold", re.compile(r"^owner hold(?! expired)")), ("window", re.compile
          ("slot", re.compile(r"^waiting for a machine slot")), ("guard", re.compile(r"^guard: .*; waiting until"))]
 _UNTIL_FULL = re.compile(r"(?:until|next start) (\d{4}-\d\d-\d\d \d\d:\d\d) UTC")
 _UNTIL_HM = re.compile(r"\(until (\d\d):(\d\d) UTC\)")
-_CLOSE_TYPES = ("iteration_start", "step_done", "loop_start", "program_started")
+_CLOSE_TYPES = ("iteration_start", "step_done", "loop_start", "program_started", "unblocked")
 _CLOSE_TEXT = re.compile(r"^(?:environment probe passed|owner hold expired|machine slot \d+ of \d+ taken|guard: .* cleared)")
 
 
@@ -1092,6 +1143,8 @@ def _wait_kind(ev):
         return "env_fault"
     if ev["type"] == "stop":
         return "stopped"
+    if ev["type"] == "waiting_blocked":  # FEATURES § 14.4: only blocked steps and their dependents are left
+        return "blocked"
     if ev["type"] == "other":
         return next((k for k, rx in _GATE if rx.match(ev["text"])), None)
     return None
@@ -1099,9 +1152,9 @@ def _wait_kind(ev):
 
 def waits(events, now=None, lo=None, hi=None):
     """Wait intervals [{"from", "to", "kind", "text", "until", "open"}] from typed loop.log events, in time
-    order. Kinds: usage_wait, env_fault, hold, window, slot, guard (3.7 gate lines) and stopped (a stop or loop
-    end until the next loop start). A wait ends at the next event that shows work again (iteration start,
-    step done, loop start, probe passed, hold expired, slot taken, guard cleared), at another wait, or at the
+    order. Kinds: usage_wait, env_fault, hold, window, slot, guard (3.7 gate lines), blocked (waiting on blocked
+    steps, 4.2) and stopped (a stop or loop end until the next loop start). A wait ends at the next event that
+    shows work again (iteration start, step done, loop start, unblocked, probe passed, hold expired, slot taken, guard cleared), at another wait, or at the
     time it names (`until`), whichever is first; consecutive lines of the same kind merge. An open wait ends
     `now`, or at its until when that is earlier. Only waits overlapping [lo, hi] are returned."""
     now = int(time.time()) if now is None else int(now)

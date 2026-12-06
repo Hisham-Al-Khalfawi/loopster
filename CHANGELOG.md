@@ -2,6 +2,33 @@
 
 All notable changes to Loopster are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 4.2.0 — 2026-12-06
+
+Steps can depend on each other, and a step that cannot go on no longer stops the whole loop: after 5 minutes it is set aside and the loop works on steps that do not need it. Every problem is now shown with its reason and what you can do about it, on the command line and on the web page. Programs can also carry a brief, projects can keep knowledge files, and each step shows how much of its time and tokens went into reading versus working. A program that uses none of the new parts runs as in 4.1, except that a step blocked for 5 minutes is now set aside (`LOOP_BLOCK_AFTER=0` turns this off).
+
+### Added
+
+- **Step dependencies.** The `after:` list in a step's tag now names what the step depends on, whatever `LOOP_PARALLEL` is. A step without `after:` or `par` still waits for every step before it. When a step gets stuck and is deferred, the steps that depend on it are deferred with it; when you un-defer it, they come back too. The plan checker warns about steps with no `after:` (skip-ahead cannot pass them), and the planner skill writes `after:` lists. `loop-kit deps` prints a program's steps with their dependencies and states, or the trees above and below one step.
+- **Blocked steps and skip-ahead** (`LOOP_BLOCK_AFTER`, default `5m`; `0` = off). A step that has not been able to go on for that long (for example an environment fault whose check keeps failing) is set aside as blocked, and the loop runs the next step that does not depend on anything unfinished. A lost connection, a usage limit, a step waiting on its own background job and a slow but running worker never count as blocked. The blocked step's half-done files are kept on a git branch (`loop/parked/<id>`) and put back when it runs again. After every finished step the loop checks the blocked steps again and runs the first one that is fine. When only blocked steps and the steps that need them are left, the loop waits and says so; it never moves to the next program while a step is blocked.
+- **Problems on the command line.** `steps status` and the status table start with a Problems section when something is wrong (blocked, held up, stuck, diagnosing, deferred, environment fault, lost connection, usage limit, crash, merge conflict, escalation), with the reason, what the loop does now, the next check and ready-to-paste commands. Steps carry labels such as `[blocked, parked]` or `[held up by S010]`. `loop-kit problems` lists every problem in full. The terminal dashboard shows a problems line.
+- **New owner actions.** `retry-now` (check a blocked step now), `resolve` (its problem is fixed, run it again) and `skip` (set a step aside now, with a reason), next to `defer`, `undefer` and `note`. Each has its own permission, can be sent from the command line or the web page, and can be scheduled for a later time.
+- **Problems on the web page.** A red or amber banner while a problem exists, a Problems panel with the details and action buttons, labels on step rows, and "Depends on" / "Holds up" in step details. Hub host cards show the number of problems, and the drill-down lists them.
+- **Dependency map.** A "Dependencies" button (top bar, program panel, step details) opens the program's dependency graph: steps coloured by state, the blocked chain highlighted, click a step for its details, hide done steps, search, zoom and pan, a list view, and SVG or CSV export.
+- **Alerts and notifications** for a blocked step, a step back from blocked, skipping ahead and waiting on blocked steps. Blocked and waiting-on-blocked are urgent and on by default.
+- **Program briefs** (`LOOP_BRIEF`, default on). The planner can write one brief per program: a shared part and one part per topic, with everything that topic's steps need. A worker then reads its part instead of all the rules and context. When a source of the brief changes, the worker is told what changed. `new_program --brief <file>` installs it, `loop-kit brief` builds, checks and measures briefs, and the web page has a read-only "Brief" view.
+- **Project knowledge files** (`LOOP_KNOWLEDGE`, default on). `loop/knowledge/` holds a map, facts and contracts of the project, built once with `loop-kit knowledge skeleton`. Briefs point to their sections, workers are told when a section is out of date, and a step that changes the project's structure updates them. They never leave the repository.
+- **Reading and working time.** Each attempt records how much time and how many tokens went into reading (looking at files, searching, read-only commands) and into working (everything else). The "Phases, topics and steps" table has the columns Reading, Working, Read %, Read tokens and Work tokens for every step, topic, phase and the build, with a Columns picker and a "Reading & working" chip; step details show them per attempt. `loop_metrics.py rw-backfill` fills them in for earlier attempts whose session logs still exist.
+
+### Changed
+
+- `LOOP_NOTIFY_EVENTS` gains `blocked`, `skip_ahead`, `unblocked` and `waiting_blocked`; `blocked` and `waiting_blocked` are in its default list (notifications stay off by default).
+- The scheduler (`schedule add`) also accepts `retry-now`, `resolve` and `skip` for a step.
+- Loopster's own development loop now runs with lean workers (`LOOP_WORKER_*`).
+
+### Fixed
+
+- **The web dashboard no longer shows old data as live.** When the connection to `loop web` silently dies (an SSH tunnel drops, the laptop sleeps, the network changes), the page used to keep its green "live" dot and frozen numbers. The server now sends a small "ping" every 15 seconds. After 40 seconds without any message the dot turns red ("connection lost"), a banner at the top says how old the data is and when it was last updated (in the display time zone), the page reconnects by itself, and the banner has a Reload button. The banner goes away as soon as fresh data arrives. If the pings keep coming but the server stops reading the loop's status for more than 60 seconds, the dot turns amber ("status not updating"). "Updated … ago" next to the dot now counts from the server's last status check. Coming back to the tab or getting the network back reconnects at once. The hosts page (hub) gets the same warning.
+
 ## 4.1.0 — 2026-12-06
 
 Six optional features, all off by default, plus sessions, accounts, scheduled controls, chat and scoped tokens. A loop that changes no setting behaves exactly as in 4.0.

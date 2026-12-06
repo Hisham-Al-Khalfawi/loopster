@@ -43,13 +43,22 @@ turn_budget_line() (
   else echo "turn budget: $LOOP_TURN_BUDGET turns (max $LOOP_MAX_CONTINUES continues)"; fi
 )
 
-# lean_worker_lines: the lean worker keys as the runner reads them (environment < loop/models.conf).
+# lean_worker_lines: the lean worker keys as the runner reads them (environment < loop/models.conf < the
+# controls overlay, through `controls.py env` as the runner's load_controls; 4.2 S015: the overlay was ignored).
 lean_worker_lines() (
   LOOP_WORKER_LEAN=${LOOP_WORKER_LEAN:-0}; LOOP_WORKER_MCP=${LOOP_WORKER_MCP:-}; LOOP_WORKER_CLAUDEAI=${LOOP_WORKER_CLAUDEAI:-1}
   LOOP_WORKER_MEMORY=${LOOP_WORKER_MEMORY:-1}; LOOP_WORKER_HOOKS=${LOOP_WORKER_HOOKS:-1}; LOOP_WORKER_PLUGINS_DROP=${LOOP_WORKER_PLUGINS_DROP:-}
   LOOP_TURN_BUDGET=${LOOP_TURN_BUDGET:-50}
   # shellcheck source=/dev/null
   [ -f "$LOOP_DIR/models.conf" ] && . "$LOOP_DIR/models.conf" >/dev/null 2>&1
+  if [ -f "$LOOP_DIR/controls.py" ] && command -v python3 >/dev/null 2>&1; then
+    while IFS= read -r kv; do
+      case "${kv%%=*}" in
+        LOOP_WORKER_LEAN|LOOP_WORKER_MCP|LOOP_WORKER_CLAUDEAI|LOOP_WORKER_MEMORY|LOOP_WORKER_HOOKS|LOOP_WORKER_PLUGINS_DROP|LOOP_TURN_BUDGET)
+          printf -v "${kv%%=*}" '%s' "${kv#*=}" ;;
+      esac
+    done < <(python3 -B "$LOOP_DIR/controls.py" --loop-dir "$LOOP_DIR" env 2>/dev/null)
+  fi
   case "$LOOP_TURN_BUDGET" in ''|*[!0-9]*) LOOP_TURN_BUDGET=50 ;; esac
   if [ "$LOOP_WORKER_LEAN" != 1 ]; then echo "lean worker: off"; return 0; fi
   if ! command -v python3 >/dev/null 2>&1; then echo "lean worker: off (needs python3)"; return 0; fi

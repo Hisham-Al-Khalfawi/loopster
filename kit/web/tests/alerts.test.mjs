@@ -6,13 +6,13 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const A = require("../alerts.js");
 
-test("types cover the notify.py events and mark the four urgent ones", () => {
+test("types cover the notify.py events and mark the urgent ones", () => {
   const keys = A.TYPES.map((t) => t[0]);
   for (const k of ["step_done", "program_done", "all_done", "verify_failed", "merge_conflict", "limit_fallback",
     "owner_queue", "stuck", "usage_wait", "runner_stopped", "hold", "over_time", "env_fault", "owner_change"]) {
     assert.ok(keys.includes(k), k);
   }
-  assert.deepEqual(keys.filter(A.isUrgent).sort(), ["env_fault", "runner_stopped", "stuck", "verify_failed"]);
+  assert.deepEqual(keys.filter(A.isUrgent).sort(), ["blocked", "env_fault", "runner_stopped", "stuck", "verify_failed", "waiting_blocked"]);
   assert.equal(A.label("verify_failed"), "Verify failed");
   assert.equal(A.label("odd_thing"), "odd thing");
 });
@@ -146,4 +146,33 @@ test("tone: a short tone, a different longer one for urgent events", () => {
   assert.ok(a.length >= 1 && b.length > a.length);
   for (const s of a.concat(b)) assert.ok(s.f > 100 && s.f < 4000 && s.d > 0 && s.d <= 0.5);
   assert.notDeepEqual(a[0], b[0]);
+});
+
+test("4.2 problem types: blocked and waiting_blocked urgent and on, unblocked on, skip_ahead off (§ 14.10)", () => {
+  const t = Object.fromEntries(A.TYPES.map((x) => [x[0], x]));
+  assert.deepEqual(t.blocked.slice(1), ["Step blocked (set aside)", true, true]);
+  assert.deepEqual(t.waiting_blocked.slice(1), ["Waiting on blocked steps", true, true]);
+  assert.deepEqual(t.unblocked.slice(1), ["Blocked step back", false, true]);
+  assert.deepEqual(t.skip_ahead.slice(1), ["Skipped ahead past a blocked step", false, false]);
+  const c = A.parseCfg(null);
+  assert.equal(c.types.blocked.list, true);
+  assert.equal(c.types.skip_ahead.list, false);
+});
+
+test("logAlert: blocked, unblocked, skip ahead; waiting on blocked once per stretch", () => {
+  const ev = (type, text, step) => ({ t: 1, type, text, step: step || null, program: "p" });
+  const memo = {};
+  const b = A.logAlert(ev("blocked", "blocked: S003 — env fault: db down; set aside", "S003"), memo);
+  assert.equal(b.type, "blocked"); assert.equal(b.step, "S003");
+  assert.equal(A.logAlert(ev("skip_ahead", "skip ahead: S005 (blocked: S003)", "S005"), memo).type, "skip_ahead");
+  const w = ev("waiting_blocked", "waiting on blocked: S003 (held up: 4); next check in 5 min", "S003");
+  assert.equal(A.logAlert(w, memo).type, "waiting_blocked");
+  assert.equal(A.logAlert(w, memo), null);
+  assert.equal(A.logAlert(ev("blocked_check", "blocked check: S003 — probe failed", "S003"), memo), null);
+  assert.equal(A.logAlert(ev("unblocked", "unblocked: S003 — probe passed; runs next", "S003"), memo).type, "unblocked");
+  assert.equal(A.logAlert(w, memo).type, "waiting_blocked");
+  A.logAlert(ev("iteration_start", "--- iteration 4 [p]: step S006", "S006"), memo);
+  assert.equal(A.logAlert(w, memo).type, "waiting_blocked");
+  assert.equal(A.logAlert(w).type, "waiting_blocked"); // without a memo every line fires
+  assert.equal(A.logAlert(ev("connection", "connection: down (api.anthropic.com https: timeout); the loop waits, no step is blocked")), null);
 });

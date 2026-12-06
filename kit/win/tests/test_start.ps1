@@ -137,6 +137,19 @@ Test-Case 'start.ps1: -Status matches start.sh --status without a runner' {
     Assert-Match '(?m)^owner queue: 2 line\(s\)$' $p.Out 'owner queue line'
 }
 
+Test-Case 'start.ps1: -Status reads lean worker from the controls overlay (4.2 S015)' {
+    $root = New-RunFixture 'status overlay'
+    Add-WinScripts $root -Bash:$script:HaveBashRun
+    $r = Invoke-Native (Get-TestPython) @('-B', (Join-Path $root 'loop/controls.py'), '--loop-dir', (Join-Path $root 'loop'), 'set', 'LOOP_WORKER_LEAN', '1')
+    Assert-Equal 0 $r.Code "controls set: $($r.Err)"
+    $p = Invoke-LoopScript $root 'start.ps1' @('-Status')
+    Assert-Match '(?m)^lean worker: on \(' $p.Out 'lean worker line (ps1)'
+    if ($script:HaveBashRun) {
+        $b = Invoke-LoopScript $root 'start.sh' @('--status')
+        Assert-Match '(?m)^lean worker: on \(' $b.Out 'lean worker line (sh)'
+    }
+}
+
 Test-Case 'new_program.ps1: validation messages and exit codes match new_program.sh' {
     $root = New-RunFixture 'np check'
     Add-WinScripts $root -Bash:$script:HaveBashRun

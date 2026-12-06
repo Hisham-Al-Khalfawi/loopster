@@ -7,17 +7,21 @@ commits ahead of HEAD is kept as `loop/stale/<id>-<epoch>`. The folder is ignore
 the installers add that line to `.gitignore`, and `create` adds it to git's `info/exclude` when nothing ignores it
 yet, so the main tree never shows the folder and no tracked file changes.
 
+Blocked steps (kit 4.2, FEATURES § 14.3): a `par`/`after:` step that is blocked (or whose block clock runs) keeps
+its worktree and branch: `recover --keep <ids>` leaves them, and `create --reuse` dispatches the step into its kept
+worktree again (the old handoff file is removed first, so it is never read twice).
+
 Handoff: in parallel mode a worker never writes `loop/TASKS.md` or `loop/PROGRESS.md`. It writes
 `<worktree>/loop/.state/handoff/<id>.md` (status, marker, then `--- progress`, `--- notes`, `--- owner-queue`,
 `--- probe` sections). `record` is how the runner applies one (the single-writer rule of § 0.2 holds: only the
 runner calls it, under the loop lock): tick the step (DONE), append the PROGRESS entry, add `Note from <id>` lines
 under the named steps, append owner-queue lines not already there. The runner commits the files it names.
 
-    python3 -B loop/engine/worktrees.py create  --repo . --step S041 [--base <sha>] [--json]
+    python3 -B loop/engine/worktrees.py create  --repo . --step S041 [--base <sha>] [--reuse] [--json]
     python3 -B loop/engine/worktrees.py remove  --repo . --step S041 [--keep-branch] [--json]
     python3 -B loop/engine/worktrees.py list    --repo . [--json]
     python3 -B loop/engine/worktrees.py prune   --repo . [--json]
-    python3 -B loop/engine/worktrees.py recover --repo . [--live S040,S041] [--json]
+    python3 -B loop/engine/worktrees.py recover --repo . [--live S040,S041] [--keep S039] [--json]
     python3 -B loop/engine/worktrees.py handoff --worktree loop/.worktrees/S041 --step S041 [--json]
     python3 -B loop/engine/worktrees.py record  --repo . --worktree loop/.worktrees/S041 --step S041
                                                [--queue loop/OWNER_QUEUE.md] [--json]
@@ -128,9 +132,19 @@ def ensure_ignored(repo):
     return True
 
 
-def create(repo, sid, base=None):
-    """`git worktree add -b loop/<id> loop/.worktrees/<id> <base or HEAD>`."""
+def create(repo, sid, base=None, reuse=False):
+    """`git worktree add -b loop/<id> loop/.worktrees/<id> <base or HEAD>`. REUSE (a blocked step returns, § 14.3):
+    an existing worktree of the step on its branch is returned as it is ("reused": true), its old handoff removed."""
     wt, br = path(repo, sid), branch(sid)
+    if reuse and os.path.isdir(wt):
+        mine = [w for w in list_worktrees(repo) if w["step"] == sid and not w["prunable"]]
+        if mine and mine[0]["branch"] == br:
+            try:
+                os.remove(handoff_path(wt, sid))
+            except FileNotFoundError:
+                pass
+            return {"step": sid, "worktree": wt, "branch": br, "base": _git(wt, "rev-parse", "HEAD").stdout.strip(),
+                    "reused": True}
     if os.path.exists(wt):
         raise WorktreeError(f"worktree already there: {wt}")
     if _branch_exists(repo, br):
@@ -139,7 +153,7 @@ def create(repo, sid, base=None):
     ensure_ignored(repo)
     os.makedirs(os.path.dirname(wt), exist_ok=True)
     _git(repo, "worktree", "add", "-q", "-b", br, wt, base)
-    return {"step": sid, "worktree": wt, "branch": br, "base": base}
+    return {"step": sid, "worktree": wt, "branch": br, "base": base, "reused": False}
 
 
 def list_worktrees(repo):
@@ -195,10 +209,11 @@ def _loop_branches(repo):
     return [b[len(BRANCH_PREFIX):] for b in out if ID_RE.match(b[len(BRANCH_PREFIX):])]
 
 
-def recover(repo, live=(), now=None):
+def recover(repo, live=(), now=None, keep=()):
     """Crash recovery at runner start (§ 5.3). Every loop/.worktrees/<id> or loop/<id> branch with no live worker:
     DONE handoff -> left for merge-back (action merge); otherwise removed, its branch kept as
-    loop/stale/<id>-<epoch> when it holds commits ahead of HEAD (action stale), else deleted (action removed)."""
+    loop/stale/<id>-<epoch> when it holds commits ahead of HEAD (action stale), else deleted (action removed).
+    KEEP (§ 14.3): ids of blocked steps (or steps whose block clock runs); their worktree and branch stay (kept)."""
     prune(repo)
     root = os.path.join(os.path.abspath(repo), WORKTREES)
     ids = {w["step"] for w in list_worktrees(repo)} | set(_loop_branches(repo))
@@ -207,6 +222,10 @@ def recover(repo, live=(), now=None):
     got = []
     for sid in sorted(ids - set(live or ())):
         wt = path(repo, sid)
+        if sid in set(keep or ()):
+            got.append({"step": sid, "action": "kept", "branch": branch(sid) if _branch_exists(repo, branch(sid))
+                        else None, "worktree": wt})
+            continue
         if os.path.isdir(wt):
             try:
                 if read_handoff(wt, sid)["status"] == "DONE":
@@ -449,11 +468,11 @@ class _Parser(argparse.ArgumentParser):
         raise _Usage(message)
 
 
-def _ids(value):
+def _ids(value, opt="--live"):
     ids = [x.strip() for x in (value or "").split(",") if x.strip()]
     bad = [x for x in ids if not ID_RE.match(x)]
     if bad:
-        raise _Usage("--live: not a step id: " + ", ".join(bad))
+        raise _Usage(opt + ": not a step id: " + ", ".join(bad))
     return ids
 
 
@@ -461,7 +480,7 @@ def _run(a):
     if getattr(a, "step", None) is not None and not ID_RE.match(a.step):
         raise _Usage(f"--step: not a step id: {a.step!r}")
     if a.cmd == "create":
-        obj = create(a.repo, a.step, a.base)
+        obj = create(a.repo, a.step, a.base, reuse=a.reuse)
         return common.OK, obj, obj["worktree"]
     if a.cmd == "remove":
         obj = remove(a.repo, a.step, keep_branch=a.keep_branch)
@@ -473,7 +492,7 @@ def _run(a):
         prune(a.repo)
         return common.OK, {"ok": True}, "pruned"
     if a.cmd == "recover":
-        obj = {"recovered": recover(a.repo, live=_ids(a.live), now=a.now)}
+        obj = {"recovered": recover(a.repo, live=_ids(a.live), now=a.now, keep=_ids(a.keep, "--keep"))}
         return common.OK, obj, "\n".join(f"{r['step']} {r['action']} {r['branch'] or ''}" for r in obj["recovered"])
     if a.cmd == "handoff":
         try:
@@ -522,8 +541,10 @@ def main(argv=None):
             s.add_argument("--worktree", required=True)
         s.add_argument("--json", action="store_true")
     sub.choices["create"].add_argument("--base", default=None)
+    sub.choices["create"].add_argument("--reuse", action="store_true", help="a kept worktree of the step is used as it is")
     sub.choices["remove"].add_argument("--keep-branch", action="store_true")
     sub.choices["recover"].add_argument("--live", default="", help="comma-separated ids of steps still running")
+    sub.choices["recover"].add_argument("--keep", default="", help="comma-separated ids whose worktree stays (blocked)")
     sub.choices["recover"].add_argument("--now", type=int, default=None, help=argparse.SUPPRESS)
     sub.choices["discard"].add_argument("--now", type=int, default=None, help=argparse.SUPPRESS)
     sub.choices["conflict"].add_argument("--files", default="", help="the conflicting files, space-separated")
