@@ -1,4 +1,4 @@
-/* Loop dashboard chart module (CHARTS §§ 6–7). Plain script, no library, no build step.
+/* Loopster web dashboard: chart module (CHARTS §§ 6–7). Plain script, no library, no build step.
    Browser: defines window.LoopCharts. Node tests: module.exports (pure functions only need no DOM).
    CSP rules: SVG through createElementNS, textContent only, colours through CSS classes, positions through
    SVG presentation attributes or the CSSOM (element.style), never a style attribute or innerHTML. */
@@ -122,8 +122,12 @@
     var a = Math.abs(min);
     return "GMT" + (min < 0 ? "−" : "+") + Math.floor(a / 60) + (a % 60 ? ":" + pad(a % 60) : "");
   }
+  function hmOf(d) { // honours the View menu clock (OWNER-UX § 5); 24 h without view.js
+    var V = root.LoopView;
+    return V && V.fmtHM ? V.fmtHM(d.getUTCHours(), d.getUTCMinutes()) : pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
+  }
   function formatTick(t, step, tz, span) {
-    var d = local(t, tz), hm = pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
+    var d = local(t, tz), hm = hmOf(d);
     if (span === undefined || span === null) span = (step || H) * 6;
     if (span < 36 * H) return hm;
     if (span <= 10 * D) {
@@ -136,7 +140,7 @@
     if (!num(t)) return "–";
     var d = local(t, tz);
     return DAYS[d.getUTCDay()] + " " + d.getUTCDate() + " " + MONTHS[d.getUTCMonth()] + " " +
-      pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes()) + " " + tzLabel(tz);
+      hmOf(d) + " " + tzLabel(tz);
   }
   function scaleTime() {
     var s = scaleLinear(), zone = 0, base = s.ticks;
@@ -671,11 +675,13 @@
     colorCache = out;
     return out;
   }
-  function hookTheme() {
-    if (themeHooked || !root.matchMedia) return;
+  function hookTheme() { // view.js fires loopweb:view on a theme change (View menu or the OS, OWNER-UX § 5)
+    if (themeHooked || !root.addEventListener) return;
     themeHooked = true;
-    var mq = root.matchMedia("(prefers-color-scheme: dark)");
     var fn = function () { colorCache = null; liveCharts.slice().forEach(function (h) { h.redraw(); }); };
+    if (root.LoopView) { root.addEventListener("loopweb:view", fn); return; }
+    if (!root.matchMedia) return;
+    var mq = root.matchMedia("(prefers-color-scheme: dark)");
     if (mq.addEventListener) mq.addEventListener("change", fn); else if (mq.addListener) mq.addListener(fn);
   }
 

@@ -103,8 +103,14 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/tokens.js": ("tokens.js", "text/javascript; charset=utf-8"),
           "/depmap.js": ("depmap.js", "text/javascript; charset=utf-8"),
           "/brief.js": ("brief.js", "text/javascript; charset=utf-8"),
+          "/view.js": ("view.js", "text/javascript; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/brand.js": ("brand.js", "text/javascript; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8")}
+# The brand images (OWNER-UX § 6c): logo layers (CSS masks), favicon and touch icon, served from web/brand/.
+BRAND_IMAGES = ("lobster-body", "lobster-claws", "lobster", "wordmark",
+                "icon-16", "icon-32", "icon-64", "icon-180", "icon-256")
+STATIC.update({"/brand/%s.png" % n: ("brand/%s.png" % n, "image/png") for n in BRAND_IMAGES})
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 SECURITY_HEADERS = (("Content-Security-Policy", CSP), ("X-Content-Type-Options", "nosniff"),
@@ -572,6 +578,7 @@ class Platform:
         row = {"id": self.id, "name": self.name, "root": self.root, "found": self.found, "runner_active": active,
                "program": slug if steps else None, "step": step, "steps_done": sum(1 for s in steps if s["done"]),
                "steps_total": len(steps), "kit_version": kit}
+        row.update(self.logo_facts(active))
         if self.has_problems():  # FEATURES § 14.8: the overview's problem dot (red + amber, and red alone)
             try:
                 c = _engine("problems").build(self.loop).get("counts") or {}
@@ -579,6 +586,20 @@ class Platform:
             except Exception:  # noqa: BLE001 — a damaged state file never fails the list
                 pass
         return row
+
+    def logo_facts(self, active):
+        """What the header logo's state needs per loop (OWNER-UX § 6c; brand.js logoState): the stop flag, a live
+        owner hold and, while the runner is alive, the kind of its wait (`loop/.state/wait`). Cheap file reads."""
+        st = os.path.join(self.loop, ".state")
+        out = {"stop_flag": os.path.exists(os.path.join(self.git_dir(), "loop-stop")), "hold": False, "wait": None}
+        h = S.read_kv(os.path.join(st, "owner_hold"))
+        if h is not None:
+            u = (h.get("until") or "").strip()
+            out["hold"] = u.isdigit() and (int(u) == 0 or int(u) > time.time())  # the runner ignores a bad until
+        w = S.read_kv(os.path.join(st, "wait")) if active else None
+        if w and w.get("kind"):
+            out["wait"] = {"kind": self.clean(str(w.get("kind")))[:20]}
+        return out
 
     # ---- figures -----------------------------------------------------------------------------------------
     def status(self, active, now=None):
@@ -1430,7 +1451,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- responses ---------------------------------------------------------------------------------------
     def send(self, code, body=b"", ctype="application/json; charset=utf-8", headers=(), api=True):
-        gz = (len(body) > GZIP_MIN and "gzip" in (self.headers.get("Accept-Encoding") or ""))
+        gz = (len(body) > GZIP_MIN and "gzip" in (self.headers.get("Accept-Encoding") or "")
+              and not ctype.startswith("image/"))  # PNGs are compressed already
         if gz:
             body = gzip.compress(body, 6)
         self.send_response(code)

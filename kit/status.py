@@ -179,6 +179,9 @@ def fcost(c):
     return "n/a" if c is None else "$%.2f" % c
 
 
+LOGO_LINE = "}=(o)={ LOOPSTER"  # compact text logo, the title of every table (OWNER-UX § 6c; as dashboard.py)
+
+
 def utc(ts):
     return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts))
 
@@ -1250,7 +1253,7 @@ def render(d, all_steps=False):
         state = "not running (archived program; no active program)"
     elif d["wait"]:
         state = "waiting: %s" % d["wait"]
-    out = ["**Loop status · %s** · %s · runner %s" % (d["program"], utc(d["generated"]), state)]
+    out = ["`%s` **status · %s** · %s · runner %s" % (LOGO_LINE, d["program"], utc(d["generated"]), state)]
     sec = problems_section(d)
     if sec:
         out += [""] + sec[:-1]

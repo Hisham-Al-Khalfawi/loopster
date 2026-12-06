@@ -358,13 +358,15 @@ Loop status table (kit 3.0). Prints Markdown for the active program of this plat
 `dashboard.py --help`:
 
 ```text
-usage: dashboard.py [-h] [--repo REPO] [--prefix PREFIX] [--data-every DATA_EVERY] [--once]
-                    [--pending] [--tz TZ]
+usage: dashboard.py [-h] [--version] [--repo REPO] [--prefix PREFIX] [--data-every DATA_EVERY]
+                    [--once] [--pending] [--tz TZ]
 
-Live monitor of a repository's autonomous loop.
+Loopster: live monitor of a repository's autonomous loop. Press ? in the live screen for the keys.
+By Hisham Al-Khalfawi.
 
 options:
   -h, --help            show this help message and exit
+  --version             show program's version number and exit
   --repo REPO           repository with loop/ (default: this loop/'s repository, else the current
                         git repository)
   --prefix PREFIX       build prefix (default: the one loop/status.py reports)

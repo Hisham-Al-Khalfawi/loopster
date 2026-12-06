@@ -1,4 +1,4 @@
-/* Loop dashboard browser alerts (4.1 S057): event types, detection from the log tail and between two
+/* Loopster web dashboard: browser alerts (4.1 S057): event types, detection from the log tail and between two
    snapshots, per-type switches (list, desktop pop-up, sound), quiet hours, urgent repeat and tones.
    Plain script, no library, no build step. Browser: window.LoopAlerts. Node tests: module.exports.
    Pure functions only (no DOM, no audio). Tests: tests/alerts.test.mjs. */

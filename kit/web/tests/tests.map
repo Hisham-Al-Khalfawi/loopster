@@ -96,6 +96,9 @@ kit/web/tokens.js               test_token_auth
 kit/web/stale.js                test_live,test_hub_page
 kit/web/depmap.js               test_server
 kit/web/brief.js                test_server,test_brief_views
+kit/web/view.js                 test_server
+kit/web/brand.js                test_server
+kit/web/brand/*                 test_server
 kit/web/*                       test_server,test_drawer_page,test_status_controls,test_sessions_web
 
 # The loop-kit command, setup, the demo

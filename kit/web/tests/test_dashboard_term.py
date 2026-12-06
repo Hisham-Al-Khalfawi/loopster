@@ -182,5 +182,32 @@ class StatuslineTest(unittest.TestCase):
         self.assertIn("_replace(tmp, OUT)", src)
 
 
+class BrandTest(unittest.TestCase):
+    """4.3 S004 (OWNER-UX § 6c): the compact text logo heads the screen; `?` shows the logo, version, author."""
+
+    def test_compact_logo_is_one_short_ascii_line(self):
+        self.assertLessEqual(len(dashboard.LOGO_LINE), 24)
+        self.assertTrue(dashboard.LOGO_LINE.isascii())
+        self.assertIn("LOOPSTER", dashboard.LOGO_LINE)
+        import status
+        self.assertEqual(status.LOGO_LINE, dashboard.LOGO_LINE)
+
+    def test_help_view_has_logo_credit_and_every_key(self):
+        with mock.patch.dict(os.environ, {"NO_COLOR": "1"}):
+            text = "\n".join(dashboard.help_lines())
+        self.assertIn("|____\\___/", text)
+        self.assertIn("Loopster", text)
+        self.assertIn("by " + dashboard.AUTHOR, text)
+        for key in ("p", "e", "?", "q  Ctrl-C"):
+            self.assertIn("  %-20s " % key, text)
+
+    def test_version_flag_names_loopster_and_author(self):
+        r = subprocess.run([sys.executable, "-B", str(KIT / "dashboard.py"), "--version"],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.startswith("Loopster "), r.stdout)
+        self.assertIn("by " + dashboard.AUTHOR, r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -135,6 +135,12 @@ foreach ($sub in 'demo', 'bin', 'templates') {
     }
 }
 Get-ChildItem -LiteralPath (Join-Path (Join-Path $SRC 'kit') 'web') -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $KIT 'web') -Force }
+# brand images (logo layers, favicon; OWNER-UX § 6c), served from web\brand\
+$brandDir = Join-Path (Join-Path (Join-Path $SRC 'kit') 'web') 'brand'
+if (Test-Path -LiteralPath $brandDir) {
+    [void][System.IO.Directory]::CreateDirectory((Join-Path (Join-Path $KIT 'web') 'brand'))
+    Get-ChildItem -LiteralPath $brandDir -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path (Join-Path $KIT 'web') 'brand') -Force }
+}
 $winDir = Join-Path (Join-Path $SRC 'kit') 'win'
 if (Test-Path -LiteralPath $winDir) {
     Get-ChildItem -LiteralPath $winDir -File -Filter '*.ps1' | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $KIT -Force }
@@ -239,6 +245,13 @@ Get-ChildItem -LiteralPath $CLAUDE_HOME -File -Filter 'CLAUDE.md.bak-loopkit-*' 
 if (-not $IsWindows -and -not $FromPlugin -and (Find-App 'bash')) {
     & bash (Join-Path $KIT 'make_bootstrap.sh') *> $null
 }
+@'
+   /===\     _    ___   ___  ___  ___ _____ ___ ___
+  / (o) \   | |  / _ \ / _ \| _ \/ __|_   _| __| _ \
+ |   |   |  | |_| (_) | (_) |  _/\__ \ | | | _||   /
+  \  v  /   |____\___/ \___/|_|  |___/ |_| |___|_|_\
+   \===/
+'@
 "Loopster $version installed in $KIT (was: $old); $(if ($FromPlugin) { 'skills: from the plugin' } else { "skills: $($skillNames -join ' ')" }); CLAUDE.md block updated."
 if ($pathNote) { $pathNote }
 

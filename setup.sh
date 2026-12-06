@@ -66,6 +66,9 @@ for f in "$SRC"/kit/*; do if [ -f "$f" ]; then cp "$f" "$KIT/"; fi; done
 # web dashboard: files only, so kit/web/tests stays out; an existing web/state/ (pid, log) is kept
 mkdir -p "$KIT/web"
 for f in "$SRC"/kit/web/*; do if [ -f "$f" ]; then cp "$f" "$KIT/web/"; fi; done
+# brand images (logo layers, favicon; OWNER-UX § 6c), served from web/brand/
+mkdir -p "$KIT/web/brand"
+for f in "$SRC"/kit/web/brand/*; do if [ -f "$f" ]; then cp "$f" "$KIT/web/brand/"; fi; done
 # shared engine modules (kit 4.0): files only, kit/engine/tests and __pycache__ stay out
 mkdir -p "$KIT/engine"
 for f in "$SRC"/kit/engine/*.py; do if [ -f "$f" ]; then cp "$f" "$KIT/engine/"; fi; done
@@ -90,7 +93,7 @@ chmod +x "$KIT"/*.sh "$KIT"/*.py
 # (environment, then config.env, default ~/.local/bin); an existing file there that is not a link is left alone
 printf '%s\n' "$SRC" >"$KIT/SOURCE"
 bindir="${LOOP_BIN_DIR:-}"
-[ -n "$bindir" ] || bindir="$(sed -n 's/^LOOP_BIN_DIR=//p' "$KIT/config.env" 2>/dev/null | tail -n 1 | tr -d "\"'")"
+[ -n "$bindir" ] || bindir="$( { sed -n 's/^LOOP_BIN_DIR=//p' "$KIT/config.env" 2>/dev/null || true; } | tail -n 1 | tr -d "\"'")"  # no config.env yet: fresh install
 [ -n "$bindir" ] || bindir="$HOME/.local/bin"
 case "$bindir" in "~/"*) bindir="$HOME/${bindir#"~/"}" ;; esac
 path_note=""
@@ -144,6 +147,13 @@ fi
 
 # bootstrap.sh embeds the script-installed skills; a plugin install has none, so it gets no bootstrap
 [ "$from_plugin" -eq 1 ] || "$KIT/make_bootstrap.sh" >/dev/null
+cat <<'LOGO'
+   /===\     _    ___   ___  ___  ___ _____ ___ ___
+  / (o) \   | |  / _ \ / _ \| _ \/ __|_   _| __| _ \
+ |   |   |  | |_| (_) | (_) |  _/\__ \ | | | _||   /
+  \  v  /   |____\___/ \___/|_|  |___/ |_| |___|_|_\
+   \===/
+LOGO
 echo "Loopster $version installed in $KIT (was: $old); $skills_note; CLAUDE.md block updated."
 [ -z "$path_note" ] || echo "$path_note"
 

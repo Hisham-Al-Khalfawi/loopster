@@ -1,4 +1,4 @@
-/* Loop dashboard styles. Colour tokens: PLAN § 8. No inline styles anywhere (CSP). */
+/* Loopster web dashboard styles. Colour tokens: PLAN § 8. No inline styles anywhere (CSP). */
 :root {
   --bg: #ffffff; --surface: #f5f6f8; --text: #1a1d21; --muted: #5b6470; --border: #d9dde3;
   --accent: #2563eb; --ok: #15803d; --warn: #b45309; --bad: #b91c1c; --run: #7c3aed;
@@ -9,15 +9,35 @@
   --seq-1: #6aabf1; --seq-2: #338ced; --seq-3: #2370cd; --seq-4: #1757ac; --seq-5: #0e3d7e;
   --chart-grid: #e4e7ec; --chart-axis: #b8bfc8; --chart-wait: #e9ecf1;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
+/* Dark theme: view.js sets data-theme (System resolves prefers-color-scheme; OWNER-UX § 5). */
+:root[data-theme="dark"] {
+  color-scheme: dark;
     --bg: #0f1115; --surface: #171a21; --text: #e6e8eb; --muted: #9aa3ad; --border: #2a2f38;
     --accent: #60a5fa; --ok: #4ade80; --warn: #fbbf24; --bad: #f87171; --run: #a78bfa;
     --chart-1: #338ced; --chart-2: #e76624; --chart-3: #00a888; --chart-4: #d28e05;
     --chart-5: #e24d8b; --chart-6: #0aac23; --chart-7: #9887ef; --chart-8: #eb6263; --chart-other: #6b7380;
     --seq-1: #1757ac; --seq-2: #2370cd; --seq-3: #338ced; --seq-4: #6aabf1; --seq-5: #b6d5f8;
     --chart-grid: #252a33; --chart-axis: #3a414d; --chart-wait: #1e222b;
-  }
+}
+:root[data-theme="light"] { color-scheme: light; }
+/* View menu, part 2 (OWNER-UX § 5; view.js sets the attributes before the first paint). */
+:root { --st-done: #2da44e; --st-run: #008b8b; --st-retry: #e3b300; --st-halt: #c13067; } /* § 6l; view.js overrides */
+:root[data-palette="cb"] { /* colour-blind safe: Okabe–Ito */
+  --chart-1: #0072b2; --chart-2: #e69f00; --chart-3: #009e73; --chart-4: #d55e00;
+  --chart-5: #56b4e9; --chart-6: #cc79a7; --chart-7: #f0e442; --chart-8: #1a1d21;
+}
+:root[data-palette="cb"][data-theme="dark"] { --chart-8: #e6e8eb; }
+:root[data-text="s"] body { font-size: 13px; }
+:root[data-text="l"] body { font-size: 16px; }
+:root[data-text="s"] { font-size: 14px; }
+:root[data-text="l"] { font-size: 18px; }
+:root[data-density="compact"] { --gap: 6px; }
+:root[data-density="compact"] .tree td, :root[data-density="compact"] .fin td { padding-top: 1px; padding-bottom: 1px; }
+:root[data-density="compact"] .tree th, :root[data-density="compact"] .fin th { padding-top: 2px; padding-bottom: 2px; }
+:root[data-density="compact"] .card { padding: 6px 8px; }
+:root[data-motion="reduced"] *, :root[data-motion="reduced"] *::before, :root[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important; scroll-behavior: auto !important;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
@@ -32,8 +52,73 @@ main { padding: var(--gap); max-width: 1400px; margin: 0 auto; }
   padding: 10px var(--gap); border-bottom: 1px solid var(--border); background: var(--surface);
   position: sticky; top: 0; z-index: 2;
 }
-.brand { font-size: 16px; margin: 0 8px 0 0; }
+.brand { font-size: 16px; margin: 0 8px 0 0; display: inline-flex; align-items: center; gap: 8px; position: relative; }
 .brand-ver { font-size: 12px; font-weight: normal; opacity: .65; margin-left: 2px; }
+/* Brand lockup (OWNER-UX § 6c, as the owner's preview.html): three masked layers from web/brand/. Only the claws
+   layer has a state colour (--claw) and, on its wrapper .logo-glow, a glow (a filter on the masked element itself
+   would be clipped); the body and the word never change colour and never glow. */
+:root { --logo-body: #08b3a3; --logo-word: #0b7f77; --claw: #9d52ec; }
+:root[data-theme="dark"] { --logo-body: #0ae6d1; --logo-word: #0ae6d1; }
+.brand-btn { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; margin: 0; border: 0; border-radius: var(--radius);
+  background: none; color: inherit; font: inherit; cursor: pointer; }
+.brand-btn:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.brand-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.logo { position: relative; display: inline-block; width: 40px; height: 40px; flex: none; }
+.logo-word { position: relative; display: inline-block; width: 102px; height: 24px; flex: none; }
+.logo-layer, .logo-glow { position: absolute; inset: 0; }
+.logo-layer { -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }
+.logo-body { --m: url("/brand/lobster-body.png"); background: var(--logo-body); }
+.logo-claws { --m: url("/brand/lobster-claws.png"); background: var(--claw); }
+.logo-word .logo-layer { --m: url("/brand/wordmark.png"); background: var(--logo-word); }
+/* Logo state (§ 6c, brand.js logoState): claw colour and a dimming glow per state, on the claws only; the glow fades
+   in over --fade-in and out over --fade-out (2 s + 2 s, ease-in-out, endless). Reduced motion: a steady glow at about
+   half strength. Per-state variables (--claw-<state>, --glow-<state>, --fade-in-<state>, --fade-out-<state>) are the
+   defaults the View menu's "Logo" section overrides (4.3 S006). */
+:root { --claw-none: #9d52ec; --glow-none: #9d52ec; --claw-running: #9d52ec; --glow-running: #9d52ec;
+  --claw-warn: #e39a00; --glow-warn: #f0a500; --claw-stopped: #e0313c; --glow-stopped: #ff3b47;
+  --fade-in-none: 2s; --fade-out-none: 2s; --fade-in-running: 2s; --fade-out-running: 2s; --fade-in-warn: 2s; --fade-out-warn: 2s;
+  --fade-in-stopped: 2s; --fade-out-stopped: 2s; }
+/* --anim-<state>: the keyframes of that state (view.js adds a logo-glow-s<split> rule when fade-in ≠ fade-out);
+   <html data-logo-glow-<state>="off|on"> turns a state's glow off or on (default: "none" off, the others on). */
+.logo { --glow: transparent; --fade-in: 2s; --fade-out: 2s; --anim: logo-glow; }
+.logo[data-state="none"] { --claw: var(--claw-none); --glow: var(--glow-none); --fade-in: var(--fade-in-none); --fade-out: var(--fade-out-none); --anim: var(--anim-none, logo-glow); }
+.logo[data-state="running"] { --claw: var(--claw-running); --glow: var(--glow-running); --fade-in: var(--fade-in-running); --fade-out: var(--fade-out-running); --anim: var(--anim-running, logo-glow); }
+.logo[data-state="warn"] { --claw: var(--claw-warn); --glow: var(--glow-warn); --fade-in: var(--fade-in-warn); --fade-out: var(--fade-out-warn); --anim: var(--anim-warn, logo-glow); }
+.logo[data-state="stopped"] { --claw: var(--claw-stopped); --glow: var(--glow-stopped); --fade-in: var(--fade-in-stopped); --fade-out: var(--fade-out-stopped); --anim: var(--anim-stopped, logo-glow); }
+:root[data-logo-glow-none="on"] .logo[data-state="none"] .logo-glow,
+:root:not([data-logo-glow-running="off"]) .logo[data-state="running"] .logo-glow,
+:root:not([data-logo-glow-warn="off"]) .logo[data-state="warn"] .logo-glow,
+:root:not([data-logo-glow-stopped="off"]) .logo[data-state="stopped"] .logo-glow {
+  animation: var(--anim) calc(var(--fade-in) + var(--fade-out)) ease-in-out infinite; }
+@keyframes logo-glow {
+  0%, 100% { filter: drop-shadow(0 0 0 transparent) drop-shadow(0 0 0 transparent); }
+  50% { filter: drop-shadow(0 0 3px var(--glow)) drop-shadow(0 0 8px color-mix(in srgb, var(--glow) 60%, transparent)); }
+}
+:root[data-motion="reduced"][data-logo-glow-none="on"] .logo[data-state="none"] .logo-glow,
+:root[data-motion="reduced"]:not([data-logo-glow-running="off"]) .logo[data-state="running"] .logo-glow,
+:root[data-motion="reduced"]:not([data-logo-glow-warn="off"]) .logo[data-state="warn"] .logo-glow,
+:root[data-motion="reduced"]:not([data-logo-glow-stopped="off"]) .logo[data-state="stopped"] .logo-glow { animation: none !important;
+  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--glow) 70%, transparent)) drop-shadow(0 0 6px color-mix(in srgb, var(--glow) 30%, transparent)); }
+.logo-tip-btn { box-sizing: border-box; width: 15px; height: 15px; padding: 0; margin: 2px 0 0 -6px; border: 1.5px solid currentColor;
+  border-radius: 50%; background: none; color: var(--muted); font: bold 10px/12px Georgia, serif; text-align: center; cursor: pointer;
+  align-self: flex-start; flex: none; }
+.logo-tip-btn:hover { color: var(--text); }
+.logo-tip-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.logo-tip { position: absolute; left: 0; top: calc(100% + 6px); z-index: 25; width: 19rem; max-width: calc(100vw - 16px);
+  padding: 8px 10px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .18); font-size: 13px; font-weight: normal; line-height: 1.4; }
+.logo-tip p { margin: 4px 0 0; }
+.brand-meta { display: inline-flex; flex-direction: column; line-height: 1.2; }
+.brand-by { font-size: 11px; font-weight: normal; color: var(--muted); }
+.about-pop { position: absolute; left: 0; top: calc(100% + 6px); z-index: 25; width: 17rem; max-width: calc(100vw - 16px);
+  padding: 10px 12px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .18); font-size: 13px; font-weight: normal; }
+.about-pop[hidden] { display: none; }
+.about-h { font-size: 15px; margin: 0 0 2px; }
+.about-sub { margin: 0 0 8px; }
+.about-list { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 0; }
+.about-list dt { color: var(--muted); }
+.about-list dd { margin: 0; }
 .field { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
 .field-label { color: var(--muted); font-size: 12px; }
 select {
@@ -76,6 +161,12 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .st-bad { color: var(--bad); }
 .st-run { color: var(--run); }
 .st-muted { color: var(--muted); }
+/* Step state colours (§ 6l "Status colours"): until the 4.5 step dots, they colour the state badges.
+   After the .st-* rules, so the View menu's colours win over --ok/--run/--warn on a badge that has both. */
+.sx-done { color: var(--st-done); }
+.sx-run { color: var(--st-run); }
+.sx-retry { color: var(--st-retry); }
+.sx-halt { color: var(--st-halt); }
 
 .bar { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; margin: 6px 0 2px; }
 .bar-fill { display: block; height: 100%; width: 0; background: var(--accent); transition: width .4s ease; }
@@ -469,6 +560,40 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 /* Controls drawer (3.9, DRAWER §§ 2.1–2.2, 3.4): docked ≥ 1200 px, overlay below, full width ≤ 480 px.
    Width through the --drawer-w / --drawer-w-eff custom properties set by CSSOM; colours from the tokens only. */
 .ctl-open { margin-left: auto; white-space: nowrap; }
+/* View menu (OWNER-UX § 5, view.js): button beside ⚙ Controls, popover below it */
+.top-end { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; position: relative; }
+.top-end .ctl-open { margin-left: 0; }
+.view-wrap { display: inline-flex; } /* the popover anchors to .top-end, the right edge of the bar */
+.view-open { white-space: nowrap; }
+.view-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 25; width: 18rem; max-width: calc(100vw - 16px);
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .22); padding: 10px 12px; max-height: calc(100vh - 80px); overflow-y: auto; }
+.view-pop[hidden] { display: none; }
+/* Narrow screens: the top bar wraps tall, so the menu is a fixed sheet that always fits (and scrolls) on screen. */
+@media (max-width: 480px) { .view-pop { position: fixed; left: 8px; right: 8px; top: 8px; bottom: 8px; width: auto; max-width: none; max-height: none; } }
+.view-h { font-size: 14px; margin: 0; }
+.view-sub { font-size: 12px; margin: 2px 0 8px; }
+.view-group { border: 1px solid var(--border); border-radius: 6px; margin: 0 0 8px; padding: 4px 10px 6px; }
+.view-group legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
+.view-opt { display: inline-flex; align-items: center; gap: 4px; margin: 2px 12px 2px 0; cursor: pointer; }
+.view-hint { font-size: 12px; margin: 4px 0 0; }
+.view-colour input[type="color"] { width: 28px; height: 22px; padding: 0; border: 1px solid var(--border); border-radius: 4px; background: none; cursor: pointer; }
+.view-status-reset { display: block; margin-top: 4px; }
+/* View menu "Logo" section (4.3 S006): live four-state preview, one row per state, ⓘ tips under each control. */
+.view-logo-preview { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0 6px; }
+.view-logo-prev { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; color: var(--muted); }
+.view-logo-prev .logo { width: 32px; height: 32px; }
+.view-logo-row { border-top: 1px solid var(--border); padding: 4px 0 2px; }
+.view-logo-row > strong { display: block; font-size: 12px; }
+.view-logo-row input[type="number"] { width: 3.6em; }
+.view-ctl { display: inline-flex; align-items: center; gap: 3px; margin: 2px 10px 2px 0; }
+.view-ctl input:disabled { opacity: .6; }
+.view-tip-btn { box-sizing: border-box; width: 15px; height: 15px; padding: 0; border: 1.5px solid currentColor; border-radius: 50%;
+  background: none; color: var(--muted); font: bold 10px/12px Georgia, serif; text-align: center; cursor: pointer; flex: none; }
+.view-tip-btn:hover { color: var(--text); }
+.view-tip-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.view-tip { font-size: 12px; margin: 2px 0 4px; padding: 4px 6px; border-left: 2px solid var(--border); }
+.view-tip[hidden] { display: none; }
 .ctl-badge { margin-left: 6px; color: var(--accent); border-color: var(--accent); font-variant-numeric: tabular-nums; }
 .ctl-badge[hidden], .ctl-backdrop[hidden] { display: none; }
 .ctl-drawer {
@@ -680,9 +805,7 @@ a.chip { text-decoration: none; }
 :root { --dm-bg: var(--bg); --dm-surface: var(--surface); --dm-text: var(--text); --dm-muted: var(--muted); --dm-border: var(--border);
   --dm-accent: var(--accent); --dm-ok: var(--ok); --dm-warn: var(--warn); --dm-bad: var(--bad);
   --dm-ok-soft: #dcfce7; --dm-bad-soft: #fee2e2; --dm-grey-soft: #e5e7eb; --dm-band: #eef1f5; }
-@media (prefers-color-scheme: dark) {
-  :root { --dm-ok-soft: #14361f; --dm-bad-soft: #4a1d1d; --dm-grey-soft: #2b3039; --dm-band: #161a21; }
-}
+:root[data-theme="dark"] { --dm-ok-soft: #14361f; --dm-bad-soft: #4a1d1d; --dm-grey-soft: #2b3039; --dm-band: #161a21; }
 .dm-dialog { color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 0; width: min(1200px, 96vw); height: min(820px, 92vh); max-width: 96vw; max-height: 92vh; }
 .dm-dialog::backdrop { background: rgba(0, 0, 0, .45); }
@@ -771,6 +894,6 @@ a.chip { text-decoration: none; }
 /* Column picker of the "Phases, topics and steps" table (FEATURES § 17.5) */
 .tree-cols { position: relative; display: inline-block; }
 .tree-cols-menu { position: absolute; right: 0; z-index: 20; min-width: 12rem; padding: .4rem .6rem;
-  background: var(--panel, #fff); border: 1px solid var(--line, #ccc); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.18); }
+  background: var(--surface); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.18); }
 .tree-cols-menu label { display: block; white-space: nowrap; padding: .1rem 0; }
 .tree-cols-menu .linkish { margin-top: .3rem; }

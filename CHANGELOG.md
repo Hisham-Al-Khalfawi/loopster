@@ -2,6 +2,22 @@
 
 All notable changes to Loopster are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 4.3.0 — 2026-12-06
+
+The web dashboard gets its look: the Loopster name and logo, a lobster whose claws glow to show how your loops are doing, and a View menu where you choose how the page looks. Every new setting is kept in your browser only, and its default keeps the page as it was, apart from the new name and logo.
+
+### Added
+
+- **Loopster brand.** The web page, the terminal dashboard, the status table, the `loop-status` report and the set-up banner now say "Loopster", with the author credit "by Hisham Al-Khalfawi". The web page shows the lobster logo, a favicon and a touch icon. Click the logo for the About box (version, author, licence). The terminal dashboard has a `?` help screen and `--version`.
+- **The logo shows your loops' state.** On the main page the claws stay plain when nothing runs and nothing needs you, glow purple while a loop runs, amber when a plan usage window is at 90% or more, and red when a loop stopped with steps left, a usage or budget limit was reached, the loop waits on a blocked step, or the connection to the page was lost. Red wins over amber, amber over purple. The glow fades in and out (2 seconds each by default) and stays steady when you prefer reduced motion. Hover the logo, or use its ⓘ button, to read the reason. The hub and sessions pages show the logo without a state.
+- **View menu.** A "View" button in the top bar opens a menu with: Theme (System, Light, Dark; System follows your computer and is applied before the page appears), Text size, Density, Clock (24 h or 12 h, used by every time on the page), Motion (also follows your computer's reduced-motion setting), Explanations (Off, Short, Full; the explanations themselves arrive in a later version), Chart colours (Default or Colour-blind safe), Status colours for finished, running, retry and halted steps, and "Reset view". On a phone the menu opens as a sheet.
+- **Logo settings.** A "Logo" section in the View menu: for each state, the claw colour, the glow colour, glow on or off, and the fade-in and fade-out times (0.5 to 10 seconds); a "Same timing for every state" switch; a live preview of the four states; "Reset logo"; and an ⓘ tip on every control.
+
+### Fixed
+
+- A first-time `./setup.sh` on a machine without a saved configuration stopped with an error before it installed the `loop-kit` command.
+- In dark mode the column picker of the "Phases, topics and steps" table stayed white.
+
 ## 4.2.0 — 2026-12-06
 
 Steps can depend on each other, and a step that cannot go on no longer stops the whole loop: after 5 minutes it is set aside and the loop works on steps that do not need it. Every problem is now shown with its reason and what you can do about it, on the command line and on the web page. Programs can also carry a brief, projects can keep knowledge files, and each step shows how much of its time and tokens went into reading versus working. A program that uses none of the new parts runs as in 4.1, except that a step blocked for 5 minutes is now set aside (`LOOP_BLOCK_AFTER=0` turns this off).

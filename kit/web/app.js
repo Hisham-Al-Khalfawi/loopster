@@ -1,5 +1,5 @@
 "use strict";
-// Loop dashboard page (PLAN § 8). Read-only: the only setting is the display
+// Loopster web dashboard page (PLAN § 8). Read-only: the only setting is the display
 // time zone, kept in localStorage. All text goes in through textContent; no inline code or style.
 (function () {
   var LS_TZ = "loopweb.tz", LS_PLATFORM = "loopweb.platform";
@@ -62,7 +62,8 @@
   function at(ts, withDate) { // epoch seconds → "Mon 30 Nov 14:05" in the chosen zone
     if (!num(ts)) return "–";
     var d = new Date((ts + S.tz * 60) * 1000);
-    var hm = pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
+    var hm = window.LoopView && window.LoopView.fmtHM ? window.LoopView.fmtHM(d.getUTCHours(), d.getUTCMinutes())
+      : pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes()); // clock setting (View menu, OWNER-UX § 5)
     if (withDate === false) return hm;
     var days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -142,7 +143,7 @@
       var o = el("option", null, (p.runner_active ? "● " : "○ ") + p.name + (p.program ? " — " + p.program : ""));
       o.value = p.id; sel.appendChild(o);
     });
-    renderProjects();
+    renderProjects(); renderLogo();
     if (!S.platforms.length) { notice("No project with a loop was found."); return; }
     var want = S.pid || queryPlatform() || load(LS_PLATFORM);
     var ids = S.platforms.map(function (p) { return p.id; });
@@ -203,7 +204,7 @@
     if (snap.tree_version && snap.tree_version !== S.treeEtag) fetchTree();
     alertsFromSnap(S.pid, snap);
     pbOnSnapshot();
-    renderCards(); tickUpdated(); renderDetails();
+    renderCards(); tickUpdated(); renderDetails(); renderLogo();
   }
   function fetchTree() { // one fetch per platform at a time; a request during it fetches again afterwards
     if (!S.pid) return;
@@ -247,6 +248,37 @@
     dot.className = "dot " + m[0]; txt.textContent = m[1];
     var b = $("stale-banner");
     if (b) { b.hidden = !v.banner; $("stale-text").textContent = v.banner || ""; }
+    renderLogo();
+  }
+  // ---------- header logo state (OWNER-UX § 6c; brand.js logoState) ----------
+  // Every listed loop counts: the /api/platforms rows, with the selected loop's live snapshot (runner, stop flag,
+  // hold, wait kind) over its row; plan usage from the snapshot; "lost" when the stream or the watchdog says so.
+  function logoView() {
+    var snap = S.snap, c = (snap && snap.controls) || {};
+    var plats = (S.platforms || []).map(function (p) {
+      if (!snap || p.id !== S.pid) return p;
+      var alive = !!snap.runner_active, o = { runner_active: alive, stop_flag: !!snap.stop_flag, hold: !!c.hold,
+        wait: alive && c.wait && c.wait.kind ? { kind: c.wait.kind } : (alive ? p.wait : null) };
+      // the live step counts too: the row is up to 20 s old, so a loop that just finished its last step and
+      // stopped would show red "crashed" until the next re-read (an archived snapshot counts the old program)
+      if (!snap.archived && num(snap.steps_total) && num(snap.steps_done)) { o.steps_total = snap.steps_total; o.steps_done = snap.steps_done; }
+      return Object.assign({}, p, o);
+    });
+    var lost = S.conn === "lost" || (SW && SW.view().state === "lost");
+    return { platforms: plats, plan: snap ? snap.plan : null, conn: lost ? "lost" : (S.conn || "live"), now: now() };
+  }
+  function renderLogo() {
+    var B = window.LoopBrand;
+    if (B && B.paintLogo) B.paintLogo(B.logoState(logoView()));
+  }
+  function refreshPlatformsQuiet() { // other loops change without an event: re-read the cheap list now and then
+    if (document.visibilityState === "hidden") return;
+    api("/api/platforms").then(function (list) {
+      if (!Array.isArray(list)) return;
+      var ids = function (l) { return l.map(function (p) { return p.id; }).join(","); };
+      if (ids(list) !== ids(S.platforms || [])) return setPlatforms(list);
+      S.platforms = list; renderRunnerDot(); renderLogo();
+    }).catch(function () {});
   }
   function lostReconnect() { // the watchdog heard nothing for 40 s: drop the (maybe half-open) stream, retry with back-off
     if (S.es) { S.es.close(); S.es = null; }
@@ -659,7 +691,7 @@
     head.appendChild(box);
   }
   var STATE_MARK = { done: "✓ done", running: "▶ running", finishing: "◐ finishing", pending: "○ pending", deferred: "⚠ deferred" };
-  var STATE_CLS = { done: "st-ok", running: "st-run", finishing: "st-run", pending: "st-muted", deferred: "st-warn" };
+  var STATE_CLS = { done: "st-ok sx-done", running: "st-run sx-run", finishing: "st-run sx-run", pending: "st-muted", deferred: "st-warn sx-halt" };
   function fi(name) { return ((S.tree && S.tree.step_fields) || []).indexOf(name); }
   // Parallel mode (FEATURES § 5.7): the snapshot's `running` lists every running attempt (one per worker,
   // oldest first; `current` = the oldest). Serial and older servers: [current].
@@ -737,9 +769,9 @@
   function groupState(rows) { // a topic's state from its steps
     var n = rows.length, done = 0, run = false, def = false;
     rows.forEach(function (o) { if (o.state === "done") done++; else if (o.state === "running" || o.state === "finishing") run = true; else if (o.state === "deferred") def = true; });
-    if (n && done === n) return ["✓ done", "st-ok"];
-    if (run) return ["▶ running", "st-run"];
-    if (def) return ["⚠ deferred", "st-warn"];
+    if (n && done === n) return ["✓ done", "st-ok sx-done"];
+    if (run) return ["▶ running", "st-run sx-run"];
+    if (def) return ["⚠ deferred", "st-warn sx-halt"];
     return done ? ["◐ started", ""] : ["○ pending", "st-muted"];
   }
   function pctCell(g, live, key) { // value for treeRow; registers the cell for the 1 s tick when it holds the running step
@@ -5445,6 +5477,11 @@
   // ---------- start ----------
   function start() {
     initTz();
+    var lastClock = window.LoopView && window.LoopView.clock ? window.LoopView.clock() : "24";
+    window.addEventListener("loopweb:view", function () { // View menu: a clock change rewrites every time on the page
+      var c = window.LoopView && window.LoopView.clock ? window.LoopView.clock() : "24";
+      if (c !== lastClock) { lastClock = c; rerenderTz(); }
+    });
     initHubLink();
     $("charts").classList.add("g-charts"); $("logs").classList.add("g-logs");
     renderLogs();
@@ -5462,6 +5499,7 @@
     window.addEventListener("online", reconnectNow);
     setInterval(tick, 1000);
     setInterval(renderBanner, 30000); // the banner's ages
+    setInterval(refreshPlatformsQuiet, 20000); // the logo state of the other loops (§ 6c)
   }
   window.LoopWeb = { state: S, el: el, clear: clear, at: at, span: span, clock: clock, tok: tok, pct: pct, rungText: rungText, paceWord: paceWord,
     chips: chipOn, renderTree: renderTree, controls: C, post: post, ctlReason: ctlReason, renderControls: renderControls };

@@ -16,7 +16,8 @@ machine's LOOP_TZ, else the system zone),
 --prefix P (build prefix; default the one loop/status.py reports), --data-every 5 (seconds
 between reads), --once (print one frame and exit; --pending prints the pending-steps view),
 NO_COLOR=1. Keys: p switches between the dashboard and the full pending-steps view (j/k or the
-arrows scroll a line, space/b or PgDn/PgUp a page, g to the top); q or Ctrl-C quits.
+arrows scroll a line, space/b or PgDn/PgUp a page, g to the top); ? shows the help (keys, version,
+author); q or Ctrl-C quits.
 
 Reads `python3 loop/status.py --json` (kit 3.2 or newer) and `loop/metrics.jsonl`.
 """
@@ -699,6 +700,30 @@ def loopster_version():
 
 
 LOOPSTER_VERSION = loopster_version()
+AUTHOR = "Hisham Al-Khalfawi"  # the author credit (OWNER-UX § 6c)
+LOGO_LINE = "}=(o)={ LOOPSTER"  # compact one-line text logo (plain ASCII, never coloured by state)
+LOGO = ("   /===\\     _    ___   ___  ___  ___ _____ ___ ___",
+        "  / (o) \\   | |  / _ \\ / _ \\| _ \\/ __|_   _| __| _ \\",
+        " |   |   |  | |_| (_) | (_) |  _/\\__ \\ | | | _||   /",
+        "  \\  v  /   |____\\___/ \\___/|_|  |___/ |_| |___|_|_\\",
+        "   \\===/")
+HELP_KEYS = (("p", "switch between the dashboard and the full list of pending steps"),
+             ("e", "show the problems (when there are any)"),
+             ("j k  ↑ ↓", "scroll a line (pending steps, problems)"),
+             ("space b  PgDn PgUp", "scroll a page"),
+             ("g", "back to the top"),
+             ("?", "show or hide this help"),
+             ("q  Ctrl-C", "quit"))
+
+
+def help_lines():
+    """The `?` help view: the text logo, version and author credit, and the keys."""
+    out = [paint(l, HEAD) for l in LOGO]
+    out.append("")
+    out.append("Loopster" + (" v%s" % LOOPSTER_VERSION if LOOPSTER_VERSION else "") + " · by " + AUTHOR)
+    out.append(dim("Live monitor of a repository's autonomous loop. Keys:"))
+    out.extend("  %-20s %s" % kv for kv in HELP_KEYS)
+    return out
 
 
 def render(data, now, width, height=None, view="main", skip=0):
@@ -708,8 +733,8 @@ def render(data, now, width, height=None, view="main", skip=0):
     """
     st, rows, err, read_at = data.snapshot()
     lines = []
-    hdr = "%s LOOP MONITOR" % data.name
-    ver = dim("  Loopster v%s" % LOOPSTER_VERSION) if LOOPSTER_VERSION else ""  # next to the title
+    hdr = "%s  ·  %s LOOP MONITOR" % (LOGO_LINE, data.name)
+    ver = dim("  v%s" % LOOPSTER_VERSION) if LOOPSTER_VERSION else ""  # next to the title
     lines.append(paint(hdr, HEAD) + ver + "   " + dim(at(now, seconds=True)))
     if st is None:
         lines.append("")
@@ -747,6 +772,9 @@ def render(data, now, width, height=None, view="main", skip=0):
     lines.append(dim("─" * min(width, 100)))
 
     lab = lambda s: dim("  %-36s" % s)
+    if view == "help":
+        lines.extend(help_lines())
+        return footer(lines, now, read_at, err, width, "? back")
     if view == "problems":
         text = (data.problems_text or "No problems.").rstrip("\n").split("\n")
         room = len(text) if height is None else max(4, height - 1 - len(lines) - 2 - 2)
@@ -855,7 +883,7 @@ def render(data, now, width, height=None, view="main", skip=0):
     room = None if height is None else max(4, height - 1 - len(lines) - 4 - 2)
     lines.extend(pending_lines(data.pending, width, room, lab))
     return footer(lines, now, read_at, err, width, "p lists every pending step"
-                  + (" · e problems" if data.problems_text else ""))
+                  + (" · e problems" if data.problems_text else "") + " · ? help")
 
 
 def main():
@@ -863,7 +891,10 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     if os.name == "nt" and not sys.stdout.isatty() and hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # a pipe (--once): UTF-8, as loop_os.utf8_stdio
-    ap = argparse.ArgumentParser(description="Live monitor of a repository's autonomous loop.")
+    ap = argparse.ArgumentParser(description="Loopster: live monitor of a repository's autonomous loop. Press ? in "
+                                 "the live screen for the keys. By %s." % AUTHOR)
+    ap.add_argument("--version", action="version",
+                    version="Loopster %s · by %s" % (LOOPSTER_VERSION or "(version unknown)", AUTHOR))
     ap.add_argument("--repo", default=None, help="repository with loop/ (default: this loop/'s repository, else the current git repository)")
     ap.add_argument("--prefix", default=None, help="build prefix (default: the one loop/status.py reports)")
     ap.add_argument("--data-every", type=float, default=5.0, help="seconds between reads of loop/status.py")
@@ -933,7 +964,9 @@ def main():
                     continue
                 if key.lower() == "q":
                     break
-                if key.lower() == "p":
+                if key == "?":
+                    view, skip = ("main" if view == "help" else "help"), 0
+                elif key.lower() == "p":
                     view, skip = ("main" if view == "pending" else "pending"), 0
                 elif key.lower() == "e":
                     view, skip = ("main" if view == "problems" else "problems"), 0

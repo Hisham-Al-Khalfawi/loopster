@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -98,6 +99,8 @@ class ServerTest(unittest.TestCase):
 
     def test_static_routes_and_security_headers(self):
         for path, ctype in (("/", "text/html"), ("/charts.js", "text/javascript"), ("/app.js", "text/javascript"),
+                            ("/view.js", "text/javascript"), ("/brand.js", "text/javascript"),
+                            ("/brand/icon-32.png", "image/png"), ("/brand/lobster-claws.png", "image/png"),
                             ("/app.css", "text/css")):
             r, body = self.req("GET", path)
             self.assertEqual(r.status, 200, path)
@@ -109,6 +112,25 @@ class ServerTest(unittest.TestCase):
             self.assertTrue(body)
         r, body = self.req("HEAD", "/")
         self.assertEqual((r.status, body), (200, b""))
+
+    def test_brand_images_served_unzipped_and_every_page_shows_the_lockup(self):
+        """4.3 S004 (OWNER-UX § 6c): every brand image is a real PNG under the CSP, never gzipped (already
+        compressed); each page has the three-layer lockup, the author credit, the favicon and brand.js."""
+        for name in loop_web.BRAND_IMAGES:
+            r, body = self.req("GET", "/brand/%s.png" % name, headers={"Accept-Encoding": "gzip"})
+            self.assertEqual(r.status, 200, name)
+            self.assertEqual(r.getheader("Content-Type"), "image/png", name)
+            self.assertIsNone(r.getheader("Content-Encoding"), name)
+            self.assertTrue(body.startswith(b"\x89PNG\r\n\x1a\n"), name)
+            self.assertIn("img-src 'self'", r.getheader("Content-Security-Policy"))
+        self.assertEqual(self.req("GET", "/brand/nope.png")[0].status, 404)
+        for path in ("/", "/hub", "/sessions"):
+            html = self.req("GET", path)[1].decode()
+            for frag in ('id="about-open"', 'logo-body', 'logo-claws', 'logo-glow', 'logo-word',
+                         '<span class="sr-only">Loopster</span>', 'by Hisham Al-Khalfawi', 'id="brand-ver"',
+                         'href="/brand/icon-32.png"', 'rel="apple-touch-icon"', '<script src="/brand.js" defer>'):
+                self.assertIn(frag, html, path)
+            self.assertNotIn("Loop " + "dashboard", html)  # split so the step grep stays empty
 
     def test_methods_other_than_get_head_get_405(self):
         for m in ("POST", "PUT", "DELETE", "PATCH", "OPTIONS"):
@@ -166,6 +188,28 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(p["program"], "x-beta")
         self.assertEqual((p["steps_done"], p["steps_total"]), (1, 4))
         self.assertIs(p["runner_active"], False)
+        self.assertEqual((p["stop_flag"], p["hold"], p["wait"]), (False, False, None))
+
+    def test_platforms_logo_facts(self):
+        """OWNER-UX § 6c (4.3 S005): the logo state reads the stop flag, a live owner hold and the wait kind."""
+        st = os.path.join(self.root, "loop", ".state")
+        stop, hold, wait = (os.path.join(self.root, ".git", "loop-stop"), os.path.join(st, "owner_hold"), os.path.join(st, "wait"))
+        try:
+            write(stop, "")
+            write(hold, "until=0\nreason=lunch\n")
+            write(wait, "kind=usage\nuntil=0\nreason=x\nsince=1\n")
+            p = self.get_json("/api/platforms")[0]
+            self.assertIs(p["stop_flag"], True)
+            self.assertIs(p["hold"], True)
+            self.assertIsNone(p["wait"])  # the runner is not alive: a left-over wait file says nothing
+            write(hold, "until=%d\n" % (time.time() - 60))
+            self.assertIs(self.get_json("/api/platforms")[0]["hold"], False)  # an expired hold
+            plat = self.httpd.registry.platforms[self.pid]
+            self.assertEqual(plat.logo_facts(True)["wait"], {"kind": "usage"})
+        finally:
+            for f in (stop, hold, wait):
+                if os.path.exists(f):
+                    os.remove(f)
 
     def test_snapshot(self):
         s = self.get_json("/api/snapshot?p=" + self.pid)

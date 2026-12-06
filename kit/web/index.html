@@ -5,7 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Loopster — loop dashboard</title>
+<script src="/view.js"></script>
 <link rel="stylesheet" href="/app.css">
+<link rel="icon" type="image/png" sizes="32x32" href="/brand/icon-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/brand/icon-16.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/brand/icon-180.png">
 <script src="/stale.js" defer></script>
 <script src="/charts.js" defer></script>
 <script src="/drawer.js" defer></script>
@@ -15,11 +19,12 @@
 <script src="/tokens.js" defer></script>
 <script src="/depmap.js" defer></script>
 <script src="/brief.js" defer></script>
+<script src="/brand.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
 <header class="top">
-  <h1 class="brand">Loopster <span class="brand-ver" id="brand-ver" title="Loopster version — the kit that serves this page"></span></h1>
+  <h1 class="brand"><button id="about-open" class="brand-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="About Loopster"><span class="logo" id="logo" data-state="none" aria-hidden="true"><span class="logo-layer logo-body"></span><span class="logo-glow"><span class="logo-layer logo-claws"></span></span></span><span class="logo-word" aria-hidden="true"><span class="logo-layer"></span></span><span class="sr-only">Loopster</span></button><span class="brand-meta"><span class="brand-ver" id="brand-ver" title="Loopster version — the kit that serves this page"></span><span class="brand-by">by Hisham Al-Khalfawi</span></span></h1>
   <label class="field"><span class="field-label">Project</span>
     <select id="platform" aria-label="Project"></select></label>
   <span id="runner-dot" class="dot" aria-hidden="true"></span>
@@ -33,7 +38,8 @@
   <a id="hub-link" class="chip" href="/hub" hidden>🖧 Hosts</a>
   <a id="sessions-link" class="chip" href="/sessions">Accounts and sessions</a>
   <span id="lock" class="lock"></span>
-  <button id="ctl-open" class="chip ctl-open" type="button" aria-controls="ctl-drawer" aria-expanded="false">⚙ Controls<span id="ctl-badge" class="badge ctl-badge" hidden></span></button>
+  <span class="top-end"><span class="view-wrap"><button id="view-open" class="chip view-open" type="button" aria-haspopup="dialog" aria-expanded="false" title="View settings: theme, text size, density, clock, motion, colours and logo (saved in this browser)">View</button></span>
+  <button id="ctl-open" class="chip ctl-open" type="button" aria-controls="ctl-drawer" aria-expanded="false">⚙ Controls<span id="ctl-badge" class="badge ctl-badge" hidden></span></button></span>
 </header>
 <main>
   <div id="pb-banner" class="pb-banner" role="status" aria-live="off" aria-label="Problems" hidden></div>

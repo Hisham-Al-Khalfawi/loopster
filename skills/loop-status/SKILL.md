@@ -140,7 +140,7 @@ Scoped tokens let someone else use the web dashboard with only some permissions 
 ## Once
 
 1. Run `python3 "$LOOP/status.py"` (an archived program: `--program <slug>`).
-2. Post its Markdown output as it is: tables, notes and all. Do not round, re-compute or drop rows. Add nothing in front except, when relevant, one line naming the last finished step and its commit subject (`git -C <repo> log -1 --format=%s --grep='\[<step id>\]'`).
+2. Post its Markdown output as it is: tables, notes and all. Its first line is the report header with the compact Loopster text logo (`` `}=(o)={ LOOPSTER` **status · <program>** ``): keep it as the first line. Do not round, re-compute or drop rows. Add nothing in front except, when relevant, one line naming the last finished step and its commit subject (`git -C <repo> log -1 --format=%s --grep='\[<step id>\]'`).
 3. End with `Next: <step id> — <what it does>` (the first unchecked step of `$LOOP/TASKS.md`, its text shortened), or `No further updates` when the runner has stopped with nothing left.
 
 ## Watch

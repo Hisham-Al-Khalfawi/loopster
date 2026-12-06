@@ -1,4 +1,4 @@
-/* Loop dashboard program editor (4.1 S021, FEATURES § 9): write, reorder and re-tag the steps of a new or
+/* Loopster web dashboard: program editor (4.1 S021, FEATURES § 9): write, reorder and re-tag the steps of a new or
    queued phase, with the plan checker and the estimate updating as you type, then hand it to the loop.
    The running phase is shown read-only with "Add note" and "Append step" only (§ 9.1).
    Plain script, no library, no build step, textContent only (CSP unchanged). Browser: window.LoopEditor.
