@@ -110,7 +110,140 @@
     return typeof typed === "string" && typed.trim() === view.step && view.step !== "";
   }
 
+  // The runner panel's "next scheduled" line (FEATURES § 12.6, S033) from controls.py show's state.next_scheduled:
+  // a time rule's time is shown by fmt(epoch) (the page's zone); "" while no rule is pending or the value is junk.
+  function schedText(ns, fmt) {
+    if (!ns || typeof ns !== "object" || typeof ns.text !== "string" || !ns.text) return "";
+    var t = ns.text;
+    if (typeof ns.at === "number" && ns.at > 0 && typeof ns.args === "string" && ns.args && typeof fmt === "function")
+      t = t.replace(ns.args, String(fmt(ns.at)));
+    return "next scheduled: " + t;
+  }
+
+  // ---------- Schedule panel (FEATURES § 12.6, S035): owner picks → one POST /api/action body ----------
+  var STEP_RE = /^S[0-9a-z]{1,16}$/, SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/, PLAT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+  var HOURS_RE = /^\d{1,3}(\.\d{1,2})?$/, MAX_AHEAD = 30 * DAY;
+  var VERBS = { "pause-at": "pause at", "resume-at": "resume at", "start-at": "start at", "pause-after-step": "pause after",
+    "stop-after-step": "stop after", "resume-after": "resume after" };
+  function list_(a) { return Array.isArray(a) ? a : []; }
+  function programs_(tree) { return list_(tree && typeof tree === "object" ? tree.programs : null).filter(function (p) { return p && typeof p === "object"; }); }
+  // The step picker: running and pending steps of the active program (a done or deferred step is refused).
+  // /api/tree sends each step as an array keyed by tree.step_fields; objects are read as they are.
+  function schedSteps(tree) {
+    var out = [], fields = list_(tree && tree.step_fields);
+    function obj(r) {
+      if (!Array.isArray(r)) return r;
+      var o = {}; fields.forEach(function (f, i) { o[f] = r[i]; }); return o;
+    }
+    programs_(tree).filter(function (p) { return p.state === "active"; }).forEach(function (p) {
+      list_(p.phases).forEach(function (ph) {
+        list_(ph && ph.steps).forEach(function (r) {
+          var st = obj(r);
+          if (st && STEP_RE.test(String(st.id)) && (st.state === "pending" || st.state === "running"))
+            out.push({ id: String(st.id), title: String(st.title || st.name || ""), state: st.state });
+        });
+      });
+    });
+    return out;
+  }
+  // The other project's program picker: its active and queued programs.
+  function schedPrograms(tree) {
+    return programs_(tree).filter(function (p) { return (p.state === "active" || p.state === "queued") && SLUG_RE.test(String(p.slug)); })
+      .map(function (p) { return { slug: String(p.slug), state: p.state }; });
+  }
+  function timeArg(t, nowEpoch, what) {
+    if (typeof t !== "number" || !isFinite(t)) return { error: what + ": pick a date and time" };
+    if (t <= nowEpoch) return { error: what + ": pick a time in the future" };
+    if (t > nowEpoch + MAX_AHEAD) return { error: what + ": pick a time at most 30 days ahead" };
+    return { value: String(Math.round(t)) };
+  }
+  // How long a pause lasts: hours "0.25"–"720", until an epoch, else until released.
+  function pauseFor(f, nowEpoch, args) {
+    if (f.hours !== undefined && f.hours !== null && f.hours !== "") {
+      var h = String(f.hours).trim();
+      if (!HOURS_RE.test(h) || +h < 0.25 || +h > 720) return "Hours: a number from 0.25 to 720";
+      args.hours = h;
+    } else if (f.until !== undefined && f.until !== null && f.until !== "") {
+      var u = timeArg(f.until, nowEpoch, "Pause until");
+      if (u.error) return u.error;
+      args.until = u.value;
+    } else args.indefinite = true;
+    return null;
+  }
+  // f = {what: pause|stop|resume|start, when: now|time|step|program|other, at, step, platform, target, hours, until,
+  // note} → {action, args} for POST /api/action, or {error} in plain words.
+  function schedRequest(f, nowEpoch) {
+    if (!f || typeof f !== "object") return { error: "Pick what to do and when" };
+    var what = f.what, when = f.when, args = {}, err, t;
+    var ok = { pause: ["now", "time", "step", "program"], stop: ["step"], resume: ["now", "time", "other"], start: ["now", "time", "other"] };
+    if (!ok[what] || ok[what].indexOf(when) < 0) return { error: "Pick what to do and when" };
+    if (what === "pause" && when === "now") {
+      err = pauseFor(f, nowEpoch, args);
+      return err ? { error: err } : { action: "pause", args: args };
+    }
+    if (what === "pause" && when === "program") return { action: "stop-after-program", args: { program: "current", stay: true } };
+    if (when === "now") return { action: "resume", args: {} };
+    var a = { kind: null, args: [] };
+    if (when === "time") {
+      t = timeArg(f.at, nowEpoch, "Time");
+      if (t.error) return { error: t.error };
+      a.kind = what + "-at"; a.args = [t.value];
+    } else if (when === "step") {
+      if (typeof f.step !== "string" || !STEP_RE.test(f.step)) return { error: "Step: pick a step from the list" };
+      a.kind = what + "-after-step"; a.args = [f.step];
+    } else {
+      if (typeof f.platform !== "string" || !PLAT_RE.test(f.platform)) return { error: "Project: pick another project" };
+      if (typeof f.target !== "string" || !(STEP_RE.test(f.target) || SLUG_RE.test(f.target))) return { error: "Pick a step or a phase of that project" };
+      a.kind = "resume-after"; a.args = [f.platform, f.target];
+    }
+    if (what === "pause") { err = pauseFor(f, nowEpoch, a); if (err) return { error: err }; }
+    var note = typeof f.note === "string" ? f.note.trim() : "";
+    if (note.length > 120) return { error: "Note: at most 120 characters" };
+    if (note) a.note = note;
+    return { action: "schedule-add", args: a };
+  }
+  // The confirm dialog's sentence for one schedRequest result; fmt(epoch) shows a time in the page zone.
+  function schedSummary(req, fmt) {
+    var f = typeof fmt === "function" ? fmt : String;
+    var a = (req && req.args) || {}, v = list_(a.args), act = req && req.action;
+    function when() {
+      if (act === "pause") return "now";
+      if (a.kind === "pause-at") return "at " + f(+v[0]);
+      return "right after step " + v[0] + " is done";
+    }
+    function pause() {
+      if (a.hours) return "Pause the runner for " + a.hours + " h " + when() + ".";
+      if (a.until) return "Pause the runner " + when() + ", until " + f(+a.until) + ".";
+      return "Pause the runner " + when() + ", until released.";
+    }
+    if (act === "pause" || a.kind === "pause-at" || a.kind === "pause-after-step") return pause();
+    if (act === "stop-after-program") return "Stop the runner when the current phase is finished; it stays stopped until you resume it.";
+    if (act === "resume") return "Resume or start the runner now.";
+    if (a.kind === "stop-after-step") return "Stop the runner right after step " + v[0] + " is done; it stays stopped until you resume it.";
+    if (a.kind === "resume-at") return "Resume or start the runner at " + f(+v[0]) + ".";
+    if (a.kind === "start-at") return "Start the runner at " + f(+v[0]) + " (a pause stays until you release it).";
+    if (a.kind === "resume-after") return "Resume or start the runner when " + v[1] + " is done in project " + v[0] + ".";
+    return "";
+  }
+  // The scheduled actions list (`schedule list --all --json` rows): pending ones first (with Cancel), then the
+  // five newest finished, cancelled, expired or missed ones with their result.
+  function schedRows(rules, fmt) {
+    var f = typeof fmt === "function" ? fmt : String;
+    var rs = list_(rules).filter(function (r) { return r && typeof r === "object" && VERBS[r.kind]; });
+    function when(r) { return +(r.fired || r.created || r.at || 0); }
+    var pend = rs.filter(function (r) { return r.state === "pending"; });
+    var rest = rs.filter(function (r) { return r.state !== "pending"; }).sort(function (x, y) { return when(y) - when(x); }).slice(0, 5);
+    return pend.concat(rest).map(function (r) {
+      var p = r.state === "pending";
+      return { id: String(r.id || ""), state: String(r.state || ""), cancel: p,
+        text: VERBS[r.kind] + " " + (typeof r.at === "number" && r.at > 0 ? f(r.at) : String(r.args || "")) + (r.note ? " — " + r.note : ""),
+        result: p ? "" : String(r.result || r.state || "") };
+    });
+  }
+
   return { BREAK: BREAK, W_DEF: W_DEF, drawerMode: drawerMode, clampWidth: clampWidth, parseState: parseState,
     serializeState: serializeState, parseHash: parseHash, stripControlsHash: stripControlsHash,
-    badgeCount: badgeCount, formKeys: formKeys, undoView: undoView, undoCanSubmit: undoCanSubmit, W_MIN: W_MIN, W_MAX: W_MAX };
+    badgeCount: badgeCount, formKeys: formKeys, undoView: undoView, undoCanSubmit: undoCanSubmit,
+    schedText: schedText, schedSteps: schedSteps, schedPrograms: schedPrograms, schedRequest: schedRequest,
+    schedSummary: schedSummary, schedRows: schedRows, W_MIN: W_MIN, W_MAX: W_MAX };
 });

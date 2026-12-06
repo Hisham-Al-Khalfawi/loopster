@@ -34,8 +34,8 @@ for _k in [k for k in os.environ if k.startswith("LOOP_")]:
 sys.path.insert(0, str(ROOT / "kit"))
 import controls as C  # noqa: E402
 
-GROUPS = ("Time", "Runner", "Models", "Retries", "Budget", "Worker", "Safety")
-FORM_GROUPS = ("Time", "Models", "Budget", "Retries", "Worker")   # kit/web/app.js FORM_GROUPS
+GROUPS = ("Time", "Runner", "Models", "Retries", "Budget", "Worker", "Safety", "Throughput", "Notifications")
+FORM_GROUPS = ("Time", "Models", "Budget", "Retries", "Worker", "Notifications")   # kit/web/app.js FORM_GROUPS
 
 MEANING = {
     "SOFT_LIMIT": "Elapsed time after which the runner logs that the step is running long. Nothing is stopped.",
@@ -121,6 +121,28 @@ MEANING = {
     "LOOP_PLAN_REVIEW": "`on`: programs installed or queued from now on start with a plan review step `S000r`. "
                         "See [Plan checker](plan-checker.md).",
     "LOOP_PLAN_REVIEW_RUNG": "Rung of the plan review step.",
+    "LOOP_PARALLEL": "Steps that may run at once, each in its own git worktree (steps tagged `par` or "
+                     "`after:`). `1` = one step at a time in file order, tags ignored. Capped by the machine "
+                     "policy's `max_active_workers`; a lower value lets running steps finish.",
+    "LOOP_WORKTREE_KEEP": "`1`: keep a parallel step's worktree and branch after its merge (debugging).",
+    "LOOP_LIMIT_FALLBACK": "Rung of another agent (e.g. `codex:gpt-6.2-sol-medium`) that runs cheap, checkable steps "
+                           "while Claude waits out a usage limit; empty = wait (3.x).",
+    "LOOP_LIMIT_FALLBACK_MAX_RUNG": "Highest planned rung a step may have to run on the limit fallback.",
+    "LOOP_AGENT_PRICES": "Prices for agents that report no cost: `<agent>:<model>=<in>/<out>[/<cached>]` in $ per "
+                         "million tokens, space-separated.",
+    "LOOP_NOTIFY": "`on`: send this platform's events to the channels set up in the machine file `notify.env` "
+                   "(`loop-kit notify setup <channel>`). `off` = the runner never calls the notifier.",
+    "LOOP_NOTIFY_CHANNELS": "Channels to use (`ntfy telegram email desktop webhook`); empty = every configured "
+                            "channel.",
+    "LOOP_NOTIFY_EVENTS": "Events sent: `step_done program_done all_done stuck deferred owner_queue verify_failed "
+                          "usage_wait env_fault runner_stopped merge_conflict limit_fallback`.",
+    "LOOP_NOTIFY_DETAIL": "`ids`: ids and counts only. `full`: also the step title, the reason line and the "
+                          "owner-queue line.",
+    "LOOP_NOTIFY_RATE": "Messages per hour per channel; events above it go out later as one digest.",
+    "LOOP_NOTIFY_DIGEST": "Shortest gap between two digests of held events.",
+    "LOOP_NOTIFY_QUIET": "Quiet hours `HH:MM-HH:MM` in `LOOP_TZ`: events are held and sent as one digest at the end; "
+                         "empty = none.",
+    "LOOP_NOTIFY_LABEL": "Name shown for this platform in messages; empty = the repository folder name.",
 }
 
 APPLIES = {
@@ -143,7 +165,8 @@ TYPES = {
     "rung": "A rung of this loop's `LOOP_LADDER`, `<model>-<effort>` (`opus-high`).",
     "rungs": "Rungs of the ladder separated by spaces.",
     "ladder": "1–12 rungs separated by spaces, cheapest first, no duplicates; effort `low`, `medium`, `high` "
-              "or `xhigh` (`max` is never a rung).",
+              "or `xhigh` (`max` is never a rung). Another agent's rung is `<agent>:<model>[-<effort>]`, e.g. "
+              "`codex:gpt-6.2-sol-medium` (agents are defined in the machine file `agents.conf`).",
     "windows": "Entries `<days> <HH:MM>-<HH:MM>` separated by `;`. Days: `daily`, `mon` … `sun`, a range "
                "`mon-fri` or a list `sat,sun`. An end before the start runs across midnight; `24:00` is allowed; "
                "at most 14 entries.",
@@ -154,6 +177,10 @@ TYPES = {
                "limits the port; `*` alone = any host.",
     "paths": "Absolute folders (`/data`, `~/cache`, `C:/data`) separated by spaces.",
     "image": "A container image name (`name:tag`, a registry prefix allowed).",
+    "agentrung": "A rung of any agent, `[<agent>:]<model>[-<effort>]`, or empty.",
+    "clockrange": "`HH:MM-HH:MM` (24-hour clock; an end before the start runs across midnight) or empty.",
+    "label": "Letters, digits, space and `_ . : @ -`, at most 40 characters, or empty.",
+    "prices": "Space-separated `<agent>:<model>=<in>/<out>[/<cached>]` items ($ per million tokens).",
 }
 
 PRESET_INTENT = {
@@ -185,6 +212,9 @@ REQUESTS = {
     "queue-program": ("--slug <slug>, --text-file <steps file>",
                       "Check a steps file with `new_program` and queue it (or install it at once when the loop "
                       "has nothing to do)."),
+    "queue-edit": ("--entry <name>, --sha256 <hash>, --text-file <steps file>",
+                   "Replace a queued program that has not started with new steps (the program editor). Refused "
+                   "when the file changed since the editor opened it, or when the loop has started it."),
     "save-defaults": ("[--keys <KEY> …]",
                       "Write the changed settings into `loop/models.conf` and commit; they leave the overlay."),
 }

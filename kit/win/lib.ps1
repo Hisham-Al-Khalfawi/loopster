@@ -422,7 +422,7 @@ function Read-ModelsConf {
 # step_tag_rung <step line>: the rung of its `{... rung:<model>-<effort> ...}` tag, '' when none (run_loop.sh).
 function step_tag_rung {
     param([string]$Line)
-    if ($Line -cmatch '\{[^}]*rung:\s*([a-z]+-[a-z]+)[^}]*\}') { return $Matches[1] }
+    if ($Line -cmatch '\{[^}]*rung:\s*([a-z]+-[a-z]+|[a-z][a-z0-9_-]*:[A-Za-z0-9._:/@+-]+)[^}]*\}') { return $Matches[1] }
     return ''
 }
 # parse_tag <text>: the first {...} block holding rung/est/tok pairs -> hashtable (loop_metrics.parse_tag).

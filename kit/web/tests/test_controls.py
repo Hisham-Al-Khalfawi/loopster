@@ -21,6 +21,10 @@ import controls  # noqa: E402
 LADDER = controls.DEFAULT_LADDER.split()
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from slowmark import slow  # noqa: E402  (run.py skips it unless --all or --slow)
+
+
 def check(key, value, ladder=LADDER):
     return controls.validate_value(key, value, ladder)
 
@@ -326,6 +330,7 @@ class CliTests(PlatformCase):
         for word in ("get", "set", "unset", "reset", "show", "env"):
             self.assertIn(word, r.stdout)
 
+    @slow
     def test_set_get_unset_show(self):
         r = run_cli(self.loop, "set", "PAUSE_SECONDS", "5")
         self.assertEqual(r.returncode, 0, r.stderr)

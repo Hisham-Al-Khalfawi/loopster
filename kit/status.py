@@ -49,6 +49,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True  # never leave loop/__pycache__ behind: workers treat untracked files as a dirty tree
 sys.path.insert(0, HERE)
 import loop_metrics as lm  # noqa: E402
+try:  # the installed loop has loop/engine/ beside this file; a 3.x loop without it keeps the 3.x labels
+    from engine.common import rung_label as _rung_label, rung_agent as _rung_agent  # noqa: E402
+except ImportError:  # pragma: no cover
+    _rung_label = None
+    _rung_agent = None
 import loop_os  # noqa: E402  (OS seams, WINDOWS § 5)
 
 HEADER_SECTIONS = {"context loading", "project rules", "step format", "owner decisions", "decisions",
@@ -72,6 +77,16 @@ DONE_OUTCOMES = ("done", "done_orphan")
 
 # records that are not an attempt at the step: waits for a limit or the environment, the Fable fallback
 NOT_ATTEMPTS = ("limit", "limit_fable", "env_fault")
+
+
+def work_secs(r):
+    """Seconds of a metrics record that count as time on its step. A limit or environment-fault record with
+    no tokens is a launch that failed at once while the runner waited (2-5 s each, often a hundred or more in
+    one long wait): no work happened, so it counts 0. A record with tokens is work (for example an attempt
+    the limit cut off mid-step) and counts in full."""
+    if r.get("outcome") in NOT_ATTEMPTS and not num(r.get("tokens_total")):
+        return 0
+    return num(r.get("secs"))
 
 DONE_ROWS = 15  # done steps shown without --all-steps
 
@@ -250,6 +265,31 @@ def read_kv(path):
     return d
 
 
+WORKER_FILE_RE = re.compile(r"^w[0-9]+$")
+
+
+def running_kvs(loop_dir):
+    """The running attempts' k=v dicts, oldest first (FEATURES § 5.7): parallel mode writes one
+    `.state/workers/w<n>` per running step (plus `worker=`; the runner's `w<n>.rc`, `.kill`, `.turn`, `.ctl`
+    files are skipped); without any, `.state/current` alone (serial, 3.x). The caller checks the runner."""
+    wdir = os.path.join(loop_dir, ".state", "workers")
+    out = []
+    try:
+        names = sorted(os.listdir(wdir))
+    except OSError:
+        names = []
+    for name in names:
+        if WORKER_FILE_RE.match(name):
+            kv = read_kv(os.path.join(wdir, name))
+            if kv and kv.get("step"):
+                kv["worker"] = kv.get("worker") or name
+                out.append(((to_int(kv.get("started")) or 0, int(name[1:])), kv))
+    if out:
+        return [kv for _, kv in sorted(out, key=lambda t: t[0])]
+    kv = read_kv(os.path.join(loop_dir, ".state", "current"))
+    return [kv] if kv and kv.get("step") else []
+
+
 def status_facts(loop_dir):
     """lib.sh status_facts (shared with start.sh --status) as a dict of its "key: value" lines."""
     if _python_facts():
@@ -281,6 +321,23 @@ def _epoch(v):
     return v if v and v > 0 else None
 
 
+def next_scheduled(loop_dir):
+    """The next pending scheduled control (kit 4.1, FEATURES § 12.6): {"id", "kind", "args", "at", "text",
+    "pending"} from engine/scheduled.py, or None (no rule pending, no schedule file, a loop without the module)."""
+    if not os.path.isfile(os.path.join(loop_dir, ".state", "schedule.json")):
+        return None
+    eng = os.path.join(HERE, "engine")
+    if not os.path.isfile(os.path.join(eng, "scheduled.py")):
+        return None
+    if eng not in sys.path:
+        sys.path.insert(0, eng)
+    try:
+        import scheduled
+        return scheduled.next_info(loop_dir)
+    except Exception:   # noqa: BLE001 — status never fails on the schedule
+        return None
+
+
 def controls_facts(loop_dir, program=None, waiting=None):
     """Owner controls of kit 3.7 (CONTROLS § 1.5), read from loop/.state without a lock: the
     active wait (`.state/wait`, only while `waiting` says the runner waits), the owner hold, stop after the
@@ -288,7 +345,8 @@ def controls_facts(loop_dir, program=None, waiting=None):
     Empty on a loop that never used a control, so the 3.6 figures stay as they were."""
     st = os.path.join(loop_dir, ".state")
     out = {"wait": None, "hold": None, "stop_after_program": None, "overlay": {}, "overlay_count": 0,
-           "overlay_error": None, "overrides": {}, "pending": [], "pending_count": 0, "last_change": None}
+           "overlay_error": None, "overrides": {}, "pending": [], "pending_count": 0, "last_change": None,
+           "next_scheduled": next_scheduled(loop_dir)}
     w = read_kv(os.path.join(st, "wait")) if waiting else None
     if w and w.get("kind"):
         out["wait"] = {"kind": w.get("kind"), "until": _epoch(w.get("until")), "reason": w.get("reason") or None,
@@ -345,6 +403,8 @@ def controls_lines(c):
     out = []
     if c.get("hold"):
         out.append("hold: %s" % c["hold"]["text"])
+    if c.get("next_scheduled"):
+        out.append("next scheduled: %s" % c["next_scheduled"]["text"])
     if c.get("stop_after_program"):
         out.append("stop after program: %s" % c["stop_after_program"])
     if c.get("overlay_count"):
@@ -380,7 +440,7 @@ def annotate(loop_dir, steps, recs, cal, drung):
         else:
             st["est_secs"], st["est_tokens"], st["est_src"] = lm.estimate(loop_dir, rung, st["tag"], cal)
         st["attempts"] = len([r for r in rs if r.get("outcome") not in NOT_ATTEMPTS])
-        st["secs"] = sum(num(r.get("secs")) for r in rs) if rs else None
+        st["secs"] = sum(work_secs(r) for r in rs) if rs else None
         toks = [r.get("tokens_total") for r in rs if isinstance(r.get("tokens_total"), int)]
         st["tokens"] = sum(toks) if toks else None
         costs = [r.get("cost_usd") for r in rs if isinstance(r.get("cost_usd"), (int, float))]
@@ -526,9 +586,11 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         if r.get("outcome") not in NOT_ATTEMPTS:
             g["attempts"] += 1
         g["done"] += 1 if r.get("outcome") in DONE_OUTCOMES else 0
-        g["secs"] += num(r.get("secs"))
+        g["secs"] += work_secs(r)
         g["tokens"] += num(r.get("tokens_total"))
         g["cost"] += num(r.get("cost_usd"))
+        if r.get("cost_source") != "none":  # FEATURES § 6.7: an agent that reports no cost shows "—", not $0
+            g["priced"] = True
     # the verifier sessions (kind: verify, FEATURES § 2.5): tokens and cost in the totals and the per-rung
     # share under their own rung, never in attempts, time, pace or calibration
     vrecs = [r for r in lm.load_spend(metrics_paths) if r.get("kind") and r.get("program") == program]
@@ -536,18 +598,24 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         g = rungs.setdefault(r.get("rung") or "?", {"attempts": 0, "done": 0, "secs": 0, "tokens": 0, "cost": 0.0})
         g["tokens"] += num(r.get("tokens_total"))
         g["cost"] += num(r.get("cost_usd"))
+        g["priced"] = True
     verify_tokens = sum(num(r.get("tokens_total")) for r in vrecs)
     verify_cost = sum(num(r.get("cost_usd")) for r in vrecs)
     for k, g in rungs.items():
         g["base_context_median"] = base_ctx_median([r for r in recs if (r.get("rung") or "?") == k])
+        g["agent"] = rung_agent(k)
+        if g["attempts"] and not g.pop("priced", False):
+            g["cost"] = None
+        g.pop("priced", None)
     tok_all = sum(g["tokens"] for g in rungs.values()) or 0
-    cost_all = sum(g["cost"] for g in rungs.values()) or 0.0
+    cost_all = sum(g["cost"] or 0.0 for g in rungs.values()) or 0.0
     for s in left:
-        rungs.setdefault(s["rung"], {"attempts": 0, "done": 0, "secs": 0, "tokens": 0, "cost": 0.0, "base_context_median": None})
+        rungs.setdefault(s["rung"], {"attempts": 0, "done": 0, "secs": 0, "tokens": 0, "cost": 0.0, "base_context_median": None,
+                                     "agent": rung_agent(s["rung"])})
     left_tok_all = sum((s["est_tokens"] or 0) for s in left)
     for k, g in rungs.items():
         g["pct_tokens"] = (g["tokens"] / tok_all) if tok_all else None
-        g["pct_cost"] = (g["cost"] / cost_all) if cost_all else None
+        g["pct_cost"] = (g["cost"] / cost_all) if cost_all and g["cost"] is not None else None
         mine = [s for s in left if s["rung"] == k]
         etok = sum((s["est_tokens"] or 0) for s in mine)
         g["remaining"] = {"steps": len(mine), "expected_secs": sum(s["est_secs"] or 0 for s in mine),
@@ -587,15 +655,15 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
     waits = [r for r in recs if r.get("outcome") == "limit"]
     wait_secs = sum(num(r.get("wait_secs")) for r in waits)
     env_faults = sum(1 for r in recs if r.get("outcome") == "env_fault")
-    busy_secs = sum(num(r.get("secs")) for r in recs)
+    busy_secs = sum(work_secs(r) for r in recs)
 
     # current attempt
     cur = None
     probe = globals()["runner_active"]  # the module function; the argument of the same name overrides it
     active = False if archived else (bool(runner_active) if runner_active is not None else probe(loop_dir))
-    # a leftover .state/current without a runner is an interrupted attempt, not a running step
-    cur_kv = read_kv(os.path.join(loop_dir, ".state", "current")) if active else None
-    if cur_kv and cur_kv.get("program") == program:
+    # a leftover .state/current without a runner is an interrupted attempt, not a running step;
+    # parallel mode (FEATURES § 5.7): one entry per running worker, `current` = the oldest (as .state/current)
+    def attempt(cur_kv):
         sid = cur_kv.get("step")
         st = next((s for s in steps if s["id"] == sid), None)
         started = to_int(cur_kv.get("started"))
@@ -609,6 +677,10 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
                "topic": st["section"] if st else "", "full_title": st["full_title"] if st else "",
                "name": st["name"] if st else "",
                "continues": continues_of(loop_dir, program, sid), "max_continues": max_continues(loop_dir)}
+        if cur_kv.get("worker"):
+            cur["worker"] = cur_kv["worker"]
+        cur["agent"] = cur_kv.get("agent") or rung_agent(cur["rung"])  # FEATURES § 6.7: absent = claude
+        cur["fallback"] = cur_kv.get("fallback") in ("1", "true")
         tried = list(st["rungs_tried"]) if st else []
         if cur["rung"] and cur["rung"] not in tried:
             tried.append(cur["rung"])
@@ -621,9 +693,12 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         # this attempt projected at the program's time pace and token ratio, from its start
         cur["projected_secs"] = (est / pace if pace else est) if est else None
         cur["projected_tokens"] = (cur["est_tokens"] * tok_ratio if tok_ratio else cur["est_tokens"]) if cur["est_tokens"] else None
-        now_ = now
-        cur["projected_end"] = max(started + int(round(cur["projected_secs"])), now_) if started and cur["projected_secs"] else None
-        cur["projected_rest_secs"] = (cur["projected_end"] - now_) if cur["projected_end"] else None
+        cur["projected_end"] = max(started + int(round(cur["projected_secs"])), now) if started and cur["projected_secs"] else None
+        cur["projected_rest_secs"] = (cur["projected_end"] - now) if cur["projected_end"] else None
+        return cur
+    running = [attempt(kv) for kv in (running_kvs(loop_dir) if active else []) if kv.get("program") == program]
+    cur = running[0] if running else None
+    run_ids = {c["id"] for c in running}
     facts = status_facts(loop_dir) if facts is None else facts
     wait = None if archived or cur else facts.get("waiting")
     ctl = controls_facts(loop_dir, None if archived else program, wait)
@@ -635,19 +710,21 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
 
     # remaining: the steps after the current one in full, plus the current step's rest (expected: its
     # expected time / tokens minus what it used so far; projected: its projection minus the same)
-    cur_st = next((s for s in left if cur and s["id"] == cur["id"]), None)
-    others = [s for s in left if s is not cur_st]
+    others = [s for s in left if s["id"] not in run_ids]
     o_est = sum(s["est_secs"] for s in others)
     o_tok = sum((s["est_tokens"] or 0) for s in others)
     rem_est, rem_tok = o_est, o_tok
     rem_proj = o_est / pace if pace else o_est
     rem_tok_proj = o_tok * tok_ratio if tok_ratio else o_tok
-    if cur_st:
-        so_far = cur["tokens_so_far"] or 0
-        rem_est += max(cur_st["est_secs"] - (cur["elapsed"] or 0), 0)
-        rem_tok += max((cur_st["est_tokens"] or 0) - so_far, 0)
-        rem_proj += cur["projected_rest_secs"] or 0
-        rem_tok_proj += max((cur["projected_tokens"] or 0) - so_far, 0)
+    for c in running:
+        c_st = next((s for s in left if s["id"] == c["id"]), None)
+        if not c_st:
+            continue
+        so_far = c["tokens_so_far"] or 0
+        rem_est += max(c_st["est_secs"] - (c["elapsed"] or 0), 0)
+        rem_tok += max((c_st["est_tokens"] or 0) - so_far, 0)
+        rem_proj += c["projected_rest_secs"] or 0
+        rem_tok_proj += max((c["projected_tokens"] or 0) - so_far, 0)
     tot_tok = sum((s["est_tokens"] or 0) for s in steps)
     remaining = {
         "steps": len(left), "pct_steps": (len(left) / len(steps)) if steps else None,
@@ -682,7 +759,7 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         "env_faults": env_faults,
         "rungs": rungs, "tokens_all": tok_all, "cost_all": cost_all,
         "verify_sessions": len(vrecs), "verify_tokens": verify_tokens, "verify_cost": verify_cost,
-        "current": cur, "remaining_steps": len(left), "remaining_expected_secs": max(rem_est, 0),
+        "current": cur, "running": running, "remaining_steps": len(left), "remaining_expected_secs": max(rem_est, 0),
         "remaining_projected_secs": max(rem_proj, 0), "remaining_expected_tokens": rem_tok,
         "remaining_projected_tokens": rem_tok_proj,
         "eta_busy": remaining["projected_finish"],
@@ -690,10 +767,10 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         "wait_ratio": wait_ratio, "remaining_by_rung": left_rungs,
         "next_steps": [{"id": s["id"], "rung": s["rung"], "est_secs": s["est_secs"], "title": s["title"],
                         "full_title": s["full_title"], "name": s["name"]}
-                       for s in left if not cur or s["id"] != cur["id"]][:5],
+                       for s in left if s["id"] not in run_ids][:5],
         "remaining_list": [{"id": s["id"], "rung": s["rung"], "est_secs": s["est_secs"], "est_tokens": s["est_tokens"],
                             "name": s["name"], "section": s["section"]}
-                           for s in left if not cur or s["id"] != cur["id"]],
+                           for s in left if s["id"] not in run_ids],
         "estimate_sources": srcs, "remaining": remaining,
         "build": build_data(loop_dir, program, steps, archived, arch_dir, remaining, build, cal, drung, now),
         "quality": lm.quality_table(loop_dir, order),
@@ -725,7 +802,18 @@ def cell(v):
     return str(v).replace("|", "\\|")
 
 
+def rung_agent(r):
+    """The agent of a full rung ('codex:gpt-6.2' -> 'codex'), 'claude' without a prefix."""
+    if _rung_agent:
+        return _rung_agent(r)
+    a, sep, _ = str(r or "").partition(":")
+    return a if sep and a else "claude"
+
+
 def frung(r):
+    """A rung as shown: 'opus-high' -> 'opus · high' (3.x); an agent rung keeps its prefix (FEATURES § 6.7)."""
+    if _rung_label and r:
+        return _rung_label(r)
     return r.replace("-", " · ") if r else "—"
 
 
@@ -820,7 +908,8 @@ def render_done_by_rung(out, d):
     section(out, "Done by model · effort")
     table(out, ["Model · effort", "Attempts", "Steps done", "Time", "Tokens", "% tokens", "Cost-eq.", "% cost", "Base ctx"], [
         [frung(k), g["attempts"], g["done"], fdur(g["secs"]), ftok(g["tokens"]), fpct(g["pct_tokens"]),
-         fcost(g["cost"]), fpct(g["pct_cost"]), fctx(g.get("base_context_median"))] for k, g in d["rungs"].items()])
+         "—" if g["cost"] is None else fcost(g["cost"]), fpct(g["pct_cost"]), fctx(g.get("base_context_median"))]
+        for k, g in d["rungs"].items()])
 
 
 def render_done_steps(out, d, all_steps):
@@ -841,7 +930,24 @@ def render_done_steps(out, d, all_steps):
         out.append("Showing the last %d of %d done or deferred steps; --all-steps prints every row." % (len(shown), len(rows)))
 
 
+def render_running(out, d):
+    """Parallel mode (FEATURES § 5.7): "Running steps", one row per worker, each with its own clock."""
+    section(out, "Running steps")
+    rows = []
+    for c in d["running"]:
+        rung = frung(c["rung"]) + ("" if c["rung"] == c["base_rung"] else " (planned %s)" % frung(c["base_rung"]))
+        rows.append([c.get("worker") or "—", c["id"], c["topic"] or "—", c["name"] or "—", rung, c["attempt"],
+                     time.strftime("%H:%M UTC", time.gmtime(c["started"])) if c["started"] else "n/a",
+                     fdur(c["elapsed"]), fdur(c["est_secs"]),
+                     fpct((c["elapsed"] or 0) / c["est_secs"] if c["est_secs"] else None, 0),
+                     ftok(c["tokens_so_far"]), utc(c["projected_end"]) if c["projected_end"] else "n/a"])
+    table(out, ["Worker", "Step", "Topic", "Title", "Model · effort", "Attempt", "Started", "Elapsed",
+                "Expected time", "% of expected", "Tokens so far", "Projected end"], rows)
+
+
 def render_current(out, d):
+    if len(d.get("running") or []) > 1:
+        return render_running(out, d)
     section(out, "Current step")
     c = d["current"]
     if not c:
@@ -898,7 +1004,9 @@ def render_remaining_by_rung(out, d):
         for k, g in d["remaining"]["by_rung"].items()])
     if d["current"]:
         out.append("")
-        out.append("Per model · effort counts the current step in full; the Remaining totals count only its rest.")
+        out.append("Per model · effort counts the running steps in full; the Remaining totals count only their rest."
+                   if len(d.get("running") or []) > 1 else
+                   "Per model · effort counts the current step in full; the Remaining totals count only its rest.")
 
 
 STEPS_ROWS = 10  # remaining steps listed by --steps without --all-steps
@@ -943,18 +1051,28 @@ def render_steps(d, all_steps=False):
     else:
         out.append("- **Finished:** %d / %d (%s)" % (d["steps_done"], d["steps_total"], fpct(d["progress_steps"], 0)))
     c = d["current"]
-    if c:
+    run = d.get("running") or []
+    if len(run) > 1:  # parallel mode: every running step, each with its worker and own clock
+        out.append("- **Running:** %d steps at once" % len(run))
+        for r in run:
+            out.append("  - %s: %s%s · %s, attempt %s · %s of ~%s" % (
+                r.get("worker") or "?", r["id"], " — " + short_name(r["name"]) if r["name"] else "", frung(r["rung"]),
+                r["attempt"], fdur(r["elapsed"]), fdur(r["est_secs"])))
+    elif c:
         out.append("- **Running:** %s%s · %s, attempt %s · %s of ~%s" % (
             c["id"], " — " + short_name(c["name"]) if c["name"] else "", frung(c["rung"]), c["attempt"], fdur(c["elapsed"]),
             fdur(c["est_secs"])))
     else:
         out.append("- **Running:** none" + ("; interrupted %s resumes on the next start" % d["interrupted"]
                                             if d.get("interrupted") else ""))
+    ns = (d.get("controls") or {}).get("next_scheduled")
+    if ns:
+        out.append("- **Next scheduled:** %s" % ns["text"])
     rest = d["remaining_list"]
     queued = [p for p in progs if p.get("state") == "queued"]
     later = (", then %d steps in %d queued program(s); a program's expand steps add more when they run" % (
         sum(p["steps_left"] for p in queued), len(queued))) if queued else ""
-    out.append("- **Remaining:** %d%s%s" % (len(rest), " in this program after the running step" if c and rest else
+    out.append("- **Remaining:** %d%s%s" % (len(rest), (" in this program after the running steps" if len(run) > 1 else " in this program after the running step") if c and rest else
                                             (" in this program" if multi else ""), later))
     shown = rest if all_steps else rest[:STEPS_ROWS]
     for s in shown:

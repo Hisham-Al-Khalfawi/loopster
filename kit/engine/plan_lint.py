@@ -253,7 +253,7 @@ def lint(text, ladder=None, records=None, allow_untagged=False):
     run = []
     for s in steps + [None]:
         t = tags.get(s.id) if s else None
-        if s is not None and s.mark == " " and t and t["par"]:
+        if s is not None and s.mark == " " and t and (t["par"] or t["after"]):      # after: implies par (§ 5.1)
             for o in run:
                 common_files = _files_of(o.line) & _files_of(s.line)
                 if common_files and not reaches(s.id, o.id) and not reaches(o.id, s.id):

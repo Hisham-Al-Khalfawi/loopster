@@ -4,7 +4,8 @@
 Purpose: Claude Code hands its status-line command a JSON object on stdin. On Pro/Max plans it
 carries `rate_limits.five_hour` and `rate_limits.seven_day` (`used_percentage`, `resets_at`),
 the only documented source of plan usage. This script saves them to
-<kit home>/plan-usage.json (or $LOOP_PLAN_USAGE) for the dashboard, and prints a short
+<kit home>/plan-usage.json (or $LOOP_PLAN_USAGE) for the dashboard (with an accounts.conf, also or only
+<kit home>/plan-usage/<account>.json, FEATURES § 12.4), and prints a short
 line for the status bar: "5h 23% · week 41% (resets Tue 14:00)". Plans state limits as
 percentages and reset times, never as tokens.
 
@@ -59,6 +60,42 @@ def _offset(ts):
 OUT = _out()
 
 
+def _kit_home():
+    """LOOP_KIT_HOME, else this script's folder (the installed kit home): inside another account's session
+    CLAUDE_CONFIG_DIR points elsewhere, so the kit home is not derived from it."""
+    return os.path.expanduser(os.environ.get("LOOP_KIT_HOME") or "") or os.path.dirname(os.path.abspath(__file__))
+
+
+def _targets():
+    """(write plan-usage.json, per-account label or None) per FEATURES § 12.4: no accounts.conf → 4.0
+    behaviour; the default account → both; a listed account → only plan-usage/<label>.json; an unlisted
+    directory → nothing."""
+    conf = os.path.join(_kit_home(), "accounts.conf")
+    if not os.path.isfile(conf):
+        return True, None
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine"))
+        import accounts
+        label = accounts.label_for(os.environ.get("CLAUDE_CONFIG_DIR"), accounts.load(conf))
+    except Exception:  # a refused or broken file: 4.0 behaviour, never fail the status bar
+        return True, None
+    if label is None:
+        return False, None
+    return label == "default", label
+
+
+def _save(record, OUT):
+    try:
+        d = os.path.dirname(OUT)
+        os.makedirs(d, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=d, prefix=".plan-usage.")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(record, f)
+        _replace(tmp, OUT)  # atomic: the dashboard never reads half a file
+    except OSError:
+        pass
+
+
 def main():
     if loop_os is not None:
         loop_os.utf8_stdio()
@@ -70,15 +107,16 @@ def main():
     windows = {k: limits[k] for k in ("five_hour", "seven_day") if isinstance(limits.get(k), dict)}
     if windows:
         record = dict(windows, updated=int(time.time()))
-        try:
-            d = os.path.dirname(OUT)
-            os.makedirs(d, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=d, prefix=".plan-usage.")
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-                json.dump(record, f)
-            _replace(tmp, OUT)  # atomic: the dashboard never reads half a file
-        except OSError:
-            pass
+        legacy, label = _targets()
+        if legacy:
+            _save(record, OUT)
+        if label:
+            try:
+                d = os.path.join(_kit_home(), "plan-usage")
+                os.makedirs(d, mode=0o700, exist_ok=True)
+                _save(dict(record, account=label), os.path.join(d, label + ".json"))
+            except OSError:
+                pass
     parts = []
     for key, label in (("five_hour", "5h"), ("seven_day", "week")):
         w = windows.get(key) or {}

@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Limit fallback guards (FEATURES § 6.5): may the next step run on LOOP_LIMIT_FALLBACK while Claude waits?
+
+  fallback.py eligible --loop-dir <loop> --step <id> --fallback <rung> --planned <rung> --ladder "<rungs>"
+                       [--max-rung sonnet-high] [--pin-re <ERE>] [--sandbox off] [--repo <dir>] [--json]
+      -> {"eligible": bool, "guard": 0-5, "reason": "…", "agent": "<fallback agent>"}; exit 0 eligible, 1 not,
+         2 usage error. Guards: 1 cheap (planned at or below the max rung in ladder order), 2 not pinned (tag
+         word `pin`, a diagnose step <id>dx, the pin regex on the step text), 3 checkable (its Verify: clause
+         holds at least one command check), 4 one try (loop/.state/fallback-skip/<id> absent), 5 agent ready
+         (not Claude, `check()` passes, loop/.state/agents/<name>.limit not in force, the sandbox mode can run
+         it: only `off` in 4.1, every other mode fails closed).
+  fallback.py price --info <file> --rung <rung> --prices "<agent>:<model>=<in>/<out>[/<cached>] …"
+      -> appends cost_usd from LOOP_AGENT_PRICES to an info file whose cost_source is `priced` (else no change).
+
+Both runners call it; the module is not called while LOOP_LIMIT_FALLBACK is empty (§ 11.2 rule 5).
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import common  # noqa: E402
+import agents  # noqa: E402
+
+SANDBOX_OK = ("off",)
+
+
+def _pinned(step, pin_re):
+    if step.id.endswith("dx"):
+        return "a diagnose step"
+    m = re.search(r"\{[^}]*rung:[^}]*\}", step.line)
+    tag = m.group(0) if m else ""
+    if re.search(r"[{\s]pin(\s|}|$)", tag):
+        return "pinned by its tag"
+    if not pin_re:
+        return ""
+    text = step.line.split(f"**{step.id}**", 1)[-1]
+    if tag:
+        text = text.replace(tag, "", 1)
+    text = text.split(" Verify:", 1)[0]
+    try:
+        if re.search(pin_re, text, re.I):
+            return "matches LOOP_RUNG_TRIAL_PIN_RE"
+    except re.error:
+        return "LOOP_RUNG_TRIAL_PIN_RE is not a valid regex"
+    return ""
+
+
+def _has_command_check(step, repo, loop_dir):
+    import verify
+    clause = verify.clause_of(step)
+    if not clause:
+        return False
+    short = {}
+    conf = os.path.join(loop_dir, "verify.conf")
+    if os.path.isfile(conf):
+        with open(conf, encoding="utf-8") as f:
+            short = verify.parse_conf(f.read())
+    return any(c.get("kind") == "command" for c in verify.extract(clause, repo, short))
+
+
+def _limit_until(loop_dir, name):
+    try:
+        with open(os.path.join(loop_dir, ".state", "agents", f"{name}.limit"), encoding="utf-8") as f:
+            return int(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def eligible(loop_dir, step_id, fallback, planned, ladder, max_rung="sonnet-high", pin_re="", sandbox="off",
+             repo=None, conf=None, now=None, check=None):
+    """The guard verdict as a dict (see the module text). CHECK(adapter) replaces adapter.check() in tests."""
+    repo = repo or os.path.dirname(os.path.abspath(loop_dir))
+    now = time.time() if now is None else now
+    out = {"eligible": False, "guard": 0, "reason": "", "agent": ""}
+    conf = agents.load_conf() if conf is None else conf
+    try:
+        agent = agents.parse_rung(fallback, conf)[0]
+    except agents.AgentError as e:
+        return dict(out, guard=5, reason=f"LOOP_LIMIT_FALLBACK: {e}")
+    out["agent"] = agent
+    try:
+        with open(os.path.join(loop_dir, "TASKS.md"), encoding="utf-8") as f:
+            step = common.find_step(common.parse_tasks(f.read()), step_id)
+    except OSError as e:
+        return dict(out, guard=0, reason=f"TASKS.md: {e}")
+    if step is None:
+        return dict(out, reason=f"step {step_id} not found")
+    order = ladder.split()
+    if planned not in order or max_rung not in order or order.index(planned) > order.index(max_rung):
+        return dict(out, guard=1, reason=f"planned rung {planned} is above LOOP_LIMIT_FALLBACK_MAX_RUNG {max_rung}")
+    why = _pinned(step, pin_re)
+    if why:
+        return dict(out, guard=2, reason=why)
+    if not _has_command_check(step, repo, loop_dir):
+        return dict(out, guard=3, reason="its Verify: clause has no command check")
+    if os.path.exists(os.path.join(loop_dir, ".state", "fallback-skip", step_id)):
+        return dict(out, guard=4, reason="a fallback attempt already failed (fallback-skip)")
+    if agent == "claude":
+        return dict(out, guard=5, reason="the fallback rung is a Claude rung")
+    if sandbox not in SANDBOX_OK:
+        return dict(out, guard=5, reason=f"LOOP_SANDBOX={sandbox} cannot run {agent} yet (fail closed)")
+    until = _limit_until(loop_dir, agent)
+    if until > now:
+        return dict(out, guard=5, reason=f"{agent} is in its own limit wait until {until}")
+    try:
+        adapter = agents.get(agent, conf)
+    except agents.AgentError as e:
+        return dict(out, guard=5, reason=str(e))
+    r = (check or (lambda a: a.check()))(adapter)
+    if not r.get("installed") or r.get("reason"):
+        return dict(out, guard=5, reason=r.get("reason") or f"{agent} not installed")
+    return dict(out, eligible=True)
+
+
+PRICE_RE = re.compile(r"^([A-Za-z0-9._:/@+-]+)=([0-9.]+)/([0-9.]+)(?:/([0-9.]+))?$")
+
+
+def parse_prices(text):
+    """'codex:gpt-6.2-sol=1.25/10/0.125 …' -> {'codex:gpt-6.2-sol': (in, out, cached)} ($ per million tokens)."""
+    out = {}
+    for item in (text or "").split():
+        m = PRICE_RE.match(item)
+        if not m:
+            raise ValueError(f"LOOP_AGENT_PRICES item {item!r}: <agent>:<model>=<in>/<out>[/<cached>] expected")
+        inp, outp = float(m.group(2)), float(m.group(3))
+        out[m.group(1)] = (inp, outp, float(m.group(4)) if m.group(4) else inp)
+    return out
+
+
+def price(info_path, rung, prices, conf=None):
+    """Append cost_usd for a `cost_source=priced` info file; returns the cost or None (no change)."""
+    with open(info_path, encoding="utf-8") as f:
+        kv = dict(line.rstrip("\n").split("=", 1) for line in f if "=" in line)
+    if kv.get("cost_source") != "priced":
+        return None
+    agent, model, _ = agents.parse_rung(rung, conf)
+    p = parse_prices(prices).get(f"{agent}:{model}")
+    if not p:
+        return None
+    try:
+        tok = json.loads(kv.get("usage_json") or "{}").get("totals") or {}
+    except ValueError:
+        tok = {}
+    cost = ((tok.get("input") or 0) * p[0] + (tok.get("output") or 0) * p[1]
+            + (tok.get("cache_read") or 0) * p[2]) / 1e6
+    with open(info_path, "a", encoding="utf-8", newline="\n") as f:
+        f.write("cost_usd=%.6f\n" % cost)
+    return cost
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="fallback.py")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    el = sub.add_parser("eligible")
+    el.add_argument("--loop-dir", required=True)
+    el.add_argument("--step", required=True)
+    el.add_argument("--fallback", required=True)
+    el.add_argument("--planned", required=True)
+    el.add_argument("--ladder", required=True)
+    el.add_argument("--max-rung", default="sonnet-high")
+    el.add_argument("--pin-re", default="")
+    el.add_argument("--sandbox", default="off")
+    el.add_argument("--repo", default=None)
+    el.add_argument("--json", action="store_true")
+    pr = sub.add_parser("price")
+    pr.add_argument("--info", required=True)
+    pr.add_argument("--rung", required=True)
+    pr.add_argument("--prices", default="")
+    try:
+        a = ap.parse_args(argv)
+    except SystemExit as e:
+        return common.USAGE if e.code else common.OK
+    if a.cmd == "eligible":
+        r = eligible(a.loop_dir, a.step, a.fallback, a.planned, a.ladder, a.max_rung, a.pin_re, a.sandbox, a.repo)
+        common.emit(r, a.json, "eligible" if r["eligible"] else f"guard {r['guard']}: {r['reason']}")
+        return common.OK if r["eligible"] else common.FAILED
+    try:
+        c = price(a.info, a.rung, a.prices)
+    except (OSError, ValueError, agents.AgentError) as e:
+        common.emit({"ok": False, "reason": str(e)}, True)
+        return common.USAGE
+    common.emit({"ok": True, "cost_usd": c}, True)
+    return common.OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

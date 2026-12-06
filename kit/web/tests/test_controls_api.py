@@ -5,6 +5,7 @@ Every child gets HOME, LOOP_WEB_STATE, LOOP_PRESETS, LOOP_POLICY and LOOP_CRONTA
 The fixtures' loop/start.sh (except --stop) and loop/autostart.sh are stubs that record their argv, so no
 runner or crontab entry is ever started.
 """
+import atexit
 import hashlib
 import http.client
 import json
@@ -25,7 +26,7 @@ import loop_web  # noqa: E402
 
 KIT = Path(HERE).resolve().parents[1]
 TOKEN = "t0ken-for-control-tests-" + "y" * 20
-ACTOR = "web:" + hashlib.sha256(TOKEN.encode()).hexdigest()[:6]
+ACTOR = "web:admin:" + hashlib.sha256(TOKEN.encode()).hexdigest()[:6]
 STEPS = """# Loop tasks — demo
 
 ## Context loading
@@ -48,9 +49,26 @@ def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
+_PLATFORMS = {}  # (name, kit, STEPS) -> a built platform; built once per process, every class copies it
+
+
 def make_platform(tmp, name, kit):
+    """A fixture platform at tmp/roots/<name>: a copy of one built once per process (install.sh is slow and an
+    installed platform holds no absolute path)."""
     if os.name == "nt":  # runs kit/install.sh and loop/*.sh (POSIX; Windows: kit/win/tests)
         raise unittest.SkipTest("POSIX only: bash install fixture")
+    key = (name, kit, STEPS)  # test_policy_whatif swaps STEPS for its own fixture steps
+    if key not in _PLATFORMS:
+        base = Path(tempfile.mkdtemp(prefix="loopctlapi-template."))
+        atexit.register(shutil.rmtree, base, True)
+        _PLATFORMS[key] = build_platform(base, name, kit)
+    repo = tmp / "roots" / name
+    repo.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(_PLATFORMS[key], repo, symlinks=True)
+    return repo
+
+
+def build_platform(tmp, name, kit):
     repo = tmp / "roots" / name
     repo.mkdir(parents=True)
     for cmd in (["init", "-q"], ["config", "user.email", "selftest@example.invalid"], ["config", "user.name", "selftest"]):

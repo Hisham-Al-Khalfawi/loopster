@@ -25,6 +25,10 @@ from test_model import ALPHA, BETA, GAMMA, rec, write  # noqa: E402
 from test_server import git  # noqa: E402
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from slowmark import slow  # noqa: E402  (run.py skips it unless --all or --slow)
+
+
 def make_platform(root):
     lp = os.path.join(root, "loop")
     write(os.path.join(lp, "run_loop.sh"), "#!/bin/bash\n")
@@ -145,6 +149,7 @@ class LiveTest(unittest.TestCase):
             time.sleep(0.05)
         return cond()
 
+    @slow
     def test_1_idle_no_recompute_then_touch_sends_snapshot(self):
         c = SSE(self.port, self.pid)
         try:
@@ -175,6 +180,7 @@ class LiveTest(unittest.TestCase):
         finally:
             c.close()
 
+    @slow
     def test_2_log_growth_sends_typed_events(self):
         c = SSE(self.port, self.pid)
         try:

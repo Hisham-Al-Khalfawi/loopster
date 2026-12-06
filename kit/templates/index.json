@@ -1,0 +1,322 @@
+{
+  "version": 1,
+  "templates": [
+    {
+      "name": "feature",
+      "title": "Feature",
+      "description": "Plan, build, test and review one new feature.",
+      "file": "feature.md",
+      "steps": 5,
+      "placeholders": [
+        {
+          "name": "TITLE",
+          "description": "A short title for the program (default: the goal).",
+          "example": "CSV export"
+        },
+        {
+          "name": "GOAL",
+          "description": "What the program must achieve, in one or two sentences.",
+          "example": "Users can export their reports as CSV."
+        },
+        {
+          "name": "PLAN_FILE",
+          "description": "Where the plan or notes are written.",
+          "default": "docs/plan.md"
+        },
+        {
+          "name": "AREA",
+          "description": "The folder or files the work is in.",
+          "default": "."
+        },
+        {
+          "name": "TEST_CMD",
+          "description": "The command that runs the tests.",
+          "example": "make test"
+        }
+      ]
+    },
+    {
+      "name": "bugfix-sweep",
+      "title": "Bug-fix sweep",
+      "description": "Triage a list of bugs, then fix each with a failing test first.",
+      "file": "bugfix-sweep.md",
+      "steps": 5,
+      "placeholders": [
+        {
+          "name": "TITLE",
+          "description": "A short title for the program (default: the goal).",
+          "example": "CSV export"
+        },
+        {
+          "name": "GOAL",
+          "description": "What the program must achieve, in one or two sentences.",
+          "example": "Users can export their reports as CSV."
+        },
+        {
+          "name": "BUG_SOURCE",
+          "description": "Where the bugs are listed (an issue label, a file, a log).",
+          "example": "the open issues labelled bug"
+        },
+        {
+          "name": "TRIAGE_FILE",
+          "description": "Where the triaged bug list is written.",
+          "default": "docs/bug-triage.md"
+        },
+        {
+          "name": "AREA",
+          "description": "The folder or files the work is in.",
+          "default": "."
+        },
+        {
+          "name": "TEST_CMD",
+          "description": "The command that runs the tests.",
+          "example": "make test"
+        }
+      ]
+    },
+    {
+      "name": "refactor",
+      "title": "Refactor",
+      "description": "Change the structure of code without changing what it does.",
+      "file": "refactor.md",
+      "steps": 6,
+      "placeholders": [
+        {
+          "name": "TITLE",
+          "description": "A short title for the program (default: the goal).",
+          "example": "CSV export"
+        },
+        {
+          "name": "GOAL",
+          "description": "What the program must achieve, in one or two sentences.",
+          "example": "Users can export their reports as CSV."
+        },
+        {
+          "name": "TEST_CMD",
+          "description": "The command that runs the tests.",
+          "example": "make test"
+        },
+        {
+          "name": "PLAN_FILE",
+          "description": "Where the plan or notes are written.",
+          "default": "docs/plan.md"
+        },
+        {
+          "name": "TARGET",
+          "description": "The module, folder or class to refactor.",
+          "example": "src/reports/"
+        }
+      ]
+    },
+    {
+      "name": "migration",
+      "title": "Migration",
+      "description": "Move from one system, format or API to another in reversible steps.",
+      "file": "migration.md",
+      "steps": 6,
+      "placeholders": [
+        {
+          "name": "TITLE",
+          "description": "A short title for the program (default: the goal).",
+          "example": "CSV export"
+        },
+        {
+          "name": "GOAL",
+          "description": "What the program must achieve, in one or two sentences.",
+          "example": "Users can export their reports as CSV."
+        },
+        {
+          "name": "FROM",
+          "description": "What is migrated away from.",
+          "example": "the old settings file"
+        },
+        {
+          "name": "TO",
+          "description": "What is migrated to.",
+          "example": "the settings database table"
+        },
+        {
+          "name": "PLAN_FILE",
+          "description": "Where the plan or notes are written.",
+          "default": "docs/plan.md"
+        },
+        {
+          "name": "AREA",
+          "description": "The folder or files the work is in.",
+          "default": "."
+        },
+        {
+          "name": "TEST_CMD",
+          "description": "The command that runs the tests.",
+          "example": "make test"
+        }
+      ]
+    },
+    {
+      "name": "docs",
+      "title": "Documentation",
+      "description": "Outline, write and check user documentation.",
+      "file": "docs.md",
+      "steps": 5,
+      "placeholders": [
+        {
+          "name": "TITLE",
+          "description": "A short title for the program (default: the goal).",
+          "example": "CSV export"
+        },
+        {
+          "name": "GOAL",
+          "description": "What the program must achieve, in one or two sentences.",
+          "example": "Users can export their reports as CSV."
+        },
+        {
+          "name": "DOCS_DIR",
+          "description": "The docs folder.",
+          "default": "docs"
+        },
+        {
+          "name": "AUDIENCE",
+          "description": "Who reads the docs.",
+          "default": "new users who are not programmers"
+        },
+        {
+          "name": "OUTLINE_FILE",
+          "description": "The outline file inside the docs folder.",
+          "default": "outline.md"
+        },
+        {
+          "name": "AREA",
+          "description": "The folder or files the work is in.",
+          "default": "."
+        },
+        {
+          "name": "CHECK_CMD",
+          "description": "A command that checks the docs (links, build).",
+          "example": "make docs-check"
+        }
+      ]
+    },
+    {
+      "name": "test-coverage",
+      "title": "Test coverage",
+      "description": "Measure coverage and add tests, riskiest code first.",
+      "file": "test-coverage.md",
+      "steps": 5,
+      "placeholders": [
+        {
+          "name": "TITLE",
+          "description": "A short title for the program (default: the goal).",
+          "example": "CSV export"
+        },
+        {
+          "name": "GOAL",
+          "description": "What the program must achieve, in one or two sentences.",
+          "example": "Users can export their reports as CSV."
+        },
+        {
+          "name": "AREA",
+          "description": "The folder or files the work is in.",
+          "default": "."
+        },
+        {
+          "name": "TARGET_PERCENT",
+          "description": "The coverage goal in percent.",
+          "default": "80"
+        },
+        {
+          "name": "PLAN_FILE",
+          "description": "Where the plan or notes are written.",
+          "default": "docs/plan.md"
+        },
+        {
+          "name": "TEST_CMD",
+          "description": "The command that runs the tests.",
+          "example": "make test"
+        },
+        {
+          "name": "COVERAGE_CMD",
+          "description": "The command that measures test coverage.",
+          "example": "make coverage"
+        }
+      ]
+    },
+    {
+      "name": "dependency-upgrade",
+      "title": "Dependency upgrade",
+      "description": "Upgrade one dependency, one breaking change at a time.",
+      "file": "dependency-upgrade.md",
+      "steps": 5,
+      "placeholders": [
+        {
+          "name": "DEPENDENCY",
+          "description": "The package to upgrade.",
+          "example": "requests"
+        },
+        {
+          "name": "VERSION",
+          "description": "The version to upgrade to.",
+          "example": "2.32.0"
+        },
+        {
+          "name": "GOAL",
+          "description": "What the program must achieve, in one or two sentences.",
+          "example": "Users can export their reports as CSV."
+        },
+        {
+          "name": "PLAN_FILE",
+          "description": "Where the plan or notes are written.",
+          "default": "docs/plan.md"
+        },
+        {
+          "name": "TEST_CMD",
+          "description": "The command that runs the tests.",
+          "example": "make test"
+        },
+        {
+          "name": "AREA",
+          "description": "The folder or files the work is in.",
+          "default": "."
+        }
+      ]
+    },
+    {
+      "name": "research",
+      "title": "Research",
+      "description": "Answer a question with sources, measurements and a recommendation.",
+      "file": "research.md",
+      "steps": 5,
+      "placeholders": [
+        {
+          "name": "TITLE",
+          "description": "A short title for the program (default: the goal).",
+          "example": "CSV export"
+        },
+        {
+          "name": "GOAL",
+          "description": "What the program must achieve, in one or two sentences.",
+          "example": "Users can export their reports as CSV."
+        },
+        {
+          "name": "QUESTION",
+          "description": "The question the research answers.",
+          "example": "which job queue fits our load"
+        },
+        {
+          "name": "REPORT_FILE",
+          "description": "Where the report is written.",
+          "default": "docs/research.md"
+        },
+        {
+          "name": "SCRATCH_DIR",
+          "description": "A folder for throw-away prototypes.",
+          "default": "scratch"
+        },
+        {
+          "name": "AREA",
+          "description": "The folder or files the work is in.",
+          "default": "."
+        }
+      ]
+    }
+  ]
+}

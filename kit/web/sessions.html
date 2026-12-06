@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Loopster — accounts and sessions</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/sessions.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <h1 class="brand">Loopster <span class="brand-ver" id="brand-ver" title="Loopster version — the kit that serves this page"></span></h1>
+  <span class="hub-title">Accounts and sessions</span>
+  <span class="conn"><span id="conn-dot" class="dot dot-amber" aria-hidden="true"></span><span id="conn-text">connecting</span></span>
+  <span id="updated" class="muted">not updated yet</span>
+  <label class="field"><input id="sess-all" type="checkbox"> <span class="field-label">Show finished background sessions</span></label>
+  <a class="chip" href="/">This machine's dashboard</a>
+</header>
+<main>
+  <p class="hub-ro" role="note">Interactive Claude Code sessions and loop workers are view-only: this page never sends them anything, stops or attaches them.</p>
+  <p id="notice" class="notice" hidden></p>
+  <section id="acc-cards" class="cards acc-cards" aria-label="Accounts"></section>
+  <section id="cloud-card" class="card cloud-card" aria-label="Cloud sessions">
+    <h2 class="acc-name">Cloud sessions (Claude Code on the web)</h2>
+    <p class="muted">Sessions on claude.ai/code that this machine created or registered. Status and replies: open it on claude.ai. Removing one here only drops it from this list.</p>
+    <div class="cloud-lock">
+      <label class="field"><span class="field-label">Write token</span> <input id="cloud-token" type="password" autocomplete="off" spellcheck="false"></label>
+      <button id="cloud-unlock" type="button">Unlock</button>
+      <button id="cloud-relock" type="button" hidden>Lock</button>
+      <span id="cloud-lockstate" class="muted">Locked: unlock with the write token to create, register, send or remove.</span>
+    </div>
+    <p id="cloud-msg" class="notice" role="status" hidden></p>
+    <div id="cloud-list"></div>
+    <details class="cloud-form">
+      <summary>New cloud session</summary>
+      <form id="cloud-new">
+        <label class="field"><span class="field-label">Project</span> <select id="cloud-new-project"></select></label>
+        <label class="field"><span class="field-label">Account</span> <select id="cloud-new-account"></select></label>
+        <label class="field cloud-wide"><span class="field-label">Task</span> <textarea id="cloud-new-task" rows="3" maxlength="4000"></textarea></label>
+        <p id="cloud-statement" class="muted"></p>
+        <button type="submit">Create</button>
+      </form>
+    </details>
+    <details class="cloud-form">
+      <summary>Register an existing cloud session</summary>
+      <form id="cloud-add">
+        <label class="field cloud-wide"><span class="field-label">Id or link</span> <input id="cloud-add-ref" type="text" maxlength="200" placeholder="https://claude.ai/code/session_…"></label>
+        <label class="field"><span class="field-label">Title</span> <input id="cloud-add-title" type="text" maxlength="80"></label>
+        <label class="field"><span class="field-label">Project</span> <select id="cloud-add-project"></select></label>
+        <label class="field"><span class="field-label">Account</span> <select id="cloud-add-account"></select></label>
+        <button type="submit">Register</button>
+      </form>
+    </details>
+  </section>
+</main>
+<footer class="foot muted">Sessions come from <code>claude agents --json</code> for each account; plan usage from the status line. Values are shown as plain text.</footer>
+</body>
+</html>

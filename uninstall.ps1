@@ -66,6 +66,27 @@ if ($items.Count) {
     $cfg = Join-Path $KIT 'config.env'
     $keepCfg = (Test-Path -LiteralPath $cfg) -and -not (Confirm-Step "Also remove your machine settings ${cfg}?")
 
+    # the loop-kit command that setup put on PATH (LOOP_BIN_DIR): only files that point into the kit
+    $binDir = $env:LOOP_BIN_DIR
+    if (-not $binDir -and (Test-Path -LiteralPath $cfg)) {
+        $m = @(Get-Content -LiteralPath $cfg | Where-Object { $_ -cmatch '^LOOP_BIN_DIR=' }) | Select-Object -Last 1
+        if ($m) { $binDir = ($m -replace '^LOOP_BIN_DIR=', '').Trim('"', "'") }
+    }
+    if (-not $binDir) {
+        $binDir = if ($IsWindows) { Join-Path $env:LOCALAPPDATA 'Programs\loop-kit\bin' } else { Join-Path $HOME '.local/bin' }
+    }
+    foreach ($n in 'loop-kit', 'loop-kit.ps1', 'loop-kit.cmd') {
+        $f = Join-Path $binDir $n
+        $it = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+        if (-not $it) { continue }
+        $points = if ($it.LinkType) { "$($it.Target)".StartsWith($KIT) } else { (Get-Content -LiteralPath $f -Raw) -like "*$KIT*" }
+        if ($points) { Remove-Item -LiteralPath $f -Force; "removed $f" }
+    }
+    if ($IsWindows -and (Test-Path -LiteralPath $binDir) -and -not @(Get-ChildItem -LiteralPath $binDir -Force).Count) {
+        Remove-Item -LiteralPath $binDir -Force
+        $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+        [Environment]::SetEnvironmentVariable('Path', ((@("$userPath" -split ';') | Where-Object { $_ -and $_ -ne $binDir }) -join ';'), 'User')
+    }
     if (Test-Path -LiteralPath $KIT) {
         if ($keepCfg) {
             Get-ChildItem -LiteralPath $KIT -Force | Where-Object Name -ne 'config.env' |

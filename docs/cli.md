@@ -377,14 +377,14 @@ options:
 `controls.py --help`:
 
 ```text
-usage: controls.py [-h] [--loop-dir LOOP_DIR] [--source {web,cli}] [--actor G_ACTOR]
-                   get|set|unset|reset|undo|log|preset|show|env|rung|window-next|override|request|apply|undo-plan|request-cancel|whatif|policy|resume|stop-after-program|pause|release|kill|upgrade ...
+usage: controls.py [-h] [--loop-dir LOOP_DIR] [--source {web,cli,hub}] [--actor G_ACTOR]
+                   get|set|unset|reset|undo|log|preset|show|env|rung|window-next|override|request|apply|undo-plan|request-cancel|whatif|policy|resume|stop-after-program|pause|release|kill|upgrade|schedule ...
 
 Loop controls: owner settings in loop/.state/controls.json (overlay). Precedence: default < env <
 models.conf < overlay.
 
 positional arguments:
-  get|set|unset|reset|undo|log|preset|show|env|rung|window-next|override|request|apply|undo-plan|request-cancel|whatif|policy|resume|stop-after-program|pause|release|kill|upgrade
+  get|set|unset|reset|undo|log|preset|show|env|rung|window-next|override|request|apply|undo-plan|request-cancel|whatif|policy|resume|stop-after-program|pause|release|kill|upgrade|schedule
     resume              before loop/start.sh: refused during a kit upgrade; drops stop-after-
                         program
     stop-after-program  stop the runner once this program is archived
@@ -393,6 +393,8 @@ positional arguments:
     release             end a pause
     kill                kill the running step now
     upgrade             install the newer machine kit at the next step or program boundary
+    schedule            pause, stop, resume or start the runner at a time or after a step:
+                        add|list|cancel|due (schedule --help)
     get                 print the effective value of KEY
     set                 set KEY to VALUE in the overlay (validated)
     unset               remove KEY from the overlay
@@ -404,6 +406,8 @@ positional arguments:
     env                 KEY=VALUE lines for the runner (raw values, catalogue keys only)
     request             queue an owner action on loop/TASKS.md, then apply it unless a runner is
                         active (it applies it between attempts)
+    draft               program editor drafts in loop/.state/drafts/: list | get ID | save FILE
+                        (JSON; no id = new) | delete ID
     override            rung override for a pending step or phase: set|clear
     apply               apply pending requests (needs the loop lock; busy = left for the runner)
     window-next         0 when now is inside a run window (or none is set), else the epoch of the
@@ -421,7 +425,9 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --loop-dir LOOP_DIR   the platform's loop/ directory
-  --source {web,cli}    audit source of every change this call makes (default cli)
+  --source {web,cli,hub}
+                        audit source of every change this call makes (default cli; hub = a remote
+                        control request, FEATURES § 12.7)
   --actor G_ACTOR       audit actor (default the OS user; the web server passes web:<6 hex>)
 ```
 
@@ -578,13 +584,13 @@ options:
 
 ```text
 usage: controls.py request [-h] [--step STEP] [--order ORDER [ORDER ...]] [--entry ENTRY]
-                           [--slug SLUG] [--keys KEYS [KEYS ...]] [--context] [--text TEXT]
-                           [--text-file TEXT_FILE] [--reason REASON] [--force]
+                           [--slug SLUG] [--keys KEYS [KEYS ...]] [--sha256 SHA256] [--context]
+                           [--text TEXT] [--text-file TEXT_FILE] [--reason REASON] [--force]
                            [--source {web,cli}] [--actor ACTOR] [--no-apply] [--json]
-                           {note,append-step,defer,undefer,undo-step,queue-reorder,queue-hold,queue-release,queue-remove,queue-restore,queue-program,save-defaults}
+                           {note,append-step,defer,undefer,undo-step,queue-reorder,queue-hold,queue-release,queue-remove,queue-restore,queue-program,queue-edit,save-defaults}
 
 positional arguments:
-  {note,append-step,defer,undefer,undo-step,queue-reorder,queue-hold,queue-release,queue-remove,queue-restore,queue-program,save-defaults}
+  {note,append-step,defer,undefer,undo-step,queue-reorder,queue-hold,queue-release,queue-remove,queue-restore,queue-program,queue-edit,save-defaults}
 
 options:
   -h, --help            show this help message and exit
@@ -595,6 +601,7 @@ options:
   --slug SLUG           queue-program: the new program's slug (steps via --text/--text-file/stdin)
   --keys KEYS [KEYS ...]
                         save-defaults: only these overlay keys (default: all)
+  --sha256 SHA256       queue-edit: SHA-256 of the queued file the new text was based on
   --context             note: at the end of '## Context loading'
   --text TEXT           note or step text (else --text-file, else stdin)
   --text-file TEXT_FILE
@@ -659,7 +666,8 @@ usage: controls.py policy [-h] [--object OBJECT] [--platform PLATFORM] [--n N]
 
 positional arguments:
   {show,set,unset,log,runner}
-  key                   max_active_workers | priority | plan_guard.weekly | plan_guard.five_hour
+  key                   max_active_workers | priority | plan_guard.weekly | plan_guard.five_hour |
+                        remote_control (off|actions|full) | channel (off|on)
   values                set: the value (priority: platform ids, best first; none = empty)
 
 options:
@@ -737,25 +745,50 @@ options:
   --cancel
 ```
 
+`controls.py schedule --help`:
+
+```text
+usage: controls.py schedule [-h] add|list|cancel|due ...
+
+Scheduled controls: pause, stop, resume or start the runner later.
+
+positional arguments:
+  add|list|cancel|due
+    add                add a rule: pause-at | pause-after-step | stop-after-step | resume-at |
+                       start-at | resume-after
+    list               pending rules (--all: also fired, failed, cancelled, expired, missed)
+    cancel             cancel a pending rule (or --all)
+    due                the due rules (runner and tests); --fire fires them
+
+options:
+  -h, --help           show this help message and exit
+```
+
 ### loop_web.py: the web dashboard server
 
 `loop_web.py --help`:
 
 ```text
 usage: loop_web.py [-h] [--port PORT] [--root ROOT] [--start | --stop | --status | --token]
-                   [--read-only]
+                   [--read-only] [--hub [HOSTS_CONF]] [--dump [SCOPE ...]] [--remote-action]
 
 Loop web dashboard (127.0.0.1 only; writes need the token).
 
 options:
-  -h, --help   show this help message and exit
+  -h, --help          show this help message and exit
   --port PORT
-  --root ROOT  platform repository root (repeatable; default: discovery)
-  --start      run detached (tmux session loop-web; Windows: a detached process)
-  --stop       end the detached server
-  --status     say whether it runs (exit 3 = stopped)
-  --token      print the URL with the write token again
-  --read-only  no write route at all, no token
+  --root ROOT         platform repository root (repeatable; default: discovery)
+  --start             run detached (tmux session loop-web; Windows: a detached process)
+  --stop              end the detached server
+  --status            say whether it runs (exit 3 = stopped)
+  --token             print the URL with the write token again
+  --read-only         no write route at all, no token
+  --hub [HOSTS_CONF]  also show other machines' loops read-only over SSH (default <kit
+                      home>/hosts.conf)
+  --dump [SCOPE ...]  print one JSON dump and exit: summary (default) or platform <id>; read by a
+                      hub over SSH
+  --remote-action     run one hub control request read from stdin and exit (the control key's
+                      forced command)
 ```
 
 ### autostart: start the loop at boot or logon
@@ -874,33 +907,46 @@ Keeps: every project's loop\ folder (its runner, tasks, progress and scheduled t
 Asks separately before removing config.env (your settings) and the CLAUDE.md.bak-loopkit-* backups.
 ```
 
+### loop-kit: the Loopster command (bash `loop-kit`, PowerShell `loop-kit.ps1`)
+
+`loopkit.py --help`:
+
+```text
+usage: loop-kit <subcommand> [args…]
+
+Platform subcommands work on the git repository you are in, or the one given with --repo <path>.
+
+Subcommands:
+  doctor [--json]                                           check this machine for what the loop needs
+  init [<repo>] [--yes …]                                   set up a repository for the loop (wizard)
+  new [--template <t>] [--set K=V …] [--out <f>] [--queue]  write a steps file from a template
+  templates [show <t>]                                      list the templates, or print one
+  demo [--port 8799] [build]                                try the dashboards on fictional demo platforms
+  web [start|stop|status|token] [--read-only]               the web dashboard (foreground without an action)
+  hub key [--control]|test|start [<hosts.conf>]             other machines' loops over SSH (read-only; control only where both sides allow it)
+  accounts list|add|remove|test [<label>]                   Claude accounts (CLAUDE_CONFIG_DIR) and plan usage
+  sessions [hooks install|remove] [--account <a>] [--json]  Claude Code sessions of every account (view); hooks: live events
+  cloud new|add|list|send|remove                            Claude Code cloud sessions on claude.ai/code
+  chat send|targets|log [--project <path>]                  a message to a loop step, a background or cloud session of one project
+  token create|list|show|revoke|revoke-all|catalog          scoped tokens for loop web (admin): create, list, revoke; the permission catalogue
+  start [--repo <path>]                                     start the platform's runner
+  stop [--repo <path>]                                      stop the runner after the current step
+  status [--repo <path>] [--json]                           the detailed status table
+  steps [--repo <path>]                                     the short view: done, running and remaining steps
+  dashboard [--repo <path>] [--once]                        the terminal dashboard
+  controls <args> [--repo <path>]                           show or change settings, send requests
+  schedule add|list|cancel|due [--project <path>]           pause, stop, resume or start the runner at a time or after a step
+  scheduler start|stop|status|boot on|off                   the machine scheduler: starts stopped runners for scheduled resume and start rules
+  notify setup|test|status [<channel>]                      notification channels
+  sandbox build|check [--repo <path>]                       the worker sandbox: container image and checks
+  update [--from <folder|tarball>]                          reinstall the kit from its source or a release
+  uninstall [--yes]                                         remove the kit from this machine (asks first)
+  version [--repo <path>]                                   the kit version and this platform's loop version
+
+loop-kit <subcommand> --help shows the options of the script it runs.
+```
+
 ### demo: try the dashboards without Claude
-
-Usage text at the top of `kit/bin/loop-kit`:
-
-```text
-Loopster command (kit 4.0: the `demo` subcommand; 4.1 adds doctor, init, new and templates).
-Installed by setup into <kit home>/bin/; works from the source tree (kit/bin/) too.
-
-  loop-kit demo [--port 8799] [--interval 5] [--out DIR]   try the dashboards without Claude: builds the
-                                                          fictional demo platforms, runs a stand-in runner and
-                                                          opens `loop web --read-only` on them (Ctrl+C ends it)
-  loop-kit demo build [--out DIR] [--state mid] [--now T]  only build the demo platforms
-  loop-kit version
-```
-
-Usage text at the top of `kit/bin/loop-kit.ps1`:
-
-```text
-Loopster command for PowerShell 7 (kit 4.0: the `demo` subcommand; 4.1 adds doctor, init, new and templates).
-Installed by setup into <kit home>\bin\; works from the source tree (kit\bin\) too.
-
-  loop-kit.ps1 demo [--port 8799] [--interval 5] [--out DIR]   try the dashboards without Claude: builds the
-                                                              fictional demo platforms, runs a stand-in runner
-                                                              and opens `loop web --read-only` (Ctrl+C ends it)
-  loop-kit.ps1 demo build [--out DIR] [--state mid] [--now T]  only build the demo platforms
-  loop-kit.ps1 version
-```
 
 Usage text at the top of `kit/demo/make_demo.py`:
 

@@ -21,6 +21,10 @@ sys.path.insert(0, str(KIT))
 import status  # noqa: E402
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from slowmark import slow  # noqa: E402  (run.py skips it unless --all or --slow)
+
+
 def run(*args, **kw):
     return subprocess.run([sys.executable, "-B", *map(str, args)], capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=kw.pop("timeout", 120), **kw)
@@ -87,6 +91,7 @@ class DemoBuildTest(unittest.TestCase):
 
 
 class StandInRunnerTest(unittest.TestCase):
+    @slow
     def test_finishes_steps_and_holds_the_lock(self):
         tmp = Path(tempfile.mkdtemp(prefix="loop-demo-run-"))
         self.addCleanup(shutil.rmtree, tmp, True)

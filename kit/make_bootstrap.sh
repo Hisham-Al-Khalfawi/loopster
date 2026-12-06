@@ -15,7 +15,8 @@ FENCE="~~~~~~"
 
 kit_files=(README.md VERSION lib.sh run_loop.sh start.sh watchdog.sh autostart.sh new_program.sh install.sh detach.sh waitpid.sh selftest.sh make_bootstrap.sh
            turn_budget.sh loop_metrics.py loop_os.py lean_settings.py status.py dashboard.py controls.py loop_config.py config.env.example upgrade_helper.sh PROMPT.md PROGRESS.template.md TASKS.template.md RULES.template.md models.conf.template
-           engine/__init__.py engine/common.py engine/sandbox.py engine/verify.py engine/plan_lint.py engine/plan_review.py VERIFY_PROMPT.md)
+           engine/__init__.py engine/common.py engine/sandbox.py engine/verify.py engine/plan_lint.py engine/plan_review.py engine/schedule.py engine/worktrees.py engine/fallback.py engine/notify.py
+           engine/agents/__init__.py engine/agents/base.py engine/agents/claude.py engine/agents/cli.py engine/agents/codex.py engine/agents/gemini.py engine/agents/custom.py VERIFY_PROMPT.md)
 
 sha() { if command -v sha256sum >/dev/null 2>&1; then awk 1 "$1" | sha256sum | cut -d' ' -f1; else awk 1 "$1" | shasum -a 256 | cut -d' ' -f1; fi; }
 
@@ -42,7 +43,7 @@ version="$(cat "$KIT/VERSION" 2>/dev/null || echo dev), $(date -u +%Y-%m-%d) ($(
 set -euo pipefail
 CLAUDE_HOME="\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}"
 KIT="\$CLAUDE_HOME/loop-kit"
-mkdir -p "\$KIT" "\$KIT/engine" "\$CLAUDE_HOME/skills/loop-program" "\$CLAUDE_HOME/skills/loop-status"
+mkdir -p "\$KIT" "\$KIT/engine/agents" "\$CLAUDE_HOME/skills/loop-program" "\$CLAUDE_HOME/skills/loop-status"
 EOF
   for f in "${kit_files[@]}"; do
     printf "\ncat >\"\$KIT/%s\" <<'%s'\n" "$f" "$DELIM"; cat "$KIT/$f"; printf '%s\n' "$DELIM"

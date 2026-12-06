@@ -154,3 +154,96 @@ test("undoCanSubmit needs the typed step id, and --force when the plan warns", (
   assert.equal(D.undoCanSubmit(r, true, "S012"), false);
   assert.equal(D.undoCanSubmit(null, true, "S012"), false);
 });
+
+test("schedText: the next scheduled control, a time rule's time in the page zone (S033)", () => {
+  assert.equal(D.schedText(null), "");
+  assert.equal(D.schedText({ text: "" }), "");
+  assert.equal(D.schedText({ text: 5 }), "");
+  assert.equal(D.schedText({ kind: "stop-after-step", args: "S003", at: null, text: "stop after S003" }), "next scheduled: stop after S003");
+  const ns = { kind: "pause-at", args: "2026-12-06 15:00 GMT+3", at: 1796570000, text: "pause at 2026-12-06 15:00 GMT+3 (+1 more)" };
+  assert.equal(D.schedText(ns, (t) => "T" + t), "next scheduled: pause at T1796570000 (+1 more)");
+  assert.equal(D.schedText(ns), "next scheduled: pause at 2026-12-06 15:00 GMT+3 (+1 more)");
+});
+
+// Schedule panel (FEATURES § 12.6, S035)
+const TREE = { programs: [
+  { slug: "old", state: "done", phases: [{ steps: [{ id: "S001", title: "a", state: "done" }] }] },
+  { slug: "cur", state: "active", phases: [
+    { steps: [{ id: "S002", title: "b", state: "done" }, { id: "S003", title: "c", state: "running" }] },
+    { steps: [{ id: "S004", title: "d", state: "pending" }, { id: "S005", title: "e", state: "deferred" }] }] },
+  { slug: "next", state: "queued", phases: [{ steps: [{ id: "S001", title: "x", state: "pending" }] }] }] };
+
+test("schedSteps: running and pending steps of the active program only", () => {
+  assert.deepEqual(D.schedSteps(TREE).map((s) => s.id), ["S003", "S004"]);
+  assert.deepEqual(D.schedSteps(null), []);
+  const arr = { step_fields: ["id", "state", "name"], programs: [{ slug: "c", state: "active",
+    phases: [{ steps: [["S001", "done", "a"], ["S002", "pending", "two"]] }] }] };
+  assert.deepEqual(D.schedSteps(arr), [{ id: "S002", title: "two", state: "pending" }]);
+  assert.deepEqual(D.schedSteps({ programs: [{ state: "active", phases: [{ steps: [{ id: "x;", state: "pending" }] }] }] }), []);
+});
+
+test("schedPrograms: active and queued program slugs", () => {
+  assert.deepEqual(D.schedPrograms(TREE), [{ slug: "cur", state: "active" }, { slug: "next", state: "queued" }]);
+  assert.deepEqual(D.schedPrograms({}), []);
+});
+
+test("schedRequest: every owner choice maps to one action", () => {
+  const now = 1800000000;
+  assert.deepEqual(D.schedRequest({ what: "pause", when: "now", indefinite: true }, now), { action: "pause", args: { indefinite: true } });
+  assert.deepEqual(D.schedRequest({ what: "pause", when: "now", hours: "2" }, now), { action: "pause", args: { hours: "2" } });
+  assert.deepEqual(D.schedRequest({ what: "pause", when: "time", at: now + 600 }, now),
+    { action: "schedule-add", args: { kind: "pause-at", args: [String(now + 600)], indefinite: true } });
+  assert.deepEqual(D.schedRequest({ what: "pause", when: "step", step: "S004", hours: "1.5" }, now),
+    { action: "schedule-add", args: { kind: "pause-after-step", args: ["S004"], hours: "1.5" } });
+  assert.deepEqual(D.schedRequest({ what: "pause", when: "step", step: "S004", until: now + 7200 }, now),
+    { action: "schedule-add", args: { kind: "pause-after-step", args: ["S004"], until: String(now + 7200) } });
+  assert.deepEqual(D.schedRequest({ what: "pause", when: "program" }, now), { action: "stop-after-program", args: { program: "current", stay: true } });
+  assert.deepEqual(D.schedRequest({ what: "stop", when: "step", step: "S003" }, now),
+    { action: "schedule-add", args: { kind: "stop-after-step", args: ["S003"] } });
+  assert.deepEqual(D.schedRequest({ what: "resume", when: "now" }, now), { action: "resume", args: {} });
+  assert.deepEqual(D.schedRequest({ what: "start", when: "time", at: now + 60 }, now),
+    { action: "schedule-add", args: { kind: "start-at", args: [String(now + 60)] } });
+  assert.deepEqual(D.schedRequest({ what: "resume", when: "time", at: now + 60 }, now),
+    { action: "schedule-add", args: { kind: "resume-at", args: [String(now + 60)] } });
+  assert.deepEqual(D.schedRequest({ what: "resume", when: "other", platform: "meta-abc123", target: "S007" }, now),
+    { action: "schedule-add", args: { kind: "resume-after", args: ["meta-abc123", "S007"] } });
+  assert.deepEqual(D.schedRequest({ what: "resume", when: "other", platform: "p-1", target: "prog-a" }, now).args.args, ["p-1", "prog-a"]);
+});
+
+test("schedRequest refuses bad picks with a plain reason", () => {
+  const now = 1800000000;
+  for (const f of [{ what: "pause", when: "time", at: now - 5 }, { what: "pause", when: "time", at: now + 31 * 86400 },
+    { what: "pause", when: "time", at: null }, { what: "pause", when: "step", step: "" }, { what: "pause", when: "step", step: "S1;x" },
+    { what: "resume", when: "other", platform: "", target: "S1" }, { what: "resume", when: "other", platform: "p", target: "" },
+    { what: "pause", when: "step", step: "S004", hours: "0.1" }, { what: "pause", when: "step", step: "S004", until: now - 1 },
+    { what: "stop", when: "time", at: now + 60 }, { what: "rm", when: "now" }, null]) {
+    const r = D.schedRequest(f, now);
+    assert.equal(typeof r.error, "string", JSON.stringify(f));
+    assert.ok(r.error.length > 3);
+  }
+});
+
+test("schedSummary: one plain sentence per request for the confirm dialog", () => {
+  const fmt = (t) => "T" + t;
+  assert.equal(D.schedSummary({ action: "schedule-add", args: { kind: "pause-after-step", args: ["S004"], hours: "2" } }, fmt),
+    "Pause the runner for 2 h right after step S004 is done.");
+  assert.equal(D.schedSummary({ action: "schedule-add", args: { kind: "resume-at", args: ["1800000600"] } }, fmt),
+    "Resume or start the runner at T1800000600.");
+  assert.equal(D.schedSummary({ action: "schedule-add", args: { kind: "resume-after", args: ["p-1", "S007"] } }, fmt),
+    "Resume or start the runner when S007 is done in project p-1.");
+  assert.equal(D.schedSummary({ action: "pause", args: { indefinite: true } }, fmt), "Pause the runner now, until released.");
+});
+
+test("schedRows: pending first with Cancel, then the 5 newest others", () => {
+  const rules = [];
+  for (let i = 0; i < 7; i++) rules.push({ id: "r0000000" + i, kind: "pause-at", args: "x", at: 100 + i, state: "fired", result: "paused" });
+  rules.push({ id: "rffffffff", kind: "stop-after-step", args: "S004", at: null, state: "pending", note: "lunch" });
+  const rows = D.schedRows(rules, (t) => "T" + t);
+  assert.equal(rows.length, 6);
+  assert.deepEqual(rows[0], { id: "rffffffff", text: "stop after S004 — lunch", state: "pending", cancel: true, result: "" });
+  assert.equal(rows[1].id, "r00000006");
+  assert.equal(rows[1].text, "pause at T106");
+  assert.equal(rows[1].cancel, false);
+  assert.equal(rows[1].result, "paused");
+  assert.deepEqual(D.schedRows(null), []);
+});

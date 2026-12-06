@@ -9,6 +9,7 @@ import unittest
 
 if os.name == "nt":  # kit/install.sh fixtures, fcntl locks: POSIX only (Windows: kit/win/tests)
     raise unittest.SkipTest("POSIX only")
+import atexit  # noqa: E402
 import fcntl  # noqa: E402
 import re
 import shutil
@@ -44,6 +45,10 @@ STEPS = """# Loop tasks — demo
 STEP_LINE = re.compile(r"^- \[.\] \*\*(S[0-9a-z]+)\*\* (.*)$")
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from slowmark import slow  # noqa: E402  (run.py skips it unless --all or --slow)
+
+
 def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
                           text=True).stdout.strip()
@@ -54,26 +59,42 @@ def step_texts(text):
     return {m.group(1): m.group(2) for m in map(STEP_LINE.match, text.splitlines()) if m}
 
 
+_TEMPLATE = {}  # one installed platform per process; every test copies it (install.sh once, not per test)
+
+
+def installed_platform():
+    """A git repository with the kit installed and the `demo` program (STEPS) running; built once per process.
+    An installed platform holds no absolute path, so a copy of it is a platform of its own."""
+    if "repo" not in _TEMPLATE:
+        base = Path(tempfile.mkdtemp(prefix="loopreq-template."))
+        atexit.register(shutil.rmtree, base, True)
+        repo = base / "plat"
+        repo.mkdir()
+        env = dict(os.environ, HOME=str(base / "home"), GIT_CONFIG_NOSYSTEM="1")
+        for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "selftest@example.invalid"],
+                    ["git", "config", "user.name", "selftest"]):
+            subprocess.run(cmd, cwd=repo, check=True, env=env)
+        (repo / "f").write_text("x\n", encoding="utf-8")
+        subprocess.run(["git", "add", "f"], cwd=repo, check=True, env=env)
+        subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True, env=env)
+        subprocess.run([str(KIT / "install.sh"), str(repo)], check=True, env=env, capture_output=True)
+        steps = base / "steps.md"
+        steps.write_text(STEPS, encoding="utf-8")
+        subprocess.run([str(repo / "loop" / "new_program.sh"), "demo", str(steps), "--no-start"],
+                       check=True, env=env, capture_output=True, cwd=repo)
+        _TEMPLATE["repo"] = repo
+    return _TEMPLATE["repo"]
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
+        template = installed_platform()
         self.tmp = Path(tempfile.mkdtemp(prefix="loopreq."))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.repo = self.tmp / "plat"
-        self.repo.mkdir()
+        shutil.copytree(template, self.repo, symlinks=True)
         env = dict(os.environ, HOME=str(self.tmp / "home"), GIT_CONFIG_NOSYSTEM="1")
         self.env = env
-        for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "selftest@example.invalid"],
-                    ["git", "config", "user.name", "selftest"]):
-            subprocess.run(cmd, cwd=self.repo, check=True, env=env)
-        (self.repo / "f").write_text("x\n", encoding="utf-8")
-        subprocess.run(["git", "add", "f"], cwd=self.repo, check=True, env=env)
-        subprocess.run(["git", "commit", "-qm", "init"], cwd=self.repo, check=True, env=env)
-        subprocess.run([str(KIT / "install.sh"), str(self.repo)], check=True, env=env,
-                       capture_output=True)
-        steps = self.tmp / "steps.md"
-        steps.write_text(STEPS, encoding="utf-8")
-        subprocess.run([str(self.repo / "loop" / "new_program.sh"), "demo", str(steps), "--no-start"],
-                       check=True, env=env, capture_output=True, cwd=self.repo)
         self.loop = self.repo / "loop"
         self.tasks = self.loop / "TASKS.md"
         self.head0 = git(self.repo, "rev-parse", "HEAD")
@@ -166,6 +187,7 @@ class ApplyTests(Fixture):
         self.assertEqual(lines[i + 2], "")
         self.assert_clean_owner_commit("note")
 
+    @slow
     def test_append_step(self):
         before = step_texts(self.tasks.read_text(encoding="utf-8"))
         self.request("append-step", text="{rung:sonnet-high est:5m tok:1M} five. Verify: true")
@@ -278,6 +300,7 @@ class ApplyTests(Fixture):
         self.assertEqual(json.loads((self.loop / ".state" / "requests" / "done").glob("*.json").__next__()
                                     .read_text(encoding="utf-8"))["applied_by"], "runner")
 
+    @slow
     def test_busy_start_lock_waits_then_pending(self):
         self.request("note", step="S002", text="later")
         (self.loop / ".state").mkdir(exist_ok=True)
@@ -358,12 +381,14 @@ class QueueTests(Fixture):
     def setUp(self):
         super().setUp()
         self.queue = self.loop / "queue"
-        for slug in ("alpha", "beta", "gamma"):
+        for i, slug in enumerate(("alpha", "beta", "gamma")):
             f = self.tmp / f"{slug}.md"
             f.write_text(QSTEPS.format(slug=slug), encoding="utf-8")
             subprocess.run([str(self.loop / "new_program.sh"), slug, str(f), "--no-start"], check=True,
                            env=self.env, capture_output=True, cwd=self.repo)
-            time.sleep(1.05)          # distinct timestamp prefixes, like real queueing
+            # distinct timestamp prefixes, like real queueing one second apart (renamed, not slept for)
+            q = next(self.queue.glob(f"*-{slug}.md"))
+            q.rename(self.queue / f"2026010100000{i}-{slug}.md")
         self.names = sorted(p.name for p in self.queue.glob("*.md"))
         self.assertEqual(len(self.names), 3)
 
@@ -372,6 +397,7 @@ class QueueTests(Fixture):
                              capture_output=True, text=True).stdout.strip()
         return Path(out).name
 
+    @slow
     def test_reorder(self):
         order = [self.names[2], self.names[0], self.names[1]]
         self.request("queue-reorder", order=order)
@@ -383,6 +409,7 @@ class QueueTests(Fixture):
         self.assertEqual(git(self.repo, "status", "--short"), "")
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), self.head0)     # nothing committed
 
+    @slow
     def test_reorder_refused_and_queue_changed(self):
         with self.assertRaises(controls.ControlError):
             self.request("queue-reorder", order=self.names[:2])
@@ -394,6 +421,7 @@ class QueueTests(Fixture):
         self.assertEqual(res["failed"], 1)
         self.assertIn("queue changed", res["results"][0]["info"])
 
+    @slow
     def test_hold_release_remove_restore(self):
         a, b = self.names[0], self.names[1]
         self.request("queue-hold", entry=a)
@@ -420,6 +448,7 @@ class QueueTests(Fixture):
                 self.request("queue-hold", entry=bad)
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), self.head0)
 
+    @slow
     def test_queue_program(self):
         self.request("queue-program", slug="delta", text=QSTEPS.format(slug="delta"))
         res = self.apply()
@@ -441,6 +470,7 @@ class SaveDefaultsTests(Fixture):
     def conf(self):
         return (self.loop / "models.conf").read_text(encoding="utf-8")
 
+    @slow
     def test_save_defaults(self):
         controls.set_value(self.loop, "LOOP_DEFAULT_RUNG", "sonnet-high")
         controls.set_value(self.loop, "PAUSE_SECONDS", "7")
@@ -496,6 +526,7 @@ class CliTests(Fixture):
         return subprocess.run([sys.executable, "-B", str(KIT / "controls.py"), "--loop-dir", str(self.loop),
                                *args], capture_output=True, text=True, input=stdin, env=self.env)
 
+    @slow
     def test_request_then_apply(self):
         r = self.cli("request", "note", "--step", "S003", "--text", "from the cli")
         self.assertEqual(r.returncode, 0, r.stderr)

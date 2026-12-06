@@ -17,7 +17,7 @@
 set -u
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ST_SELF="$KIT/$(basename "${BASH_SOURCE[0]}")"
-SECTIONS="install runner escalation lean sandbox metrics watchdog autostart resume faults stuck status markers status-data texts web controls kill upgrade policy web-server config verification"
+SECTIONS="install runner escalation lean sandbox metrics watchdog autostart resume faults stuck status markers status-data texts web controls kill upgrade policy web-server config verification parallel agents notify schedule tokens"
 
 st_desc() {
   case "$1" in
@@ -44,6 +44,11 @@ st_desc() {
     web-server) echo 'loop_web.py server integration against fixture roots (6)' ;;
     config) echo 'kit 4.0 machine config: parsed, never run; setup --dry-run (5 config)' ;;
     verification) echo 'runner verification: Verify: commands, [~] and steps ticked by another worker (5b verify)' ;;
+    parallel) echo 'parallel steps in worktrees: dispatch, handoff records, per-worker caps (5c parallel)' ;;
+    agents) echo 'other agents as rungs: mixed ladder, LOOP_LIMIT_FALLBACK while Claude waits (5d agents)' ;;
+    notify) echo 'notification hooks: asynchronous emit, events, LOOP_NOTIFY=off makes no call (5e notify)' ;;
+    schedule) echo 'scheduled controls in the runner: after-step rules, time rules in a wait (5f schedule)' ;;
+    tokens) echo 'token CLI: create, list, revoke; a revoked token refused by a test server (5h tokens)' ;;
   esac
 }
 st_die() { echo "selftest: $*" >&2; exit 64; }
@@ -345,6 +350,7 @@ check "rules start with project specifics pending" grep -q PROJECT-SPECIFICS-PEN
 # folders and loop/.state/ are ignored; start.sh --controls lists the keys, none set by env or overlay.
 kv="$(cat "$KIT/VERSION" 2>/dev/null || cat "$KIT/../VERSION")"
 check "install ships controls.py and KIT_VERSION, committed" bash -c "cd '$T/a/app' && git ls-files --error-unmatch loop/controls.py loop/KIT_VERSION && [ \"\$(cat loop/KIT_VERSION)\" = '$kv' ] && [ -z \"\$(git status --short)\" ]"
+check "install ships the agent adapters (loop/engine/agents/), committed, cli.py runs and leaves the tree clean" bash -c "cd '$T/a/app' && git ls-files --error-unmatch loop/engine/agents/__init__.py loop/engine/agents/base.py loop/engine/agents/claude.py loop/engine/agents/cli.py loop/engine/agents/codex.py loop/engine/agents/gemini.py loop/engine/agents/custom.py loop/engine/fallback.py loop/engine/notify.py >/dev/null && python3 loop/engine/agents/cli.py rung codex:gpt-6.2-sol-high --json | grep -q '\"effort\": \"high\"' && [ -z \"\$(git status --short)\" ]"
 check "install ignores the overlay and the queue folders" bash -c "cd '$T/a/app' && git check-ignore -q loop/.state/controls.json && git check-ignore -q loop/queue/held/x.md && git check-ignore -q loop/queue/removed/x.md"
 env -i HOME="$T/a" PATH="$PATH" LOOP_CLAUDE_BIN=false "$T/a/app/loop/start.sh" --controls >"$T/controls.out" 2>&1
 check "start.sh --controls lists the keys with source default" bash -c "grep -Eq '^MAX_ITERATIONS +default ' '$T/controls.out' && grep -Eq '^PAUSE_SECONDS +default ' '$T/controls.out' && grep -Eq '^LOOP_LADDER +models\.conf ' '$T/controls.out' && ! grep -Evq '^[A-Za-z_][A-Za-z0-9_.]* +(default|models\.conf)( |\$)' '$T/controls.out'"
@@ -2576,7 +2582,7 @@ wset() { python3 -I "$T/webpost.py" "$wurl/api/control" "$1" "$2" "{\"p\": \"$3\
 check "web: the server prints a token URL on a free port" test -n "$wtok"
 [ -n "$wtok" ] || show "$T/web.$wp1.out"
 wr1="$(wset "$worg" '' "$wnew")"; wr2="$(wset http://evil.example "$wtok" "$wnew")"; wr3="$(wset '' "$wtok" "$wnew")"
-check "web: a POST without a token gets 403 and changes nothing ($wr1)" bash -c "[ '$wr1' = 403 ] && [ ! -e '$T/w/new/loop/.state/controls.json' ]"
+check "web: a POST without a token gets 401 and changes nothing ($wr1)" bash -c "[ '$wr1' = 401 ] && [ ! -e '$T/w/new/loop/.state/controls.json' ]"
 check "web: a POST with a foreign or missing Origin gets 403 ($wr2 $wr3)" bash -c "[ '$wr2' = 403 ] && [ '$wr3' = 403 ] && [ ! -e '$T/w/new/loop/.state/controls.json' ]"
 wr4="$(wset "$worg" "$wtok" "$wnew")"; wr5="$(wset "$worg" "$wtok" "$wold")"
 check "web: set with token and Origin gives 200 and reaches the overlay ($wr4)" bash -c "[ '$wr4' = 200 ] && python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));sys.exit(0 if \"haiku-low\" in json.dumps(d) and \"LOOP_DEFAULT_RUNG\" in json.dumps(d) else 1)' '$T/w/new/loop/.state/controls.json'"
@@ -2606,17 +2612,18 @@ check "config: loop_config.py agrees with lib.sh" bash -c "[ \"\$(LOOP_CONFIG='$
 if [ -f "$KIT/../setup.sh" ] && [ -f "$KIT/../claude-md/loop-kit-block.md" ]; then
   sh_home="$T/cfg-home"; mkdir -p "$sh_home/loop-kit"; echo 3.9.0 >"$sh_home/loop-kit/VERSION"
   printf '# mine\n' >"$sh_home/CLAUDE.md"; cp "$sh_home/CLAUDE.md" "$T/cfg-md.before"
-  (unset LOOP_CONFIG LOOP_KIT_HOME; CLAUDE_CONFIG_DIR="$sh_home" "$KIT/../setup.sh" --dry-run) >"$T/cfg-dry.out" 2>&1
+  (unset LOOP_CONFIG LOOP_KIT_HOME; LOOP_BIN_DIR="$T/cfg-bin" CLAUDE_CONFIG_DIR="$sh_home" "$KIT/../setup.sh" --dry-run) >"$T/cfg-dry.out" 2>&1
   check "config: setup --dry-run prints LOOP_TZ=+3 and the block diff, writes nothing" bash -c "grep -qx 'LOOP_TZ=+3' '$T/cfg-dry.out' && grep -q '^+<!-- loop-kit:begin -->' '$T/cfg-dry.out' && [ ! -e '$sh_home/loop-kit/config.env' ] && cmp -s '$sh_home/CLAUDE.md' '$T/cfg-md.before' && [ \"\$(ls '$sh_home/loop-kit')\" = VERSION ]"
-  (unset LOOP_CONFIG LOOP_KIT_HOME; CLAUDE_CONFIG_DIR="$sh_home" "$KIT/../setup.sh" --no-test) >"$T/cfg-setup1.out" 2>&1
+  (unset LOOP_CONFIG LOOP_KIT_HOME; LOOP_BIN_DIR="$T/cfg-bin" CLAUDE_CONFIG_DIR="$sh_home" "$KIT/../setup.sh" --no-test) >"$T/cfg-setup1.out" 2>&1
   check "config: setup over 3.x writes config.env 0600 with only LOOP_TZ=+3" bash -c "[ \"\$(stat -c %a '$sh_home/loop-kit/config.env' 2>/dev/null || stat -f %Lp '$sh_home/loop-kit/config.env')\" = 600 ] && [ \"\$(grep -v '^#' '$sh_home/loop-kit/config.env')\" = 'LOOP_TZ=+3' ] && [ -f '$sh_home/loop-kit/config.env.example' ] && [ -f '$sh_home/loop-kit/loop_config.py' ]"
   echo 'LOOP_TZ=+5' >"$sh_home/loop-kit/config.env"; echo 3.9.0 >"$sh_home/loop-kit/VERSION"
-  (unset LOOP_CONFIG LOOP_KIT_HOME; CLAUDE_CONFIG_DIR="$sh_home" "$KIT/../setup.sh" --no-test) >"$T/cfg-setup2.out" 2>&1
+  (unset LOOP_CONFIG LOOP_KIT_HOME; LOOP_BIN_DIR="$T/cfg-bin" CLAUDE_CONFIG_DIR="$sh_home" "$KIT/../setup.sh" --no-test) >"$T/cfg-setup2.out" 2>&1
   check "config: a second setup keeps an existing config.env" bash -c "[ \"\$(cat '$sh_home/loop-kit/config.env')\" = 'LOOP_TZ=+5' ]"
   mkdir -p "$T/cfg-fresh"
-  (unset LOOP_CONFIG LOOP_KIT_HOME; CLAUDE_CONFIG_DIR="$T/cfg-fresh" "$KIT/../setup.sh" --no-test) >"$T/cfg-setup3.out" 2>&1
+  (unset LOOP_CONFIG LOOP_KIT_HOME; LOOP_BIN_DIR="$T/cfg-bin" CLAUDE_CONFIG_DIR="$T/cfg-fresh" "$KIT/../setup.sh" --no-test) >"$T/cfg-setup3.out" 2>&1
+  check "setup: loop-kit linked into LOOP_BIN_DIR, SOURCE recorded, PATH hint printed" bash -c "[ \"\$(readlink '$T/cfg-bin/loop-kit')\" = '$T/cfg-fresh/loop-kit/bin/loop-kit' ] && [ \"\$(cat '$T/cfg-fresh/loop-kit/SOURCE')\" = \"\$(cd '$KIT/..' && pwd)\" ] && grep -qF 'is not on your PATH' '$T/cfg-setup3.out' && '$T/cfg-bin/loop-kit' --help | grep -q '^  uninstall'"
   check "config: a fresh install gets no config.env, only the example" bash -c "[ -f '$T/cfg-fresh/loop-kit/VERSION' ] && [ ! -e '$T/cfg-fresh/loop-kit/config.env' ] && [ -f '$T/cfg-fresh/loop-kit/config.env.example' ]"
-  (unset LOOP_CONFIG LOOP_KIT_HOME; CLAUDE_CONFIG_DIR="$T/cfg-fresh" "$KIT/../setup.sh" --no-test --from-plugin) >"$T/cfg-setup4.out" 2>&1
+  (unset LOOP_CONFIG LOOP_KIT_HOME; LOOP_BIN_DIR="$T/cfg-bin" CLAUDE_CONFIG_DIR="$T/cfg-fresh" "$KIT/../setup.sh" --no-test --from-plugin) >"$T/cfg-setup4.out" 2>&1
   check "setup --from-plugin: kit and block installed, script-installed skills removed (the plugin provides them)" bash -c "grep -q 'skills: from the plugin' '$T/cfg-setup4.out' && [ ! -e '$T/cfg-fresh/skills/loop-program' ] && [ ! -e '$T/cfg-fresh/skills/loop-status' ] && grep -qF 'loopster:loop-program' '$T/cfg-fresh/CLAUDE.md'"
 fi
 
@@ -2687,6 +2694,332 @@ check "verify: a worker-written [~] with a failing check is verified and reopene
 check "verify: a step ticked by another step's worker is unticked in a runner commit with a note" bash -c "grep -q \"verify: S002 ticked by S001's worker; reopened\" '$KL' && cd '$T/vtk/app' && [ \"\$(git log --format=%s | grep -cx 'chore(loop): verifier reopened S002 \\[S001\\]')\" -eq 1 ] && grep -q \"^  - Note from verifier (.*): ticked during S001's attempt, not verified\$\" '$KA/TASKS.md'"
 check "verify: the unticked step then runs and is verified on its own attempt" bash -c "[ \"\$(cat '$T/vtk.n')\" -eq 4 ] && awk '/ticked by S001.s worker; reopened/{f=1} /verify passed: S002 — 1 checks/{p=f} /step done: S002 /{d=p} END{exit !d}' '$KL' && [ \"\$(grep -c 'step done: S002 ' '$KL')\" -eq 1 ] && grep -q '^- \\[x\\] \\*\\*S003\\*\\*' '$KA/TASKS.md' && [ -z \"\$(cd '$T/vtk/app' && git status --short)\" ]"
 
+}
+
+# ==== section parallel: parallel steps in worktrees: dispatch, handoff records, per-worker caps (5c parallel)
+sec_parallel() {
+base_repo
+section_env 6
+# 5c. kit 4.1 parallel mode in run_loop.sh (S003, FEATURES § 5.6, § 5.7): with LOOP_PARALLEL=2 two `par` steps run
+# at once, each in its worktree, told its step and worktree in the prompt and the environment; the runner records each
+# handoff in a `chore(loop): record <id> [<id>]` commit, logs `dispatch:` and ` · worker=w<n>` lines and writes the
+# worker fields into metrics; a barrier then runs alone on the main tree. Each worker has its own safety cap. At the
+# default LOOP_PARALLEL=1 the same program runs in 3.x order: no dispatch line, no worker suffix, no worktree.
+cat >"$T/bin/par-claude" <<'EOF'
+#!/usr/bin/env bash
+if [ "${LOOP_PARALLEL_WORKER:-}" != 1 ]; then echo "serial $(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o 'S[0-9]*' | head -n 1)" >>"$FAKE_ARGS"; v="FAKE_SECS_$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o 'S[0-9]*' | head -n 1)"; [ -n "${!v:-${FAKE_STEP_SECS:-}}" ] && sleep "${!v:-$FAKE_STEP_SECS}"; exec "$FAKE_CLAUDE" "$@"; fi
+id="$LOOP_STEP_ID"; p=0; case "$2" in *"Parallel mode"*"step $id"*"$LOOP_WORKTREE"*) p=1 ;; esac
+echo "$id start $(date +%s) cwd=$PWD wt=$LOOP_WORKTREE prompt=$p" >>"$FAKE_ARGS"
+[ "$id" = "${FAKE_LIMIT:-}" ] && [ ! -f "$FAKE_LIMIT_DONE" ] && { : >"$FAKE_LIMIT_DONE"; echo "You've hit your limit"; exit 1; }
+if [ "$id" = "${FAKE_SLOW:-}" ] && [ ! -f "$FAKE_SLOW_DONE" ]; then : >"$FAKE_SLOW_DONE"; sleep 30; fi
+v="FAKE_SECS_$id"; sleep "${!v:-${FAKE_STEP_SECS:-2}}"; [ "$id" = "${FAKE_LATE:-}" ] && sleep 3
+[ -n "${FAKE_SHARED:-}" ] && { echo "$id" >shared.txt; git add shared.txt; }
+[ "$id" = "${FAKE_TASKS_EDIT:-}" ] && { echo '- [ ] **S099** sneaked in' >>loop/TASKS.md; git add loop/TASKS.md; }
+echo "$id" >"out-$id.txt"; git add "out-$id.txt" && git commit -qm "feat: $id [$id]"
+mkdir -p loop/.state/handoff
+printf 'status: DONE\nmarker: STEP_DONE %s\n--- progress\n### %s — DONE — 2026-12-05 10:12 UTC\n- Did: out-%s.txt\n- Verified: true\n- Commit: see git log\n- Handoff: none\n' "$id" "$id" "$id" >"loop/.state/handoff/$id.md"
+echo "STEP_DONE $id"
+EOF
+chmod +x "$T/bin/par-claude"
+par_repo() { # <dir> <program> [<S002 Verify: clause>]: an installed repository with two `par` steps and a barrier, the program installed
+  newrepo "$1"; "$KIT/install.sh" "$1" >/dev/null 2>&1
+  (cd "$1" && sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md)
+  printf '# Loop tasks — %s\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-high est:1m par} One. Verify: true\n- [ ] **S002** {rung:sonnet-high est:1m par} Two. Verify: %s\n- [ ] **S003** {rung:sonnet-high est:1m} Three. Verify: true\n' "$2" "${3:-true}" >"$T/$2.md"
+  (cd "$1" && loop/new_program.sh "$2" "$T/$2.md" --no-start >/dev/null 2>&1)
+}
+met() { python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; sys.exit(0 if ($2) else 1)" "$1"; }
+par_repo "$T/par/app" par
+: >"$FAKE_ARGS"
+(cd "$T/par/app" && LOOP_PARALLEL=2 LOOP_CLAUDE_BIN="$T/bin/par-claude" loop/run_loop.sh >/dev/null 2>&1); rc=$?
+PL="$T/par/app/loop/loop.log"; PA="$(ls -d "$T"/par/app/loop/archive/*-par 2>/dev/null | head -n 1)"; PM="$PA/metrics.jsonl"; [ -f "$PM" ] || PM="$T/par/app/loop/metrics.jsonl"
+check "parallel: two par steps dispatched to two workers, then the barrier alone (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'dispatch: S001 → w1 (sonnet-high)' '$PL' && grep -q 'dispatch: S002 → w2 (sonnet-high)' '$PL' && ! grep -q 'dispatch: S003' '$PL' && grep -qx 'serial S003' '$FAKE_ARGS'" || show "$PL" "$FAKE_ARGS"
+check "parallel: each worker ran in its worktree, told its step and worktree in the prompt" bash -c "grep -q '^S001 start .* cwd=$T/par/app/loop/.worktrees/S001 wt=$T/par/app/loop/.worktrees/S001 prompt=1\$' '$FAKE_ARGS' && grep -q '^S002 start .* cwd=$T/par/app/loop/.worktrees/S002 wt=$T/par/app/loop/.worktrees/S002 prompt=1\$' '$FAKE_ARGS'" || show "$FAKE_ARGS"
+check "parallel: the two attempts overlapped and carry worker, parallel, worktree and merge in metrics" met "$PM" "len([x for x in r if x.get('outcome')=='done'])==3 and (lambda a,b: a['started']<b['ended'] and b['started']<a['ended'])(*[x for x in r if x['step'] in ('S001','S002')]) and sorted(x.get('worker') for x in r if x['step']!='S003')==['w1','w2'] and all(x.get('parallel')==2 and x.get('worktree') is True and x.get('merge')=='ff' for x in r if x['step']!='S003') and not any('worker' in x for x in r if x['step']=='S003')" || show "$PM"
+check "parallel: the runner records each handoff in its own commit; the code landed; worktrees and branches gone" bash -c "cd '$T/par/app' && [ \"\$(git log --format=%s | grep -cx 'chore(loop): record S00[12] \\[S00[12]\\]')\" -eq 2 ] && test -f out-S001.txt && test -f out-S002.txt && grep -q '^### S001 — DONE — ' '$PA/PROGRESS.md' && grep -q '^- \\[x\\] \\*\\*S002\\*\\*' '$PA/TASKS.md' && [ -z \"\$(git branch --list 'loop/*')\" ] && [ -z \"\$(ls -A loop/.worktrees 2>/dev/null)\" ] && [ -z \"\$(git status --short)\" ] && [ -z \"\$(ls -A loop/.state/workers 2>/dev/null)\" ]" || show "$PL"
+check "parallel: attempt lines carry the worker suffix; the barrier's lines do not" bash -c "grep -q 'step done: S001 \\[par\\] — .* · worker=w1\$' '$PL' && grep -q 'step done: S002 \\[par\\] — .* · worker=w2\$' '$PL' && grep 'step done: S003 ' '$PL' | grep -vq 'worker='" || show "$PL"
+# per-worker safety cap: S002's first attempt sleeps past a 6 s cap and is killed; S001 finishes meanwhile; S002 runs again
+par_repo "$T/pcap/app" pcap
+: >"$FAKE_ARGS"
+(cd "$T/pcap/app" && LOOP_PARALLEL=2 ITERATION_TIMEOUT=6s FAKE_SLOW=S002 FAKE_SLOW_DONE="$T/pcap.slow" LOOP_CLAUDE_BIN="$T/bin/par-claude" loop/run_loop.sh >/dev/null 2>&1); rc=$?
+CL="$T/pcap/app/loop/loop.log"; CA="$(ls -d "$T"/pcap/app/loop/archive/*-pcap 2>/dev/null | head -n 1)"; CM="$CA/metrics.jsonl"
+check "parallel: the safety cap kills one worker only; its step runs again and finishes (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'hit the 6s limit (safety cap; session killed) after .* · worker=w2\$' '$CL' && grep -q 'step done: S001 .* · worker=w1\$' '$CL' && [ \"\$(grep -c '^S002 start' '$FAKE_ARGS')\" -eq 2 ] && grep -q '^- \\[x\\] \\*\\*S003\\*\\*' '$CA/TASKS.md'" || show "$CL"
+check "parallel: the killed attempt is recorded for its worker" met "$CM" "any(x['step']=='S002' and x['outcome']=='killed' and x.get('worker')=='w2' for x in r) and [x['outcome'] for x in r if x['step']=='S002'][-1]=='done'" || show "$CM"
+# default LOOP_PARALLEL=1: par tags ignored, 3.x order, no new line, field or file
+par_repo "$T/pser/app" pser
+: >"$FAKE_ARGS"
+(cd "$T/pser/app" && LOOP_CLAUDE_BIN="$T/bin/par-claude" loop/run_loop.sh >/dev/null 2>&1); rc=$?
+SL="$T/pser/app/loop/loop.log"; SA="$(ls -d "$T"/pser/app/loop/archive/*-pser 2>/dev/null | head -n 1)"
+check "parallel: LOOP_PARALLEL=1 runs par steps in 3.x order with no dispatch, worker suffix, field or worktree (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(cat '$FAKE_ARGS' | tr '\n' ' ')\" = 'serial S001 serial S002 serial S003 ' ] && ! grep -qE 'dispatch:|worker=|record S00' '$SL' && ! grep -q '\"worker\"' '$SA/metrics.jsonl' && [ ! -e '$T/pser/app/loop/.worktrees' ] && [ ! -e '$T/pser/app/loop/.state/workers' ]" || show "$SL" "$FAKE_ARGS"
+# merge-back (S004, FEATURES § 5.5): a forced conflict (both steps write shared.txt; S002 lands second) aborts S002's
+# rebase, logs `merge conflict:`, keeps loop/conflict/S002, adds the runner's note in its own commit and re-runs S002
+# alone on the main tree; the merge_conflict outcome is not a counted attempt.
+par_repo "$T/pconf/app" pconf
+: >"$FAKE_ARGS"
+(cd "$T/pconf/app" && LOOP_PARALLEL=2 FAKE_SHARED=1 FAKE_LATE=S002 LOOP_CLAUDE_BIN="$T/bin/par-claude" loop/run_loop.sh >/dev/null 2>&1); rc=$?
+FL="$T/pconf/app/loop/loop.log"; FA="$(ls -d "$T"/pconf/app/loop/archive/*-pconf 2>/dev/null | head -n 1)"
+check "parallel: a forced conflict aborts the merge, logs it and re-runs the step alone on the main tree (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'merge: S001 fast-forwarded (.*) · worker=w1\$' '$FL' && grep -q 'merge conflict: S002 — shared.txt; re-queued to run alone · worker=w2\$' '$FL' && grep -qx 'serial S002' '$FAKE_ARGS' && grep -q '^- \\[x\\] \\*\\*S002\\*\\*' '$FA/TASKS.md' && grep -q '^- \\[x\\] \\*\\*S003\\*\\*' '$FA/TASKS.md'" || show "$FL" "$FAKE_ARGS"
+check "parallel: the conflict note sits under the step in its own runner commit; work kept on loop/conflict/<id>" bash -c "cd '$T/pconf/app' && grep -A1 '^- \\[x\\] \\*\\*S002\\*\\*' '$FA/TASKS.md' | grep -qx '  - Note from runner: merge conflict with shared.txt; re-run alone on the main tree (earlier work on branch loop/conflict/S002)' && git log --format=%s | grep -qx 'chore(loop): merge conflict S002 \\[S002\\]' && [ \"\$(git show loop/conflict/S002:shared.txt)\" = S002 ] && [ \"\$(git branch --list 'loop/*' | tr -d ' *')\" = loop/conflict/S002 ] && [ -z \"\$(ls -A loop/.worktrees 2>/dev/null)\" ] && [ -z \"\$(git status --short)\" ]" || show "$FL"
+check "parallel: the conflict is recorded as merge_conflict for its worker, not as a failed attempt" met "$FA/metrics.jsonl" "[(x['outcome'], x.get('worker'), x.get('merge')) for x in r if x['step']=='S002']==[('merge_conflict','w2','conflict'),('done',None,None)] and not any(x.get('outcome') in ('handoff','no_progress') for x in r)" || show "$FA/metrics.jsonl"
+# a worker whose branch edits loop/TASKS.md is refused as a conflict: the main tree never gets the edit
+par_repo "$T/ptask/app" ptask
+: >"$FAKE_ARGS"
+(cd "$T/ptask/app" && LOOP_PARALLEL=2 FAKE_TASKS_EDIT=S001 LOOP_CLAUDE_BIN="$T/bin/par-claude" loop/run_loop.sh >/dev/null 2>&1); rc=$?
+KL2="$T/ptask/app/loop/loop.log"; KA2="$(ls -d "$T"/ptask/app/loop/archive/*-ptask 2>/dev/null | head -n 1)"
+check "parallel: a branch that edits loop/TASKS.md is treated as a conflict and the step re-run alone (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'merge conflict: S001 — loop/TASKS.md; re-queued to run alone · worker=w1\$' '$KL2' && grep -q 'merge: S002 fast-forwarded' '$KL2' && grep -qx 'serial S001' '$FAKE_ARGS' && ! grep -q 'S099' '$KA2/TASKS.md' && grep -q '^- \\[x\\] \\*\\*S003\\*\\*' '$KA2/TASKS.md'" || show "$KL2" "$FAKE_ARGS"
+# crash recovery and verification (§ 5.3, § 5.5 step 3): a worktree left with a DONE handoff merges back when the
+# runner starts, without a new attempt; with LOOP_VERIFY=commands each DONE branch is verified in its rebased
+# worktree; S002's check fails once: reopened in a runner commit, not merged, work kept on loop/stale/S002-<epoch>.
+par_repo "$T/prec/app" prec "\`test -e $T/prec.v || ! touch $T/prec.v\`"
+(cd "$T/prec/app" && W="$(python3 -B loop/engine/worktrees.py create --repo . --step S001)" && cd "$W" && echo S001 >out-S001.txt && git add out-S001.txt && git commit -qm 'feat: S001 [S001]' && mkdir -p loop/.state/handoff \
+  && printf 'status: DONE\nmarker: STEP_DONE S001\n--- progress\n### S001 — DONE — 2026-12-05 10:12 UTC\n- Did: out-S001.txt\n- Verified: true\n- Commit: see git log\n- Handoff: none\n' >loop/.state/handoff/S001.md)
+: >"$FAKE_ARGS"
+(cd "$T/prec/app" && LOOP_PARALLEL=2 LOOP_VERIFY=commands LOOP_CLAUDE_BIN="$T/bin/par-claude" FAKE_CLAUDE="$T/bin/fake-claude" loop/run_loop.sh >/dev/null 2>&1); rc=$?
+RL="$T/prec/app/loop/loop.log"; RA="$(ls -d "$T"/prec/app/loop/archive/*-prec 2>/dev/null | head -n 1)"
+check "parallel: a DONE worktree left by a crash merges back at start, recorded, without a new attempt (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'recover: S001 merged after a restart; recorded' '$RL' && ! grep -q '^S001 start' '$FAKE_ARGS' && cd '$T/prec/app' && test -f out-S001.txt && git log --format=%s | grep -qx 'chore(loop): record S001 \\[S001\\]' && grep -q '^### S001 — DONE — ' '$RA/PROGRESS.md'" || show "$RL" "$FAKE_ARGS"
+check "parallel: a failed check in the rebased worktree reopens the step unmerged; the retry passes and merges" bash -c "grep -q 'verify failed: S002 — .*; reopened, not merged (work kept on branch loop/stale/S002-[0-9]*) · worker=w1\$' '$RL' && grep -q 'verify passed: S002 — 1 checks, .* · worker=w1\$' '$RL' && [ \"\$(grep -c '^S002 start' '$FAKE_ARGS')\" -eq 2 ] && cd '$T/prec/app' && git log --format=%s | grep -qx 'chore(loop): verifier reopened S002 \\[S002\\]' && [ -n \"\$(git branch --list 'loop/stale/S002-*')\" ] && grep -q '^### S002 — FAILED — ' '$RA/PROGRESS.md' && grep -q '^- \\[x\\] \\*\\*S003\\*\\*' '$RA/TASKS.md' && [ -z \"\$(git status --short)\" ]" || show "$RL" "$FAKE_ARGS"
+check "parallel: the verify_failed attempt is counted for its worker with the verify fields" met "$RA/metrics.jsonl" "[(x['outcome'], x.get('worker'), x.get('verify')) for x in r if x['step']=='S002']==[('verify_failed','w1','fail'),('done','w1','pass')]" || show "$RA/metrics.jsonl"
+# dispatch hold (S012a): a worker's usage limit holds new dispatch for LIMIT_FALLBACK_WAIT (20 s here); with no worker
+# running, par_run waits inside its own loop (1 s ticks, no engine calls) instead of returning to the main loop, which
+# re-ran crash recovery, controls, the gate and the scheduler every round. A PATH-first python3 wrapper logs the
+# `worktrees.py recover` and `create` calls: between S002's two dispatches at most 2 recover calls (dozens before).
+# The step runs again after the hold, and the stop flag ends a long hold at once.
+mkdir -p "$T/pybin"; RPY="$(command -v python3)"
+printf '#!/usr/bin/env bash
+case " $* " in *"/worktrees.py recover "*) echo recover >>"$PY_CALLS" ;; *"/worktrees.py create "*) echo "create $*" >>"$PY_CALLS" ;; esac
+exec %s "$@"
+' "$RPY" >"$T/pybin/python3"
+chmod +x "$T/pybin/python3"
+par_repo "$T/phold/app" phold
+: >"$FAKE_ARGS"; : >"$T/phold.calls"; rm -f "$T/phold.lim"; t0=$(date +%s)
+(cd "$T/phold/app" && PATH="$T/pybin:$PATH" PY_CALLS="$T/phold.calls" LOOP_PARALLEL=2 LIMIT_FALLBACK_WAIT=20s FAKE_LIMIT=S002 FAKE_LIMIT_DONE="$T/phold.lim" \
+  LOOP_CLAUDE_BIN="$T/bin/par-claude" loop/run_loop.sh >/dev/null 2>&1); rc=$?
+THD=$(( $(date +%s) - t0 )); HL="$T/phold/app/loop/loop.log"; HA="$(ls -d "$T"/phold/app/loop/archive/*-phold 2>/dev/null | head -n 1)"
+HRC="$(awk '/^create .*--step S002/{n++; next} n==1 && $0=="recover"{c++} END{print c+0}' "$T/phold.calls")"
+check "parallel: a usage-limit hold with no worker running waits inside par_run: $HRC recover calls during the hold (at most 2)" bash -c "[ \"\$(grep -c '^create .*--step S002' '$T/phold.calls')\" -eq 2 ] && [ $HRC -le 2 ]" || show "$T/phold.calls" "$HL"
+check "parallel: after the hold the limited step runs again and the program finishes (rc=$rc, ${THD}s)" bash -c "[ $rc -eq 0 ] && [ $THD -ge 19 ] && grep -q 'account usage limit reached; waiting 1 min (until .*), then retrying step S002 (no new dispatch meanwhile). · worker=w2\$' '$HL' && [ \"\$(grep -c '^S002 start' '$FAKE_ARGS')\" -eq 2 ] && grep -q '^- \\[x\\] \\*\\*S003\\*\\*' '$HA/TASKS.md'" || show "$HL" "$FAKE_ARGS"
+par_repo "$T/phst/app" phst
+: >"$FAKE_ARGS"; rm -f "$T/phst.lim"
+( cd "$T/phst/app" && LOOP_PARALLEL=2 LIMIT_FALLBACK_WAIT=10m FAKE_LIMIT=S002 FAKE_LIMIT_DONE="$T/phst.lim" LOOP_CLAUDE_BIN="$T/bin/par-claude" loop/run_loop.sh >/dev/null 2>&1 ) & hpid=$!
+HSL="$T/phst/app/loop/loop.log"; i=0
+while [ "$i" -lt 60 ] && ! grep -q 'account usage limit reached' "$HSL" 2>/dev/null; do sleep 1; i=$((i + 1)); done
+sleep 3; t0=$(date +%s); touch "$T/phst/app/.git/loop-stop"; wait "$hpid"; rc=$?; THS=$(( $(date +%s) - t0 ))
+check "parallel: the stop flag ends a dispatch hold at once (rc=$rc, ${THS}s)" bash -c "[ $rc -eq 7 ] && [ $THS -le 5 ] && [ \"\$(grep -c '^S002 start' '$FAKE_ARGS')\" -eq 1 ]" || show "$HSL"
+# integration (S007, FEATURES § 5.9): a diamond program (S001 → S002 ‖ S003 → S004, written with `after:` as the
+# loop-program skill writes it) runs with LOOP_PARALLEL=2 faster than the same program serially (on both paths the
+# stub's base and join steps take 1 s, the two middle steps 40 s each: the gain must outweigh the worktree, merge and
+# record overhead of parallel mode, 10–30 s depending on the load), and with a forced conflict between the two middle
+# steps it still finishes: the later one is re-run alone on the main tree, then the join step runs.
+dia_repo() { # <dir> <program>: an installed repository holding the diamond program
+  newrepo "$1"; "$KIT/install.sh" "$1" >/dev/null 2>&1
+  (cd "$1" && sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md)
+  printf '# Loop tasks — %s\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-high est:1m} Base. Files: base.txt. Verify: true\n- [ ] **S002** {rung:sonnet-high est:1m after:S001} Left. Files: left.txt. Verify: true\n- [ ] **S003** {rung:sonnet-high est:1m after:S001} Right. Files: right.txt. Verify: true\n- [ ] **S004** {rung:sonnet-high est:1m after:S002,S003} Join and record. Files: join.txt. Verify: true\n' "$2" >"$T/$2.md"
+  (cd "$1" && loop/new_program.sh "$2" "$T/$2.md" --no-start >/dev/null 2>&1)
+}
+dia_repo "$T/dser/app" dser
+: >"$FAKE_ARGS"; t0=$(date +%s)
+(cd "$T/dser/app" && FAKE_STEP_SECS=1 FAKE_SECS_S002=40 FAKE_SECS_S003=40 LOOP_CLAUDE_BIN="$T/bin/par-claude" loop/run_loop.sh >/dev/null 2>&1); rc=$?
+TS=$(( $(date +%s) - t0 )); DSA="$(cat "$FAKE_ARGS" | tr '\n' ' ')"
+check "integration: the diamond runs serially in file order at LOOP_PARALLEL=1 (rc=$rc, ${TS}s)" bash -c "[ $rc -eq 0 ] && [ '$DSA' = 'serial S001 serial S002 serial S003 serial S004 ' ]" || show "$T/dser/app/loop/loop.log" "$FAKE_ARGS"
+dia_repo "$T/dpar/app" dpar
+: >"$FAKE_ARGS"; t0=$(date +%s)
+(cd "$T/dpar/app" && LOOP_PARALLEL=2 FAKE_STEP_SECS=1 FAKE_SECS_S002=40 FAKE_SECS_S003=40 LOOP_CLAUDE_BIN="$T/bin/par-claude" loop/run_loop.sh >/dev/null 2>&1); rc=$?
+TP=$(( $(date +%s) - t0 )); DL="$T/dpar/app/loop/loop.log"; DA="$(ls -d "$T"/dpar/app/loop/archive/*-dpar 2>/dev/null | head -n 1)"
+check "integration: with LOOP_PARALLEL=2 the base runs alone, the two middle steps on two workers, the join after both merged (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -qx 'serial S001' '$FAKE_ARGS' && grep -q 'dispatch: S002 → w1 (sonnet-high)' '$DL' && grep -q 'dispatch: S003 → w2 (sonnet-high)' '$DL' && ! grep -q 'dispatch: S001' '$DL' && j=\$(grep -n 'dispatch: S004 ' '$DL' | cut -d: -f1) && m2=\$(grep -n 'merge: S002 fast-forwarded' '$DL' | cut -d: -f1) && m3=\$(grep -n 'merge: S003 fast-forwarded' '$DL' | cut -d: -f1) && [ \"\$j\" -gt \"\$m2\" ] && [ \"\$j\" -gt \"\$m3\" ] && [ \"\$(grep -c '^- \\[x\\]' '$DA/TASKS.md')\" -eq 4 ] && cd '$T/dpar/app' && test -f out-S002.txt && test -f out-S003.txt && test -f out-S004.txt && [ -z \"\$(git status --short)\" ] && [ -z \"\$(git branch --list 'loop/*')\" ]" || show "$DL" "$FAKE_ARGS"
+check "integration: the middle steps overlapped and the diamond finished faster than serial (${TP}s < ${TS}s)" bash -c "[ $TP -lt $TS ] && python3 -c \"import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; a,b=[x for x in r if x['step'] in ('S002','S003')]; sys.exit(0 if a['started']<b['ended'] and b['started']<a['ended'] else 1)\" '$DA/metrics.jsonl'" || show "$DA/metrics.jsonl"
+dia_repo "$T/dconf/app" dconf
+: >"$FAKE_ARGS"
+(cd "$T/dconf/app" && LOOP_PARALLEL=2 FAKE_SHARED=1 FAKE_LATE=S003 LOOP_CLAUDE_BIN="$T/bin/par-claude" loop/run_loop.sh >/dev/null 2>&1); rc=$?
+DCL="$T/dconf/app/loop/loop.log"; DCA="$(ls -d "$T"/dconf/app/loop/archive/*-dconf 2>/dev/null | head -n 1)"
+check "integration: a forced conflict in the diamond is recovered: the later middle step re-runs alone, then the join (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'merge: S002 fast-forwarded (.*) · worker=w1\$' '$DCL' && grep -q 'merge conflict: S003 — shared.txt; re-queued to run alone · worker=w2\$' '$DCL' && [ \"\$(grep -E '^(serial|S004 start)' '$FAKE_ARGS' | cut -d' ' -f1-2 | tr '\n' ' ')\" = 'serial S001 serial S003 S004 start ' ] && [ \"\$(grep -c '^- \\[x\\]' '$DCA/TASKS.md')\" -eq 4 ] && grep -A1 '^- \\[x\\] \\*\\*S003\\*\\*' '$DCA/TASKS.md' | grep -q 'Note from runner: merge conflict with shared.txt' && cd '$T/dconf/app' && [ -z \"\$(git status --short)\" ]" || show "$DCL" "$FAKE_ARGS"
+check "integration: the conflict is a merge_conflict outcome, not a failed attempt; every step ends done" met "$DCA/metrics.jsonl" "[x['outcome'] for x in r if x['step']=='S003']==['merge_conflict','done'] and all([x['outcome'] for x in r if x['step']==s][-1]=='done' for s in ('S001','S002','S003','S004')) and not any(x.get('outcome') in ('handoff','no_progress') for x in r)" || show "$DCA/metrics.jsonl"
+}
+
+sec_agents() {
+c_repo
+section_env 6
+# 5d. kit 4.1 other agents (S011, FEATURES §§ 6.4–6.7): a stub custom agent in a temporary <kit home>/agents.conf.
+# With LOOP_LIMIT_FALLBACK set, a Claude usage limit sends the next eligible step to the fallback agent (verification
+# forced to commands, `limit fallback:` logged, ` · agent=stub` on `step done:`); a pinned step waits for Claude; a
+# failed fallback attempt writes fallback-skip and the step runs on its planned Claude rung after the wait (no
+# escalation). A mixed ladder escalates from the stub agent's rung to a Claude rung. Empty LOOP_LIMIT_FALLBACK: 3.x.
+export LOOP_KIT_HOME="$T/kh"; mkdir -p "$LOOP_KIT_HOME"
+printf '[stub]\ntype    = custom\ncommand = %s {prompt_file} {model}\nversion = %s --version\n' "$T/bin/stub-agent" "$T/bin/stub-agent" >"$LOOP_KIT_HOME/agents.conf"
+cat >"$T/bin/stub-agent" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = --version ] && { echo "stub-agent 1.0"; exit 0; }
+id="$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')"
+p=noprompt; grep -q 'STEP_DONE' "$1" 2>/dev/null && p=prompt
+echo "stub $id $2 $p" >>"$FAKE_ARGS"
+[ "$id" = "${FAKE_AGENT_FAIL:-}" ] && { echo "STEP_INCOMPLETE $id"; exit 0; }
+awk 'BEGIN{d=0} !d && /^- \[ \]/ {sub(/^- \[ \]/,"- [x]"); d=1} {print}' loop/TASKS.md >loop/TASKS.md.t && mv loop/TASKS.md.t loop/TASKS.md
+git add loop/TASKS.md && git commit -qm "step $id [$id]" -- loop/TASKS.md
+echo "STEP_DONE $id"
+EOF
+cat >"$T/bin/ag-claude" <<'EOF'
+#!/usr/bin/env bash
+n=$(( $(cat "$FAKE_N" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE_N"
+id="$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')"
+echo "claude $id ${*:3}" >>"$FAKE_ARGS"
+case " ${FAKE_LIMIT_AT:-} " in *" $n "*) echo "You've hit your usage limit"; exit 1 ;; esac
+awk 'BEGIN{d=0} !d && /^- \[ \]/ {sub(/^- \[ \]/,"- [x]"); d=1} {print}' loop/TASKS.md >loop/TASKS.md.t && mv loop/TASKS.md.t loop/TASKS.md
+git add loop/TASKS.md && git commit -qm "step $id [$id]" -- loop/TASKS.md
+echo "STEP_DONE $id"
+EOF
+chmod +x "$T/bin/stub-agent" "$T/bin/ag-claude"
+agmet() { python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; sys.exit(0 if ($2) else 1)" "$1"; }
+ag_run() { # <program> <log copy> [env …]: run the program in $T/<program>.md with the stub Claude
+  loop/new_program.sh "$1" "$T/$1.md" --no-start >/dev/null 2>&1
+  : >"$FAKE_ARGS"; rm -f "$T/ag.n"; local n0; n0="$(wc -l <loop/loop.log)"
+  env "${@:3}" LOOP_CLAUDE_BIN="$T/bin/ag-claude" FAKE_N="$T/ag.n" STALL_LIMIT=9 loop/run_loop.sh >/dev/null 2>&1; rc=$?
+  tail -n +$((n0 + 1)) loop/loop.log >"$2"
+}
+printf '# Loop tasks — agfb\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-medium est:1m tok:1k} Cheap. Verify: `true` exits 0.\n- [ ] **S002** {rung:sonnet-medium pin est:1m tok:1k} Pinned. Verify: `true` exits 0.\n- [ ] **S003** {rung:sonnet-medium est:1m tok:1k} Fails on the fallback. Verify: `true` exits 0.\n' >"$T/agfb.md"
+ag_run agfb "$T/agfb.log" LOOP_LIMIT_FALLBACK=stub:m1 FAKE_LIMIT_AT="1 3" FAKE_AGENT_FAIL=S003 LIMIT_FALLBACK_WAIT=12s
+AGM="$(ls -d loop/archive/*-agfb 2>/dev/null | tail -n 1)/metrics.jsonl"
+check "limit fallback: the program finishes (rc=$rc)" test "$rc" -eq 0 || show "$T/agfb.log"
+check "limit fallback: Claude's limit sends S001 to the stub agent with the prompt file; S002 (pinned) and S003's retry wait for Claude on the planned rung" \
+  bash -c "[ \"\$(cut -d' ' -f1-2 '$FAKE_ARGS' | tr '\n' ' ')\" = 'claude S001 stub S001 claude S002 claude S003 stub S003 claude S003 ' ] && grep -q '^stub S001 m1 prompt\$' '$FAKE_ARGS' && [ \"\$(grep -c -- '--model sonnet --effort medium' '$FAKE_ARGS')\" -eq 4 ]" || show "$FAKE_ARGS" "$T/agfb.log"
+check "limit fallback: log lines (limit fallback:, step done … · agent=stub, the 3.x wait line for the pinned step, one try for S003)" \
+  bash -c "grep -q 'limit fallback: S001 on stub:m1 while Claude waits (until ' '$T/agfb.log' && grep -q 'step done: S001 .* · agent=stub\$' '$T/agfb.log' && ! grep -q 'limit fallback: S002 on' '$T/agfb.log' && grep -q 'account usage limit reached; waiting 1 min (until .*), then retrying step S002 (wait 1)\\.' '$T/agfb.log' && grep -q 'limit fallback: S003 not finished on stub:m1; it waits for Claude (one try) · agent=stub' '$T/agfb.log' && [ \"\$(grep -c 'limit fallback: S003 on' '$T/agfb.log')\" -eq 1 ] && ! grep -q 'escalates' '$T/agfb.log'" || show "$T/agfb.log"
+check "limit fallback: metrics carry agent and fallback; the forced verification passed; the failed fallback is not counted" \
+  agmet "$AGM" "[(x['step'],x['outcome'],x.get('agent'),x.get('fallback')) for x in r]==[('S001','limit',None,None),('S001','done','stub',True),('S002','done',None,None),('S003','limit',None,None),('S003','fallback_failed','stub',True),('S003','done',None,None)] and r[1].get('verify')=='pass' and r[-1]['attempt']==1 and r[1]['model']=='m1' and r[1].get('cost_source')=='none'" || show "$AGM"
+check "limit fallback: fallback-skip cleared once the step is done; tree clean" bash -c "[ ! -e loop/.state/fallback-skip/S003 ] && [ -z \"\$(git status --short)\" ]"
+# default LOOP_LIMIT_FALLBACK="": a Claude limit is waited out as in 3.x, the stub agent never runs
+printf '# Loop tasks — agoff\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-medium est:1m tok:1k} Cheap. Verify: `true` exits 0.\n' >"$T/agoff.md"
+ag_run agoff "$T/agoff.log" FAKE_LIMIT_AT=1 LIMIT_FALLBACK_WAIT=1s
+check "limit fallback off (default): Claude's limit is waited out, no fallback line, no agent (rc=$rc)" \
+  bash -c "[ $rc -eq 0 ] && [ \"\$(cut -d' ' -f1-2 '$FAKE_ARGS' | tr '\n' ' ')\" = 'claude S001 claude S001 ' ] && grep -q 'account usage limit reached; waiting 1 min' '$T/agoff.log' && ! grep -qE 'limit fallback|agent=' '$T/agoff.log' && [ ! -d loop/.state/fallback-skip ] && [ ! -d loop/.state/agents ]" || show "$T/agoff.log"
+# mixed ladder: a step tagged with the stub agent's rung escalates to the next (Claude) rung
+cp loop/models.conf "$T/models.conf.keep"
+printf 'LOOP_LADDER="stub:m1 sonnet-medium opus-high opus-xhigh"\nLOOP_DEFAULT_RUNG="sonnet-medium"\n' >>loop/models.conf
+printf '# Loop tasks — agmix\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:stub:m1 est:1m tok:1k} On the stub. Verify: `true` exits 0.\n' >"$T/agmix.md"
+ag_run agmix "$T/agmix.log" FAKE_AGENT_FAIL=S001
+check "mixed ladder: the stub agent's rung runs first and escalates to sonnet-medium (rc=$rc)" \
+  bash -c "[ $rc -eq 0 ] && [ \"\$(cut -d' ' -f1-3 '$FAKE_ARGS' | tr '\n' ' ')\" = 'stub S001 m1 claude S001 --dangerously-skip-permissions ' ] && sed -n 2p '$FAKE_ARGS' | grep -q -- '--model sonnet --effort medium' && ! grep -q 'rung policy: controls.py rung failed' '$T/agmix.log' && grep -q 'not finished on stub:m1; next attempt escalates to sonnet-medium' '$T/agmix.log' && grep -q '\"rung\":\"stub:m1\"' loop/archive/*-agmix/metrics.jsonl" || show "$FAKE_ARGS" "$T/agmix.log"
+cp "$T/models.conf.keep" loop/models.conf
+unset LOOP_KIT_HOME
+}
+
+# ==== section notify: notification hooks: asynchronous emit, events, LOOP_NOTIFY=off makes no call (5e notify)
+sec_notify() {
+c_repo
+section_env 6
+# 5e. kit 4.1 notifications (S015, FEATURES §§ 7.4, 7.10): a fake loop/engine/notify.py records its argv, then sleeps
+# 120 s. With LOOP_NOTIFY=on the runner starts it in the background and never waits (the program still ends at
+# once); step_done, program_done, all_done and runner_stopped reach it. LOOP_NOTIFY off (default): never called.
+cp loop/engine/notify.py "$T/notify.py.keep"
+export FAKE_NOTIFY="$T/notify.calls"
+cat >loop/engine/notify.py <<'EOF'
+import os, sys, time
+with open(os.environ["FAKE_NOTIFY"], "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+time.sleep(120)
+EOF
+cat >"$T/bin/nt-claude" <<'EOF'
+#!/usr/bin/env bash
+id="$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')"
+awk 'BEGIN{d=0} !d && /^- \[ \]/ {sub(/^- \[ \]/,"- [x]"); d=1} {print}' loop/TASKS.md >loop/TASKS.md.t && mv loop/TASKS.md.t loop/TASKS.md
+git add loop/TASKS.md && git commit -qm "step $id [$id]" -- loop/TASKS.md
+echo "STEP_DONE $id"
+EOF
+chmod +x "$T/bin/nt-claude"
+nt_run() { # <program> [env …]: a two-step program; sets rc and secs
+  printf '# Loop tasks — %s\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-medium est:1m tok:1k} One. Verify: `true` exits 0.\n- [ ] **S002** {rung:sonnet-medium est:1m tok:1k} Two. Verify: `true` exits 0.\n' "$1" >"$T/$1.md"
+  loop/new_program.sh "$1" "$T/$1.md" --no-start >/dev/null 2>&1
+  : >"$FAKE_NOTIFY"; local t0; t0="$(date +%s)"
+  env "${@:2}" LOOP_CLAUDE_BIN="$T/bin/nt-claude" PAUSE_SECONDS=0 loop/run_loop.sh >/dev/null 2>&1; rc=$?
+  secs=$(( $(date +%s) - t0 ))
+}
+nt_wait() { local i; for i in $(seq 1 50); do grep -q -- "$1" "$FAKE_NOTIFY" 2>/dev/null && return 0; sleep 0.2; done; return 1; }
+nt_run nton LOOP_NOTIFY=on
+nt_wait 'emit --event all_done'
+check "notify on: a notifier that sleeps 120 s does not delay the runner (rc=$rc, ${secs}s)" bash -c "[ $rc -eq 0 ] && [ $secs -lt 60 ]"
+check "notify on: step_done for S001 and S002, program_done and all_done reach notify.py; no runner_stopped" \
+  bash -c "grep -q -- '--loop .*/loop emit --event step_done --program nton --step S001\$' '$FAKE_NOTIFY' && grep -q -- 'emit --event step_done --program nton --step S002\$' '$FAKE_NOTIFY' && grep -q -- 'emit --event program_done --program nton\$' '$FAKE_NOTIFY' && grep -q -- 'emit --event all_done' '$FAKE_NOTIFY' && ! grep -q runner_stopped '$FAKE_NOTIFY'" || show "$FAKE_NOTIFY"
+nt_run ntstop LOOP_NOTIFY=on MAX_ITERATIONS=1
+nt_wait 'emit --event runner_stopped'
+check "notify on: a runner that stops early (MAX_ITERATIONS) sends runner_stopped, not all_done (rc=$rc)" \
+  bash -c "[ $rc -eq 3 ] && grep -q -- 'emit --event runner_stopped --program ntstop' '$FAKE_NOTIFY' && ! grep -q -- 'all_done' '$FAKE_NOTIFY'" || show "$FAKE_NOTIFY"
+LOOP_CLAUDE_BIN="$T/bin/nt-claude" PAUSE_SECONDS=0 loop/run_loop.sh >/dev/null 2>&1   # finish ntstop, notifications off
+nt_run ntoff
+sleep 1
+check "notify off (default): notify.py is never called (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ ! -s '$FAKE_NOTIFY' ]" || show "$FAKE_NOTIFY"
+cp "$T/notify.py.keep" loop/engine/notify.py
+check "notify: the tree is clean again" bash -c "[ -z \"\$(git status --short)\" ]"
+unset FAKE_NOTIFY
+}
+
+# ==== section schedule: scheduled controls in the runner: after-step rules, time rules in a wait (5f schedule)
+sec_schedule() {
+section_env 6
+# 5f. kit 4.1 scheduled controls in the runner (S033, FEATURES § 12.6): stop-after-step and pause-after-step fire
+# right after that step is ticked (`schedule fired: <kind> <args> (<rule id>)` follows its `step done:` line); a time
+# rule fires inside an owner-hold wait (resume-at releases the hold and starts no second runner); status --steps
+# shows the next scheduled action.
+ovrepo "$T/sc1/app"; cd "$T/sc1/app" || exit 1
+program sc1; loop/new_program.sh sc1 "$T/sc1.md" --no-start >/dev/null 2>&1
+python3 -B loop/controls.py schedule add stop-after-step S001 >/dev/null 2>&1; arc=$?
+python3 -B loop/status.py --steps >"$T/sc1.steps" 2>&1
+SC1F="$(git rev-parse --absolute-git-dir)/loop-stop"; rm -f "$SC1F"
+loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "schedule: stop-after-step S001 fires right after its tick; the runner exits 7 and the stop flag stays (rc=$arc/$rc)" bash -c "[ $arc -eq 0 ] && [ $rc -eq 7 ] && grep -q '^- \[x\] \*\*S001\*\*' loop/TASKS.md && grep -q '^- \[ \] \*\*S002\*\*' loop/TASKS.md && [ -e '$SC1F' ] && sed 's/^\[[^]]*\] //' loop/loop.log | grep -A1 '^step done: S001' | grep -qE '^schedule fired: stop-after-step S001 \(r[0-9a-f]{8}\)\$' && grep -q 'stop requested by stop flag' loop/loop.log" || show loop/loop.log
+check "schedule: status --steps showed the next scheduled action; the rule is fired now" bash -c "grep -q 'Next scheduled:\*\* stop after S001' '$T/sc1.steps' && python3 -B loop/controls.py schedule list --all | grep -q 'fired *stop-after-step S001'" || show "$T/sc1.steps"
+rm -f "$SC1F"
+ovrepo "$T/sc2/app"; cd "$T/sc2/app" || exit 1
+program sc2; loop/new_program.sh sc2 "$T/sc2.md" --no-start >/dev/null 2>&1
+python3 -B loop/controls.py schedule add pause-after-step S001 >/dev/null 2>&1
+(loop/run_loop.sh >/dev/null 2>&1; echo $? >"$T/sc2.rc") & spid=$!
+waitfor 30 grep -qsx kind=hold loop/.state/wait; cp loop/.state/owner_hold "$T/sc2.hold" 2>/dev/null; cp loop/TASKS.md "$T/sc2.tasks"
+python3 -B loop/controls.py release >/dev/null 2>&1 || rm -f loop/.state/owner_hold
+wait "$spid"
+check "schedule: pause-after-step S001 holds the next step (reason schedule <rule id>) until released (rc=$(cat "$T/sc2.rc"))" bash -c "[ \"\$(cat '$T/sc2.rc')\" = 0 ] && grep -qE '^reason=schedule r[0-9a-f]{8}\$' '$T/sc2.hold' && grep -q '^- \[ \] \*\*S002\*\*' '$T/sc2.tasks' && sed 's/^\[[^]]*\] //' loop/loop.log | grep -A1 '^step done: S001' | grep -qE '^schedule fired: pause-after-step S001 \(r[0-9a-f]{8}\)\$' && grep -q 'archived program sc2' loop/loop.log" || show loop/loop.log
+ovrepo "$T/sc3/app"; cd "$T/sc3/app" || exit 1
+program sc3; loop/new_program.sh sc3 "$T/sc3.md" --no-start >/dev/null 2>&1; mkdir -p loop/.state
+printf 'until=0\nby=cli\n' >loop/.state/owner_hold
+t0=$(date +%s)
+printf '{"version": 1, "rules": [{"id": "r0000abcd", "kind": "resume-at", "at": %s, "state": "pending", "created": %s, "by": "cli", "note": ""}]}\n' $((t0 + 4)) "$t0" >loop/.state/schedule.json
+(loop/run_loop.sh >/dev/null 2>&1; echo $? >"$T/sc3.rc") & spid=$!
+waitfor 45 test -f "$T/sc3.rc" || rm -f loop/.state/owner_hold
+wait "$spid"; t1=$(date +%s)
+check "schedule: resume-at fires inside an owner-hold wait, releases the hold, starts no second runner (rc=$(cat "$T/sc3.rc"), $((t1 - t0)) s)" bash -c "[ \"\$(cat '$T/sc3.rc')\" = 0 ] && [ $((t1 - t0)) -lt 45 ] && grep -qE 'schedule fired: resume-at [0-9-]+ [0-9:]+ .* \(r0000abcd\)' loop/loop.log && python3 -B loop/controls.py schedule list --all --json | grep -q 'runner already active: not started' && grep -q 'archived program sc3' loop/loop.log && [ ! -e loop/.state/owner_hold ]" || show loop/loop.log
+}
+
+# ==== section tokens: token CLI: create, list, revoke; a revoked token refused by a test server (5h tokens)
+sec_tokens() {
+# 5h. kit 4.1 scoped tokens (S053, FEATURES § 13): `loop-kit token create|list|revoke` on a temp kit home, and
+# loop_web.py on a free port reading the same tokens.json: the scoped token answers 200 on GET /api/token/me
+# until it is revoked, then 401 "token revoked". Only hashes on disk; tokens.log lines name cli:<user>.
+mkdir -p "$T/tk/home" "$T/tk/roots" || exit 1; cd "$T/tk" || exit 1
+tkenv() { env LOOP_KIT_HOME="$T/tk/home" LOOP_WEB_STATE="$T/tk/state" LOOP_CONFIG="" LOOP_WEB_ROOTS="$T/tk/roots" "$@"; }
+tkcli() { tkenv "$KIT/bin/loop-kit" token "$@"; }
+tkcli create --label selftest --preset viewer --expires 7d --json >"$T/tk/create.json" 2>"$T/tk/create.err"; crc=$?
+tid="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["token"]["id"])' "$T/tk/create.json" 2>/dev/null)"
+tsec="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["secret"])' "$T/tk/create.json" 2>/dev/null)"
+check "tokens: create prints the id and the secret once (rc=$crc)" bash -c "[ $crc -eq 0 ] && [[ '$tid' =~ ^t[0-9a-f]{8}\$ ]] && [[ \"\$1\" == lt1.$tid.* ]]" _ "$tsec" || show "$T/tk/create.err"
+check "tokens: tokens.json is 0600 and holds the hash, never the secret" bash -c "[ \"\$(stat -c %a '$T/tk/home/tokens.json' 2>/dev/null || stat -f %Lp '$T/tk/home/tokens.json')\" = 600 ] && grep -q 'sha256:' '$T/tk/home/tokens.json' && ! grep -qF \"\$1\" '$T/tk/home/tokens.json'" _ "$tsec"
+tkcli list >"$T/tk/list1.out" 2>&1; lrc=$?
+check "tokens: list shows the token active (rc=$lrc)" bash -c "[ $lrc -eq 0 ] && grep -E '^$tid ' '$T/tk/list1.out' | grep -q 'selftest' && grep -E '^$tid ' '$T/tk/list1.out' | grep -q 'active'" || show "$T/tk/list1.out"
+cat >"$T/tk/me.py" <<'EOF'
+import json, sys, urllib.request, urllib.error
+req = urllib.request.Request(sys.argv[1] + "/api/token/me", headers={"X-Loop-Token": sys.stdin.read().strip()})
+try:
+    with urllib.request.urlopen(req, timeout=20) as r: print(r.status, json.load(r).get("id", ""))
+except urllib.error.HTTPError as e: print(e.code, e.read().decode("utf-8", "replace").replace("\n", " "))
+except Exception as e: print("ERR %s" % type(e).__name__)
+EOF
+tport="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
+tkenv python3 -B "$KIT/web/loop_web.py" --port "$tport" >"$T/tk/web.out" 2>&1 & tpid=$!
+waitfor 15 grep -q 'loop web: http' "$T/tk/web.out"
+turl="http://127.0.0.1:$tport"
+m1="$(printf '%s' "$tsec" | python3 -I "$T/tk/me.py" "$turl")"
+check "tokens: the test server accepts the scoped token ($m1)" bash -c "[ '$m1' = '200 $tid' ]" || show "$T/tk/web.out"
+tkcli revoke "$tid" >"$T/tk/revoke.out" 2>&1; rrc=$?
+m2="$(printf '%s' "$tsec" | python3 -I "$T/tk/me.py" "$turl")"
+check "tokens: revoke, then the same server refuses it at once with 401 token revoked (rc=$rrc; $m2)" bash -c "[ $rrc -eq 0 ] && grep -q \"revoked $tid\" '$T/tk/revoke.out' && [[ \"\$1\" == '401 '*'token revoked'* ]]" _ "$m2"
+tkcli list >"$T/tk/list2.out" 2>&1
+check "tokens: list shows it revoked; tokens.log has create and revoke by cli:<user>, no secret" bash -c "grep -E '^$tid ' '$T/tk/list2.out' | grep -q revoked && grep -q \" create $tid selftest .* by cli:\" '$T/tk/state/tokens.log' && grep -q \" revoke $tid by cli:\" '$T/tk/state/tokens.log' && ! grep -q 'lt1\\.' '$T/tk/state/tokens.log'" || show "$T/tk/state/tokens.log"
+kill "$tpid" 2>/dev/null; waitfor 10 bash -c "! kill -0 $tpid 2>/dev/null"
+check "tokens: the test server stopped (no leftover process)" bash -c "! kill -0 $tpid 2>/dev/null"
 }
 
 st_section "$SECTION"

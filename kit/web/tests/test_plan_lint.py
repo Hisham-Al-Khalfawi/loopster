@@ -112,6 +112,17 @@ class Rules(unittest.TestCase):
                            step("S002", tag="{rung:opus-medium est:7m tok:2M par after:S001}", text="B. Files: `kit/a.py`.")))
         self.assertNotIn("W5", [w["id"] for w in r["warnings"]])
 
+    def test_w5_after_steps_of_a_diamond(self):
+        # `after:` implies `par` (FEATURES 5.1): the two middle steps of a diamond may run at once
+        mid = "{rung:opus-medium est:7m tok:2M after:S001}"
+        r = self.lint(prog(step("S001", text="Base. Files: `kit/base.py`."),
+                           step("S002", tag=mid, text="L. Files: `kit/x.py`."),
+                           step("S003", tag=mid, text="R. Files: `kit/x.py`."),
+                           step("S004", tag="{rung:opus-medium est:7m tok:2M after:S002,S003}", text="Join. Files: `kit/x.py`.")))
+        self.assertIn(("W5", "S003"), ids(r, "warnings"))
+        self.assertNotIn(("W5", "S004"), ids(r, "warnings"))
+        self.assertNotIn(("W5", "S002"), ids(r, "warnings"))
+
     def test_w6_par_on_inserting_step(self):
         r = self.lint(prog(step("S001"), step("S002", tag="{rung:opus-medium est:7m tok:2M after:S001}", text="Review; may insert follow-up steps.")))
         self.assertIn(("W6", "S002"), ids(r, "warnings"))

@@ -77,3 +77,30 @@ Nothing stops the loop for a decision, a credential or another person. Never wai
 - **The step cannot be done as written** (a wrong assumption in the plan, a defect you cannot fix in the budget). Hand off with an `INCOMPLETE` entry ("Handoff without finishing"), or a `FAILED` entry saying why it cannot work. The runner retries one rung stronger, and a step that stays stuck gets a diagnose step, then is deferred to the owner queue.
 
 The owner-queue file is `LOOP_OWNER_QUEUE` in `loop/models.conf` (default `loop/OWNER_QUEUE.md`). Append a line only when the same line is not already there, and commit the file with your step. `LOOP_BLOCKED` is never used: the runner counts it as a failed attempt.
+
+## Parallel mode
+
+This section applies only when the runner's prompt ends with "Parallel mode: this session" (the environment then has `LOOP_PARALLEL_WORKER=1`, `LOOP_STEP_ID` and `LOOP_WORKTREE`). Other workers run other steps at the same time, each in its own git worktree, and only the runner writes the loop's files. Everything above holds, with these changes:
+
+- Do only the step the runner names, not the first unchecked one. Work in your worktree (`LOOP_WORKTREE`, your working directory) and commit your code there on its branch, with the usual `… [<step id>]` subject. The runner merges the branch.
+- Never edit `loop/TASKS.md`, `loop/PROGRESS.md` or the owner-queue file, never tick the box, never insert steps. A step that finds it must insert steps hands off `FAILED` with the reason; the runner re-queues it to run alone.
+- Instead of ticking, appending to PROGRESS and appending owner-queue lines, write `loop/.state/handoff/<step id>.md` in your worktree last, and do not commit it:
+
+```
+status: DONE                      # DONE | INCOMPLETE | CONTINUE | WAITING | FAILED | ENV_FAULT | STUCK
+marker: STEP_DONE <step id>
+--- progress
+### <step id> — DONE — <YYYY-MM-DD HH:MM UTC>
+- Did: …
+- Verified: …
+- Commit: …
+- Handoff: …
+--- notes
+<later step id>: <note text>      # becomes "  - Note from <step id>: <note text>" under that step
+--- owner-queue
+- <date> · … · <program> <step id> · owner: … · meanwhile: …
+--- probe
+<command>                         # ENV_FAULT only: exit 0 = the fault has cleared
+```
+
+- Leave out the sections you do not need. The PROGRESS entry follows the format in `loop/PROGRESS.md`; its heading's status is the `status:` line. Then print the marker on its own line as usual and exit.

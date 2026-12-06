@@ -131,5 +131,24 @@ class OutputTests(unittest.TestCase):
             common.PLATFORM = old
 
 
+
+class LogSuffixTest(unittest.TestCase):
+    """FEATURES § 11.2 rule 2: ` · worker=w<n>` / ` · agent=<name>` come off before a 3.x pattern runs (S003)."""
+
+    def test_no_suffix_is_unchanged(self):
+        line = "step done: S001 [p] — 1/3 steps (33%), 12s; next: S002"
+        self.assertEqual(common.split_log_suffixes(line), (line, {}))
+
+    def test_worker_and_agent_are_split_off(self):
+        self.assertEqual(common.split_log_suffixes("step done: S001 [p] — 1/3 steps (33%), 12s; next: S002 · worker=w2"),
+                         ("step done: S001 [p] — 1/3 steps (33%), 12s; next: S002", {"worker": "w2"}))
+        self.assertEqual(common.split_log_suffixes("iteration 4 finished in 9s. · worker=w1 · agent=codex"),
+                         ("iteration 4 finished in 9s.", {"worker": "w1", "agent": "codex"}))
+
+    def test_only_a_trailing_suffix_counts(self):
+        line = "note: worker=w1 · in the middle of a line"
+        self.assertEqual(common.split_log_suffixes(line), (line, {}))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -73,7 +73,7 @@ class PolicyApi(Base):
         st, body = self.request("POST", "/api/policy", {"set": {"bogus": 1}})
         self.assertEqual(st, 400, body)
         st, body = self.request("POST", "/api/policy", {"set": {"max_active_workers": 1}}, token=None)
-        self.assertEqual(st, 403)
+        self.assertEqual(st, 401)
 
 
 class WhatIf(Base):

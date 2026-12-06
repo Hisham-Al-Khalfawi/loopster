@@ -817,7 +817,8 @@ def main(argv=None):
     commit_range, diffstat = "", ""
     if a.start_sha:
         commit_range = f"{a.start_sha}..HEAD"
-        diffstat = _git(repo, "diff", "--stat", commit_range)[1][-PROMPT_CUT:]
+        # in the work directory: a parallel step's rebased worktree (S004) holds its commits after the main HEAD
+        diffstat = _git(workdir, "diff", "--stat", commit_range)[1][-PROMPT_CUT:]
     res = verify_step(step, mode, str(repo), str(loop_dir), workdir=str(workdir), timeout=timeout,
                       total_timeout=total, rung=a.rung or setting(loop_dir, "LOOP_VERIFY_RUNG"),
                       skip_re=a.skip_re if a.skip_re is not None else setting(loop_dir, "LOOP_VERIFY_SKIP_RE"),

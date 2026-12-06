@@ -54,6 +54,9 @@ loop_config_get() {
 }
 
 loop_log() { printf '[%s] %s\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" "$*" | tee -a "$LOG_FILE"; }
+# log_strip_suffixes: stdin -> stdout without the trailing " · worker=w<n>" / " · agent=<name>" of kit 4.1 attempt
+# lines (FEATURES § 11.2 rule 2), so a 3.x pattern reads them unchanged. engine/common.py split_log_suffixes is its twin.
+log_strip_suffixes() { sed -E 's/( · (worker|agent)=[A-Za-z0-9_.-]+)+$//'; }
 
 # progress_of <tasks file>: "<done>/<total> steps (<pct>%)" — inserted steps count, so it can dip.
 # Deferred steps (`- [~]`) count in the total: "…, <k> deferred" when there are any.
@@ -340,7 +343,7 @@ current_wait() {
          return 0 ;;
     esac
   fi
-  tail -n 200 "$LOG_FILE" 2>/dev/null | awk '
+  tail -n 200 "$LOG_FILE" 2>/dev/null | log_strip_suffixes | awk '
     !/^\[[^]]*\] / { next }
     { msg = $0; sub(/^\[[^]]*\] /, "", msg) }
     msg ~ /^(--- iteration|step done:|=== loop (start|end))/ { w = ""; next }

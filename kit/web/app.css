@@ -33,6 +33,7 @@ main { padding: var(--gap); max-width: 1400px; margin: 0 auto; }
   position: sticky; top: 0; z-index: 2;
 }
 .brand { font-size: 16px; margin: 0 8px 0 0; }
+.brand-ver { font-size: 12px; font-weight: normal; opacity: .65; margin-left: 2px; }
 .field { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
 .field-label { color: var(--muted); font-size: 12px; }
 select {
@@ -330,6 +331,13 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
   display: inline-block; font-size: 12px; line-height: 1.3; padding: 0 6px; border: 1px solid var(--border);
   border-radius: 999px; color: var(--muted); background: var(--surface); white-space: nowrap;
 }
+.badge.risk-runs { color: var(--bad); border-color: var(--bad); font-weight: 600; }
+.badge.risk-change { color: var(--warn); border-color: var(--warn); }
+.tk-group, .tk-scope { border: 1px solid var(--line, #8884); border-radius: 6px; margin: 6px 0; padding: 4px 8px; }
+.tk-perm { display: block; margin: 2px 0; }
+.tk-perm .badge { margin-left: 6px; }
+.lock-me { font-size: 12px; max-width: 420px; }
+.lock-me-perms { margin: 2px 0 4px 16px; padding: 0; }
 .badge.src-overlay { color: var(--accent); border-color: var(--accent); }
 .badge.src-policy { color: var(--run); border-color: var(--run); }
 .ctl-state { margin: 4px 0 8px; }
@@ -353,6 +361,13 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 .ctl-dialog h3 { margin: 0 0 8px; }
 .ctl-radio { display: block; margin: 6px 0; }
 .ctl-fs { border: 1px solid var(--border); border-radius: 4px; margin: 8px 0; padding: 4px 8px; }
+/* Schedule panel (FEATURES § 12.6, S035) */
+.sch-list { list-style: none; margin: 8px 0; padding: 0; }
+.sch-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; padding: 3px 0; border-top: 1px solid var(--border); }
+.sch-row .sch-text { flex: 1 1 12em; overflow-wrap: anywhere; }
+.sch-row:not(.sch-pending) { opacity: .75; }
+.sch-row .sch-cancel { margin-left: auto; }
+.ctl-dialog select { max-width: 100%; }
 @media (max-width: 480px) {
   .lock-form { flex: 1 1 100%; }
   .lock-form input { flex: 1 1 auto; width: auto; max-width: none; }
@@ -413,6 +428,17 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 .alert-box { margin-top: 6px; max-height: 20em; overflow-y: auto; }
 .alert-ul { list-style: none; margin: 0; padding: 0; }
 .alert-li { border-top: 1px solid var(--border); padding: 4px 0; overflow-wrap: anywhere; }
+/* Alert switches, sound and quiet hours (4.1 S057) */
+.alert-grid { border-collapse: collapse; margin: 6px 0; width: 100%; }
+.alert-grid th, .alert-grid td { padding: 2px 6px; border-top: 1px solid var(--border); }
+.alert-grid thead th { font-weight: 600; text-align: center; }
+.alert-grid tbody th { font-weight: normal; text-align: left; }
+.alert-grid td { text-align: center; }
+.alert-sound-row input[type=range] { vertical-align: middle; width: 8em; }
+.alert-mins { width: 4.5em; margin: 0 4px; }
+.alert-li.alert-urgent .badge { border-color: var(--bad); }
+.alert-ack { margin-left: 6px; }
+.alert-mute.on { opacity: 0.85; }
 
 /* Per-panel charts (S016, CHARTS § 8.3): chart first, the panel's tables behind "numbers" */
 .det .lc-card { margin: 4px 0 8px; }
@@ -478,3 +504,118 @@ body.drawer-resizing .ctl-drawer { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   .ctl-drawer, .ctl-drawer.open { transition: none; }
 }
+
+/* Program editor (4.1 S021, FEATURES § 9; kit/web/editor.js) */
+.ed-overlay { position: fixed; inset: 0; z-index: 60; background: var(--bg); color: var(--text); overflow: auto;
+  padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; }
+.ed-overlay[hidden] { display: none; }
+.ed-head, .ed-bar, .ed-meta, .ed-row, .ed-sec-head, .ed-step-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ed-head h2 { margin: 0; font-size: 18px; }
+.ed-close { margin-left: auto; }
+.ed-wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16em, 22em); gap: 12px; align-items: start; }
+@media (max-width: 900px) { .ed-wrap { grid-template-columns: 1fr; } }
+.ed-side { position: sticky; top: 0; border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; background: var(--surface); }
+.ed-field { display: flex; flex-direction: column; gap: 2px; }
+.ed-field input, .ed-field textarea, .ed-field select, .ed-bar select { background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 4px; padding: 3px 6px; font: inherit; }
+.ed-wide { flex: 1 1 24em; }
+.ed-wide input, .ed-wide textarea { width: 100%; box-sizing: border-box; }
+.ed-num input { width: 7em; }
+.ed-check { display: flex; align-items: center; gap: 4px; }
+.ed-sec { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; margin-bottom: 10px; }
+.ed-steps { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.ed-step { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; background: var(--surface); }
+.ed-step:focus { outline: 2px solid var(--accent, #3b82f6); outline-offset: 1px; }
+.ed-step.ed-has-err { border-color: var(--bad); }
+.ed-step.ed-over, .ed-drop-end.ed-over { box-shadow: inset 0 3px 0 var(--accent, #3b82f6); }
+.ed-ticked { opacity: .7; }
+.ed-grip { cursor: grab; color: var(--muted); }
+.ed-id { font-family: ui-monospace, monospace; }
+.ed-estout { margin-left: auto; }
+.ed-iss { margin: 4px 0 0; padding-left: 1.2em; font-size: 12px; }
+.ed-iss:empty { display: none; }
+.ed-ro-line { font-family: ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere; margin: 4px 0; }
+.ed-ro-note { margin: 0 0 0 1em; overflow-wrap: anywhere; }
+.ed-drop-end { padding: 2px 6px; min-height: 8px; }
+.ed-file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.ed-filelab { position: relative; cursor: pointer; }
+.ed-filelab:focus-within { outline: 2px solid var(--accent, #3b82f6); }
+.ed-pre { white-space: pre-wrap; font-size: 12px; max-height: 40vh; overflow: auto; border: 1px solid var(--border); padding: 6px; }
+.ed-foot { position: sticky; bottom: 0; background: var(--bg); padding: 6px 0; }
+.ed-msg { margin-left: 8px; }
+.ed-est td, .ed-est th { padding: 2px 6px; }
+
+/* ---- hub page (4.1 S023, FEATURES § 10.4) ---- */
+#hub-link[hidden], #hub-overview[hidden], #hub-detail[hidden] { display: none; }
+a.chip { text-decoration: none; }
+.hub-title { font-weight: 600; }
+.hub-ro { border: 1px solid var(--accent); border-radius: var(--radius); padding: 6px 10px; margin: 0 0 var(--gap); }
+.hub-ro-host { font-size: 12px; color: var(--muted); margin: 6px 0; }
+.hub-level-actions { color: var(--run); border-color: var(--run); }
+.hub-level-full { color: var(--warn); border-color: var(--warn); }
+.hub-ctl h4 { margin: 10px 0 4px; }
+.hub-ctl-full { border-top: 1px solid var(--border); margin-top: 10px; padding-top: 4px; }
+.hub-ctl-full h5 { margin: 10px 0 4px; font-size: 0.95em; }
+.hub-set-table { border-collapse: collapse; margin: 4px 0; }
+.hub-set-table td { padding: 2px 8px 2px 0; vertical-align: top; }
+.hub-hosts { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); margin-top: var(--gap); }
+.hub-host-head { display: flex; align-items: center; gap: 8px; }
+.hub-host-name { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
+.hub-host-err { border-color: var(--bad); }
+.hub-err { color: var(--bad); overflow-wrap: anywhere; margin: 4px 0; }
+.hub-plats, .hub-steps-table, .hub-chart-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.hub-plats th, .hub-plats td, .hub-steps-table th, .hub-steps-table td { text-align: left; padding: 3px 6px; border-top: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
+.hub-prog { min-width: 110px; }
+.hub-bar { display: block; width: 100%; height: 8px; margin: 4px 0 2px; }
+.hub-bar-bg { fill: var(--border); }
+.hub-bar-fill { fill: var(--accent); }
+.hub-bar-fill.run { fill: var(--run); }
+.hub-bar-fill.stale { fill: var(--muted); }
+.hub-chart-table th, .hub-chart-table td { padding: 2px 6px; text-align: left; font-weight: normal; }
+.hub-chart-host th { font-weight: 600; padding-top: 8px; }
+.hub-chart-name { width: 30%; overflow-wrap: anywhere; }
+.hub-chart-bar { width: 50%; }
+.hub-detail-title { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
+.hub-status { margin: var(--gap) 0; }
+.hub-phase th { font-weight: 600; padding-top: 8px; }
+.hub-steps-table tr.st-done td { color: var(--muted); }
+.hub-log-list { list-style: none; padding: 0; margin: 0; font-size: 12px; max-height: 50vh; overflow: auto; }
+.hub-log-list li { padding: 2px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+/* accounts and sessions (4.1 S030) */
+.acc-cards { grid-template-columns: repeat(auto-fill, minmax(560px, 1fr)); }
+.acc-host .acc-cards { display: grid; gap: var(--gap); grid-template-columns: 1fr; }
+.acc-host-title { font-size: 14px; margin: 10px 0 4px; }
+.acc-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.acc-name { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
+.acc-usage { margin: 6px 0; }
+.acc-err { border-color: var(--bad); }
+.sess-table th, .sess-table td { overflow-wrap: normal; }
+.sess-table td:first-child, .sess-table td.sess-where { overflow-wrap: anywhere; }
+.sess-table td.sess-where { max-width: 220px; }
+.sess-row.sess-wait td { background: color-mix(in srgb, var(--warn) 8%, transparent); }
+.badge.sess-ro { color: var(--muted); }
+@media (max-width: 640px) { .acc-cards { grid-template-columns: 1fr; } }
+/* cloud sessions (4.1 S031) */
+.cloud-card { margin-top: var(--gap); }
+.cloud-lock { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+.cloud-form { margin: 8px 0; }
+.cloud-form form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin-top: 6px; }
+.cloud-wide { flex: 1 1 100%; }
+.cloud-wide textarea, .cloud-wide input { width: 100%; box-sizing: border-box; }
+.cloud-send { display: flex; gap: 6px; }
+.cloud-send input { flex: 1 1 auto; min-width: 140px; }
+
+/* Chat box (4.1 S040, FEATURES § 12.8): picker, message form, the log of sent messages and session replies */
+.chat-lbl { display: inline-flex; gap: 6px; align-items: center; margin-right: 8px; }
+.chat-target { max-width: 100%; }
+.chat-hint { margin: 4px 0; }
+.chat-form { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.chat-text { width: 100%; box-sizing: border-box; font: inherit; resize: vertical; }
+.chat-count { margin-left: 8px; }
+.chat-log { list-style: none; margin: 8px 0 0; padding: 0; max-height: 360px; overflow-y: auto; }
+.chat-row { padding: 6px 8px; border-left: 3px solid var(--border); margin: 4px 0; }
+.chat-row.chat-session { border-left-color: var(--ok); background: color-mix(in srgb, var(--ok) 6%, transparent); }
+.chat-row.chat-failed { border-left-color: var(--bad); }
+.chat-msg { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ctl-channel { margin: 8px 0; }

@@ -25,8 +25,8 @@ kit/engine/common.py        all
 kit/engine/__init__.py      all
 
 # The runner: every section that runs run_loop.sh
-kit/run_loop.sh             install,runner,escalation,lean,sandbox,metrics,watchdog,resume,faults,stuck,status,markers,controls,kill,upgrade,policy,web-server,verification   -   run_loop,runner_outcomes,runner_queue_controls,shared_outputs
-kit/status.py               install,runner,escalation,lean,sandbox,metrics,watchdog,resume,faults,stuck,status,markers,status-data,texts,web,controls,kill,upgrade,policy,web-server,verification
+kit/run_loop.sh             install,runner,escalation,lean,sandbox,metrics,watchdog,resume,faults,stuck,status,markers,controls,kill,upgrade,policy,web-server,verification,parallel,agents,notify,schedule   -   run_loop,runner_outcomes,runner_queue_controls,shared_outputs
+kit/status.py               install,runner,escalation,lean,sandbox,metrics,watchdog,resume,faults,stuck,status,markers,status-data,texts,web,controls,kill,upgrade,policy,web-server,verification,schedule
 kit/detach.sh               runner,watchdog,resume,kill,upgrade,controls,policy,web-server   -   all
 kit/waitpid.sh              runner,watchdog,resume,kill,upgrade,controls,policy,web-server   -   all
 
@@ -35,6 +35,27 @@ kit/engine/sandbox.py       sandbox
 kit/engine/container/*      -
 kit/engine/verify.py        install,verification
 kit/engine/plan_review.py   install
+kit/engine/schedule.py      install,parallel   parallel   -
+kit/engine/worktrees.py     install,parallel   parallel   -
+kit/engine/agents/*         install,agents   install,agents   -
+kit/engine/fallback.py      install,agents   install,agents   -
+kit/engine/notify.py        install,notify   install,notify   -
+kit/engine/loopkit.py       tokens   tokens   -
+kit/engine/doctor.py        -   -   -
+kit/engine/init_wizard.py   -   -   -
+kit/engine/templates.py     -   -   -
+kit/engine/hub.py           -   -   -
+kit/engine/accounts.py      -   t3   -
+kit/engine/sessions.py      -   t3   -
+kit/engine/hookevents.py    -   -   -
+kit/engine/cloud.py         -   t3   -
+kit/engine/chat.py          -   t3   -
+kit/engine/channels.py      -   t3   -
+kit/engine/channel/*        -   t3   -
+kit/engine/scheduled.py     install,schedule   install,schedule,t3   -
+kit/engine/scheduler.py     -   t3   -
+kit/engine/permissions.py   tokens   tokens   -
+kit/engine/tokens.py        tokens   tokens   -
 kit/engine/*                all
 kit/lean_settings.py        lean,sandbox
 kit/turn_budget.sh          escalation,lean,texts   -   all
@@ -44,7 +65,7 @@ kit/upgrade_helper.sh       upgrade   -   all
 kit/dashboard.py            metrics,status,status-data,web   -   shared_outputs
 kit/statusline.py           metrics   -   -
 kit/config.env.example      config   -   -
-kit/web/*                   web,web-server,policy   -   shared_outputs
+kit/web/*                   web,web-server,policy,tokens   tokens   shared_outputs
 
 # Texts the checks read
 kit/PROMPT.md               texts,resume,status,verification
@@ -63,10 +84,11 @@ kit/win/selftest.ps1        -   all   -
 kit/win/selftest_map.ps1    -
 kit/win/*                   -   all   all
 
-# Not tested by any of the three (kit/demo and kit/bin: python3 -B -m unittest kit/web/tests/test_demo.py)
+# Not tested by any of the three (kit/demo: python3 -B -m unittest kit/web/tests/test_demo.py; kit/bin: also the t3 and tokens sections)
 kit/README.md               -
 kit/demo/*                  -
-kit/bin/*                   -
+kit/templates/*             -
+kit/bin/*                   tokens   t3,tokens   -
 kit/make_bootstrap.sh       -
 make_bundle.sh              -
 uninstall.sh                -

@@ -179,7 +179,7 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 
 ## Settings
 
-58 settings in 7 groups. **Applies** says when a change takes effect; **Web** names the panel of the Controls drawer that edits the key (every key is also in the drawer's **All settings** table).
+71 settings in 9 groups. **Applies** says when a change takes effect; **Web** names the panel of the Controls drawer that edits the key (every key is also in the drawer's **All settings** table).
 
 ### Time
 
@@ -274,13 +274,38 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 | `LOOP_PLAN_REVIEW` | `on`: programs installed or queued from now on start with a plan review step `S000r`. See [Plan checker](plan-checker.md). | enum | `off`, `on` | `off` | 4.0 | next program | All settings (read only) |
 | `LOOP_PLAN_REVIEW_RUNG` | Rung of the plan review step. | rung | a ladder rung | `opus-high` | 4.0 | next program | All settings (read only) |
 
+### Throughput
+
+| Key | Meaning | Type | Range or choices | Default | Since | Applies | Web |
+|---|---|---|---|---|---|---|---|
+| `LOOP_PARALLEL` | Steps that may run at once, each in its own git worktree (steps tagged `par` or `after:`). `1` = one step at a time in file order, tags ignored. Capped by the machine policy's `max_active_workers`; a lower value lets running steps finish. | int | 1–8 | `1` | 4.1 | next attempt | All settings (read only) |
+| `LOOP_WORKTREE_KEEP` | `1`: keep a parallel step's worktree and branch after its merge (debugging). | bool | `0`, `1` | `0` | 4.1 | next attempt | All settings (read only) |
+| `LOOP_LIMIT_FALLBACK` | Rung of another agent (e.g. `codex:gpt-6.2-sol-medium`) that runs cheap, checkable steps while Claude waits out a usage limit; empty = wait (3.x). | agentrung | — | empty | 4.1 | next attempt | All settings (read only) |
+| `LOOP_LIMIT_FALLBACK_MAX_RUNG` | Highest planned rung a step may have to run on the limit fallback. | rung | a ladder rung | `sonnet-high` | 4.1 | next attempt | All settings (read only) |
+| `LOOP_AGENT_PRICES` | Prices for agents that report no cost: `<agent>:<model>=<in>/<out>[/<cached>]` in $ per million tokens, space-separated. | prices | — | empty | 4.1 | next attempt | All settings (read only) |
+
+### Notifications
+
+| Key | Meaning | Type | Range or choices | Default | Since | Applies | Web |
+|---|---|---|---|---|---|---|---|
+| `LOOP_NOTIFY` | `on`: send this platform's events to the channels set up in the machine file `notify.env` (`loop-kit notify setup <channel>`). `off` = the runner never calls the notifier. | enum | `off`, `on` | `off` | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY_CHANNELS` | Channels to use (`ntfy telegram email desktop webhook`); empty = every configured channel. | names | — | empty | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY_EVENTS` | Events sent: `step_done program_done all_done stuck deferred owner_queue verify_failed usage_wait env_fault runner_stopped merge_conflict limit_fallback`. | names | — | `program_done all_done stuck deferred owner_queue env_fault runner_stopped` | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY_DETAIL` | `ids`: ids and counts only. `full`: also the step title, the reason line and the owner-queue line. | enum | `ids`, `full` | `ids` | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY_RATE` | Messages per hour per channel; events above it go out later as one digest. | int | 1–60 | `6` | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY_DIGEST` | Shortest gap between two digests of held events. | duration | 1m–24h | `1h` | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY_QUIET` | Quiet hours `HH:MM-HH:MM` in `LOOP_TZ`: events are held and sent as one digest at the end; empty = none. | clockrange | — | empty | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY_LABEL` | Name shown for this platform in messages; empty = the repository folder name. | label | — | empty | 4.1 | next attempt | Notifications settings |
+
 ## Value types
 
 Every value is stored as text. No value may hold a line break, `"`, `` ` ``, `$` or `\` (regular-expression keys may hold `\`).
 
 | Type | Accepted |
 |---|---|
+| `agentrung` | A rung of any agent, `[<agent>:]<model>[-<effort>]`, or empty. |
 | `bool` | `0` or `1` (a switch on the page). |
+| `clockrange` | `HH:MM-HH:MM` (24-hour clock; an end before the start runs across midnight) or empty. |
 | `count` | A whole number with an optional `k`, `M` or `G` (×10³, ×10⁶, ×10⁹), e.g. `200M`. `0` = off. |
 | `domains` | Host names separated by spaces or commas; `*.` before a name allows its subdomains, `:port` limits the port; `*` alone = any host. |
 | `duration` | A number with an optional unit `s`, `m`, `h` or `d` (`90`, `15m`, `2h`); a bare number is seconds. |
@@ -288,11 +313,13 @@ Every value is stored as text. No value may hold a line break, `"`, `` ` ``, `$`
 | `ere` | A POSIX extended regular expression of at most 400 characters. |
 | `image` | A container image name (`name:tag`, a registry prefix allowed). |
 | `int` | A whole number. |
-| `ladder` | 1–12 rungs separated by spaces, cheapest first, no duplicates; effort `low`, `medium`, `high` or `xhigh` (`max` is never a rung). |
+| `label` | Letters, digits, space and `_ . : @ -`, at most 40 characters, or empty. |
+| `ladder` | 1–12 rungs separated by spaces, cheapest first, no duplicates; effort `low`, `medium`, `high` or `xhigh` (`max` is never a rung). Another agent's rung is `<agent>:<model>[-<effort>]`, e.g. `codex:gpt-6.2-sol-medium` (agents are defined in the machine file `agents.conf`). |
 | `money` | US dollars with up to two decimals (`25`, `7.50`). `0` = off. |
 | `names` | Names separated by spaces or commas (letters, digits, `_ . : @ -`), at most 32. |
 | `paths` | Absolute folders (`/data`, `~/cache`, `C:/data`) separated by spaces. |
 | `percent` | A whole number 0–100. `0` = off. |
+| `prices` | Space-separated `<agent>:<model>=<in>/<out>[/<cached>]` items ($ per million tokens). |
 | `ratio` | `0` (off) or a decimal with one digit after the point (`1.5`). |
 | `rung` | A rung of this loop's `LOOP_LADDER`, `<model>-<effort>` (`opus-high`). |
 | `rungs` | Rungs of the ladder separated by spaces. |
@@ -352,6 +379,7 @@ Queued under `loop/.state/requests/` and applied by one writer between steps (`a
 | `queue-remove` | `request queue-remove --entry <name>` | Remove a queued program (kept under `loop/queue/removed/`). |
 | `queue-restore` | `request queue-restore --entry <name>` | Restore a removed program. |
 | `queue-program` | `request queue-program --slug <slug>, --text-file <steps file>` | Check a steps file with `new_program` and queue it (or install it at once when the loop has nothing to do). |
+| `queue-edit` | `request queue-edit --entry <name>, --sha256 <hash>, --text-file <steps file>` | Replace a queued program that has not started with new steps (the program editor). Refused when the file changed since the editor opened it, or when the loop has started it. |
 | `save-defaults` | `request save-defaults [--keys <KEY> …]` | Write the changed settings into `loop/models.conf` and commit; they leave the overlay. |
 
 ## Every controls.py command
@@ -364,6 +392,7 @@ Queued under `loop/.state/requests/` and applied by one writer between steps (`a
 | `release` | end a pause |
 | `kill` | kill the running step now |
 | `upgrade` | install the newer machine kit at the next step or program boundary |
+| `schedule` | pause, stop, resume or start the runner at a time or after a step: add\|list\|cancel\|due (schedule --help) |
 | `get` | print the effective value of KEY |
 | `set` | set KEY to VALUE in the overlay (validated) |
 | `unset` | remove KEY from the overlay |
@@ -374,6 +403,7 @@ Queued under `loop/.state/requests/` and applied by one writer between steps (`a
 | `preset` | list\|apply NAME\|save NAME\|delete NAME |
 | `env` | KEY=VALUE lines for the runner (raw values, catalogue keys only) |
 | `request` | queue an owner action on loop/TASKS.md, then apply it unless a runner is active (it applies it between attempts) |
+| `draft` | program editor drafts in loop/.state/drafts/: list \| get ID \| save FILE (JSON; no id = new) \| delete ID |
 | `override` | rung override for a pending step or phase: set\|clear |
 | `apply` | apply pending requests (needs the loop lock; busy = left for the runner) |
 | `window-next` | 0 when now is inside a run window (or none is set), else the epoch of the next window start (effective LOOP_RUN_WINDOWS / LOOP_RUN_TZ) |

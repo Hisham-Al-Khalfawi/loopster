@@ -1,28 +1,15 @@
 #!/usr/bin/env bash
-# Loopster command (kit 4.0: the `demo` subcommand; 4.1 adds doctor, init, new and templates).
-# Installed by setup into <kit home>/bin/; works from the source tree (kit/bin/) too.
-#
-#   loop-kit demo [--port 8799] [--interval 5] [--out DIR]   try the dashboards without Claude: builds the
-#                                                           fictional demo platforms, runs a stand-in runner and
-#                                                           opens `loop web --read-only` on them (Ctrl+C ends it)
-#   loop-kit demo build [--out DIR] [--state mid] [--now T]  only build the demo platforms
-#   loop-kit version
+# Loopster command for bash (Linux, macOS). Installed by setup into <kit home>/bin/ and linked into LOOP_BIN_DIR
+# (default ~/.local/bin); works from the source tree (kit/bin/) too. Every subcommand is a thin wrapper over an
+# existing kit script; the table is in engine/loopkit.py. `loop-kit --help` lists them.
 set -u
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do                       # follow the PATH link back to <kit home>/bin/
+  d="$(cd "$(dirname "$src")" && pwd -P)"; src="$(readlink "$src")"; case "$src" in /*) ;; *) src="$d/$src" ;; esac
+done
+here="$(cd "$(dirname "$src")" && pwd -P)"
 kit="$(dirname "$here")"
 py="${LOOP_PYTHON:-python3}"
 command -v "$py" >/dev/null 2>&1 || py=python
-case "${1:-}" in
-  demo)
-    shift
-    if [ "${1:-}" = build ]; then shift; exec "$py" -B "$kit/demo/make_demo.py" build "$@"; fi
-    exec "$py" -B "$kit/demo/make_demo.py" serve "$@" ;;
-  version|--version)
-    v="$kit/VERSION"; [ -f "$v" ] || v="$(dirname "$kit")/VERSION"
-    echo "Loopster $(cat "$v" 2>/dev/null || echo unknown) (Hisham Al-Khalfawi)" ;;
-  ''|-h|--help|help)
-    sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
-  *)
-    echo "loop-kit: unknown subcommand '$1' (this version has: demo, version; see loop-kit --help)" >&2
-    exit 2 ;;
-esac
+command -v "$py" >/dev/null 2>&1 || { echo "loop-kit: Python 3 not found (install it, or set LOOP_PYTHON)" >&2; exit 1; }
+exec "$py" -B "$kit/engine/loopkit.py" --kit "$kit" --shell bash "$@"

@@ -327,6 +327,20 @@ test("lane packing: overlapping attempts get separate rows, free rows are reused
   assert.deepEqual(q.row, [0, 0]);
 });
 
+test("worker lanes (S006): parallel attempts sit on their worker's row, serial ones pack as before", () => {
+  const p = C.packWorkerLanes([[0, 10, null], [12, null, "w2"], [12, 20, "w1"], [25, null, "w1"]], ["w1", "w2"], 30);
+  assert.deepEqual(p.row, [0, 1, 0, 0]);
+  assert.equal(p.rows, 2);
+  const s = C.packWorkerLanes([[0, 10, null], [5, 15, null]], [], 30); // serial: same as packLanes
+  assert.deepEqual(s, C.packLanes([[0, 10], [5, 15]], 30));
+  assert.equal(C.packWorkerLanes([[0, 5, "w3"]], ["w1", "w2", "w3"]).rows, 3); // a lane keeps every worker's row
+});
+
+test("finishing (S006): a ticked step counts as running only while its own worker runs", () => {
+  assert.equal(C.stepFinishing("done", "S003", "p", "active", { id: "S003", started: 5 }, "p"), true);
+  assert.equal(C.stepFinishing("done", "S003", "p", "active", null, "p"), false);
+});
+
 test("sequential colour scale: quantiles of non-zero cells, ties merged, zero has no colour", () => {
   const s = C.seqScale([0, 1, 1, 2, 3, 4, 5, 6, 8, 10, 12]);
   assert.equal(s.steps.length, 5);
@@ -441,4 +455,69 @@ test("SVG export legend layout wraps entries into rows (S013: colour is never th
   assert.deepEqual(wrapped.items.map((i) => [i.x, i.y]), [[8, 17], [8, 35], [302, 35]]);
   assert.equal(wrapped.height, 52);
   assert.equal(wrapped.items[0].text, long);
+});
+
+// "%" column of the phases, topics and steps table: completion by time, not by step count.
+test("workOf weighs a step max(expected, actual); done counts all, running the time so far, pending nothing", () => {
+  assert.deepEqual(C.workOf("done", 600, 300), { w: 600, d: 600, done: true });
+  assert.deepEqual(C.workOf("done", 600, 900), { w: 900, d: 900, done: true });
+  assert.deepEqual(C.workOf("running", 600, 150), { w: 600, d: 150, done: false });
+  assert.deepEqual(C.workOf("pending", 600, 120), { w: 600, d: 0, done: false });
+  assert.deepEqual(C.workOf("deferred", 600, null), { w: 600, d: 0, done: false });
+  assert.deepEqual(C.workOf("pending", null, undefined), { w: 0, d: 0, done: false });
+});
+
+test("a running step over its expected time stays below 100 %", () => {
+  const r = C.workOf("running", 600, 1200);
+  assert.equal(r.w, 1200);
+  assert.ok(C.workFrac(C.workSum([r])) < 1);
+  assert.equal(C.workFrac(C.workSum([r])), 0.99);
+});
+
+test("parent % is time-weighted, not step-counted", () => {
+  // one long done step (1 h) and three short pending steps (10 min each): 1 of 4 steps, but 2/3 of the time
+  const items = [C.workOf("done", 3600, 3000), C.workOf("pending", 600), C.workOf("pending", 600), C.workOf("pending", 600)];
+  assert.equal(C.workFrac(C.workSum(items)).toFixed(4), (3600 / 5400).toFixed(4));
+  // the actual time counts when it is bigger than the expected time
+  const over = [C.workOf("done", 600, 1800), C.workOf("pending", 600)];
+  assert.equal(C.workFrac(C.workSum(over)), 0.75);
+});
+
+test("the parent's % equals the weighted mean of its children's", () => {
+  const a = [C.workOf("done", 600, 700), C.workOf("running", 1200, 300)];
+  const b = [C.workOf("pending", 900), C.workOf("done", 300, 200)];
+  const ga = C.workSum(a), gb = C.workSum(b), all = C.workSum(a.concat(b));
+  const mean = (C.workFrac(ga) * ga.w + C.workFrac(gb) * gb.w) / (ga.w + gb.w);
+  assert.ok(Math.abs(C.workFrac(all) - mean) < 1e-12);
+});
+
+test("workFill gives steps without times the mean weight of the others, 1 s when none has one", () => {
+  const items = C.workFill([C.workOf("done", 600), C.workOf("done", null), C.workOf("pending", 1200), C.workOf("pending", null)]);
+  assert.equal(items[1].w, 900); assert.equal(items[1].d, 900);
+  assert.equal(items[3].w, 900); assert.equal(items[3].d, 0);
+  const none = C.workFill([C.workOf("done", null), C.workOf("pending", null)]);
+  assert.equal(C.workFrac(C.workSum(none)), 0.5);
+  assert.equal(C.workFrac(C.workSum([])), null);
+});
+
+// "finishing": ticked in TASKS.md while its worker is still the runner's current step.
+test("stepFinishing: ticked step that is still the active program's current step", () => {
+  const cur = { id: "S003", started: 1796498394 };
+  assert.equal(C.stepFinishing("done", "S003", "p41", "active", cur, "p41"), true);
+  assert.equal(C.stepFinishing("done", "S003", "p41", "active", cur, null), true);       // snapshot without program
+  assert.equal(C.stepFinishing("running", "S003", "p41", "active", cur, "p41"), false);  // not ticked yet
+  assert.equal(C.stepFinishing("done", "S002", "p41", "active", cur, "p41"), false);     // another step
+  assert.equal(C.stepFinishing("done", "S003", "p40", "archived", cur, "p41"), false);   // same id, other program
+  assert.equal(C.stepFinishing("done", "S003", "p40", "active", cur, "p41"), false);
+  assert.equal(C.stepFinishing("done", "S003", "p41", "active", null, "p41"), false);    // worker exited
+  assert.equal(C.stepFinishing("done", "S003", "p41", "active", { id: "S003" }, "p41"), false); // no start time
+});
+
+test("rung names keep an agent prefix and group by agent (FEATURES § 6.7, S013)", () => {
+  assert.equal(C.rungName("opus-high"), "opus · high");
+  assert.equal(C.rungName("codex:gpt-6.2-sol-high"), "codex: gpt-6.2-sol · high");
+  assert.equal(C.rungName("stub:m1"), "stub: m1");
+  assert.equal(C.rungName("gemini:gemini-3-pro"), "gemini: gemini-3-pro");
+  assert.equal(C.rungAgent("codex:gpt-6.2"), "codex");
+  assert.equal(C.rungAgent("opus-high"), "claude");
 });

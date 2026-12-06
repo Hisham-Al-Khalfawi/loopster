@@ -119,6 +119,16 @@ LOOP_RELATIVE_CAP="${LOOP_RELATIVE_CAP:-0}"
 LOOP_RELATIVE_CAP_FLOOR="${LOOP_RELATIVE_CAP_FLOOR:-20m}"
 LOOP_STEP_TOKEN_CAP="${LOOP_STEP_TOKEN_CAP:-0}"
 TOKEN_CAP_EVERY="${LOOP_TOKEN_CAP_EVERY:-30}"
+# Parallel steps (kit 4.1, FEATURES § 5.8): 1 = the 3.x serial order (`par` and `after:` ignored).
+LOOP_PARALLEL="${LOOP_PARALLEL:-1}"
+LOOP_WORKTREE_KEEP="${LOOP_WORKTREE_KEEP:-0}"
+# Other agents (kit 4.1, FEATURES §§ 6.5, 6.8): empty LOOP_LIMIT_FALLBACK = a Claude usage limit is waited out
+# (3.x); a rung runs eligible steps on that agent during the wait.
+LOOP_LIMIT_FALLBACK="${LOOP_LIMIT_FALLBACK:-}"
+LOOP_LIMIT_FALLBACK_MAX_RUNG="${LOOP_LIMIT_FALLBACK_MAX_RUNG:-sonnet-high}"
+LOOP_AGENT_PRICES="${LOOP_AGENT_PRICES:-}"
+# Notifications (kit 4.1, FEATURES § 7): off = the runner never calls loop/engine/notify.py.
+LOOP_NOTIFY="${LOOP_NOTIFY:-off}"
 
 # Model ladder defaults; loop/models.conf (per platform) overrides them.
 LOOP_LADDER="haiku-low sonnet-medium sonnet-high sonnet-xhigh opus-medium opus-high opus-xhigh fable-high"
@@ -149,7 +159,7 @@ LOOP_VERIFY=${LOOP_VERIFY:-off}"
 # Controls (kit 3.7): every key below is re-read before every attempt by load_controls, from
 # `controls.py env` (kit default < environment < models.conf < overlay), else (no python3) from CONTROL_BASE
 # (kit default < environment) and models.conf. Only these names are ever assigned from that output.
-RUNNER_KEYS="SOFT_LIMIT ITERATION_TIMEOUT PAUSE_SECONDS STALL_LIMIT MAX_ITERATIONS LIMIT_FALLBACK_WAIT LIMIT_MAX_WAITS FABLE_FALLBACK_WAIT ENV_BACKOFF_MAX LOOP_MIN_FREE_MB LOOP_LADDER LOOP_DEFAULT_RUNG LOOP_FLOOR_RUNG LOOP_ESCALATE LOOP_FABLE_FALLBACK LOOP_MODEL_SELECTION LOOP_RUN_WINDOWS LOOP_RUN_TZ LOOP_DIAGNOSE LOOP_PROGRAM_TOKEN_BUDGET LOOP_PROGRAM_COST_BUDGET LOOP_DAY_TOKEN_CAP LOOP_DAY_COST_CAP LOOP_GUARD_WEEKLY LOOP_GUARD_5H LOOP_GUARD_MAX_AGE LOOP_RELATIVE_CAP LOOP_RELATIVE_CAP_FLOOR LOOP_STEP_TOKEN_CAP"
+RUNNER_KEYS="SOFT_LIMIT ITERATION_TIMEOUT PAUSE_SECONDS STALL_LIMIT MAX_ITERATIONS LIMIT_FALLBACK_WAIT LIMIT_MAX_WAITS FABLE_FALLBACK_WAIT ENV_BACKOFF_MAX LOOP_MIN_FREE_MB LOOP_LADDER LOOP_DEFAULT_RUNG LOOP_FLOOR_RUNG LOOP_ESCALATE LOOP_FABLE_FALLBACK LOOP_MODEL_SELECTION LOOP_RUN_WINDOWS LOOP_RUN_TZ LOOP_DIAGNOSE LOOP_PROGRAM_TOKEN_BUDGET LOOP_PROGRAM_COST_BUDGET LOOP_DAY_TOKEN_CAP LOOP_DAY_COST_CAP LOOP_GUARD_WEEKLY LOOP_GUARD_5H LOOP_GUARD_MAX_AGE LOOP_RELATIVE_CAP LOOP_RELATIVE_CAP_FLOOR LOOP_STEP_TOKEN_CAP LOOP_PARALLEL LOOP_WORKTREE_KEEP LOOP_LIMIT_FALLBACK LOOP_LIMIT_FALLBACK_MAX_RUNG LOOP_AGENT_PRICES LOOP_NOTIFY"
 CONTROL_KEYS="$RUNNER_KEYS $WORKER_KEYS"
 CONTROL_BASE="$WORKER_ENV_DEFAULTS"
 for k in $RUNNER_KEYS; do CONTROL_BASE+=$'\n'"$k=${!k//$'\n'/ }"; done
@@ -243,6 +253,15 @@ rung_at() { local i=0 r; for r in $LOOP_LADDER; do [ "$i" -eq "$1" ] && { echo "
 rung_valid() { [ "$(rung_index "$1")" -ge 0 ]; }
 rung_up() { local i; i="$(rung_index "$1")"; rung_at $((i + 1)) || echo "$1"; }
 rung_max() { if [ "$(rung_index "$1")" -ge "$(rung_index "$2")" ]; then echo "$1"; else echo "$2"; fi; }
+# Other agents (kit 4.1, FEATURES § 6.4): a rung `<agent>:<model>[-<effort>]`. rung_split sets R_AGENT, R_MODEL,
+# R_EFFORT; a Claude rung splits as in 3.x without python. 1 = the agent is not built in or in agents.conf.
+rung_split() {
+  R_AGENT=claude; R_MODEL="${1%%-*}"; R_EFFORT="${1#*-}"
+  case "$1" in *:*) ;; *) return 0 ;; esac
+  R_AGENT="${1%%:*}"; R_MODEL=""; R_EFFORT=""
+  local line; line="$(python3 -B "$LOOP_DIR/engine/agents/cli.py" rung "$1" 2>/dev/null)" || return 1
+  read -r R_AGENT R_MODEL R_EFFORT <<<"$line"
+}
 fable_blocked() { local u; u="$(cat "$STATE_DIR/fable-blocked-until" 2>/dev/null || echo 0)"; [ "$(date +%s)" -lt "${u:-0}" ]; }
 
 # attempts file: "<program> <step> <counted> <last rung> <noprog> <waits> <continues>": counted = attempts
@@ -370,7 +389,7 @@ policy_fail() {   # the rung choice falls back to the 3.6 rules; logged once unt
 choose_rung() {
   local tag cnt last conts r out dx fb l
   STEP_LINE="$(grep -m1 "^- \[ \] \*\*${next_step}\*\*" "$TASKS_FILE")"
-  tag="$(printf '%s' "$STEP_LINE" | sed -nE 's/.*\{[^}]*rung:[[:space:]]*([a-z]+-[a-z]+)[^}]*\}.*/\1/p')"
+  tag="$(printf '%s' "$STEP_LINE" | sed -nE 's/.*\{[^}]*rung:[[:space:]]*([a-z]+-[a-z]+|[a-z][a-z0-9_-]*:[A-Za-z0-9._:/@+-]+)[^}]*\}.*/\1/p')"
   BASE_RUNG="${tag:-$LOOP_DEFAULT_RUNG}"
   if ! rung_valid "$BASE_RUNG"; then
     loop_log "unknown rung '$BASE_RUNG' on step $next_step; using $LOOP_DEFAULT_RUNG"
@@ -435,6 +454,7 @@ stuck_reason() {
 # only. Called from a subshell by recover_interrupted: use only $program and files, no other globals.
 step_stuck() {
   local id="$1" why="$2" c l had_marker
+  notify_event stuck "$id" "" "$why"
   case "$id" in
     *dx) defer_step "${id%dx}" "diagnosis $id stuck" "$why"; return 0 ;;
   esac
@@ -480,6 +500,7 @@ defer_step() {
   rm -f "$BASELINE_FILE"
   loop_log "step $id stuck ($why): $reason"
   loop_log "deferred: $own${dep_ok:+ $dep_ok}"
+  notify_event deferred "$id" "" "$reason"
 }
 
 # ---- runner verification (kit 4.0, FEATURES § 2) -------------------------------------------------
@@ -624,6 +645,27 @@ apply_owner_requests() {
     python3 -B "$LOOP_DIR/controls.py" --loop-dir "$LOOP_DIR" apply --as-runner 2>&1 9>&-)
   return 0
 }
+# schedule_due (kit 4.1, FEATURES § 12.6): fires the due scheduled controls of loop/.state/schedule.json
+# (`controls.py schedule due --fire`: pause, stop flag, resume) and logs each line as printed, e.g.
+# `schedule fired: <kind> <args> (<rule id>)`, `schedule missed: …`. Called between attempts (the loop top, so in
+# every gate wait round too), in the usage-limit and environment-fault wait rounds, and right after a step is
+# ticked. Nothing runs while no rule is pending, so a loop without rules behaves and logs as before. A failing
+# call (an older controls.py without `schedule` exits 2) is ignored, one log line per distinct error.
+SCHED_FILE="$STATE_DIR/schedule.json"; SCHED_ERR=""
+schedule_due() {
+  [ "$HAVE_CONTROLS" = 1 ] && [ -f "$SCHED_FILE" ] || return 0
+  grep -qE '"state"[[:space:]]*:[[:space:]]*"pending"' "$SCHED_FILE" 2>/dev/null || return 0
+  local out rc line
+  out="$(python3 -B "$LOOP_DIR/controls.py" --loop-dir "$LOOP_DIR" schedule due --fire 2>&1 6>&- 9>&-)"; rc=$?
+  if [ "$rc" -ne 0 ]; then
+    line="schedule: due check failed (rc $rc: $(printf '%s' "$out" | head -c 300 | tr '\n' ' '))"
+    [ "$SCHED_ERR" = "$line" ] || loop_log "$line"
+    SCHED_ERR="$line"; return 0
+  fi
+  SCHED_ERR=""
+  while IFS= read -r line; do [ -n "$line" ] && loop_log "$line"; done <<<"$out"
+  return 0
+}
 json_str() { local s="${1//\\/\\\\}"; printf '"%s"' "${s//\"/\\\"}"; }
 
 # lean_log_once <message>: logs a lean-worker message only the first time this runner sees it.
@@ -663,7 +705,7 @@ worker_launch_prep() {
   local resume="${1:-}" settings="$STATE_DIR/worker-settings.json" hook="$LOOP_DIR/turn_budget.sh" budget="$LOOP_TURN_BUDGET"
   local lean=0 hookcmd="" msg plist mcpfile="$STATE_DIR/worker-mcp.json"
   WORKER_ARGS=(); WORKER_ENV=()
-  [ -n "$resume" ] || rm -f "$STATE_DIR/turn-budget"
+  [ -n "$resume" ] || rm -f "$TURN_STATE"
   if [ "$budget" -gt 0 ] && [ ! -x "$hook" ]; then
     [ "$WORKER_HOOK_MISSING_LOGGED" = 1 ] || loop_log "turn budget: $hook missing or not executable; running without the budget (re-run install.sh)"
     WORKER_HOOK_MISSING_LOGGED=1; budget=0
@@ -685,7 +727,7 @@ worker_launch_prep() {
       "$(json_str "$hookcmd")" >"$settings"
     WORKER_ARGS=(--settings "$settings")
   fi
-  [ "$budget" -gt 0 ] && WORKER_ENV+=("LOOP_TURN_BUDGET=$budget" "LOOP_TURN_STATE=$STATE_DIR/turn-budget" "LOOP_STEP_ID=${next_step:-}")
+  [ "$budget" -gt 0 ] && WORKER_ENV+=("LOOP_TURN_BUDGET=$budget" "LOOP_TURN_STATE=$TURN_STATE" "LOOP_STEP_ID=${next_step:-}")
   WORKER_SKIP=(--dangerously-skip-permissions); WORKER_WRAP=(); SANDBOX_LAUNCH_FAIL=""; SANDBOX_BIN=""
   [ "$LOOP_SANDBOX" = off ] || sandbox_launch_prep "$settings" "$lean$budget"
 }
@@ -777,11 +819,18 @@ except Exception: pass' 2>/dev/null)"
 # interrupts `wait`, so it waits again until the worker really exits (graceful stop). With python3 it
 # streams events (stream-json) into the output file, named as `out=` in loop/.state/current.
 run_worker() {
-  local out="$1" model="$2" effort="$3" resume="${4:-}" prompt pid watchdog="" notifier guard rc
-  local -a args=() cmd=("$CLAUDE_BIN")
-  if [ -n "$resume" ]; then prompt="$RESUME_PROMPT"; args+=(--resume "$resume"); else prompt="$(cat "$PROMPT_FILE")"; fi
+  local out="$1" model="$2" effort="$3" resume="${4:-}" prompt pid watchdog="" notifier guard rc stdin_src=/dev/null
+  local -a args=() cmd=("$CLAUDE_BIN") full=()
+  AGENT_FAULT=""
+  case "$RUNG" in
+  *:*) # a rung of another agent (kit 4.1, FEATURES § 6.2): argv, env and stdin from engine/agents/cli.py launch
+    echo "out=$out" >>"$CUR_FILE"
+    agent_launch_prep "$out" || { echo "agent: $AGENT_FAULT" >"$out"; return 125; }
+    full=("${AGENT_CMD[@]}"); stdin_src="$AGENT_STDIN" ;;
+  *)
+  if [ -n "$resume" ]; then prompt="$RESUME_PROMPT"; args+=(--resume "$resume"); else prompt="$(cat "$PROMPT_FILE")$PAR_PROMPT"; fi
   [ "$HAVE_PY" = 1 ] && args+=(--output-format stream-json --verbose)
-  echo "out=$out" >>"$STATE_DIR/current"
+  echo "out=$out" >>"$CUR_FILE"
   if [ "$LOOP_MODEL_SELECTION" = "1" ] && [ -n "$model" ]; then
     args+=(--model "$model")
     [ -n "$effort" ] && args+=(--effort "$effort")
@@ -789,25 +838,28 @@ run_worker() {
   worker_launch_prep "$resume"
   if [ -n "$SANDBOX_LAUNCH_FAIL" ]; then echo "sandbox: $SANDBOX_LAUNCH_FAIL" >"$out"; return 125; fi
   args+=(${WORKER_ARGS[@]+"${WORKER_ARGS[@]}"})
+  WORKER_ENV+=(${PAR_ENV[@]+"${PAR_ENV[@]}"})
   [ -n "$SANDBOX_BIN" ] && cmd=("$SANDBOX_BIN")
   [ "${#WORKER_ENV[@]}" -gt 0 ] && cmd=(env "${WORKER_ENV[@]}" "${cmd[@]}")
   cmd=(${WORKER_WRAP[@]+"${WORKER_WRAP[@]}"} "${cmd[@]}")
+  full=("${cmd[@]}" -p "$prompt" ${WORKER_SKIP[@]+"${WORKER_SKIP[@]}"} ${args[@]+"${args[@]}"}) ;;
+  esac
   if [ -n "$TIMEOUT_BIN" ]; then
     "$TIMEOUT_BIN" --kill-after=30s "$ITERATION_TIMEOUT" \
-      "${cmd[@]}" -p "$prompt" ${WORKER_SKIP[@]+"${WORKER_SKIP[@]}"} ${args[@]+"${args[@]}"} </dev/null >"$out" 2>&1 6>&- 9>&- &
+      "${full[@]}" <"$stdin_src" >"$out" 2>&1 6>&- 9>&- &
     pid=$!
-    echo "worker_pid=$pid" >>"$STATE_DIR/current"
+    echo "worker_pid=$pid" >>"$CUR_FILE"
   else
-    "${cmd[@]}" -p "$prompt" ${WORKER_SKIP[@]+"${WORKER_SKIP[@]}"} ${args[@]+"${args[@]}"} </dev/null >"$out" 2>&1 6>&- 9>&- &
+    "${full[@]}" <"$stdin_src" >"$out" 2>&1 6>&- 9>&- &
     pid=$!
-    echo "worker_pid=$pid" >>"$STATE_DIR/current"
+    echo "worker_pid=$pid" >>"$CUR_FILE"
     ( sleep "$TIMEOUT_SECS"
       if kill -0 "$pid" 2>/dev/null; then kill -TERM "$pid" 2>/dev/null; sleep 30; kill -KILL "$pid" 2>/dev/null; fi
     ) 6>&- 9>&- &
     watchdog=$!
   fi
   ( sleep "$SOFT_SECS"
-    kill -0 "$pid" 2>/dev/null && loop_log "step ${next_step:-?} still running after $SOFT_LIMIT; letting it finish (safety cap $ITERATION_TIMEOUT)"
+    kill -0 "$pid" 2>/dev/null && loop_log "step ${next_step:-?} still running after $SOFT_LIMIT; letting it finish (safety cap $ITERATION_TIMEOUT)$WSFX"
   ) 6>&- 9>&- &
   notifier=$!
   watch_caps
@@ -823,7 +875,71 @@ run_worker() {
     kill "$watchdog" 2>/dev/null; wait "$watchdog" 2>/dev/null
     if [ "$rc" -eq 143 ] || [ "$rc" -eq 137 ]; then rc=124; fi
   fi
+  rm -f "$out.prompt"
   return "$rc"
+}
+
+# agent_launch_prep <output file>: the launch of a rung of another agent (FEATURES § 6.2) from cli.py launch --nul:
+# AGENT_CMD (env K=V … then the argv; never a shell string) and AGENT_STDIN (the prompt file). 1 = it cannot
+# start, AGENT_FAULT = "<agent> unavailable (<reason>)" (an environment fault of kind agent). In 4.1 other agents
+# run only with LOOP_SANDBOX=off (§ 6.6 fails closed: repo/strict/process/container are not built for them yet).
+agent_launch_prep() {
+  local out="$1" pf="$1.prompt" lf="$1.launch" n i x stdin cwd; local -a envs=() argv=() extra=()
+  AGENT_CMD=(); AGENT_STDIN=/dev/null; AGENT_FAULT=""
+  rung_split "$RUNG" || { AGENT_FAULT="$R_AGENT unavailable (rung $RUNG: not built in or defined in agents.conf)"; return 1; }
+  if [ "${LOOP_SANDBOX:-off}" != off ]; then AGENT_FAULT="$R_AGENT unavailable (LOOP_SANDBOX=$LOOP_SANDBOX cannot run it yet)"; return 1; fi
+  { cat "$PROMPT_FILE"; printf '%s' "$PAR_PROMPT"; } >"$pf"
+  for x in ${PAR_ENV[@]+"${PAR_ENV[@]}"}; do extra+=("--env=$x"); done
+  if ! python3 -B "$LOOP_DIR/engine/agents/cli.py" launch --agent "$R_AGENT" --model="$R_MODEL" --effort="$R_EFFORT" \
+      --prompt-file "$pf" --workdir "$PWD" --out "$out" ${extra[@]+"${extra[@]}"} --nul >"$lf" 2>/dev/null; then
+    AGENT_FAULT="$R_AGENT unavailable ($(sed -n 's/.*"reason": *"\([^"]*\)".*/\1/p' "$lf" | head -n 1))"; rm -f "$lf"; return 1
+  fi
+  { IFS= read -r -d '' stdin; IFS= read -r -d '' cwd; IFS= read -r -d '' n
+    for ((i = 0; i < ${n:-0}; i++)); do IFS= read -r -d '' x; envs+=("$x"); done
+    while IFS= read -r -d '' x; do argv+=("$x"); done; } <"$lf"
+  rm -f "$lf"
+  [ "${#argv[@]}" -gt 0 ] || { AGENT_FAULT="$R_AGENT unavailable (empty launch)"; return 1; }
+  AGENT_CMD=("${argv[@]}"); [ "${#envs[@]}" -gt 0 ] && AGENT_CMD=(env "${envs[@]}" "${argv[@]}")
+  [ -n "$stdin" ] && AGENT_STDIN="$stdin"
+  return 0
+}
+
+# agent_limit <txt> <rc>: the attempt of another agent ended on that agent's usage limit (cli.py limit);
+# AL_SECS = seconds to its reset (empty: unknown).
+agent_limit() {
+  local j; AL_SECS=""
+  j="$(python3 -B "$LOOP_DIR/engine/agents/cli.py" limit --agent "$R_AGENT" --txt "$1" --rc "$2" 2>/dev/null)" || return 1
+  AL_SECS="$(printf '%s' "$j" | sed -n 's/.*"reset_secs": *\([0-9][0-9]*\).*/\1/p')"
+  printf '%s' "$j" | grep -q '"hit": *true'
+}
+
+# ---- limit fallback (kit 4.1, FEATURES § 6.5) ----------------------------------------------------------------
+# CLAUDE_WAIT_END > 0: Claude is in a usage-limit wait until then and LOOP_LIMIT_FALLBACK is set. Before each
+# attempt the runner asks engine/fallback.py whether the next step may run on the fallback rung; an ineligible
+# step waits out the rest (claude_wait, the 3.x wait line), serial order kept. Empty LOOP_LIMIT_FALLBACK: none
+# of this runs (3.x).
+CLAUDE_WAIT_END=0; CLAUDE_WAIT_OF=""; FALLBACK_ATTEMPT=0
+fallback_ok() {
+  [ -n "$LOOP_LIMIT_FALLBACK" ] && [ "$HAVE_PY" = 1 ] && [ -f "$LOOP_DIR/engine/fallback.py" ] || return 1
+  python3 -B "$LOOP_DIR/engine/fallback.py" eligible --loop-dir "$LOOP_DIR" --step "$next_step" \
+    --fallback "$LOOP_LIMIT_FALLBACK" --planned "${PLANNED_RUNG:-$RUNG}" --ladder "$LOOP_LADDER" \
+    --max-rung "$LOOP_LIMIT_FALLBACK_MAX_RUNG" --pin-re="$LOOP_RUNG_TRIAL_PIN_RE" --sandbox "${LOOP_SANDBOX:-off}" >/dev/null 2>&1
+}
+claude_wait() {
+  local wait_s until_txt
+  wait_s=$(( CLAUDE_WAIT_END - $(date +%s) ))
+  if [ "$wait_s" -le 0 ]; then CLAUDE_WAIT_END=0; return 0; fi
+  until_txt="$(date -u -d "@$CLAUDE_WAIT_END" '+%H:%M UTC' 2>/dev/null || date -u -r "$CLAUDE_WAIT_END" '+%H:%M UTC' 2>/dev/null || echo 'the reset')"
+  loop_log "account usage limit reached; waiting $(( (wait_s + 59) / 60 )) min (until $until_txt), then retrying step ${next_step:-?} (wait ${CLAUDE_WAIT_OF:-1})."
+  wait_state_set usage "$CLAUDE_WAIT_END" "usage limit"
+  notify_wait usage_wait "$wait_s" "$CLAUDE_WAIT_END"
+  while [ "$(date +%s)" -lt "$CLAUDE_WAIT_END" ]; do
+    schedule_due
+    { [ -f "$STOP_FILE" ] || [ "$stop_signal" -eq 1 ]; } && break
+    sleep 15
+  done
+  wait_state_clear
+  [ "$(date +%s)" -lt "$CLAUDE_WAIT_END" ] || CLAUDE_WAIT_END=0
 }
 
 # ---- attempt watchdog (kit 3.7, CONTROLS §§ 2.5, 3) ----------------------------------------------------
@@ -832,6 +948,10 @@ run_worker() {
 # tokens so far, `loop_metrics.py live`, the source of status.py's tokens so far). On a trigger it writes
 # `.state/kill-reason` (`owner_kill <mode>` | `relative_cap` | `token_cap`) and kills the worker tree.
 KILL_FILE="$STATE_DIR/owner_kill"; KILL_REASON_FILE="$STATE_DIR/kill-reason"
+# Parallel steps (kit 4.1, FEATURES §§ 5.6–5.7): a parallel worker's subshell points these at its own files
+# (loop/.state/workers/w<n>…) and sets the log suffix; the serial path keeps the 3.x files and adds nothing.
+CUR_FILE="$STATE_DIR/current"; TURN_STATE="$STATE_DIR/turn-budget"; WSFX=""; PAR_PROMPT=""; PAR_ENV=()
+WORKERS_DIR="$STATE_DIR/workers"; PAR_WIDS=""; PAR_HOLD_UNTIL=0; PAR_HOLD_LINE=""
 KILL_NOTE_STEP=""; KILL_NOTE_REASON=""; WATCH_NOEST_LOGGED=0
 is_ratio() { case "$1" in ''|*[!0-9.]*|*.*.*|.) return 1 ;; esac; awk -v v="$1" 'BEGIN { exit !(v + 0 > 0) }'; }
 # watch_caps: the caps of the attempt about to start, from the values load_controls read and its estimate:
@@ -879,7 +999,7 @@ attempt_watchdog() { # <worker pid> <raw output file>
     fi
     if [ -n "$why" ]; then
       printf '%s\n' "$why" >"$KILL_REASON_FILE.tmp" && mv -f "$KILL_REASON_FILE.tmp" "$KILL_REASON_FILE"
-      loop_log "attempt watchdog: $line; killing step ${next_step:-?} (worker $pid and its processes)"
+      loop_log "attempt watchdog: $line; killing step ${next_step:-?} (worker $pid and its processes)$WSFX"
       kill_tree "$pid"
       return 0
     fi
@@ -900,13 +1020,52 @@ record_attempt() {
   [ "$HAVE_PY" = 1 ] || return 0
   local outcome="$1" k_cont LOOP_SANDBOX_REC=""; shift
   [ "${LOOP_SANDBOX:-off}" = off ] || LOOP_SANDBOX_REC="sandbox=$LOOP_SANDBOX"
+  local r_model="${RUNG%%-*}" r_effort="${RUNG#*-}"; local -a a_rec=()
+  case "$RUNG" in *:*) rung_split "$RUNG"; r_model="$R_MODEL"; r_effort="$R_EFFORT"; a_rec+=("agent=$R_AGENT") ;; esac
+  [ "${FALLBACK_ATTEMPT:-0}" = 1 ] && a_rec+=("fallback=1")
   # continues = the step's continue count before this attempt (loop/.state/attempts, 5th value)
   read -r _ _ _ _ k_cont <<<"$(attempt_get "$program" "${next_step:-?}")"
   python3 "$LOOP_DIR/loop_metrics.py" record "$LOOP_DIR" "${info:--}" \
-    "program=$program" "step=${next_step:-?}" "rung=$RUNG" "base_rung=$BASE_RUNG" "model=${RUNG%%-*}" "effort=${RUNG#*-}" \
+    "program=$program" "step=${next_step:-?}" "rung=$RUNG" "base_rung=$BASE_RUNG" "model=$r_model" "effort=$r_effort" \
     "attempt=$ATTEMPT" "resumed=${resume_used:-0}" "rc=$rc" "started=$start" "ended=$(date +%s)" "secs=$elapsed" \
     "est_secs=${est_secs:-}" "est_tokens=${est_tokens:-}" "est_source=${est_src:-}" "outcome=$outcome" "continues=${k_cont:-0}" \
-    "tag_rung=$BASE_RUNG" "trial_arm=${TRIAL_ARM:-off}" ${LOOP_SANDBOX_REC:+"$LOOP_SANDBOX_REC"} "$@" 2>/dev/null || true
+    "tag_rung=$BASE_RUNG" "trial_arm=${TRIAL_ARM:-off}" ${LOOP_SANDBOX_REC:+"$LOOP_SANDBOX_REC"} ${a_rec[@]+"${a_rec[@]}"} "$@" 2>/dev/null || true
+  notify_after_attempt "$outcome"
+}
+
+# Notifications (kit 4.1, FEATURES § 7.4): with LOOP_NOTIFY=on an event goes to loop/engine/notify.py in a
+# detached background process (double fork: no job of this shell, `$!` unchanged, 60 s timeout, output to
+# /dev/null, the lock fd closed). The runner never waits for it and ignores its status; off = no call at all.
+notify_bg() { # <notify.py arguments…>
+  [ "${LOOP_NOTIFY:-off}" = on ] && [ "$HAVE_PY" = 1 ] && [ -f "$LOOP_DIR/engine/notify.py" ] || return 0
+  ( ( if [ -n "$TIMEOUT_BIN" ]; then exec "$TIMEOUT_BIN" 60 python3 -B "$LOOP_DIR/engine/notify.py" --loop "$LOOP_DIR" "$@"
+      else exec python3 -B "$LOOP_DIR/engine/notify.py" --loop "$LOOP_DIR" "$@"; fi ) </dev/null >/dev/null 2>&1 9>&- & ) 2>/dev/null
+  return 0
+}
+notify_event() { # <event> [<step>] [<until epoch>] [<detail line>]
+  NOTIFY_SENT=1
+  notify_bg emit --event "$1" --program "${program:-}" ${2:+--step "$2"} ${3:+--until "$3"} ${4:+--detail "$4"}
+}
+notify_wait() { # <event> <wait seconds> <until epoch>: usage waits of 30 minutes or more only (FEATURES § 7.2)
+  [ "$1" = usage_wait ] && [ "${2:-0}" -lt 1800 ] && return 0
+  notify_event "$1" "${next_step:-}" "$3"
+}
+owner_queue_lines() { local n; n="$(grep -c '' "$REPO_ROOT/$LOOP_OWNER_QUEUE" 2>/dev/null)" || n=0; echo "${n:-0}"; }
+# notify_after_attempt <outcome>: the attempt's own event (step done, merge conflict, verify failed), a line
+# added to the owner queue since the last check, else a flush so quiet hours and digests end without an event.
+notify_after_attempt() {
+  [ "${LOOP_NOTIFY:-off}" = on ] || return 0
+  NOTIFY_SENT=0
+  case "$1" in
+    done) notify_event step_done "${next_step:-}" ;;
+    merge_conflict|verify_failed) notify_event "$1" "${next_step:-}" ;;
+  esac
+  local n; n="$(owner_queue_lines)"
+  if [ "$n" -gt "${NOTIFY_OQ_LINES:-0}" ]; then
+    notify_event owner_queue "${next_step:-}" "" "$(tail -n 1 "$REPO_ROOT/$LOOP_OWNER_QUEUE" 2>/dev/null)"
+  fi
+  NOTIFY_OQ_LINES="$n"
+  [ "$NOTIFY_SENT" = 1 ] || notify_bg flush
 }
 
 # stop_check: a graceful stop was requested (loop/start.sh --stop or a signal) -> stop now.
@@ -1153,7 +1312,9 @@ slot_take() {
   GATE_LINE="$GATE_REASON; rank $POL_RANK in the machine policy"
   return 1
 }
-trap 'restore_push; slot_release >/dev/null 2>&1; slot_unwait; loop_lock_release' EXIT
+trap 'notify_exit; restore_push; slot_release >/dev/null 2>&1; slot_unwait; loop_lock_release' EXIT
+# notify_exit: once the main loop has started, any exit other than "nothing left" is `runner_stopped`.
+notify_exit() { [ "${NOTIFY_ARMED:-0}" = 1 ] && [ "${NOTIFY_FINAL:-0}" != 1 ] && notify_event runner_stopped "${next_step:-}"; return 0; }
 
 # pre_attempt_gate: an owner hold (.state/owner_hold: until epoch, 0 = until released), a run window or a
 # budget guard keeps the next attempt from starting; the running attempt is never stopped. Fails (1) with
@@ -1224,7 +1385,9 @@ env_fault_wait() {
   end=$(( $(date +%s) + s ))
   loop_log "environment fault ($1: $2); waiting $(( (s + 59) / 60 )) min (until $(date -u -d "@$end" '+%H:%M UTC' 2>/dev/null || date -u -r "$end" '+%H:%M UTC' 2>/dev/null || echo later)), then retrying step ${next_step:-?} on $RUNG (wait $env_waits)." || true
   wait_state_set env "$end" "environment fault ($1)"
+  [ "$env_waits" -eq 1 ] && notify_event env_fault "${next_step:-}" "$end" "$1: $2"
   while :; do
+    schedule_due
     { [ -f "$STOP_FILE" ] || [ "$stop_signal" -eq 1 ]; } && break
     rem=$(( end - $(date +%s) )); [ "$rem" -gt 0 ] || break
     sleep $(( rem < 15 ? rem : 15 ))
@@ -1455,6 +1618,326 @@ elif [ ! -f "$LOOP_DIR/controls.py" ]; then loop_log "controls: loop/controls.py
 else HAVE_CONTROLS=1; fi
 load_controls
 
+# ---- parallel steps (kit 4.1, FEATURES §§ 5.2–5.7) ---------------------------------------------------
+# Only when LOOP_PARALLEL > 1 (and python3): at the default 1 the scheduler is never called and nothing below
+# runs, so the 3.x order, log, metrics and files stay byte-identical. The runner dispatches the ready `par` /
+# `after:` steps to workers w1..wN, each in its own worktree loop/.worktrees/<id> on branch loop/<id>
+# (engine/worktrees.py), each with its own output, safety cap, soft-limit line and watchdog. Workers never write
+# loop/TASKS.md or loop/PROGRESS.md: the runner rebases a DONE branch onto HEAD, fast-forwards the main tree and
+# applies the worker's handoff file in one `chore(loop): record <id> [<id>]` commit. A barrier waits until no
+# worker runs and then goes through the serial path, alone, on the main tree.
+par_engine() { python3 -B "$LOOP_DIR/engine/$1.py" "${@:2}"; }
+par_count() { set -- $PAR_WIDS; echo "$#"; }
+par_running() { # [<worker to leave out>]: the running steps, comma-separated
+  local w ids=""
+  for w in $PAR_WIDS; do [ "$w" = "${1:-}" ] || ids+="${ids:+,}$(kv step "$WORKERS_DIR/$w")"; done
+  printf '%s' "$ids"
+}
+par_ready() { # <slots>: the ready steps up to the first barrier, one id per line (none: a barrier or nothing is next)
+  par_engine schedule ready --tasks "$TASKS_FILE" --running "$(par_running)" --slots "$1" --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    o = json.load(sys.stdin)
+except ValueError:
+    sys.exit(0)
+for s in o.get("steps") or []:
+    if s.get("kind") == "barrier":
+        break
+    print(s["id"])'
+}
+par_wanted() { # parallel mode applies now: LOOP_PARALLEL > 1, the engine is installed and a par step is ready
+  case "$LOOP_PARALLEL" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$LOOP_PARALLEL" -gt 1 ] && [ "$HAVE_PY" = 1 ] && [ -f "$LOOP_DIR/engine/schedule.py" ] && [ -f "$LOOP_DIR/engine/worktrees.py" ] \
+    && [ -n "$(par_ready 1)" ]
+}
+par_current() { # loop/.state/current names the oldest running step (3.x readers); none running: removed
+  local w best="" bs=0 s
+  for w in $PAR_WIDS; do s="$(kv started "$WORKERS_DIR/$w")"; if [ -z "$best" ] || [ "${s:-0}" -lt "$bs" ]; then best="$w"; bs="${s:-0}"; fi; done
+  if [ -n "$best" ]; then cp -f "$WORKERS_DIR/$best" "$STATE_DIR/current.tmp" && mv -f "$STATE_DIR/current.tmp" "$STATE_DIR/current"
+  else rm -f "$STATE_DIR/current"; fi
+}
+par_files_rm() { # <worker file>: the worker's own state files
+  rm -f "$1" "$1.rc" "$1.rc.t" "$1.kill" "$1.kill.tmp" "$1.turn"
+}
+par_dispatch() { # <step id>: start the step on the lowest free worker id, in its own worktree
+  local n=1 w wt raw
+  while case " $PAR_WIDS " in *" w$n "*) true ;; *) false ;; esac; do n=$((n + 1)); done
+  w="w$n"; next_step="$1"
+  choose_rung
+  if ! wt="$(par_engine worktrees create --repo "$REPO_ROOT" --step "$next_step" 2>&1)"; then
+    PAR_HOLD_UNTIL=$(( $(date +%s) + 60 ))
+    loop_log "dispatch: $next_step has no worktree ($(printf '%s' "$wt" | tail -n 1 | head -c 200)); no new dispatch for 1 min"
+    return 1
+  fi
+  iteration=$((iteration + 1))
+  est_secs=""; est_tokens=""; est_src=""
+  read -r est_secs est_tokens est_src <<<"$(python3 "$LOOP_DIR/loop_metrics.py" estimate "$LOOP_DIR" "$BASE_RUNG" "$STEP_LINE" 2>/dev/null)"
+  raw="$(mktemp "${TMPDIR:-/tmp}/claude-loop-iter.XXXXXX")"
+  mkdir -p "$WORKERS_DIR"; par_files_rm "$WORKERS_DIR/$w"
+  start=$(date +%s)
+  printf 'program=%s\nstep=%s\nrung=%s\nbase_rung=%s\nattempt=%s\nresumed=0\nstarted=%s\nest_secs=%s\nest_tokens=%s\nest_source=%s\nboot_id=%s\nplanned_rung=%s\ntrial_arm=%s\nworker=%s\nworktree=%s\nparallel=%s\niteration=%s\nbefore_sha=%s\n' \
+    "$program" "$next_step" "$RUNG" "$BASE_RUNG" "$ATTEMPT" "$start" "$est_secs" "$est_tokens" "$est_src" "$(boot_id)" "$PLANNED_RUNG" \
+    "$TRIAL_ARM" "$w" "$wt" "$LOOP_PARALLEL" "$iteration" "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" >"$WORKERS_DIR/$w"
+  loop_log "dispatch: $next_step → $w ($RUNG)"
+  loop_log "--- iteration $iteration [$program]: step $next_step ($(unchecked_in "$TASKS_FILE") unchecked) on $RUNG, attempt $ATTEMPT --- · worker=$w"
+  ( cd "$wt" || exit 1
+    CUR_FILE="$WORKERS_DIR/$w"; TURN_STATE="$WORKERS_DIR/$w.turn"; KILL_REASON_FILE="$WORKERS_DIR/$w.kill"; WSFX=" · worker=$w"
+    PAR_ENV=("LOOP_PARALLEL_WORKER=1" "LOOP_STEP_ID=$next_step" "LOOP_WORKTREE=$wt")
+    PAR_PROMPT="$(printf '\n\n## Parallel mode: this session\n\nYou are parallel worker %s. Your step is step %s (not the first unchecked step). Your working directory is the git worktree %s on branch loop/%s. Follow the "Parallel mode" section above: commit your code there, never edit loop/TASKS.md or loop/PROGRESS.md, and finish with the handoff file loop/.state/handoff/%s.md.\n' \
+      "$w" "$next_step" "$wt" "$next_step" "$next_step")"
+    run_worker "$raw" "${RUNG%%-*}" "${RUNG#*-}" ""; echo "$?" >"$WORKERS_DIR/$w.rc.t"
+    mv -f "$WORKERS_DIR/$w.rc.t" "$WORKERS_DIR/$w.rc"
+  ) </dev/null 6>&- 9>&- &
+  PAR_WIDS="${PAR_WIDS:+$PAR_WIDS }$w"
+  par_current
+}
+# Merge-back (FEATURES § 5.5, S004). The runner holds the loop lock (loop/.lock, the repository lock) for its whole
+# life and merges one DONE step at a time from its own loop, so nothing else writes the main tree meanwhile: workers
+# only write their worktrees and branches, and controls.py applies TASKS actions only while no runner holds the lock.
+par_json() { # <field>: the field of the engine's JSON on stdin (a list joined by spaces); nothing when not JSON
+  python3 -c '
+import json, sys
+try:
+    v = json.load(sys.stdin).get(sys.argv[1])
+except (ValueError, AttributeError):
+    sys.exit(0)
+print(" ".join(v) if isinstance(v, list) else ("" if v is None else v))' "$1" 2>/dev/null
+}
+par_merge() { # <worktree>: rebase loop/<id> onto HEAD, verify there, fast-forward the main tree; 0 = merged,
+  # 1 = conflict or a loop-file edit (MERGE_FILES), 2 = a verification check failed (VERIFY_REASON)
+  local wt="$1" t0 js
+  t0=$(date +%s); MERGE_FILES=""; MERGE_SECS=""; VERIFY_REC=(); VERIFY_REASON=""
+  if ! js="$(par_engine worktrees rebase --repo "$REPO_ROOT" --step "$next_step" --json 2>&1)"; then
+    MERGE_FILES="$(printf '%s' "$js" | par_json files)"
+    [ -n "$MERGE_FILES" ] || MERGE_FILES="(rebase failed: $(printf '%s' "$js" | tail -n 1 | head -c 120))"
+    return 1
+  fi
+  par_verify "$wt" || return 2
+  if ! js="$(par_engine worktrees ff --repo "$REPO_ROOT" --step "$next_step" --json 2>&1)"; then
+    MERGE_FILES="(fast-forward refused: $(printf '%s' "$js" | par_json reason | head -c 120))"
+    return 1
+  fi
+  MERGE_SECS=$(( $(date +%s) - t0 ))
+  loop_log "merge: $next_step fast-forwarded ($(git rev-parse --short HEAD))$WSFX"
+}
+par_verify() { # <worktree>: § 5.5 step 3, runner verification (§ 2) in the rebased worktree, so it checks the code as
+  # it will land; the clause comes from the main HEAD (workers cannot edit TASKS.md). 1 = a check failed.
+  [ "${LOOP_VERIFY:-off}" = off ] && return 0
+  if [ ! -f "$LOOP_DIR/engine/verify.py" ]; then
+    [ "$VERIFY_PY_ERR" = 1 ] || loop_log "verify: needs python3 and loop/engine/verify.py; off"
+    VERIFY_PY_ERR=1; return 0
+  fi
+  VERIFY_PY_ERR=0
+  local line rc res n secs unch changed reason vrung vtok vcost vsecs vres others
+  line="$(python3 -B "$LOOP_DIR/engine/verify.py" run --step "$next_step" --loop-dir "$LOOP_DIR" --start-sha "$(head_sha)" \
+    --mode "$LOOP_VERIFY" --workdir "$1" --total-timeout "$ITERATION_TIMEOUT" --tsv 2>"$STATE_DIR/verify.err")"; rc=$?
+  IFS=$'\x1f' read -r res n secs unch changed reason vrung vtok vcost vsecs vres others <<<"${line//$'\t'/$'\x1f'}"
+  if [ "$rc" -gt 1 ] || [ -z "$res" ]; then
+    res=error; n=0; secs=0; vrung=""
+    reason="verify.py exited $rc: $(head -c 200 "$STATE_DIR/verify.err" | tr '\n' ' ')"
+  fi
+  secs="${secs%.*}"; secs="${secs:-0}"
+  [ "$res" = skipped ] && return 0
+  VERIFY_REC=("verify=$res" "verify_secs=$secs" "verify_checks=${n:-0}")
+  if [ -n "$vrung" ]; then
+    python3 "$LOOP_DIR/loop_metrics.py" record "$LOOP_DIR" - kind=verify "program=$program" "step=$next_step" \
+      "rung=$vrung" "tokens_total=${vtok:-0}" "cost_usd=$vcost" "secs=${vsecs%.*}" "result=$vres" 2>/dev/null || true
+  fi
+  case "$res" in
+    pass|unchecked) loop_log "verify passed: $next_step — ${n:-0} checks, ${secs}s$([ "$res" = unchecked ] && echo ", ${unch:-0} unchecked")$WSFX" ;;
+    fail) VERIFY_REASON="${reason:-a check failed}"; return 1 ;;
+    *) loop_log "verify error: $next_step — ${reason:-unknown}$WSFX"; VERIFY_REC=("verify=error" "verify_secs=$secs" "verify_checks=${n:-0}") ;;
+  esac
+  return 0
+}
+par_conflict() { # § 5.5 step 4 after an aborted merge-back: branch kept as loop/conflict/<id>, the step marked serial
+  # (a barrier from now on, it runs alone on the main tree) and `Note from runner` under it in its own runner commit
+  local files msg="chore(loop): merge conflict $next_step [$next_step]"
+  files="$(par_engine worktrees conflict --repo "$REPO_ROOT" --step "$next_step" --files="${MERGE_FILES:-unknown files}" --json 2>/dev/null | par_json files)"
+  [ -f "$STATE_DIR/serial/$next_step" ] || { mkdir -p "$STATE_DIR/serial"; : >"$STATE_DIR/serial/$next_step"; }
+  loop_log "merge conflict: $next_step — ${MERGE_FILES:-unknown files}; re-queued to run alone$WSFX"
+  [ -n "$files" ] || return 0
+  # shellcheck disable=SC2086  # repository-relative paths without spaces (loop/TASKS.md)
+  runner_commit_begin "$msg" $files
+  if loop_commit "$msg" $files; then runner_commit_end; else loop_log "could not commit the merge-conflict note of $next_step ($files)$WSFX"; fi
+}
+par_reopen() { # <worktree>: a DONE step whose verification failed is not merged: its handoff is recorded and the
+  # step reopened (Note from verifier, FAILED entry) in one runner commit, as in serial mode; its branch is kept as
+  # loop/stale/<id>-<epoch> and the next attempt starts from the main HEAD
+  local msg="chore(loop): verifier reopened $next_step [$next_step]" files kept
+  files="$(par_engine worktrees record --repo "$REPO_ROOT" --worktree "$1" --step "$next_step" --queue "$LOOP_OWNER_QUEUE" --json 2>/dev/null | par_json files)"
+  if python3 -B "$LOOP_DIR/engine/verify.py" reopen --step "$next_step" --loop-dir "$LOOP_DIR" --reason "$VERIFY_REASON" 2>>"$STATE_DIR/verify.err"; then
+    files="$(printf '%s\n' $files loop/TASKS.md loop/PROGRESS.md | sort -u | paste -sd ' ' -)"
+  fi
+  if [ -n "$files" ]; then
+    # shellcheck disable=SC2086  # repository-relative paths without spaces (loop/TASKS.md, PROGRESS.md, the queue)
+    runner_commit_begin "$msg" $files
+    if loop_commit "$msg" $files; then runner_commit_end; else loop_log "could not commit the reopening of $next_step ($files)$WSFX"; fi
+  fi
+  kept="$(par_engine worktrees discard --repo "$REPO_ROOT" --step "$next_step" --json 2>/dev/null | par_json branch)"
+  loop_log "verify failed: $next_step — $VERIFY_REASON; reopened, not merged${kept:+ (work kept on branch $kept)}$WSFX"
+}
+par_recover() { # crash recovery (§ 5.3) before dispatching: a worktree left with a DONE handoff merges back now (no new
+  # attempt, nothing in metrics: the attempt's numbers died with the old runner); the others go (engine recover)
+  local id wt WSFX=""
+  while read -r id wt; do
+    [ -n "$id" ] || continue
+    next_step="$id"
+    if ! grep -qE "^- \[ \] \*\*$id\*\*" "$TASKS_FILE"; then   # recorded before the crash, or no longer open
+      par_engine worktrees discard --repo "$REPO_ROOT" --step "$id" >/dev/null 2>&1
+      loop_log "recover: $id is not open; its worktree is removed"
+      continue
+    fi
+    par_merge "$wt"
+    case $? in
+      0) par_record "$wt" "chore(loop): record $id [$id]"
+         attempt_put "$program" "$id" 0 -; interrupts_put "$program" "$id" 0
+         loop_log "recover: $id merged after a restart; recorded"
+         [ "$LOOP_WORKTREE_KEEP" = 1 ] || par_engine worktrees remove --repo "$REPO_ROOT" --step "$id" >/dev/null 2>&1 ;;
+      1) par_conflict ;;
+      *) par_reopen "$wt" ;;
+    esac
+  done < <(par_engine worktrees recover --repo "$REPO_ROOT" --live "$(par_running)" --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    o = json.load(sys.stdin)
+except ValueError:
+    sys.exit(0)
+for r in o.get("recovered") or []:
+    if r.get("action") == "merge":
+        print(r["step"], r["worktree"])' 2>/dev/null)
+}
+par_record() { # <worktree> <msg>: apply the handoff to the main tree's loop files and commit them
+  local files
+  files="$(par_engine worktrees record --repo "$REPO_ROOT" --worktree "$1" --step "$next_step" --queue "$LOOP_OWNER_QUEUE" --json 2>/dev/null \
+    | python3 -c 'import json, sys; print(" ".join(json.load(sys.stdin).get("files") or []))' 2>/dev/null)"
+  [ -n "$files" ] || return 0
+  # shellcheck disable=SC2086  # repository-relative paths without spaces (loop/TASKS.md, PROGRESS.md, the queue)
+  runner_commit_begin "$2" $files
+  if loop_commit "$2" $files; then runner_commit_end; else loop_log "could not commit the handoff of $next_step ($files)$WSFX"; fi
+}
+par_finish() { # <worker id>: its session ended; record the attempt, merge and apply the handoff, free the worker
+  local w="$1" f="$WORKERS_DIR/$1" wt it par hres status="" outcome="" cnt last noprog waits conts why="" wait_s ahead=0 mrc
+  program="$(kv program "$f")"; next_step="$(kv step "$f")"; RUNG="$(kv rung "$f")"; BASE_RUNG="$(kv base_rung "$f")"
+  ATTEMPT="$(kv attempt "$f")"; start="$(kv started "$f")"; PLANNED_RUNG="$(kv planned_rung "$f")"; TRIAL_ARM="$(kv trial_arm "$f")"
+  est_secs="$(kv est_secs "$f")"; est_tokens="$(kv est_tokens "$f")"; est_src="$(kv est_source "$f")"
+  wt="$(kv worktree "$f")"; it="$(kv iteration "$f")"; par="$(kv parallel "$f")"; out="$(kv out "$f")"
+  rc="$(cat "$f.rc" 2>/dev/null)"; case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
+  resume_used=0; elapsed=$(( $(date +%s) - start )); WSFX=" · worker=$w"; MERGE_SECS=""
+  txt="$out.txt"; info="$out.info"
+  kill_reason="$(head -n 1 "$f.kill" 2>/dev/null)"
+  python3 "$LOOP_DIR/loop_metrics.py" extract "$out" "$txt" "$info" 2>/dev/null || { cp "$out" "$txt" 2>/dev/null; : >"$info"; }
+  failed=0; { [ "$rc" -ne 0 ] || [ "$(sed -n 's/^is_error=//p' "$info" 2>/dev/null | head -n 1)" = "1" ]; } && failed=1
+  { printf '%s\n' "----- worker output (iteration $it, $w, step $next_step, exit $rc, ${elapsed}s) -----"
+    cat "$txt" 2>/dev/null; printf '%s\n' "----- end worker output -----"; } >>"$LOG_FILE"
+  if [ -n "$kill_reason" ]; then loop_log "iteration $it: worker killed by the attempt watchdog ($kill_reason) after ${elapsed}s.$WSFX"
+  elif [ "$rc" -eq 124 ]; then loop_log "iteration $it hit the $ITERATION_TIMEOUT limit (safety cap; session killed) after ${elapsed}s.$WSFX"
+  elif [ "$rc" -ne 0 ]; then loop_log "iteration $it: claude exited with status $rc after ${elapsed}s.$WSFX"
+  else loop_log "iteration $it finished in ${elapsed}s.$WSFX"; fi
+  hres="$(par_engine worktrees handoff --worktree "$wt" --step "$next_step" 2>/dev/null)" && status="${hres#* }"
+  [ "$(git rev-list --count "$(kv before_sha "$f")..loop/$next_step" 2>/dev/null || echo 0)" -gt 0 ] && ahead=1
+  read -r cnt last noprog waits conts <<<"$(attempt_get "$program" "$next_step")"
+  VERIFY_REC=()
+  if [ "$status" = DONE ]; then
+    par_merge "$wt"; mrc=$?
+    if [ "$mrc" -eq 0 ]; then
+      par_record "$wt" "chore(loop): record $next_step [$next_step]"
+      record_attempt done "worker=$w" "parallel=$par" "worktree=1" "merge=ff" "merge_secs=$MERGE_SECS" ${VERIFY_REC[@]+"${VERIFY_REC[@]}"}
+      attempt_put "$program" "$next_step" 0 -; interrupts_put "$program" "$next_step" 0
+      loop_log "step done: $next_step [$program] — $(progress_of "$TASKS_FILE"), ${elapsed}s; next: $(grep -m1 '^- \[ \]' "$TASKS_FILE" | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*' || true)$WSFX"
+      schedule_due
+      [ "$LOOP_WORKTREE_KEEP" = 1 ] || par_engine worktrees remove --repo "$REPO_ROOT" --step "$next_step" >/dev/null 2>&1
+    elif [ "$mrc" -eq 1 ]; then
+      # merge-back conflict: not the worker's fault, not counted; the step runs alone on the main tree next
+      record_attempt merge_conflict "worker=$w" "parallel=$par" "worktree=1" "merge=conflict"
+      par_conflict
+    else
+      par_reopen "$wt"; outcome=verify_failed   # counted below, as a serial verify_failed attempt
+    fi
+  fi
+  if [ "$status" != DONE ] || [ "$outcome" = verify_failed ]; then
+    case "$status" in ''|DONE) ;; *) par_record "$wt" "chore(loop): record $next_step [$next_step]" ;; esac
+    if [ -n "$outcome" ]; then :
+    elif [ -n "$kill_reason" ]; then
+      case "$kill_reason" in "owner_kill "*) outcome=owner_kill ;; *) outcome="$kill_reason" ;; esac
+    elif [ "$failed" = 1 ] && usage_limit_hit "$txt"; then outcome=limit
+    elif [ "$status" = ENV_FAULT ] || grep -qE '^[[:space:]]*LOOP_ENV_FAULT[[:space:]]*$' "$txt" 2>/dev/null; then outcome=env_fault
+    elif [ "$status" = WAITING ]; then outcome=waiting
+    elif [ "$rc" -eq 124 ]; then outcome=killed
+    elif [ "$ahead" = 1 ] || [ -n "$status" ]; then outcome=handoff
+    else outcome=no_progress; fi
+    case "$outcome:$kill_reason" in
+      limit:*)
+        wait_s="$(limit_wait_seconds "$txt")"; record_attempt limit "wait_secs=$wait_s" "worker=$w" "parallel=$par" "worktree=1"
+        PAR_HOLD_UNTIL=$(( $(date +%s) + wait_s ))
+        loop_log "account usage limit reached; waiting $(( (wait_s + 59) / 60 )) min (until $(utc_of "$PAR_HOLD_UNTIL")), then retrying step $next_step (no new dispatch meanwhile).$WSFX"
+        notify_wait usage_wait "$wait_s" "$PAR_HOLD_UNTIL" ;;
+      env_fault:*)
+        record_attempt env_fault "env_kind=worker" "worker=$w" "parallel=$par" "worktree=1"
+        PAR_HOLD_UNTIL=$(( $(date +%s) + 60 ))
+        loop_log "environment fault (worker: worker reported LOOP_ENV_FAULT, see the handoff); no new dispatch for 1 min, then retrying step $next_step.$WSFX" ;;
+      waiting:*)
+        record_attempt waiting "worker=$w" "parallel=$par" "worktree=1"
+        waits=$((waits + 1)); attempt_put "$program" "$next_step" "$cnt" "$last" "$noprog" "$waits" "$conts"
+        why="$(stuck_reason waiting "$next_step" "$PLANNED_RUNG" "$cnt" "$noprog" "$waits" 0)" ;;
+      "owner_kill:owner_kill retry")
+        record_attempt owner_kill "kill_mode=retry" "worker=$w" "parallel=$par" "worktree=1"
+        loop_log "owner kill (mode retry): step $next_step runs again on $RUNG (not counted).$WSFX" ;;
+      "owner_kill:owner_kill stop")
+        record_attempt owner_kill "kill_mode=stop" "worker=$w" "parallel=$par" "worktree=1"; : >"$STOP_FILE"
+        loop_log "owner kill (mode stop): step $next_step not counted; stop flag set (running workers finish first).$WSFX" ;;
+      "owner_kill:owner_kill defer")
+        record_attempt owner_kill "kill_mode=defer" "worker=$w" "parallel=$par" "worktree=1"
+        defer_step "${next_step%dx}" "deferred by the owner (killed)" "owner kill, mode defer" "its commits, if any, stay on a loop/stale/$next_step-<epoch> branch" ;;
+      *)
+        record_attempt "$outcome" ${kill_reason:+"kill_mode=${kill_reason#owner_kill }"} "worker=$w" "parallel=$par" "worktree=1" \
+          ${VERIFY_REC[@]+"${VERIFY_REC[@]}"}
+        cnt=$((cnt + 1)); if [ "$ahead" = 1 ]; then noprog=0; else noprog=$((noprog + 1)); fi
+        attempt_put "$program" "$next_step" "$cnt" "$RUNG" "$noprog" "$waits" "$conts"
+        why="$(stuck_reason counted "$next_step" "$PLANNED_RUNG" "$cnt" "$noprog" "$waits" 0)"
+        if [ -z "$why" ] && [ "$LOOP_ESCALATE" = "1" ] && [ "$LOOP_MODEL_SELECTION" = "1" ] && [ "$(policy_up "$RUNG")" != "$RUNG" ]; then
+          loop_log "step $next_step not finished on $RUNG; next attempt escalates to $(policy_up "$RUNG").$WSFX"
+        fi ;;
+    esac
+    # the worktree goes; commits it made stay on loop/stale/<id>-<epoch> (engine/worktrees.py recover)
+    par_engine worktrees recover --repo "$REPO_ROOT" --live "$(par_running "$w")" >/dev/null 2>&1
+  fi
+  rm -f "$out" "$txt" "$info"; par_files_rm "$f"
+  PAR_WIDS="$(printf '%s\n' $PAR_WIDS | grep -vx "$w" | paste -sd ' ' -)"
+  par_current
+  [ -n "$why" ] && step_stuck "$next_step" "$why"
+  WSFX=""
+  return 0
+}
+par_run() { # dispatch ready steps while slots are free; return when no worker runs and no par step is ready (a dispatch hold is waited out here)
+  local w free id now
+  par_recover
+  while :; do
+    for w in $PAR_WIDS; do [ -f "$WORKERS_DIR/$w.rc" ] && par_finish "$w"; done
+    now=$(date +%s)
+    # graceful stop, iteration cap, usage-limit or fault hold: no new dispatch, running workers finish
+    if [ ! -f "$STOP_FILE" ] && [ "$stop_signal" -eq 0 ] && [ "$now" -ge "$PAR_HOLD_UNTIL" ] \
+      && { [ "$MAX_ITERATIONS" -le 0 ] || [ "$iteration" -lt "$MAX_ITERATIONS" ]; }; then
+      apply_owner_requests; load_controls
+      free=$(( ${LOOP_PARALLEL:-1} - $(par_count) ))
+      if [ "${POL_MAX:-0}" -gt 0 ] && [ "$POL_MAX" -lt "${LOOP_PARALLEL:-1}" ]; then free=$(( POL_MAX - $(par_count) )); fi
+      if [ "$free" -gt 0 ] && pre_attempt_gate; then
+        for id in $(par_ready "$free"); do par_dispatch "$id" || break; done
+      fi
+    fi
+    if [ -z "$PAR_WIDS" ]; then
+      # nothing runs and only a dispatch hold keeps the next step back: wait here in 1 s ticks (no engine calls)
+      # rather than return, or the main loop re-runs recovery, controls, the gate and the scheduler every round
+      # for the whole hold. Ends at once on the stop flag, a stop signal or MAX_ITERATIONS; then dispatch as above.
+      [ ! -f "$STOP_FILE" ] && [ "$stop_signal" -eq 0 ] && [ "$(date +%s)" -lt "$PAR_HOLD_UNTIL" ] \
+        && { [ "$MAX_ITERATIONS" -le 0 ] || [ "$iteration" -lt "$MAX_ITERATIONS" ]; } || break
+    fi
+    sleep 1
+  done
+  rmdir "$WORKERS_DIR" 2>/dev/null
+  return 0
+}
+
 # ---- main loop -----------------------------------------------------------------------------
 ladder_txt="off"; [ "$LOOP_MODEL_SELECTION" = "1" ] && ladder_txt="on, default $LOOP_DEFAULT_RUNG"
 metrics_txt="off (no python3)"; [ "$HAVE_PY" = 1 ] && metrics_txt="on"
@@ -1471,11 +1954,16 @@ iteration=0
 program=""
 FORCE_RUNG=""; RESUME_SID=""
 wait_state_clear
+NOTIFY_OQ_LINES="$(owner_queue_lines)"; NOTIFY_ARMED=1
 while :; do
   apply_owner_requests
+  schedule_due
   stop_check
   upgrade_check
+  # program_done: the active program has no unchecked step left, so advance_program archives it now.
+  done_prog=""; [ -f "$TASKS_FILE" ] && [ "$(unchecked_in "$TASKS_FILE")" -eq 0 ] && done_prog="$(program_slug "$TASKS_FILE" 2>/dev/null)"
   advance_program; arc=$?
+  [ -n "$done_prog" ] && { p0="$program"; program="$done_prog"; notify_event program_done; program="$p0"; }
   if [ "$arc" -eq 2 ]; then
     if [ -n "$STOPPED_STAY" ]; then
       loop_log "stop after program $STOPPED_AFTER: archived; owner asked to stop after it; the stop flag is set, so the runner stays stopped (the next queued program starts on the next loop/start.sh)."
@@ -1487,10 +1975,11 @@ while :; do
   fi
   if [ "$arc" -ne 0 ]; then
     loop_log "No unchecked steps and no queued program. Stopping."
+    NOTIFY_FINAL=1; notify_event all_done
     break
   fi
   current="$(program_slug "$TASKS_FILE")"
-  if [ "$current" != "$program" ]; then program="$current"; stalls=0; FORCE_RUNG=""; RESUME_SID=""; loop_log "active program: $program"; fi
+  if [ "$current" != "$program" ]; then program="$current"; stalls=0; FORCE_RUNG=""; RESUME_SID=""; rm -rf "$STATE_DIR/fallback-skip"; loop_log "active program: $program"; fi
   load_controls
 
   if [ "$MAX_ITERATIONS" -gt 0 ] && [ "$iteration" -ge "$MAX_ITERATIONS" ]; then
@@ -1506,6 +1995,8 @@ while :; do
     continue
   fi
   if [ -n "$GATE_SIG" ]; then GATE_SIG=""; wait_state_clear; fi
+  # Parallel steps (kit 4.1): only above LOOP_PARALLEL=1, only while a `par`/`after:` step is ready
+  if par_wanted; then par_run; slot_release; stop_check; continue; fi
   iteration=$((iteration + 1))
 
   remaining="$(unchecked_in "$TASKS_FILE")"
@@ -1515,6 +2006,21 @@ while :; do
   # the first interruption is not counted: the resumed attempt keeps the interrupted attempt's rung
   if [ "$next_step" = "$RESUME_STEP" ] && [ -n "$RESUME_RUNG" ] && rung_valid "$RESUME_RUNG"; then RUNG="$RESUME_RUNG"; fi
   if [ -n "$FORCE_RUNG" ]; then RUNG="$FORCE_RUNG"; fi
+  # Limit fallback (kit 4.1, FEATURES § 6.5): while Claude waits, an eligible step runs on LOOP_LIMIT_FALLBACK;
+  # an ineligible one waits for Claude (never skipping ahead). Not reached with LOOP_LIMIT_FALLBACK empty.
+  FALLBACK_ATTEMPT=0
+  if [ "$CLAUDE_WAIT_END" -gt 0 ]; then
+    if [ "$(date +%s)" -ge "$CLAUDE_WAIT_END" ]; then CLAUDE_WAIT_END=0
+    elif fallback_ok; then
+      RUNG="$LOOP_LIMIT_FALLBACK"; FALLBACK_ATTEMPT=1; resume_used=0; RESUME_SID=""
+      loop_log "limit fallback: ${next_step:-?} on $RUNG while Claude waits (until $(date -u -d "@$CLAUDE_WAIT_END" '+%H:%M UTC' 2>/dev/null || date -u -r "$CLAUDE_WAIT_END" '+%H:%M UTC' 2>/dev/null))"
+      notify_event limit_fallback "${next_step:-}" "$CLAUDE_WAIT_END"
+    else
+      slot_release; iteration=$((iteration - 1)); FORCE_RUNG=""
+      claude_wait
+      continue
+    fi
+  fi
   # Environment fault before a worker starts (low disk, failing probe): wait, then check again.
   if ! env_precheck; then
     slot_release
@@ -1538,6 +2044,7 @@ while :; do
   start=$(date +%s)
   printf 'program=%s\nstep=%s\nrung=%s\nbase_rung=%s\nattempt=%s\nresumed=%s\nstarted=%s\nest_secs=%s\nest_tokens=%s\nest_source=%s\nboot_id=%s\nplanned_rung=%s\ntrial_arm=%s\n' \
     "$program" "$next_step" "$RUNG" "$BASE_RUNG" "$ATTEMPT" "$resume_used" "$start" "$est_secs" "$est_tokens" "$est_src" "$(boot_id)" "$PLANNED_RUNG" "$TRIAL_ARM" >"$STATE_DIR/current"
+  case "$RUNG" in *:*) echo "agent=${RUNG%%:*}" >>"$STATE_DIR/current" ;; esac
   ladder_note=""; [ "$LOOP_MODEL_SELECTION" = "1" ] && ladder_note=" on $RUNG, attempt $ATTEMPT${resume:+, resumed}"
   loop_log "--- iteration $iteration [$program]: step ${next_step:-?} ($remaining unchecked)$ladder_note ---"
   run_worker "$out" "${RUNG%%-*}" "${RUNG#*-}" "$resume"; rc=$?
@@ -1545,11 +2052,21 @@ while :; do
   elapsed=$(( $(date +%s) - start ))
   kill_reason="$(head -n 1 "$KILL_REASON_FILE" 2>/dev/null)"; kill_outcome=""; kill_mode=""
 
+  ASFX=""
+  case "$RUNG" in
+  *:*) # another agent (FEATURES § 6.2): its adapter writes the same txt and info files; prices for cost_source=priced
+    rung_split "$RUNG"; ASFX=" · agent=$R_AGENT"
+    python3 -B "$LOOP_DIR/engine/agents/cli.py" parse --agent "$R_AGENT" --raw "$out" --txt "$txt" --info "$info" --rc "$rc" >/dev/null 2>&1 \
+      || { cp "$out" "$txt"; : >"$info"; }
+    [ -n "$LOOP_AGENT_PRICES" ] && python3 -B "$LOOP_DIR/engine/fallback.py" price --info "$info" --rung "$RUNG" --prices "$LOOP_AGENT_PRICES" >/dev/null 2>&1 ;;
+  *)
+  R_AGENT=claude
   if [ "$HAVE_PY" = 1 ]; then
     python3 "$LOOP_DIR/loop_metrics.py" extract "$out" "$txt" "$info" 2>/dev/null || { cp "$out" "$txt"; : >"$info"; }
   else
     cp "$out" "$txt"; : >"$info"
-  fi
+  fi ;;
+  esac
   session_id="$(sed -n 's/^session_id=//p' "$info" 2>/dev/null | head -n 1)"
   failed=0   # the session ended in an error (exit status, or is_error in the JSON result)
   if [ "$rc" -ne 0 ] || [ "$(sed -n 's/^is_error=//p' "$info" 2>/dev/null | head -n 1)" = "1" ]; then failed=1; fi
@@ -1630,9 +2147,25 @@ while :; do
     continue
   fi
 
+  # Another agent's usage limit (FEATURES § 6.5): a fallback attempt marks the agent waiting and the step waits
+  # for Claude (no fallback-skip: not the step's fault); a ladder rung of that agent waits as in 3.x below.
+  limit_now=0; AL_SECS=""
+  if [ -z "$kill_outcome" ] && [ "$failed" = 1 ]; then
+    case "$RUNG" in *:*) agent_limit "$txt" "$rc" && limit_now=1 ;; *) usage_limit_hit "$txt" && limit_now=1 ;; esac
+  fi
+  if [ "$limit_now" = 1 ] && [ "$FALLBACK_ATTEMPT" = 1 ]; then
+    fb_until=$(( $(date +%s) + ${AL_SECS:-$(to_seconds "$LIMIT_FALLBACK_WAIT")} ))
+    mkdir -p "$STATE_DIR/agents"; echo "$fb_until" >"$STATE_DIR/agents/$R_AGENT.limit"
+    record_attempt "limit" "wait_secs=$(( fb_until - $(date +%s) ))"
+    rm -f "$out" "$txt" "$info"
+    iteration=$((iteration - 1))
+    loop_log "limit fallback: $R_AGENT limit until $(date -u -d "@$fb_until" '+%H:%M UTC' 2>/dev/null || date -u -r "$fb_until" '+%H:%M UTC' 2>/dev/null); waiting for Claude"
+    continue
+  fi
+
   # Account usage limit: not the step's fault and not a stall. Wait for the reset, retry the same step
   # (a half-done attempt is picked up like a timed-out one: loop/PROMPT.md dirty-tree rule).
-  if [ -z "$kill_outcome" ] && [ "$failed" = 1 ] && usage_limit_hit "$txt"; then
+  if [ "$limit_now" = 1 ]; then
     limit_waits=$((limit_waits + 1))
     if [ "$LIMIT_MAX_WAITS" -gt 0 ] && [ "$limit_waits" -gt "$LIMIT_MAX_WAITS" ]; then
       record_attempt "limit"
@@ -1640,16 +2173,24 @@ while :; do
       loop_log "usage limit still in force after $LIMIT_MAX_WAITS waits; stopping."
       exit 6
     fi
-    wait_s="$(limit_wait_seconds "$txt")"
+    case "$RUNG" in *:*) wait_s="${AL_SECS:-$(to_seconds "$LIMIT_FALLBACK_WAIT")}" ;; *) wait_s="$(limit_wait_seconds "$txt")" ;; esac
     record_attempt "limit" "wait_secs=$wait_s"
     rm -f "$out" "$txt" "$info"
     iteration=$((iteration - 1))
+    wait_of="$limit_waits"; [ "$LIMIT_MAX_WAITS" -gt 0 ] && wait_of="$limit_waits/$LIMIT_MAX_WAITS"
+    # a Claude limit with LOOP_LIMIT_FALLBACK set: the next attempts decide between the fallback and the wait
+    if [ -n "$LOOP_LIMIT_FALLBACK" ] && [ -z "$ASFX" ]; then
+      CLAUDE_WAIT_END=$(( $(date +%s) + wait_s )); CLAUDE_WAIT_OF="$wait_of"
+      continue
+    fi
     until_txt="$(date -u -d "@$(( $(date +%s) + wait_s ))" '+%H:%M UTC' 2>/dev/null || echo 'the reset')"
     wait_of="$limit_waits"; [ "$LIMIT_MAX_WAITS" -gt 0 ] && wait_of="$limit_waits/$LIMIT_MAX_WAITS"
     loop_log "account usage limit reached; waiting $(( (wait_s + 59) / 60 )) min (until $until_txt), then retrying step ${next_step:-?} (wait $wait_of)."
     wait_end=$(( $(date +%s) + wait_s ))
     wait_state_set usage "$wait_end" "usage limit"
+    notify_wait usage_wait "$wait_s" "$wait_end"
     while [ "$(date +%s)" -lt "$wait_end" ]; do
+      schedule_due
       { [ -f "$STOP_FILE" ] || [ "$stop_signal" -eq 1 ]; } && break
       sleep 15
     done
@@ -1665,6 +2206,10 @@ while :; do
     if grep -qE '^[[:space:]]*LOOP_ENV_FAULT[[:space:]]*$' "$txt"; then
       ENV_KIND=worker; ENV_DETAIL="worker reported LOOP_ENV_FAULT, see loop/PROGRESS.md"
       ENV_PROBE="$(env_probe_of "$next_step")"; ENV_PROBE_STEP="$next_step"
+    elif [ "$rc" -eq 125 ] && [ -n "$AGENT_FAULT" ]; then
+      ENV_KIND=agent; ENV_DETAIL="$AGENT_FAULT"; loop_log "agent: $AGENT_FAULT"
+    elif [ -n "$ASFX" ] && { [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ]; }; then
+      ENV_KIND=agent; ENV_DETAIL="$R_AGENT unavailable (exit $rc, not installed or not runnable)"; loop_log "agent: $ENV_DETAIL"
     elif [ "$rc" -eq 125 ] && [ -n "$SANDBOX_LAUNCH_FAIL" ]; then
       ENV_KIND=sandbox; ENV_DETAIL="$SANDBOX_LAUNCH_FAIL"; SANDBOX_OK=""
     elif [ "$failed" = 1 ] && [ "$rc" -ne 124 ] && [ -n "$(sandbox_start_fault "$out")" ]; then
@@ -1677,10 +2222,18 @@ while :; do
       ENV_KIND=api; ENV_DETAIL="$(env_fault_text "$txt")"
     fi
   fi
+  if [ -n "$ENV_KIND" ] && [ "$FALLBACK_ATTEMPT" = 1 ] && [ "$ENV_KIND" = agent ]; then
+    # the fallback agent cannot run: the step waits for Claude (FEATURES § 6.5 guard 4, one try)
+    record_attempt "env_fault" "env_kind=$ENV_KIND"
+    rm -f "$out" "$txt" "$info"
+    mkdir -p "$STATE_DIR/fallback-skip"; : >"$STATE_DIR/fallback-skip/$next_step"
+    iteration=$((iteration - 1))
+    continue
+  fi
   if [ -n "$ENV_KIND" ]; then
     record_attempt "env_fault" "env_kind=$ENV_KIND"
     rm -f "$out" "$txt" "$info"
-    FORCE_RUNG="$RUNG"
+    FORCE_RUNG="$RUNG"; [ "$FALLBACK_ATTEMPT" = 1 ] && FORCE_RUNG=""
     iteration=$((iteration - 1))
     env_fault_wait "$ENV_KIND" "$ENV_DETAIL"
     continue
@@ -1713,15 +2266,27 @@ while :; do
     grep -qE "^- \[[x~]\] \*\*${next_step}\*\*" "$TASKS_FILE" && step_finished=1
   elif [ "$after_remaining" -lt "$remaining" ]; then step_finished=1; fi
   VERIFY_REC=(); VERIFY_REOPENED=0
+  # a fallback attempt runs with verification at least `commands` (FEATURES § 6.5 guard 3)
+  verify_save="$LOOP_VERIFY"; [ "$FALLBACK_ATTEMPT" = 1 ] && [ "$LOOP_VERIFY" != full ] && LOOP_VERIFY=commands
   if [ "$step_finished" = 1 ]; then verify_after_done; [ "$VERIFY_REOPENED" = 1 ] && step_finished=0
   else verify_after_done 0; fi
+  LOOP_VERIFY="$verify_save"
   read -r cnt last noprog waits conts <<<"$(attempt_get "$program" "$next_step")"
   if [ "$step_finished" = 1 ]; then
     record_attempt "done" ${VERIFY_REC[@]+"${VERIFY_REC[@]}"}
     attempt_put "$program" "$next_step" 0 -; interrupts_put "$program" "$next_step" 0
+    [ -n "$LOOP_LIMIT_FALLBACK" ] && rm -f "$STATE_DIR/fallback-skip/$next_step"
     case "$next_step" in *dx) ;; *) rm -f "$BASELINE_FILE" ;; esac   # a dx step shares its step's baseline
-    loop_log "step done: ${next_step:-?} [$program] — $(progress_of "$TASKS_FILE"), ${elapsed}s; next: $(grep -m1 '^- \[ \]' "$TASKS_FILE" | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*' || true)"
+    loop_log "step done: ${next_step:-?} [$program] — $(progress_of "$TASKS_FILE"), ${elapsed}s; next: $(grep -m1 '^- \[ \]' "$TASKS_FILE" | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*' || true)$ASFX"
+    schedule_due   # pause-after-step / stop-after-step fire right after the tick (stop_check below exits)
     trial_safety_check
+  elif [ "$FALLBACK_ATTEMPT" = 1 ]; then
+    # a fallback attempt that did not finish (or failed verification): one try only, no count, no escalation;
+    # the step waits for Claude and its next attempt runs on the planned Claude rung (FEATURES § 6.5)
+    record_attempt "fallback_failed" ${VERIFY_REC[@]+"${VERIFY_REC[@]}"} ${kill_outcome:+"kill_outcome=$kill_outcome"}
+    mkdir -p "$STATE_DIR/fallback-skip"; : >"$STATE_DIR/fallback-skip/$next_step"
+    loop_log "limit fallback: $next_step not finished on $RUNG; it waits for Claude (one try)$ASFX"
+    why=""
   else
     # Not ticked: a WAITING handoff (background job) keeps the rung; a turn-budget CONTINUE the worker
     # was told to make (hook state told=1, below LOOP_MAX_CONTINUES) gets a fresh session on the same

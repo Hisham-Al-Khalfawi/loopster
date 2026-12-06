@@ -91,7 +91,7 @@ class WriteAuthTest(ServerBase):
             self.assertEqual(f.read().strip(), new)
         if os.name != "nt":  # POSIX modes (Windows: profile ACL)
             self.assertEqual(stat.S_IMODE(os.stat(self.token_path).st_mode), 0o600)
-        self.assertEqual(self.post()[0].status, 403)  # the old token stops working at once
+        self.assertEqual(self.post()[0].status, 401)  # the old token stops working at once
         self.assertEqual(self.post(token=new)[0].status, 200)
 
     def test_charset_and_localhost_origin_accepted(self):
@@ -153,11 +153,12 @@ class WriteAuthTest(ServerBase):
             self.assertEqual(r.status, 400, body)
             self.assertFalse(json.loads(data)["ok"])
 
-    def test_403_bad_token_without_detail(self):
-        for token in (None, "wrong", TOKEN + "x", TOKEN[:-1], "é"):
+    def test_401_bad_token_without_detail(self):
+        for token in (None, "wrong", TOKEN + "x", TOKEN[:-1], "é", "lt1.t0000000.x"):
             r, data = self.post(token=token)
-            self.assertEqual(r.status, 403, token)
-            self.assertEqual(json.loads(data), {"ok": False, "error": "forbidden", "field": None})
+            self.assertEqual(r.status, 401, token)  # FEATURES § 13.3: 401 = the token itself is not valid
+            self.assertEqual(json.loads(data), {"ok": False, "error": "token needed" if token is None else
+                                                "bad token", "field": None})
             self.clock.now += 61  # keep the rate limit out of this test
 
     def test_checks_run_in_order(self):
@@ -176,7 +177,7 @@ class WriteAuthTest(ServerBase):
 
     def test_429_after_five_bad_tokens_for_60s(self):
         for _ in range(5):
-            self.assertEqual(self.post(token="bad")[0].status, 403)
+            self.assertEqual(self.post(token="bad")[0].status, 401)
             self.clock.now += 5
         r, data = self.post()  # valid token, still refused
         self.assertEqual(r.status, 429)
@@ -189,7 +190,7 @@ class WriteAuthTest(ServerBase):
 
     def test_bad_tokens_spread_over_more_than_a_minute_do_not_lock(self):
         for _ in range(8):
-            self.assertEqual(self.post(token="bad")[0].status, 403)
+            self.assertEqual(self.post(token="bad")[0].status, 401)
             self.clock.now += 16
         self.assertEqual(self.post()[0].status, 200)
 

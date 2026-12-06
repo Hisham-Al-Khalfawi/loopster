@@ -46,7 +46,7 @@ LOOP_LADDER="haiku-low sonnet-medium sonnet-high sonnet-xhigh opus-medium opus-h
 badrung=""
 while IFS= read -r r; do
   case " $LOOP_LADDER " in *" $r "*) ;; *) badrung="$badrung $r" ;; esac
-done < <(grep '^- \[ \] \*\*S' "$src" | sed -nE 's/.*\{[^}]*rung:[[:space:]]*([A-Za-z0-9-]+)[^}]*\}.*/\1/p')
+done < <(grep '^- \[ \] \*\*S' "$src" | sed -nE 's/.*\{[^}]*rung:[[:space:]]*([A-Za-z0-9._:/@+-]+)[^}]*\}.*/\1/p')
 [ -z "$badrung" ] || { echo "$src: rung(s) not on the ladder ($LOOP_LADDER):$badrung" >&2; exit 65; }
 untagged="$(grep '^- \[ \] \*\*S' "$src" | grep -v '{[^}]*rung:' | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*' | tr '\n' ' ')"
 [ -z "$untagged" ] || echo "note: steps without a {rung:…} tag run on $LOOP_DEFAULT_RUNG: $untagged" >&2

@@ -51,8 +51,9 @@ TOOLS = [
         ("header", "setup.sh"), ("header", "setup.ps1")]),
     ("uninstall: remove Loopster from this machine", [
         ("header", "uninstall.sh"), ("header", "uninstall.ps1")]),
+    ("loop-kit: the Loopster command (bash `loop-kit`, PowerShell `loop-kit.ps1`)", [
+        ("help", ["kit/engine/loopkit.py", "--help"])]),
     ("demo: try the dashboards without Claude", [
-        ("header", "kit/bin/loop-kit"), ("header", "kit/bin/loop-kit.ps1"),
         ("doc", "kit/demo/make_demo.py", "The demo builds"),
         ("help", ["kit/demo/make_demo.py", "build", "--help"]),
         ("help", ["kit/demo/make_demo.py", "run", "--help"]),

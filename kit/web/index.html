@@ -8,11 +8,15 @@
 <link rel="stylesheet" href="/app.css">
 <script src="/charts.js" defer></script>
 <script src="/drawer.js" defer></script>
+<script src="/alerts.js" defer></script>
+<script src="/editor.js" defer></script>
+<script src="/chat.js" defer></script>
+<script src="/tokens.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
 <header class="top">
-  <h1 class="brand">Loopster</h1>
+  <h1 class="brand">Loopster <span class="brand-ver" id="brand-ver" title="Loopster version — the kit that serves this page"></span></h1>
   <label class="field"><span class="field-label">Project</span>
     <select id="platform" aria-label="Project"></select></label>
   <span id="runner-dot" class="dot" aria-hidden="true"></span>
@@ -20,6 +24,10 @@
     <select id="tz" aria-label="Display time zone"></select></label>
   <span class="conn"><span id="conn-dot" class="dot dot-amber" aria-hidden="true"></span><span id="conn-text">connecting</span></span>
   <span id="updated" class="muted">not updated yet</span>
+  <button id="alert-sound" class="chip alert-sound" type="button" hidden>🔈 Click to enable sound</button>
+  <button id="alert-mute" class="chip alert-mute" type="button" aria-pressed="false" aria-label="Mute alert sounds and pop-ups">🔔</button>
+  <a id="hub-link" class="chip" href="/hub" hidden>🖧 Hosts</a>
+  <a id="sessions-link" class="chip" href="/sessions">Accounts and sessions</a>
   <span id="lock" class="lock"></span>
   <button id="ctl-open" class="chip ctl-open" type="button" aria-controls="ctl-drawer" aria-expanded="false">⚙ Controls<span id="ctl-badge" class="badge ctl-badge" hidden></span></button>
 </header>
@@ -30,6 +38,7 @@
   <section id="charts" class="panel" aria-label="Charts"></section>
   <section id="tree" class="panel" aria-label="Phases, topics and steps"></section>
   <section id="details" class="panel" aria-label="Details"></section>
+  <section id="chat" class="panel chat" aria-label="Chat"></section>
   <section id="timeline" class="panel g-timeline" aria-label="Timeline"></section>
   <section id="activity" class="panel g-activity" aria-label="Activity"></section>
   <section id="logs" class="panel" aria-label="Logs"></section>

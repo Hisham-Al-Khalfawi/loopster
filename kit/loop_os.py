@@ -269,6 +269,46 @@ def private_file(f):
         os.chmod(f, 0o600)
 
 
+_ACL_DIRS = set()   # folders that got their owner-only ACL in this process (Windows)
+
+
+def _icacls(argv):
+    """Run icacls; True on exit 0."""
+    import subprocess
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=20,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
+
+
+def owner_only(path, folder=False):
+    """Owner-only access to PATH. POSIX: chmod 0700 (FOLDER) or 0600. Windows: icacls, inheritance removed and
+    one full-control grant to the current user (a folder's grant is inherited by what it holds). True when set."""
+    if not IS_WINDOWS:
+        try:
+            os.chmod(path, 0o700 if folder else 0o600)
+            return True
+        except OSError:
+            return False
+    grant = user_name() + (":(OI)(CI)F" if folder else ":F")
+    return _icacls(["icacls", str(path), "/inheritance:r", "/grant:r", grant])
+
+
+def private_dir(d):
+    """mkdir -p D and make it owner-only (Windows: icacls once per process per folder). Returns D as a Path."""
+    d = Path(d)
+    d.mkdir(parents=True, exist_ok=True)
+    if not IS_WINDOWS:
+        owner_only(d, folder=True)
+        return d
+    key = os.path.normcase(os.path.abspath(str(d)))
+    if key not in _ACL_DIRS and owner_only(d, folder=True):
+        _ACL_DIRS.add(key)
+    return d
+
+
 def utf8_stdio(streams=None):
     """Windows: stdout/stderr that are pipes (not a console) write UTF-8, errors replaced. POSIX: no-op."""
     if not IS_WINDOWS:

@@ -29,6 +29,7 @@ KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if KIT not in sys.path:
     sys.path.insert(0, KIT)
 import loop_metrics as lm  # noqa: E402
+from engine.common import split_log_suffixes, rung_agent  # noqa: E402
 import status as S  # noqa: E402
 from dashboard import title_of  # noqa: E402
 
@@ -87,15 +88,16 @@ def _step_row(key, st, recs, running):
 
 def _program(loop_dir, key, slug, state, tasks_path, recs, cal, drung, prefix, current=None, vrecs=()):
     """One program: phases with annotated steps and its figures. `current` = (step id, rung) of the running
-    attempt (active program, runner active), else None. `vrecs` = its verifier-session records (kind: verify,
+    attempt, or a list of them in parallel mode (active program, runner active), else None. `vrecs` = its verifier-session records (kind: verify,
     FEATURES § 2.5): in tokens_total and cost only, never in attempts, pace or the token ratio."""
     _, steps = S.parse_tasks(tasks_path)
     S.annotate(loop_dir, steps, recs, cal, drung)
-    run_id = current[0] if current else None
-    if current and current[1]:
+    runs = list(current) if isinstance(current, list) else ([current] if current else [])
+    run_ids = {c[0] for c in runs}
+    for sid, rung in runs:
         for st in steps:
-            if st["id"] == run_id and current[1] not in st["rungs_tried"]:
-                st["rungs_tried"].append(current[1])
+            if rung and st["id"] == sid and rung not in st["rungs_tried"]:
+                st["rungs_tried"].append(rung)
     phases = [{"key": "%s#%d" % (key, i), "name": n, "context": c, "steps": []} for i, (n, c) in enumerate(phases_of(tasks_path))]
     loose = None  # steps above the first phase heading
     i = 0
@@ -108,7 +110,7 @@ def _program(loop_dir, key, slug, state, tasks_path, recs, cal, drung, prefix, c
             loose["steps"].append(_step_row(key, st, recs, False))
             continue
         i = j
-        phases[j]["steps"].append(_step_row(key, st, recs, st["id"] == run_id and not st["done"]))
+        phases[j]["steps"].append(_step_row(key, st, recs, st["id"] in run_ids and not st["done"]))
     phases = ([loose] if loose else []) + [p for p in phases if p["steps"]]
     e_s, a_s, e_t, a_t = S.pace_of(steps)
     left = [s for s in steps if not s["done"] and not s.get("deferred")]
@@ -159,8 +161,8 @@ def build_tree(loop_dir, runner_active=None, now=None):
 
     if has_active:
         active = bool(runner_active) if runner_active is not None else S.runner_active(loop_dir)
-        cur = S.read_kv(os.path.join(loop_dir, ".state", "current")) if active else None
-        current = (cur.get("step"), cur.get("rung")) if cur and cur.get("program") == active_slug else None
+        current = [(k.get("step"), k.get("rung")) for k in (S.running_kvs(loop_dir) if active else [])
+                   if k.get("program") == active_slug] or None
         recs, vrecs = _program_records(os.path.join(loop_dir, "metrics.jsonl"), active_slug)
         programs.append(_program(loop_dir, "active:%s" % active_slug, active_slug, "active",
                                  os.path.join(loop_dir, "TASKS.md"), recs, cal, drung, prefix, current, vrecs))
@@ -172,7 +174,7 @@ def build_tree(loop_dir, runner_active=None, now=None):
         tp = os.path.join(qdir, name)
         slug = S.parse_tasks(tp)[0] or re.sub(r"^\d{14}-|\.md$", "", name)
         programs.append(_program(loop_dir, "q:" + name[:-3], slug, "queued", tp, [], cal, drung, prefix))
-    return {"prefix": prefix, "programs": programs}
+    return {"prefix": prefix, "programs": programs, "next_scheduled": S.next_scheduled(loop_dir)}
 
 
 def count_build(tree, prefix=None):
@@ -390,12 +392,17 @@ def parse_log_line(line, program=None):
     text = m.group(2)
     ev = {"t": calendar.timegm(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")), "type": "other",
           "step": None, "program": program, "text": text}
-    a = _ACTIVE_RE.match(text)
+    core, sfx = split_log_suffixes(text)   # FEATURES § 11.2 rule 2: " · worker=w<n>" off before the 3.x patterns
+    if sfx.get("worker"):
+        ev["worker"] = sfx["worker"]
+    if sfx.get("agent"):
+        ev["agent"] = sfx["agent"]
+    a = _ACTIVE_RE.match(core)
     if a:
         ev["program"] = a.group(1)
         return ev
     for typ, rx in _EVENTS:
-        mm = rx.match(text)
+        mm = rx.match(core)
         if mm:
             ev["type"] = typ
             g = mm.groupdict()
@@ -568,12 +575,24 @@ def tokens_per_hour(records, now, hours=48):
     return [[h, b.get(h, 0)] for h in _hour_buckets(now, hours)]
 
 
+def rung_group_key(rung):
+    """Sort key of the mix charts (FEATURES § 6.7): grouped by agent (Claude first, then the others by name),
+    then by rung."""
+    a = rung_agent(rung)
+    return (a != "claude", a, rung or "")
+
+
 def mix_hourly(records, now, hours=48):
-    """CHARTS § 3 chart 10: {"hours": [hour start…], "rungs": {rung: [tokens per hour]}}, records by their own
-    (attempt) rung; per hour the rungs sum to tokens_per_hour."""
+    """CHARTS § 3 chart 10: {"hours": [hour start…], "rungs": {rung: [tokens per hour]}} (+ "agents": {rung: agent}
+    when another agent ran), records by their own (attempt) rung, grouped by agent, then rung; per hour the rungs
+    sum to tokens_per_hour."""
     hs = _hour_buckets(now, hours)
     g = _hourly(records, now, hours, by=lambda r: r.get("rung") or "untagged")
-    return {"hours": hs, "rungs": {k: [g[k].get(h, 0) for h in hs] for k in sorted(g)}}
+    keys = sorted(g, key=rung_group_key)
+    out = {"hours": hs, "rungs": {k: [g[k].get(h, 0) for h in hs] for k in keys}}
+    if any(rung_agent(k) != "claude" for k in keys):  # § 11.2 rule 5: Claude-only loops get no new key
+        out["agents"] = {k: rung_agent(k) for k in keys}
+    return out
 
 
 # ---- chart series (CHARTS § 3, § 3.1; S005) ----------------------------------------------------------------
@@ -582,6 +601,25 @@ HIST_EDGES = [0, 2, 4, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 60, None]  # minute
 PACE_WINDOW = 10      # rolling pace: last 10 timed done steps
 PACE_FIRST = 3        # first rolling point after 3 steps
 ACTIVITY_DAYS = 28    # activity heatmap: at most the last 28 days
+
+
+def step_attempts(loop_dir, program, step_id):
+    """Step details (FEATURES § 6.7): one row per attempt record of `step_id` in the program's metrics, in file
+    order, with its agent (absent = claude), fallback marker, cost (None for cost_source=none) and outcome."""
+    path = _metrics_path(loop_dir, program)
+    out = []
+    for r in lm.load_records([path]) if path else []:
+        if r.get("program") != program.get("slug") or r.get("step") != step_id:
+            continue
+        src = r.get("cost_source") or "reported"
+        c = r.get("cost_usd")
+        out.append({"attempt": S.to_int(r.get("attempt")) or 1, "rung": r.get("rung"),
+                    "agent": r.get("agent") or rung_agent(r.get("rung")), "fallback": r.get("fallback") is True,
+                    "outcome": r.get("outcome"), "started": S.to_int(r.get("started")), "ended": S.to_int(r.get("ended")),
+                    "secs": r.get("secs"), "tokens": r.get("tokens_total"), "cost_source": src,
+                    "cost": None if src == "none" or not isinstance(c, (int, float)) else c,
+                    "worker": r.get("worker"), "verify": r.get("verify")})
+    return out
 
 
 def _timed_by_end(steps):
@@ -727,7 +765,7 @@ def aggregates(tree, loop_dir, now=None, projected_finish=None, prefix=None, rec
         "tokens_per_hour": tokens_per_hour(records, now),
         "pace_per_program": [{"key": p["key"], "slug": p["slug"], "state": p["state"], "pace": p["figures"]["pace"],
                               "token_ratio": p["figures"]["token_ratio"]} for p in build if p["figures"]["pace"]],
-        "model_mix": [mix[k] for k in sorted(mix)],
+        "model_mix": [mix[k] for k in sorted(mix, key=rung_group_key)],
         "phase_expected_actual": [{"key": ph["key"], "name": ph["name"], "n": ph["n"], "expected_secs": ph["expected_secs"],
                                    "actual_secs": ph["actual_secs"]} for ph in (running["per_phase"] if running else [])],
         "phase_completion": phase_completion(build),
@@ -753,12 +791,23 @@ SLOW_MIN = 3   # a series with fewer timed done steps takes the build's pace (CH
 BAND_MIN = 4   # no p25-p75 band with fewer timed done steps
 
 
+def running_attempts(loop_dir, program):
+    """`/api/tree` `running` (FEATURES § 5.7): [{step, worker, rung, started, attempt}] of the program's running
+    attempts, oldest first (one per worker in parallel mode; worker None when serial). The caller checks the
+    runner is active."""
+    return [{"step": k.get("step"), "worker": k.get("worker"), "rung": k.get("rung"),
+             "started": S.to_int(k.get("started")), "attempt": S.to_int(k.get("attempt")) or 1}
+            for k in S.running_kvs(loop_dir) if k.get("program") == program]
+
+
 def current_attempt(loop_dir, tree):
     """{"key": step key, "started": epoch} of the running step of the tree (from .state/current), else None."""
-    run = next((s for p in tree["programs"] for s in _steps_of(p) if s["state"] == "running"), None)
-    if not run:
+    runs = [s for p in tree["programs"] for s in _steps_of(p) if s["state"] == "running"]
+    if not runs:
         return None
     kv = S.read_kv(os.path.join(loop_dir, ".state", "current")) or {}
+    # parallel mode: .state/current names the oldest running step; take that one, not the first in file order
+    run = next((s for s in runs if s["id"] == kv.get("step")), runs[0])
     return {"key": run["key"], "started": S.to_int(kv.get("started"))}
 
 
@@ -1100,9 +1149,10 @@ def _metrics_path(loop_dir, program):
 
 def timeline_payload(loop_dir, tree, key, events=None, now=None, lo=None, hi=None, cap=TIMELINE_CAP):
     """Step-attempt intervals for the Gantt (CHARTS § 5.3). key "build": one lane per program of the build;
-    a program key: one lane per `## ` topic. attempts [lane, start, end, rung, outcome, attempt n, step id]
-    from the metrics records (started, ended), plus the running attempt (end None, outcome "running"),
-    sorted by start; those overlapping [lo, hi]; at most `cap`, newest kept (`capped`). `events` = the typed
+    a program key: one lane per `## ` topic. attempts [lane, start, end, rung, outcome, attempt n, step id
+    (, worker: parallel mode, FEATURES § 5.7)] from the metrics records (started, ended), plus the running attempt (end None, outcome "running"),
+    sorted by start; those overlapping [lo, hi]; at most `cap`, newest kept (`capped`); `workers` = the worker
+    ids seen (the Gantt's sub-lanes; [] when serial). `events` = the typed
     loop.log events (None: read loop/loop.log). KeyError on an unknown key."""
     now = int(time.time()) if now is None else int(now)
     if key == "build":
@@ -1123,14 +1173,13 @@ def timeline_payload(loop_dir, tree, key, events=None, now=None, lo=None, hi=Non
             if lane is None or not start:
                 continue
             rows.append([lane, start, S.to_int(r.get("ended")), r.get("rung"), r.get("outcome"),
-                         S.to_int(r.get("attempt")) or 1, r.get("step")])
-    kv = S.read_kv(os.path.join(loop_dir, ".state", "current")) or {}
-    run = next((s for p in progs for s in _steps_of(p) if s["state"] == "running"), None)
-    if run and S.to_int(kv.get("started")):
-        lane = lane_of.get((kv.get("program"), run["id"]))
-        if lane is not None and kv.get("step") == run["id"]:
+                         S.to_int(r.get("attempt")) or 1, r.get("step")] + ([r["worker"]] if r.get("worker") else []))
+    run_ids = {s["id"] for p in progs for s in _steps_of(p) if s["state"] == "running"}
+    for kv in S.running_kvs(loop_dir) if run_ids else []:
+        lane = lane_of.get((kv.get("program"), kv.get("step")))
+        if lane is not None and kv.get("step") in run_ids and S.to_int(kv.get("started")):
             rows.append([lane, S.to_int(kv["started"]), None, kv.get("rung"), "running",
-                         S.to_int(kv.get("attempt")) or 1, run["id"]])
+                         S.to_int(kv.get("attempt")) or 1, kv["step"]] + ([kv["worker"]] if kv.get("worker") else []))
     rows = [a for a in rows if (lo is None or (a[2] or now) >= lo) and (hi is None or a[1] <= hi)]
     rows.sort(key=lambda a: (a[1], a[6]))
     capped = len(rows) > cap
@@ -1139,4 +1188,5 @@ def timeline_payload(loop_dir, tree, key, events=None, now=None, lo=None, hi=Non
     if events is None:
         events = read_log(os.path.join(loop_dir, "loop.log"))[0]
     return {"key": key, "now": now, "lanes": lanes, "attempts": rows, "capped": capped,
+            "workers": sorted({a[7] for a in rows if len(a) > 7}, key=lambda w: (len(w), w)),
             "waits": waits(events, now, lo, hi)}

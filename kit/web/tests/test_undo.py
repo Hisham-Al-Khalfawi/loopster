@@ -13,6 +13,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_requests import KIT, Fixture, git  # noqa: E402
 import controls  # noqa: E402
+from slowmark import slow  # noqa: E402  (run.py skips it unless --all or --slow)
 
 
 def A(a, z=0):
@@ -128,6 +129,7 @@ class UndoApplyTests(UndoFixture):
         self.assertEqual(sorted(git(self.repo, "diff", "--name-only", "HEAD~1", "HEAD", "--", "src").split()),
                          plan["files"])
 
+    @slow
     def test_second_undo_reverts_only_new_commits(self):
         self.do_s001()
         self.undo("S001")
@@ -160,6 +162,7 @@ class UndoApplyTests(UndoFixture):
         self.assertEqual(self.state(), before)
         self.assertTrue((self.loop / ".state" / "requests" / "failed" / (req["id"] + ".json")).is_file())
 
+    @slow
     def test_cli_plan_and_refusal_exit_codes(self):
         self.do_s001()
         cli = [sys.executable, "-B", str(KIT / "controls.py"), "--loop-dir", str(self.loop)]

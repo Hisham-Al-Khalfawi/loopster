@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Loopster — hosts</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/sessions.js" defer></script>
+<script src="/drawer.js" defer></script>
+<script src="/editor.js" defer></script>
+<script src="/hub.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <h1 class="brand">Loopster <span class="brand-ver" id="brand-ver" title="Loopster version — the kit that serves this page"></span></h1>
+  <span class="hub-title">Hosts</span>
+  <span class="conn"><span id="conn-dot" class="dot dot-amber" aria-hidden="true"></span><span id="conn-text">connecting</span></span>
+  <span id="updated" class="muted">not updated yet</span>
+  <span id="hub-lock" class="lock" aria-label="Write token"></span>
+  <a class="chip" href="/">This machine's dashboard</a>
+</header>
+<main>
+  <p id="hub-ro" class="hub-ro" role="note">Hosts are read-only unless both this hub and the remote machine allow control; each card shows its level.</p>
+  <p id="notice" class="notice" hidden></p>
+  <section id="hub-overview" aria-label="Hosts overview">
+    <section id="hub-chart" class="panel" aria-label="Progress across hosts"></section>
+    <section id="hub-hosts" class="cards hub-hosts" aria-label="Hosts"></section>
+  </section>
+  <section id="hub-detail" class="panel" aria-label="Project on a host" hidden></section>
+</main>
+<footer class="foot muted">The hub reads each host over SSH. Remote values are shown as plain text.</footer>
+</body>
+</html>

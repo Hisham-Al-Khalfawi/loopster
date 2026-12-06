@@ -42,7 +42,8 @@ fi
 
 mkdir -p "$loop"
 files=(lib.sh run_loop.sh start.sh watchdog.sh autostart.sh new_program.sh detach.sh waitpid.sh turn_budget.sh loop_metrics.py loop_os.py lean_settings.py status.py dashboard.py controls.py loop_config.py upgrade_helper.sh PROMPT.md PROGRESS.template.md
-       TASKS.template.md models.conf.template engine/__init__.py engine/common.py engine/sandbox.py engine/verify.py engine/plan_lint.py engine/plan_review.py VERIFY_PROMPT.md)
+       TASKS.template.md models.conf.template engine/__init__.py engine/common.py engine/sandbox.py engine/verify.py engine/plan_lint.py engine/plan_review.py engine/schedule.py engine/worktrees.py engine/fallback.py engine/notify.py engine/scheduled.py
+       engine/agents/__init__.py engine/agents/base.py engine/agents/claude.py engine/agents/cli.py engine/agents/codex.py engine/agents/gemini.py engine/agents/custom.py VERIFY_PROMPT.md)
 execs=(run_loop.sh start.sh watchdog.sh autostart.sh new_program.sh detach.sh waitpid.sh turn_budget.sh loop_metrics.py loop_os.py lean_settings.py status.py dashboard.py controls.py loop_config.py upgrade_helper.sh)
 # Installed kit version (kit 3.7): the version gate of the controls reads it. The installed kit holds
 # VERSION next to this script; the source tree holds it one level up.
@@ -52,7 +53,7 @@ for v in "$KIT/VERSION" "$KIT/../VERSION"; do [ -f "$v" ] && { kv="$v"; break; }
 # into place, so a copy that fails (a missing or unreadable kit file) leaves the old kit whole.
 stage="$loop/.state/kit-new"
 trap 'rm -rf "$stage"; start_unlock' EXIT
-rm -rf "$stage"; mkdir -p "$stage/engine" "$loop/engine"
+rm -rf "$stage"; mkdir -p "$stage/engine/agents" "$loop/engine/agents"
 for f in "${files[@]}"; do cp "$KIT/$f" "$stage/$f"; done
 for f in "${execs[@]}"; do chmod +x "$stage/$f"; done
 # The PowerShell set (kit 4.0, WINDOWS.md 2.1): one loop/ serves every OS. Installed kit: next to this script;
@@ -93,8 +94,8 @@ if ! grep -qs '^# --- autonomous loop runtime files ---$' "$gi" && ! grep -qs '^
     printf '%s\n' '# --- autonomous loop runtime files ---' '/loop/*.log' '/loop/*.pid' '/loop/.lock' '/loop/.lock.d/' '/loop/.pushguard' '/loop/queue/'
   } >>"$gi"
 fi
-# Kit 2.0 runtime files (added to older installs too). Archived programs keep their metrics.jsonl in git.
-for entry in '/loop/metrics.jsonl' '/loop/.state/' '/loop/__pycache__/'; do
+# Kit 2.0 runtime files (added to older installs too; kit 4.1 adds the worktrees of parallel steps). Archived programs keep their metrics.jsonl in git.
+for entry in '/loop/metrics.jsonl' '/loop/.state/' '/loop/__pycache__/' '/loop/.worktrees/'; do
   if ! grep -qxF "$entry" "$gi"; then
     { [ -s "$gi" ] && [ -n "$(tail -c1 "$gi")" ] && echo; printf '%s\n' "$entry"; } >>"$gi"
   fi

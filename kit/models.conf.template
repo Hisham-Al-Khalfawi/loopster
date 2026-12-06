@@ -6,6 +6,10 @@
 # else LOOP_DEFAULT_RUNG. When an attempt ends without the step ticked (no progress, handoff, safety-cap
 # kill), the next attempt runs one rung higher (LOOP_ESCALATE=1). A WAITING handoff keeps its rung.
 # `max` effort is deliberately not on the ladder: it is never chosen automatically.
+# Other coding agents (kit 4.1): a rung may also be <agent>:<model>[-<effort>], for example
+# codex:gpt-6.2-sol-medium, gemini:flash or local:qwen3-coder:30b (no prefix = claude, so every rung above keeps
+# its meaning). Agents are defined only in the machine file <kit home>/agents.conf, never in a repository.
+# Keep the ladder Claude-only unless you mean to run steps on another agent.
 #
 # Owner controls (kit 3.7): this file is the committed baseline. loop/controls.py (`set KEY VALUE`,
 # `unset KEY`, `show`; or loop/start.sh --controls) writes an overlay, loop/.state/controls.json

@@ -78,6 +78,14 @@ ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
 VERIFY_MARKS = {"pass": "✓", "unchecked": "?", "fail": "✗", "error": "!"}
 
 
+def work_secs(r):
+    """status.py work_secs: a limit/env-fault record with no tokens is a failed launch during a wait, not work."""
+    secs = r.get("secs") or 0
+    if r.get("outcome") in ("limit", "limit_fable", "env_fault") and not r.get("tokens_total"):
+        return 0
+    return secs
+
+
 def verify_marks(rows):
     out = []
     for r in rows:
@@ -248,6 +256,18 @@ def wait_text(st):
     return "waiting: %s" % w
 
 
+def sched_text(st):
+    """The next scheduled control (kit 4.1, FEATURES § 12.6) from status.py's `controls.next_scheduled`, its time in
+    the display zone; None while no rule is pending."""
+    ns = (st.get("controls") or {}).get("next_scheduled")
+    if not isinstance(ns, dict) or not ns.get("text"):
+        return None
+    text = ns["text"]
+    if isinstance(ns.get("at"), int) and ns.get("args"):
+        text = text.replace(ns["args"], at(ns["at"]).strip(), 1)
+    return "next scheduled: " + text
+
+
 def title_of(slug, prefix):
     """'fp3-t01-feature-cleanup' -> 'T01 · Feature cleanup'; other slugs -> words."""
     rest = slug[len(prefix):] if prefix and slug.startswith(prefix) else slug
@@ -285,6 +305,46 @@ def read_plan_usage():
         return None
 
 
+RUNG_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "minimal")  # engine/common.py LABEL_EFFORTS
+
+
+def rung_text(rung, fallback=False):
+    """A rung as shown (FEATURES § 6.7; twin of engine/common.py rung_label, kept here so the dashboard runs on any
+    loop): 'opus-high' -> 'opus · high'; 'codex:gpt-6.2-sol-high' -> 'codex: gpt-6.2-sol · high'; a limit
+    fallback attempt ends ' · fallback'."""
+    rung = str(rung or "")
+    agent, sep, rest = rung.partition(":")
+    if not sep:
+        text = rung.replace("-", " · ")
+    else:
+        model, dash, effort = rest.rpartition("-")
+        text = "%s: %s" % (agent, "%s · %s" % (model, effort) if dash and model and effort in RUNG_EFFORTS else rest)
+    return text + (" · fallback" if fallback else "")
+
+
+def is_fallback(kv):
+    """A running attempt (status.py `fallback`, or `.state/current` fallback=1) or metrics row (fallback: true)."""
+    return kv.get("fallback") in (True, 1, "1", "true")
+
+
+def running_lines(st, now, lab, room=80):
+    """Parallel mode (FEATURES § 5.7): one line per running step after the first, each with its worker, rung
+    and own clock against its expected time. [] when at most one step runs (the serial frame is unchanged)."""
+    run = st.get("running") or []
+    if len(run) < 2:
+        return []
+    out = [lab("   Running at once") + dim("%d steps, one per worker" % len(run))]
+    for c in run:
+        el = max(0, now - (c.get("started") or now))
+        est = c.get("est_secs") or 0
+        name = "%s · %s" % (c.get("id", "?"), c.get("name") or c.get("title") or "")
+        out.append(lab("   " + (c.get("worker") or "?")) + paint(name[:max(10, room - 30)], C["step"])
+                   + "  " + paint(clock(el), C["step_clock"])
+                   + dim("  of ~%s · %s · attempt %s" % (span(est), rung_text(c.get("rung"), is_fallback(c)),
+                                                       c.get("attempt", "1"))))
+    return out
+
+
 def token_lines(st, rows, all_rows, plan, now, lab, vrows=(), all_vrows=()):
     """The TOKENS section: spend, plan limits, expected need, efficiency, rate and mix. `vrows`/`all_vrows`:
     the verifier-session records (kind: verify, FEATURES § 2.5) beside `rows`/`all_rows` (attempts): counted in
@@ -292,7 +352,7 @@ def token_lines(st, rows, all_rows, plan, now, lab, vrows=(), all_vrows=()):
     out = [paint("TOKENS  (loop sessions; input + output + cache writes + cache reads)", HEAD)]
     b = st.get("build") or {}
     cur = st.get("current") or {}
-    live = cur.get("tokens_so_far") or 0
+    live = sum((c.get("tokens_so_far") or 0) for c in (st.get("running") or [cur]))
     spend, all_spend = list(rows) + list(vrows), list(all_rows) + list(all_vrows)
     spent = sum((r.get("tokens_total") or 0) for r in spend) + live
     cost = sum((r.get("cost_usd") or 0) for r in spend)
@@ -572,6 +632,25 @@ def footer(lines, now, read_at, err, width, keys):
     return lines
 
 
+def loopster_version():
+    """Version of the Loopster code running this file: VERSION or KIT_VERSION beside it (<kit home>, a
+    platform's loop/), else the source tree's VERSION one folder up. None when no file says."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.path.join(here, "VERSION"), os.path.join(here, "KIT_VERSION"),
+                 os.path.join(os.path.dirname(here), "VERSION")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                v = f.read(40).strip()
+            if v:
+                return v
+        except OSError:
+            continue
+    return None
+
+
+LOOPSTER_VERSION = loopster_version()
+
+
 def render(data, now, width, height=None, view="main", skip=0):
     """One frame. height: terminal rows (the pending list fills what is left), None = list every step.
 
@@ -580,7 +659,8 @@ def render(data, now, width, height=None, view="main", skip=0):
     st, rows, err, read_at = data.snapshot()
     lines = []
     hdr = "%s LOOP MONITOR" % data.name
-    lines.append(paint(hdr, HEAD) + "   " + dim(at(now, seconds=True)))
+    ver = dim("  Loopster v%s" % LOOPSTER_VERSION) if LOOPSTER_VERSION else ""  # next to the title
+    lines.append(paint(hdr, HEAD) + ver + "   " + dim(at(now, seconds=True)))
     if st is None:
         lines.append("")
         lines.append(err and paint("Cannot read the loop: " + err, BAD) or dim("Reading the loop…"))
@@ -607,6 +687,9 @@ def render(data, now, width, height=None, view="main", skip=0):
         extras.append(paint(wt, WARN))
     if st.get("deferred_count"):
         extras.append(paint("%d deferred" % st["deferred_count"], WARN))
+    stx = sched_text(st)
+    if stx:
+        extras.append(paint(stx, WARN))
     lines.append(state + ("   " + "   ".join(extras) if extras else ""))
     lines.append(dim("─" * min(width, 100)))
 
@@ -629,7 +712,8 @@ def render(data, now, width, height=None, view="main", skip=0):
     sd, stot = st.get("steps_done") or 0, st.get("steps_total") or 1
     lines.append(paint("PROGRAM", HEAD))
     lines.append(lab("1  Program") + paint(("#%d of %d  " % (number, total_progs) + title_of(slug, data.build_prefix))[:room], C["program"]))
-    prog_work = sum((r.get("secs") or 0) for r in prog_rows) + ((now - cur["started"]) if cur and cur.get("started") else 0)
+    live_work = sum(now - c["started"] for c in (st.get("running") or ([cur] if cur else [])) if c.get("started"))
+    prog_work = sum(work_secs(r) for r in prog_rows) + live_work
     known = bool(prog_rows or (cur and cur.get("started")))  # no metrics yet: no start time to count from
     if not known:
         lines.append(lab("2  Program time (wall clock)") + dim("– (no step metrics yet)"))
@@ -645,8 +729,8 @@ def render(data, now, width, height=None, view="main", skip=0):
     lines.append(paint("STEP", HEAD))
     if cur:
         name = "%s · %s" % (cur.get("id", "?"), cur.get("name") or cur.get("title") or "")
-        rung = (cur.get("rung") or "").replace("-", " · ")
-        earlier = sum((r.get("secs") or 0) for r in prog_rows if r.get("step") == cur.get("id"))
+        rung = rung_text(cur.get("rung"), is_fallback(cur))
+        earlier = sum(work_secs(r) for r in prog_rows if r.get("step") == cur.get("id"))
         step_secs = earlier + (now - (cur.get("started") or now))
         est = cur.get("est_secs") or 0
         lines.append(lab("5  Step") + paint(name[:room], C["step"]))
@@ -656,6 +740,7 @@ def render(data, now, width, height=None, view="main", skip=0):
         over = est and step_secs > est
         lines.append(lab("6  Step time") + paint(clock(step_secs), C["step_clock"]) + (dim("   over expected") if over else ""))
         lines.append(lab("7  Step expected time") + paint(span(est), C["step_exp"]) + "  " + bar(step_secs / est if est else 0, 20, C["step_exp"]))
+        lines.extend(running_lines(st, now, lab, room))
     else:
         nxt = rem_list[0] if rem_list else None
         lines.append(lab("5  Step") + dim(("between steps" + (" — next %s · %s" % (nxt.get("id"), nxt.get("name", "")) if nxt else ""))[:room]))
@@ -663,13 +748,17 @@ def render(data, now, width, height=None, view="main", skip=0):
         marks = verify_marks([last]) if last else ""
         if marks:
             lines.append(lab("") + dim("last attempt %s: verify %s" % (last.get("step", "?"), marks)))
+        if last and (last.get("agent") or is_fallback(last)):  # FEATURES § 6.7: a non-Claude or fallback attempt
+            lines.append(lab("") + dim(("last attempt %s on %s · %s" % (
+                last.get("step", "?"), rung_text(last.get("rung"), is_fallback(last)),
+                last.get("outcome") or "?"))[:room]))
         lines.append(lab("6  Step time") + dim("–"))
         lines.append(lab("7  Step expected time") + (paint(span(nxt.get("est_secs") or 0), C["step_exp"]) if nxt else dim("–")))
     lines.append("")
 
     # Whole build.
     build_start = min([r["started"] for r in rows if r.get("started")] or [prog_start])
-    work = sum((r.get("secs") or 0) for r in rows) + ((now - cur["started"]) if cur and cur.get("started") else 0)
+    work = sum(work_secs(r) for r in rows) + live_work
     exp_left = b.get("expected_secs_left") or 0
     proj_left = b.get("projected_secs_left")
     proj_finish = b.get("projected_finish")

@@ -1,0 +1,387 @@
+"""`loop-kit doctor` (kit/engine/doctor.py, FEATURES § 8.2) against a faked machine: tools, versions,
+Claude Code sign-in without a model call, port, config, secrets files, platforms, autostart, exit code."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(KIT / "engine"))
+import doctor  # noqa: E402
+
+VERSIONS = {"bash": "GNU bash, version 5.2.1", "git": "git version 2.43.0", "node": "v20.1.0",
+            "claude": "2.1.400 (Claude Code)", "pwsh": "7.4.1"}
+
+
+class FakeMachine:
+    """which/run fakes: TOOLS present on PATH; RUN records every argv."""
+
+    def __init__(self, tools=("bash", "git", "node", "tmux", "flock", "timeout", "claude"), auth=True,
+                 auth_cmd=True, versions=None):
+        self.tools = set(tools)
+        self.auth, self.auth_cmd = auth, auth_cmd
+        self.versions = dict(VERSIONS, **(versions or {}))
+        self.calls = []
+
+    def which(self, name):
+        return f"/usr/bin/{name}" if name in self.tools else None
+
+    def run(self, argv, timeout=20, env=None):
+        self.calls.append(list(argv))
+        exe = os.path.basename(argv[0])
+        if exe == "claude" and argv[1:] == ["--help"]:
+            return 0, "Usage: claude [options]\nCommands:\n  auth  manage sign-in\n" if self.auth_cmd else "Usage"
+        if exe == "claude" and argv[1:] == ["auth", "status"]:
+            return (0, "Logged in as demo@example.com") if self.auth else (1, "Not logged in")
+        if exe in self.versions:
+            return 0, self.versions[exe]
+        if exe == "git" and "rev-parse" in argv:
+            return 1, "not a git repository"
+        return 1, ""
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.kit_home = self.home / "kit"
+        self.kit_home.mkdir()
+
+    def doctor(self, machine=None, os_name="linux", environ=None, py=(3, 12, 1), port_free=True, kit_server=False,
+               platforms=(), free_mb=50000, crontab=""):
+        m = machine or FakeMachine()
+        env = doctor.Env(os_name=os_name, environ=dict({"LOOP_KIT_HOME": str(self.kit_home),
+                                                        "CLAUDE_CONFIG_DIR": str(self.home / "claude")},
+                                                       **(environ or {})))
+        env.which, env.run = m.which, m.run
+        env.bind = lambda port: port_free
+        env.kit_server = lambda port: kit_server
+        env.disk_free_mb = lambda path: free_mb
+        env.py_version = py
+        env.platforms = list(platforms)
+        env.crontab = crontab
+        self.machine = m
+        self.results = doctor.Doctor(env).run_all()
+        return {r["check"]: r for r in self.results}
+
+    def status(self, by, check):
+        return by[check]["status"]
+
+
+class ToolChecks(Base):
+    def test_healthy_linux_machine_exits_0(self):
+        by = self.doctor()
+        self.assertEqual(doctor.exit_code(self.results), 0, doctor.render(self.results))
+        for c in ("shell", "git", "python", "node", "tmux", "flock", "timeout", "claude code", "claude sign-in",
+                  "web port"):
+            self.assertEqual(self.status(by, c), "ok", c)
+            self.assertIsNone(by[c]["fix"])
+
+    def test_missing_runner_tool_fails_with_os_fix(self):
+        by = self.doctor(FakeMachine(tools=("bash", "git", "node", "flock", "timeout", "claude")))
+        self.assertEqual(self.status(by, "tmux"), "FAIL")
+        self.assertIn("apt install", by["tmux"]["fix"])
+        self.assertEqual(doctor.exit_code(self.results), 1)
+        by = self.doctor(FakeMachine(tools=("bash", "git", "node", "flock", "claude")), os_name="macos")
+        self.assertIn("brew install", by["tmux"]["fix"])
+
+    def test_macos_accepts_gtimeout(self):
+        by = self.doctor(FakeMachine(tools=("bash", "git", "node", "tmux", "flock", "gtimeout", "claude")),
+                         os_name="macos")
+        self.assertEqual(self.status(by, "timeout"), "ok")
+
+    def test_old_git_and_python_fail(self):
+        by = self.doctor(FakeMachine(versions={"git": "git version 2.20.1"}), py=(3, 8, 10))
+        self.assertEqual(self.status(by, "git"), "FAIL")
+        self.assertEqual(self.status(by, "python"), "FAIL")
+        self.assertIn("python3", by["python"]["fix"])
+
+    def test_node_missing_is_only_a_warning(self):
+        by = self.doctor(FakeMachine(tools=("bash", "git", "tmux", "flock", "timeout", "claude")))
+        self.assertEqual(self.status(by, "node"), "warn")
+        self.assertTrue(by["node"]["fix"])
+        self.assertEqual(doctor.exit_code(self.results), 0)
+
+    def test_windows_needs_pwsh_and_git_bash_and_skips_runner_tools(self):
+        by = self.doctor(FakeMachine(tools=("git", "node", "claude")), os_name="windows")
+        self.assertEqual(self.status(by, "shell"), "FAIL")
+        self.assertEqual(by["shell"]["fix"], "winget install Microsoft.PowerShell")
+        self.assertEqual(self.status(by, "git bash"), "FAIL")
+        self.assertNotIn("tmux", by)
+        by = self.doctor(FakeMachine(tools=("pwsh", "bash", "git", "node", "claude")), os_name="windows")
+        self.assertEqual(self.status(by, "shell"), "ok")
+
+    def test_windows_store_python_stub_fails(self):
+        m = FakeMachine(tools=("pwsh", "bash", "git", "node", "claude"))
+        env = doctor.Env(os_name="windows", environ={"LOOP_KIT_HOME": str(self.kit_home)})
+        env.which, env.run = m.which, m.run
+        env.py_exe = r"C:\Users\demo\AppData\Local\Microsoft\WindowsApps\python.exe"
+        d = doctor.Doctor(env)
+        d.check_python()
+        self.assertEqual(d.results[0]["status"], "FAIL")
+        self.assertIn("Store", d.results[0]["detail"])
+
+
+class ClaudeChecks(Base):
+    def test_not_installed(self):
+        by = self.doctor(FakeMachine(tools=("bash", "git", "node", "tmux", "flock", "timeout")))
+        self.assertEqual(self.status(by, "claude code"), "FAIL")
+        self.assertIn("npm install -g @anthropic-ai/claude-code", by["claude code"]["fix"])
+
+    def test_too_old(self):
+        by = self.doctor(FakeMachine(versions={"claude": "2.0.5 (Claude Code)"}))
+        self.assertEqual(self.status(by, "claude code"), "FAIL")
+
+    def test_signed_out_by_auth_status(self):
+        by = self.doctor(FakeMachine(auth=False))
+        self.assertEqual(self.status(by, "claude sign-in"), "FAIL")
+        self.assertIn("/login", by["claude sign-in"]["fix"])
+
+    def test_no_auth_command_falls_back_to_files_and_never_runs_a_prompt(self):
+        m = FakeMachine(auth_cmd=False)
+        by = self.doctor(m)
+        self.assertEqual(self.status(by, "claude sign-in"), "FAIL")
+        # only --version and --help were run on claude: nothing that could start a session
+        claude_calls = [c[1:] for c in m.calls if os.path.basename(c[0]) == "claude"]
+        self.assertEqual(sorted(map(tuple, claude_calls)), [("--help",), ("--version",)])
+        creds = self.home / "claude" / ".credentials.json"
+        creds.parent.mkdir()
+        creds.write_text("{}")
+        by = self.doctor(FakeMachine(auth_cmd=False))
+        self.assertEqual(self.status(by, "claude sign-in"), "ok")
+        by = self.doctor(FakeMachine(auth_cmd=False), environ={"ANTHROPIC_API_KEY": "demo-key"})
+        self.assertEqual(self.status(by, "claude sign-in"), "ok")
+        self.assertNotIn("demo-key", json.dumps(self.results))
+
+
+class MachineFiles(Base):
+    def test_port_from_config_env_busy_by_other_program_warns(self):
+        (self.kit_home / "config.env").write_text("LOOP_WEB_PORT=8799\n")
+        seen = []
+        m = FakeMachine()
+        env = doctor.Env(os_name="linux", environ={"LOOP_KIT_HOME": str(self.kit_home)})
+        env.which, env.run, env.crontab = m.which, m.run, ""
+        env.bind = lambda port: seen.append(port) or False
+        env.kit_server = lambda port: False
+        d = doctor.Doctor(env)
+        d.check_port()
+        self.assertEqual(seen, [8799])
+        self.assertEqual(d.results[0]["status"], "warn")
+        self.assertIn("LOOP_WEB_PORT", d.results[0]["fix"])
+
+    def test_port_held_by_kit_server_is_ok(self):
+        by = self.doctor(port_free=False, kit_server=True)
+        self.assertEqual(self.status(by, "web port"), "ok")
+
+    def test_bad_config_line_fails(self):
+        (self.kit_home / "config.env").write_text("LOOP_WEB_PORT=8765\nthis is not a setting\n")
+        by = self.doctor()
+        self.assertEqual(self.status(by, "config.env"), "FAIL")
+        self.assertIn("line 2", by["config.env"]["detail"])
+
+    @unittest.skipIf(os.name == "nt", "POSIX modes")
+    def test_secret_file_mode(self):
+        p = self.kit_home / "notify.env"
+        p.write_text("NOTIFY_NTFY_TOPIC=demo\n")
+        p.chmod(0o644)
+        by = self.doctor()
+        self.assertEqual(self.status(by, "secret notify.env"), "FAIL")
+        self.assertIn("chmod 600", by["secret notify.env"]["fix"])
+        self.assertNotIn("NOTIFY_NTFY_TOPIC=demo", json.dumps(self.results))
+        p.chmod(0o600)
+        by = self.doctor()
+        self.assertEqual(self.status(by, "secret notify.env"), "ok")
+
+    def test_web_token_checked_where_the_server_keeps_it(self):
+        # S024: loop_web.py keeps its token in <kit home>/web/state/token (state_dir() default)
+        p = self.kit_home / "web" / "state" / "token"
+        p.parent.mkdir(parents=True)
+        p.write_text("x" * 40)
+        p.chmod(0o644)
+        by = self.doctor()
+        self.assertEqual(self.status(by, "secret token"), "FAIL")
+
+    def test_desktop_channel_without_session_bus_warns(self):
+        by = self.doctor(environ={"LOOP_NOTIFY": "on", "LOOP_NOTIFY_CHANNELS": "desktop ntfy"})
+        self.assertEqual(self.status(by, "desktop notifications"), "warn")
+        by = self.doctor()
+        self.assertNotIn("desktop notifications", by)
+
+    def test_autostart_to_missing_folder_warns(self):
+        by = self.doctor(crontab="@reboot x # loop-kit abcdef /no/such/folder\n")
+        self.assertEqual(self.status(by, "autostart"), "warn")
+
+
+class Platforms(Base):
+    def make_platform(self, version):
+        root = self.home / "proj"
+        (root / "loop").mkdir(parents=True)
+        (root / "loop" / "KIT_VERSION").write_text(version + "\n")
+        return root
+
+    def test_older_loop_warns_and_low_disk_fails(self):
+        root = self.make_platform("0.1.0")
+        by = self.doctor(platforms=[str(root)], free_mb=10)
+        self.assertEqual(self.status(by, "platform proj"), "warn")
+        self.assertIn("loop-kit update", by["platform proj"]["fix"])
+        self.assertEqual(self.status(by, "disk proj"), "FAIL")
+        self.assertIn("config proj", by)
+        self.assertEqual(doctor.exit_code(self.results), 1)
+
+    def test_no_platform_is_ok(self):
+        by = self.doctor()
+        self.assertEqual(self.status(by, "platforms"), "ok")
+
+
+class T3Files(Base):
+    """S043a: the T3 machine files (FEATURES § 12.11), read only."""
+
+    def t3(self, by):
+        return {k: v for k, v in by.items() if k.startswith("t3")}
+
+    def platform(self, rules):
+        root = self.home / "proj"
+        (root / "loop" / ".state").mkdir(parents=True)
+        (root / "loop" / "run_loop.sh").write_text("#!/bin/bash\n")
+        (root / "loop" / ".state" / "schedule.json").write_text(json.dumps({"version": 1, "rules": rules}))
+        return root
+
+    def test_missing_files_are_ok(self):
+        by = self.t3(self.doctor())
+        self.assertTrue(by)
+        self.assertTrue(all(r["status"] == "ok" for r in by.values()), by)
+
+    @unittest.skipIf(os.name == "nt", "POSIX modes")
+    def test_open_mode_warns_with_chmod(self):
+        acc = self.kit_home / "accounts.conf"
+        acc.write_text("")
+        acc.chmod(0o644)
+        sec = self.kit_home / "web" / "state" / "hooks" / "work.secret"
+        sec.parent.mkdir(parents=True)
+        sec.write_text("ab" * 32)
+        sec.chmod(0o644)
+        ch = self.kit_home / "web" / "state" / "channels"
+        ch.mkdir(mode=0o755)
+        ch.chmod(0o755)
+        by = self.t3(self.doctor())
+        bad = {k: v for k, v in by.items() if v["status"] == "warn"}
+        self.assertEqual(len(bad), 3, by)
+        fixes = " ".join(v["fix"] for v in bad.values())
+        self.assertIn("chmod 600 " + str(acc), fixes)
+        self.assertIn("chmod 700 " + str(ch), fixes)
+        self.assertNotIn("ab" * 32, json.dumps(self.results))
+        acc.chmod(0o600)
+        sec.chmod(0o600)
+        ch.chmod(0o700)
+        by = self.t3(self.doctor())
+        self.assertTrue(all(r["status"] == "ok" for r in by.values()), by)
+
+    def test_tokens_json_checked(self):
+        """S049: tokens.json (FEATURES § 13.2): parse, owner-only mode; never a hash in the output."""
+        sys.path.insert(0, str(KIT / "engine"))
+        import tokens
+        tok = self.kit_home / "tokens.json"
+        entry, secret = tokens.Store(tok).create("ops", ["runner.pause"], created_by="cli:test")
+        by = self.t3(self.doctor())
+        self.assertEqual(by["t3 tokens.json"]["status"], "ok", by)
+        self.assertIn("1 active", by["t3 tokens.json"]["detail"])
+        digest = json.loads(tok.read_text())["items"][0]["hash"]
+        tok.write_text("not json")
+        by = self.t3(self.doctor())
+        self.assertEqual(by["t3 tokens.json"]["status"], "warn", by)
+        self.assertIn("token revoke-all", by["t3 tokens.json"]["fix"])
+        out = json.dumps(self.results)
+        self.assertNotIn(secret, out)
+        self.assertNotIn(digest[7:], out)
+        if os.name != "nt":
+            tok.chmod(0o644)
+            by = self.t3(self.doctor())
+            self.assertEqual(by["t3 mode tokens.json"]["status"], "warn", by)
+
+    def test_windows_skips_the_mode_test_and_says_so(self):
+        acc = self.kit_home / "accounts.conf"
+        acc.write_text("")
+        if os.name != "nt":
+            acc.chmod(0o644)
+        by = self.t3(self.doctor(os_name="windows"))
+        self.assertEqual(by["t3 modes"]["status"], "ok")
+        self.assertIn("Windows", by["t3 modes"]["detail"])
+
+    def test_bad_accounts_conf_warns(self):
+        acc = self.kit_home / "accounts.conf"
+        acc.write_text("[work]\nconfig_dir = %s\n" % (self.home / "no-such-dir"))
+        if os.name != "nt":
+            acc.chmod(0o600)
+        by = self.t3(self.doctor())
+        self.assertEqual(by["t3 accounts.conf"]["status"], "warn")
+        self.assertIn("no-such-dir", by["t3 accounts.conf"]["detail"])
+        self.assertTrue(by["t3 accounts.conf"]["fix"])
+        (self.home / "no-such-dir").mkdir()
+        by = self.t3(self.doctor())
+        self.assertEqual(by["t3 accounts.conf"]["status"], "ok")
+
+    def test_stale_scheduler_pid_warns(self):
+        d = self.kit_home / "scheduler"
+        d.mkdir(mode=0o700)
+        (d / "pid").write_text("999999999\n")
+        by = self.t3(self.doctor())
+        self.assertEqual(by["t3 scheduler"]["status"], "warn")
+        self.assertIn("loop-kit scheduler stop", by["t3 scheduler"]["fix"])
+        (d / "pid").write_text("%d\n" % os.getpid())
+        by = self.t3(self.doctor())
+        self.assertEqual(by["t3 scheduler"]["status"], "ok")
+
+    def test_pending_start_rule_of_stopped_platform_without_scheduler_warns(self):
+        root = self.platform([{"id": "r0123abcd", "kind": "start-at", "at": 4102444800, "state": "pending"}])
+        by = self.t3(self.doctor(platforms=[str(root)]))
+        self.assertEqual(by["t3 schedule proj"]["status"], "warn")
+        self.assertIn("loop-kit scheduler start", by["t3 schedule proj"]["fix"])
+        d = self.kit_home / "scheduler"
+        d.mkdir(mode=0o700)
+        (d / "pid").write_text("%d\n" % os.getpid())
+        by = self.t3(self.doctor(platforms=[str(root)]))
+        self.assertEqual(by["t3 schedule proj"]["status"], "ok")
+
+    def test_secret_and_chat_text_never_in_json_output(self):
+        sec = self.kit_home / "web" / "state" / "hooks" / "work.secret"
+        sec.parent.mkdir(parents=True)
+        sec.write_text("feedface" * 8)
+        root = self.platform([])
+        (root / "loop" / ".state" / "chat.jsonl").write_text(json.dumps({"text": "private-chat-words"}) + "\n")
+        cloud = self.kit_home / "cloud-sessions.json"
+        cloud.write_text(json.dumps({"sessions": [{"url": "https://claude.ai/code/secret-session-id"}]}))
+        for p in (sec, root / "loop" / ".state" / "chat.jsonl", cloud):
+            if os.name != "nt":
+                p.chmod(0o644)
+        self.doctor(platforms=[str(root)])
+        out = json.dumps(self.results)
+        for word in ("feedface", "private-chat-words", "secret-session-id"):
+            self.assertNotIn(word, out)
+        self.assertIn("chat.jsonl", out)
+
+
+class Cli(Base):
+    def test_json_output_and_exit_code(self):
+        env = dict(os.environ, LOOP_KIT_HOME=str(self.kit_home), LOOP_CONFIG="",
+                   CLAUDE_CONFIG_DIR=str(self.home / "claude"), PATH=str(self.home / "empty"))
+        (self.home / "empty").mkdir()
+        r = subprocess.run([sys.executable, "-B", str(KIT / "engine" / "doctor.py"), "--json"], cwd=self.tmp.name,
+                           env=env, capture_output=True, text=True, timeout=60)
+        data = json.loads(r.stdout)
+        self.assertTrue(all({"check", "status", "detail", "fix"} <= set(x) for x in data))
+        by = {x["check"]: x for x in data}
+        self.assertEqual(by["git"]["status"], "FAIL")     # empty PATH: no git
+        self.assertEqual(r.returncode, 1)
+        r = subprocess.run([sys.executable, "-B", str(KIT / "engine" / "doctor.py")], cwd=self.tmp.name, env=env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertIn("FAIL  git: git not found", r.stdout)
+        self.assertIn("fix: ", r.stdout)
+        self.assertRegex(r.stdout, r"doctor: \d+ FAIL, \d+ warn, \d+ checks")
+
+
+if __name__ == "__main__":
+    unittest.main()

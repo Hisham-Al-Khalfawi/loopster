@@ -54,7 +54,7 @@ if ($mc.Contains('LOOP_OWNER_QUEUE')) { $script:LOOP_OWNER_QUEUE = $mc['LOOP_OWN
 $rungs = @($ladder -split '\s+' | Where-Object { $_ })
 $bad = ''
 foreach ($l in $open) {
-    if ($l -cmatch '\{[^}]*rung:\s*([A-Za-z0-9-]+)[^}]*\}') { if ($rungs -cnotcontains $Matches[1]) { $bad += " $($Matches[1])" } }
+    if ($l -cmatch '\{[^}]*rung:\s*([A-Za-z0-9._:/@+-]+)[^}]*\}') { if ($rungs -cnotcontains $Matches[1]) { $bad += " $($Matches[1])" } }
 }
 if ($bad) { fail 65 "${src}: rung(s) not on the ladder ($ladder):$bad" }
 $untagged = @($open | Where-Object { $_ -cnotmatch '\{[^}]*rung:' } | ForEach-Object { & $idOf $_ })

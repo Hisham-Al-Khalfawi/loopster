@@ -1,0 +1,43 @@
+# agents.conf: other coding agents as rungs (FEATURES § 6). Optional; without this file only Claude runs.
+#
+# Copy to <kit home>/agents.conf (Linux/macOS: ~/.claude/loop-kit/agents.conf;
+# Windows: $HOME\.claude\loop-kit\agents.conf). It is a machine file: a repository can never define an agent,
+# so a cloned repository cannot make the runner start a command. The file is parsed, never sourced.
+#
+# A rung names an agent before the first colon: `local:qwen3-coder:30b`, `codex:gpt-6.2-sol-medium`.
+# Use one in a step tag ({rung:local:qwen3-coder:30b est:8m tok:1M}), in LOOP_LADDER or in LOOP_LIMIT_FALLBACK.
+
+# ---- Example 1: a local model through OpenCode (open source) and Ollama -----------------------------------------
+# Checked against OpenCode 2.4.5 (`opencode run`: -m <provider/model>, --file <path> attaches a file,
+# --auto approves permissions that are not explicitly denied, --format default|json). Start Ollama and pull the
+# model first (`ollama pull qwen3-coder:30b`); OpenCode finds a local Ollama on 127.0.0.1:11434 by itself.
+#
+# How the command line is built: `command` is split once like a POSIX shell would split it (also on Windows:
+# quote a path with spaces), then {prompt_file}, {model}, {effort}, {workdir} and {out_file} are filled in.
+# A filled-in value always stays one argument and is never run through a shell.
+[local]
+type    = custom
+command = opencode run -m ollama/{model} --file {prompt_file} --auto "Follow the loop worker instructions in the attached file."
+stdin   = none                     # none | prompt (send the prompt file on standard input instead)
+output  = text                     # text | jsonl | json
+efforts = none                     # no effort words: the whole rung after `local:` is the model
+cost    = local                    # none | local | priced (LOOP_AGENT_PRICES)
+limit   = regex:(?i)rate limit|quota exceeded|\b429\b
+reset   = regex:(?i)try again in (?P<secs>[0-9]+)s
+version = opencode --version
+# tokens: plain-text output has no token count; with `output = jsonl` and `--format json` added to the
+# command, read the counts by JSON path instead. The paths below only show the syntax; take the real ones
+# from your CLI's JSON events:
+#   tokens  = jsonpath:$.part.tokens.total
+#   tokens  = jsonpath:input=$.part.tokens.input output=$.part.tokens.output
+#   text    = jsonpath:$.part.text
+#   session = jsonpath:$.sessionID
+# The last JSON line where the path exists wins. With regex, named groups input, output, cache_read,
+# cache_write, reasoning and total are read from the last match: tokens = regex:(?P<total>[0-9]+) tokens
+
+# ---- Example 2: a local model through Codex CLI's open-source mode ----------------------------------------------
+# The built-in Codex adapter with `oss` adds `--oss --local-provider ollama`. Rung: ollama-codex:gpt-oss:20b
+[ollama-codex]
+type    = codex
+oss     = ollama
+efforts = none

@@ -61,6 +61,14 @@ if [ ${#items[@]} -gt 0 ]; then
   ask "Remove Loopster?" || { echo "nothing removed"; exit 1; }
   if [ -f "$KIT/config.env" ] && ! ask "Also remove your machine settings $KIT/config.env?"; then keep_cfg=1; fi
 
+  # the loop-kit PATH link that setup made in LOOP_BIN_DIR (only a link that points into the kit)
+  bindir="${LOOP_BIN_DIR:-}"
+  [ -n "$bindir" ] || bindir="$(sed -n 's/^LOOP_BIN_DIR=//p' "$KIT/config.env" 2>/dev/null | tail -n 1 | tr -d "\"'")"
+  [ -n "$bindir" ] || bindir="$HOME/.local/bin"
+  case "$bindir" in "~/"*) bindir="$HOME/${bindir#"~/"}" ;; esac
+  if [ -L "$bindir/loop-kit" ]; then
+    case "$(readlink "$bindir/loop-kit")" in "$KIT"/*) rm -f -- "$bindir/loop-kit"; echo "removed $bindir/loop-kit" ;; esac
+  fi
   if [ -d "$KIT" ]; then
     if [ "$keep_cfg" -eq 1 ]; then
       find "$KIT" -mindepth 1 -maxdepth 1 ! -name config.env -exec rm -rf -- {} +

@@ -2,6 +2,32 @@
 
 All notable changes to Loopster are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 4.1.0 — 2026-12-06
+
+Six optional features, all off by default, plus sessions, accounts, scheduled controls, chat and scoped tokens. A loop that changes no setting behaves exactly as in 4.0.
+
+### Added
+
+- **Parallel steps** (`LOOP_PARALLEL`, default 1). Steps that do not depend on each other run side by side, each in its own git worktree, and are merged back in order. A step names what it needs with `after:` in its tag. A merge conflict puts the step back in the queue. The status views, dashboards and web page show several running steps, a "finishing" state, a kill button per step and one lane per worker in the Gantt chart.
+- **Other agents as rungs.** A rung can name Codex CLI, Gemini CLI or any command you configure (an OpenCode and Ollama example is included), not only Claude. `LOOP_LIMIT_FALLBACK` moves a step to another agent when a usage limit is reached. Status, dashboards and the web page show the agent of each attempt.
+- **Notifications.** Send loop events to a desktop notification, a webhook, ntfy, Telegram or e-mail, with a rate limit and a digest. Secrets are masked. Set them up in the Notifications panel or with `loop-kit notify setup`. Both runners fire them.
+- **Browser alerts.** Pop-ups, sound, a mute button, quiet hours and repeats for urgent alerts, per event type, while a tab of the page is open.
+- **Onboarding.** `loop-kit init` (guided set-up), `loop-kit doctor` (machine checks with a fix line for your system), `loop-kit new` and `loop-kit templates` (program templates, checked by the plan checker), and `loop-kit` as a command on your PATH.
+- **Program editor in the browser.** Create or edit a program as a draft: reorder steps, see lint results and the time and token estimate as you type, import a plan, start from a template, then submit it to the queue.
+- **Multi-server hub.** One page with a card for each machine, a progress chart across machines and a read-only drill-down, over SSH. Each host has a control level (`off`, `actions` or `full`) in `hosts.conf`; a remote loop can then be started, stopped, scheduled, configured and edited from the hub. Whoever holds the hub token can run code on every `full` host.
+- **Accounts and sessions.** Several Claude accounts, their Claude Code sessions (live events through hooks) and per-account plan usage on one page and in `loop-kit accounts` and `loop-kit sessions`. Claude Code on the web (claude.ai/code) sessions can be created, registered and opened with `loop-kit cloud`.
+- **Scheduled controls.** Run a control at a time, after a usage limit ends, or when another loop stops (`start-at`, `resume-at`, `resume-after`). A small machine scheduler (`loop-kit scheduler`) fires them for stopped runners. A Schedule panel in the Controls drawer shows them.
+- **Chat.** Send a message to the next worker as a note, to a background session or to a cloud session, with a log (`loop-kit chat`). An optional preview channel reaches terminal sessions; it is off until you turn it on with the token.
+- **Admin and scoped tokens.** The admin token keeps every permission. Create other tokens with a chosen set of permissions from a catalogue, limit them to some projects or hosts, give them an expiry, and revoke them at any time, from `loop-kit token` or the Tokens panel. A page unlocked with a scoped token greys out what it cannot do and says why. A token with a "runs code" permission can make workers run code.
+- **Phases, topics and steps table.** A time-weighted % column: a step weighs the larger of its expected and actual time.
+- **Faster tests.** The Python unit tests run in parallel and have a `--changed` mode.
+- The page and the dashboard show the Loopster version next to the title.
+
+### Changed
+
+- Every write route, stream and token-only read route now needs the matching permission. With the admin token nothing changes.
+- Time spent on launches that failed while waiting for a usage limit is no longer counted as step time.
+
 ## 4.0.0 — 2026-12-02
 
 Loopster is now a general tool: it runs on Linux, macOS and native Windows, nothing in it is tied to one machine or one person, and every part is documented in [`docs/`](docs/README.md).

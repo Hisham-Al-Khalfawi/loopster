@@ -69,8 +69,14 @@ for f in "$SRC"/kit/web/*; do if [ -f "$f" ]; then cp "$f" "$KIT/web/"; fi; done
 # shared engine modules (kit 4.0): files only, kit/engine/tests and __pycache__ stay out
 mkdir -p "$KIT/engine"
 for f in "$SRC"/kit/engine/*.py; do if [ -f "$f" ]; then cp "$f" "$KIT/engine/"; fi; done
-# the demo generator and the loop-kit command (kit 4.0: `loop-kit demo`), files only
-for d in demo bin; do
+# agent adapters (kit 4.1, FEATURES § 6.2)
+mkdir -p "$KIT/engine/agents"
+for f in "$SRC"/kit/engine/agents/*.py; do if [ -f "$f" ]; then cp "$f" "$KIT/engine/agents/"; fi; done
+# the preview channel server (kit 4.1, FEATURES § 12.9; off until the policy key `channel` is on)
+mkdir -p "$KIT/engine/channel"
+for f in "$SRC"/kit/engine/channel/*.py; do if [ -f "$f" ]; then cp "$f" "$KIT/engine/channel/"; fi; done
+# the demo generator, the loop-kit command (kit 4.0: `loop-kit demo`) and the templates library (kit 4.1), files only
+for d in demo bin templates; do
   if [ -d "$SRC/kit/$d" ]; then mkdir -p "$KIT/$d"; for f in "$SRC/kit/$d"/*; do if [ -f "$f" ]; then cp "$f" "$KIT/$d/"; fi; done; fi
 done
 [ -f "$KIT/bin/loop-kit" ] && chmod +x "$KIT/bin/loop-kit" "$KIT/demo/make_demo.py"
@@ -80,6 +86,27 @@ if [ -d "$SRC/kit/win" ]; then for f in "$SRC"/kit/win/*.ps1; do if [ -f "$f" ];
 for f in uninstall.sh uninstall.ps1; do if [ -f "$SRC/$f" ]; then cp "$SRC/$f" "$KIT/$f"; fi; done
 cp "$SRC/VERSION" "$KIT/VERSION"
 chmod +x "$KIT"/*.sh "$KIT"/*.py
+# the loop-kit command (FEATURES § 8.1): <kit home>/SOURCE for `loop-kit update`, and a link in LOOP_BIN_DIR
+# (environment, then config.env, default ~/.local/bin); an existing file there that is not a link is left alone
+printf '%s\n' "$SRC" >"$KIT/SOURCE"
+bindir="${LOOP_BIN_DIR:-}"
+[ -n "$bindir" ] || bindir="$(sed -n 's/^LOOP_BIN_DIR=//p' "$KIT/config.env" 2>/dev/null | tail -n 1 | tr -d "\"'")"
+[ -n "$bindir" ] || bindir="$HOME/.local/bin"
+case "$bindir" in "~/"*) bindir="$HOME/${bindir#"~/"}" ;; esac
+path_note=""
+if [ -e "$bindir/loop-kit" ] && [ ! -L "$bindir/loop-kit" ]; then
+  echo "note: $bindir/loop-kit exists and is not a link: left alone; run the command as $KIT/bin/loop-kit" >&2
+elif mkdir -p "$bindir" 2>/dev/null && ln -sfn "$KIT/bin/loop-kit" "$bindir/loop-kit" 2>/dev/null; then
+  case ":$PATH:" in
+    *":$bindir:"*) ;;
+    *) rc="$HOME/.bashrc"; case "${SHELL:-}" in */zsh) rc="$HOME/.zshrc" ;; esac
+       [ "$(uname -s)" = Darwin ] && [ "$rc" = "$HOME/.bashrc" ] && rc="$HOME/.bash_profile"
+       path_note="loop-kit is in $bindir, which is not on your PATH. Add it, then open a new terminal:
+  echo 'export PATH=\"$bindir:\$PATH\"' >> $rc" ;;
+  esac
+else
+  echo "note: could not link loop-kit into $bindir; run the command as $KIT/bin/loop-kit" >&2
+fi
 skills_note="skills: $(ls "$SRC/skills" | tr '\n' ' ')"
 for d in "$SRC"/skills/*/; do
   name="$(basename "$d")"
@@ -118,6 +145,7 @@ fi
 # bootstrap.sh embeds the script-installed skills; a plugin install has none, so it gets no bootstrap
 [ "$from_plugin" -eq 1 ] || "$KIT/make_bootstrap.sh" >/dev/null
 echo "Loopster $version installed in $KIT (was: $old); $skills_note; CLAUDE.md block updated."
+[ -z "$path_note" ] || echo "$path_note"
 
 if [ "$run_test" -eq 1 ]; then
   "$KIT/selftest.sh" 2>/dev/null | tail -n 1

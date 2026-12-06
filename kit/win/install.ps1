@@ -72,7 +72,9 @@ try {
         'loop_metrics.py', 'loop_os.py', 'lean_settings.py', 'status.py', 'dashboard.py', 'controls.py', 'loop_config.py', 'upgrade_helper.sh', 'PROMPT.md',
         'PROGRESS.template.md', 'TASKS.template.md', 'models.conf.template',
         'lib.ps1', 'run_loop.ps1', 'start.ps1', 'new_program.ps1', 'detach.ps1', 'waitpid.ps1', 'turn_budget.ps1', 'autostart.ps1',
-        'watchdog.ps1', 'upgrade_helper.ps1', 'engine/__init__.py', 'engine/common.py', 'engine/sandbox.py', 'engine/verify.py', 'engine/plan_lint.py', 'engine/plan_review.py', 'VERIFY_PROMPT.md')
+        'watchdog.ps1', 'upgrade_helper.ps1', 'engine/__init__.py', 'engine/common.py', 'engine/sandbox.py', 'engine/verify.py', 'engine/plan_lint.py', 'engine/plan_review.py', 'engine/schedule.py',
+        'engine/worktrees.py', 'engine/fallback.py', 'engine/notify.py', 'engine/scheduled.py', 'engine/agents/__init__.py', 'engine/agents/base.py', 'engine/agents/claude.py',
+        'engine/agents/cli.py', 'engine/agents/codex.py', 'engine/agents/gemini.py', 'engine/agents/custom.py', 'VERIFY_PROMPT.md')
     $execs = @($files | Where-Object { ($_ -like '*.sh' -or $_ -like '*.py') -and $_ -notlike 'engine/*' })
     $src = @{}
     foreach ($f in $files) { $p = Find-KitFile $f; if (-not $p) { Fail 1 "kit file $f not found (kit at $KIT)" }; $src[$f] = $p }
@@ -82,8 +84,8 @@ try {
     }
     # Stage first: a copy that fails leaves the old kit whole.
     if ([System.IO.Directory]::Exists($stage)) { [System.IO.Directory]::Delete($stage, $true) }
-    [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::Combine($stage, 'engine'))
-    [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::Combine($loop, 'engine'))
+    [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::Combine($stage, 'engine', 'agents'))
+    [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::Combine($loop, 'engine', 'agents'))
     foreach ($f in $files) { [System.IO.File]::Copy($src[$f], [System.IO.Path]::Combine($stage, $f), $true) }
     if ($kv) { [System.IO.File]::Copy($kv, [System.IO.Path]::Combine($stage, 'KIT_VERSION'), $true) }
     if (-not $IsWindows) {
@@ -125,7 +127,7 @@ try {
     if (-not ($giLines -ccontains '# --- autonomous loop runtime files ---') -and -not ($giLines -ccontains '/loop/.lock')) {
         Add-Lines $gi @('# --- autonomous loop runtime files ---', '/loop/*.log', '/loop/*.pid', '/loop/.lock', '/loop/.lock.d/', '/loop/.pushguard', '/loop/queue/')
     }
-    foreach ($e in '/loop/metrics.jsonl', '/loop/.state/', '/loop/__pycache__/') {
+    foreach ($e in '/loop/metrics.jsonl', '/loop/.state/', '/loop/__pycache__/', '/loop/.worktrees/') {
         if (-not (@(Read-LoopLines $gi) -ccontains $e)) { Add-Lines $gi @($e) }
     }
     $paths += '.gitignore'

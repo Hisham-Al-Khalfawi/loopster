@@ -95,7 +95,7 @@ def parse_tag(text):
     """Find '{rung:opus-high est:12m tok:3M}' in a step line -> dict (keys rung, est, tok)."""
     out = {}
     for block in re.findall(r"\{([^{}]*)\}", text or ""):
-        pairs = dict(re.findall(r"(rung|est|tok)\s*:\s*([A-Za-z0-9.\-]+)", block))
+        pairs = dict(re.findall(r"(rung|est|tok)\s*:\s*([A-Za-z0-9._:/@+\-]+)", block))   # rung may be <agent>:… (§ 6.4)
         if pairs:
             out.update(pairs)
             break
@@ -719,7 +719,8 @@ def cmd_estimate(loop_dir, rung, tagtext=""):
 
 # ---- record / archive -----------------------------------------------------------------------------------
 INT_KEYS = {"attempt", "rc", "secs", "est_secs", "est_tokens", "started", "ended", "wait_secs", "turns", "base_context", "continues",
-            "verify_checks", "verify_secs", "tokens_total"}
+            "verify_checks", "verify_secs", "tokens_total", "parallel", "merge_secs"}
+BOOL_KEYS = {"worktree", "fallback"}   # parallel steps (FEATURES § 5.7), limit fallback (§ 6.7): "1"/"0" -> true/false
 
 
 def cmd_record(loop_dir, info_path, pairs):
@@ -733,6 +734,8 @@ def cmd_record(loop_dir, info_path, pairs):
                 v = int(v)
             except ValueError:
                 v = None
+        elif k in BOOL_KEYS:
+            v = v in ("1", "true", "yes")
         rec[k] = v
     if rec.get("kind"):  # a non-attempt record (kind=verify: the verifier session, FEATURES § 2.5): fields as given
         for k in ("cost_usd", "secs"):
@@ -773,6 +776,17 @@ def cmd_record(loop_dir, info_path, pairs):
         rec["cost_usd"] = None
     if info.get("base_context", "").isdigit():
         rec["base_context"] = int(info["base_context"])
+    # other agents (FEATURES § 6.7): agent absent = claude, cost_source absent = reported, fallback only when true
+    if info.get("agent") and info["agent"] != "claude":
+        rec.setdefault("agent", info["agent"])
+    if rec.get("agent") == "claude":
+        del rec["agent"]
+    if info.get("cost_source") and info["cost_source"] != "reported":
+        rec["cost_source"] = info["cost_source"]
+    if isinstance(rec.get("tokens"), dict) and rec["tokens"].get("reasoning"):
+        rec["tokens_reasoning"] = rec["tokens"]["reasoning"]
+    if rec.get("fallback") is False:
+        del rec["fallback"]
     rec.setdefault("ended", int(time.time()))
     with open(os.path.join(loop_dir, "metrics.jsonl"), "a", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(rec, separators=(",", ":"), ensure_ascii=False) + "\n")

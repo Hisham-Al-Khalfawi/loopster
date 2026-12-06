@@ -48,7 +48,7 @@ class UndoWebTest(T.ControlsApiBase):
     def test_3_post_needs_token_and_confirm(self):
         code, _ = self.request("POST", "/api/action", {"p": self.pid_new, "action": "undo-step",
                                                        "args": {"step": "S001"}, "confirm": "S001"}, token=None)
-        self.assertEqual(code, 403)
+        self.assertEqual(code, 401)
         code, r = self.action(self.pid_new, "undo-step", {"step": "S001"})
         self.assertEqual((code, r["field"]), (400, "confirm"))
         code, r = self.action(self.pid_new, "undo-step", {"step": "S001", "force": "yes"}, confirm="S001")

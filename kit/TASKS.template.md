@@ -36,6 +36,8 @@ Size a step for about 15 minutes of work, but take its `est:` and `tok:` from `p
 
 Defaults (`est` / `tok`): `haiku-low` 4m / 600k; `sonnet-medium` 6m / 1.5M; `sonnet-high` 8m / 2M; `sonnet-xhigh` 10m / 2.5M; `opus-medium` 7m / 2M; `opus-high` 10m / 3M; `opus-xhigh` and `fable-high` 13m / 4M.
 
+Parallel steps (only with `LOOP_PARALLEL` above 1; otherwise the file order holds): `par` in the tag lets a step run beside others once the nearest earlier untagged step is done; `after:S004,S005` makes it wait for exactly those earlier steps. Use them only for steps whose `Files:` share no path with a step that may run beside them, never for planning, expansion, review or record steps (they run alone). `loop/new_program.sh --check` warns on overlaps (W5).
+
 Workers may add indented `  - Note from Sxxx: …` lines under later steps (and `- Note from …` lines at the end of `## Context loading`); a note wins over the step's wording. Interactive sessions correcting a running program do the same, right after an iteration starts.
 
 ---

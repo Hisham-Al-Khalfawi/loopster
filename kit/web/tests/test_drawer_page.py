@@ -48,6 +48,25 @@ class DrawerPageTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(WEB, "drawer.js")))
         self.assertLess(self.html.index('src="/drawer.js"'), self.html.index('src="/app.js"'))
 
+    def test_alerts_js_route_and_top_bar(self):  # 4.1 S057: alert helpers before app.js; mute and sound chips
+        self.assertEqual(loop_web.STATIC["/alerts.js"][0], "alerts.js")
+        self.assertTrue(os.path.isfile(os.path.join(WEB, "alerts.js")))
+        self.assertLess(self.html.index('src="/alerts.js"'), self.html.index('src="/app.js"'))
+        top = self.html[self.html.index('<header class="top">'):self.html.index("</header>")]
+        self.assertRegex(top, r'<button id="alert-mute"[^>]*aria-pressed="false"')
+        self.assertRegex(top, r'<button id="alert-sound"[^>]*hidden')
+        self.assertNotIn("https:", loop_web.CSP)  # tones are made in the page; nothing loaded from outside
+
+    def test_editor_js_route_and_safe_dom(self):  # 4.1 S021: program editor script before app.js; textContent only
+        self.assertEqual(loop_web.STATIC["/editor.js"][0], "editor.js")
+        self.assertLess(self.html.index('src="/editor.js"'), self.html.index('src="/app.js"'))
+        js = read("editor.js")
+        for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", ".style."):
+            self.assertNotIn(bad, js)
+        app = read("app.js")
+        for label in ("New program…", "Edit queued…", "Running: notes and steps…"):
+            self.assertIn(label, app)
+
     def test_no_inline_script_or_style(self):
         self.assertNotIn("style=", self.html)
         self.assertNotRegex(self.html, r"<style[\s>]")

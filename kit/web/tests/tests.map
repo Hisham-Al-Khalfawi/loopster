@@ -1,0 +1,133 @@
+# Which Python unit-test modules (kit/web/tests/test_*.py) a changed file touches: run.py --changed.
+#
+#   <path pattern>   <modules>
+#
+# <modules> is a comma-separated list of module names, a group (@name, defined by a line `@name = a,b,c`), `all`
+# (every module) or `-` (no Python unit test reads the file). Paths are relative to the repository root. The
+# first matching line wins; `*` also matches `/`. A changed test module selects itself before this map is read.
+# A changed path that no line matches runs every module, so a new file is tested until it gets a line here.
+# Keep it in step with the tests: a module that starts reading a file adds itself to that file's line.
+
+# Modules whose fixtures run kit/install.sh and loop/new_program.sh (the real runners run only in the self-tests and
+# in the slow test_t3_integration). A file these scripts copy but never run maps only to the modules that read it.
+@inst = test_controls_api,test_schedule_api,test_policy_whatif,test_undo_web,test_requests,test_undo,test_plan_review,test_loop_kit_cli,test_editor_api
+
+# The runner and the test helpers
+kit/web/tests/run.py            test_run_tool
+kit/web/tests/tests.map         test_run_tool
+kit/web/tests/*.mjs             -
+kit/web/tests/*                 all
+
+# Shared by nearly every module
+kit/lib.sh                      all
+kit/install.sh                  all
+kit/controls.py                 all
+kit/status.py                   all
+kit/loop_os.py                  all
+kit/loop_config.py              all
+kit/engine/common.py            all
+kit/engine/__init__.py          all
+kit/web/loop_web.py             all
+
+# Run by the install fixtures
+kit/new_program.sh              @inst,test_controls_win,test_plan_lint,test_t3_integration
+kit/start.sh                    @inst,test_live,test_logs,test_loop_os,test_sandbox
+kit/models.conf.template        @inst,test_loop_os
+kit/*.template.md               @inst
+kit/engine/plan_lint.py         @inst,test_plan_lint,test_templates
+kit/engine/plan_review.py       @inst
+
+# Installed, read by their own tests
+kit/run_loop.sh                 test_agents,test_controls,test_live,test_loop_os,test_loop_web_win,test_sandbox,test_series_api,test_server,test_t3_integration
+kit/dashboard.py                test_agent_views,test_dashboard_term,test_limit_time,test_loop_kit_cli,test_parallel_views,test_server,test_status_controls,test_verify_runner,test_verify_totals,test_scheduled
+kit/loop_metrics.py             test_agents,test_parallel_views,test_verify_runner,test_verify_totals
+kit/autostart.sh                test_controls_api,test_loop_os
+kit/PROMPT.md                   test_agents,test_sandbox,test_verify
+kit/VERIFY_PROMPT.md            test_sandbox,test_verify
+kit/statusline.py               test_dashboard_term,test_accounts
+kit/detach.sh                   -
+kit/waitpid.sh                  -
+kit/watchdog.sh                 -
+kit/turn_budget.sh              -
+kit/upgrade_helper.sh           -
+kit/lean_settings.py            -
+kit/engine/agents/*             test_agents,test_agents_codex_gemini,test_agents_custom,test_plan_lint,test_fallback
+kit/engine/fallback.py          test_fallback
+kit/engine/notify.py            test_notify,test_notify_web,test_loop_kit_cli
+kit/engine/sandbox.py           test_sandbox,test_loop_kit_cli
+kit/engine/container/*          test_sandbox
+kit/engine/schedule.py          test_schedule
+kit/engine/verify.py            test_verify,test_verify_runner,test_verify_totals
+kit/engine/worktrees.py         test_worktrees
+kit/engine/loopkit.py           test_loop_kit_cli,test_token_cli,test_t4_integration
+kit/engine/doctor.py            test_doctor,test_loop_kit_cli
+kit/engine/init_wizard.py       test_init_wizard,test_loop_kit_cli
+kit/engine/templates.py         test_templates,test_loop_kit_cli
+kit/engine/hub.py               test_permissions,test_hub,test_hub_action,test_loop_kit_cli,test_sessions_web,test_t3_integration,test_token_cli,test_t4_integration
+kit/engine/accounts.py          test_accounts,test_loop_kit_cli,test_sessions_web,test_t3_integration
+kit/engine/sessions.py          test_sessions,test_hook_events,test_loop_kit_cli,test_sessions_web,test_t3_integration
+kit/engine/hookevents.py        test_hook_events,test_accounts
+kit/engine/cloud.py             test_cloud,test_loop_kit_cli,test_t3_integration
+kit/engine/chat.py              test_permissions,test_chat,test_channel,test_chat_web,test_loop_kit_cli,test_win_acl,test_t3_integration
+kit/engine/channels.py          test_channel,test_chat,test_win_acl
+kit/engine/channel/*            test_channel
+kit/engine/scheduled.py         test_scheduled,test_scheduler,test_loop_kit_cli,test_schedule_api,test_win_acl,test_t3_integration
+kit/engine/scheduler.py         test_scheduler,test_loop_kit_cli,test_win_acl,test_t3_integration
+kit/engine/permissions.py       test_permissions,test_tokens,test_doctor,test_token_auth,test_token_cli,test_t4_integration
+kit/engine/tokens.py            test_tokens,test_doctor,test_token_auth,test_token_cli,test_t4_integration
+kit/engine/*                    @inst
+
+# The web page
+kit/web/model.py                @inst,test_agent_views,test_aggregates,test_chart_series,test_logs,test_model,test_parallel_views,test_series,test_timeline,test_verify_runner,test_verify_totals,test_status_controls,test_server,test_scheduled
+kit/web/hub.js                  test_hub_page
+kit/web/hub.html                test_hub_page,test_sessions_web
+kit/web/sessions.js             test_sessions_web,test_cloud
+kit/web/sessions.html           test_sessions_web,test_cloud
+kit/web/chat.js                 test_chat_web
+kit/web/tokens.js               test_token_auth
+kit/web/*                       test_server,test_drawer_page,test_status_controls,test_sessions_web
+
+# The loop-kit command, setup, the demo
+kit/bin/*                       test_loop_kit_cli,test_config,test_controls_api,test_limit_time,test_live,test_loop_os,test_sandbox
+setup.sh                        test_loop_kit_cli
+setup.ps1                       test_loop_kit_cli
+uninstall.sh                    test_loop_kit_cli
+uninstall.ps1                   test_loop_kit_cli
+kit/demo/*                      test_demo,test_loop_kit_cli
+kit/templates/*                 test_templates,test_editor_api
+tools/demo/*                    test_demo,test_loop_kit_cli
+kit/agents.conf.example         test_agents_custom
+kit/config.env.example          test_config
+
+# Windows
+kit/win/run_loop.ps1            test_agents,test_loop_web_win,test_t3_integration
+kit/win/start.ps1               test_loop_kit_cli,test_loop_os,test_sandbox
+kit/win/new_program.ps1         test_controls_win
+kit/win/autostart.ps1           test_loop_os
+kit/win/install.ps1             test_loop_kit_cli
+kit/win/README.md               test_sandbox
+kit/win/lib.ps1                 test_loop_kit_cli,test_loop_web_win,test_t3_integration
+kit/win/*                       -
+
+# Read by no Python unit test (the self-tests, docs, tools, this repository's own loop)
+kit/README.md                   test_sandbox
+kit/selftest.sh                 test_verify
+kit/selftest.map                -
+kit/make_bootstrap.sh           -
+tools/public/gitignore          test_worktrees
+tools/screenshots/README.md     test_sandbox
+tools/*                         -
+docs/*                          -
+loop/*                          -
+skills/*                        -
+claude-md/*                     -
+.github/*                       -
+README.md                       -
+CHANGELOG.md                    -
+VERSION                         -
+LICENSE                         -
+make_bundle.sh                  -
+*.md                            -
+.claude-plugin/*                -
+.gitattributes                  -
+.gitignore                      -

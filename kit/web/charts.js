@@ -190,7 +190,14 @@
   }
   function rungSlot(rung, ladder) { var i = (ladder || LADDER).indexOf(rung); return i >= 0 && i < 8 ? i + 1 : "other"; }
   function slotClass(slot) { return slot === "other" || !slot ? "so" : "s" + slot; }
-  function rungName(rung) { return String(rung || "unknown rung").replace("-", " · "); } // "opus-high" → "opus · high"
+  var RUNG_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra", "minimal"]; // engine/common.py LABEL_EFFORTS
+  function rungName(rung) { // "opus-high" → "opus · high"; "codex:gpt-6.2-sol-high" → "codex: gpt-6.2-sol · high" (FEATURES § 6.7)
+    var r = String(rung || "unknown rung"), c = r.indexOf(":");
+    if (c < 0) return r.replace("-", " · ");
+    var rest = r.slice(c + 1), d = rest.lastIndexOf("-");
+    return r.slice(0, c) + ": " + (d > 0 && RUNG_EFFORTS.indexOf(rest.slice(d + 1)) >= 0 ? rest.slice(0, d) + " · " + rest.slice(d + 1) : rest);
+  }
+  function rungAgent(rung) { var r = String(rung || ""), c = r.indexOf(":"); return c > 0 ? r.slice(0, c) : "claude"; }
 
   // ---------- data helpers ----------
   function nearestIndex(xs, x) {
@@ -410,6 +417,19 @@
     });
     return { row: row, rows: Math.max(1, ends.length) };
   }
+  // Parallel mode (FEATURES § 5.7): items [[start, end|null, worker|null]]; an attempt with a worker sits on that
+  // worker's own sub-row (one lane per worker, `workers` in order), the others pack greedily as packLanes does.
+  function packWorkerLanes(items, workers, now) {
+    items = items || []; workers = workers || [];
+    var plain = [], idx = [];
+    items.forEach(function (it, i) { if (!(it[2] && workers.indexOf(it[2]) >= 0)) { plain.push(it); idx.push(i); } });
+    var p = packLanes(plain, now), row = [], rows = p.rows;
+    idx.forEach(function (i, k) { row[i] = p.row[k]; });
+    items.forEach(function (it, i) {
+      if (row[i] === undefined) { row[i] = workers.indexOf(it[2]); rows = Math.max(rows, row[i] + 1); }
+    });
+    return { row: row, rows: Math.max(1, rows) };
+  }
   function seqScale(values, n) { // § 7.2: n (5) steps by quantiles of the non-zero values, ties merged; 0 → step 0
     n = n || 5;
     var v = (values || []).filter(function (x) { return num(x) && x > 0; }).sort(function (a, b) { return a - b; }), his = [];
@@ -516,10 +536,45 @@
     return { items: out, height: out.length ? pad * 2 + (row + 1) * rowH : 0 };
   }
 
+  // Completion by time, for the "%" column of the phases, topics and steps table.
+  // A step weighs max(expected, actual) seconds. Done counts its whole weight, running counts the time so far
+  // (at most 99 % of its weight, so only a finished step shows 100 %), pending and deferred count nothing.
+  // A parent's % = done work ÷ weight of every step below it, so it moves whenever a child finishes or runs.
+  function workOf(state, est, actual) {
+    var e = isFinite(est) && est > 0 ? +est : 0, a = isFinite(actual) && actual > 0 ? +actual : 0;
+    var w = Math.max(e, a);
+    return { w: w, d: state === "done" ? w : state === "running" ? Math.min(a, 0.99 * w) : 0, done: state === "done" };
+  }
+  // Steps with neither expected nor actual time (old programs without metrics) take the mean weight of the
+  // others in the list (1 s when none has one), so they still count. Mutates and returns the list.
+  function workFill(items) {
+    var n = 0, sum = 0;
+    items.forEach(function (x) { if (x.w > 0) { n++; sum += x.w; } });
+    var fill = n ? sum / n : 1;
+    items.forEach(function (x) { if (!(x.w > 0)) { x.w = fill; x.d = x.done ? fill : 0; x.filled = true; } });
+    return items;
+  }
+  function workSum(items) {
+    var g = { w: 0, d: 0 };
+    (items || []).forEach(function (x) { g.w += x.w || 0; g.d += x.d || 0; });
+    return g;
+  }
+  function workFrac(g) { return g && g.w > 0 ? Math.min(1, Math.max(0, g.d / g.w)) : null; }
+
+  // A step ticked in TASKS.md while its worker is still the runner's current step: the
+  // worker ticks first, then may still verify, write PROGRESS and commit for minutes. Until the worker exits
+  // the step is "finishing": counted as running (its clock goes on, it is not yet a finished step).
+  function stepFinishing(state, id, progSlug, progState, cur, snapProgram) {
+    return state === "done" && progState === "active" && !!cur && !!cur.started && cur.id === id &&
+      (!snapProgram || snapProgram === progSlug);
+  }
+
   var api = {
+    stepFinishing: stepFinishing,
+    workOf: workOf, workFill: workFill, workSum: workSum, workFrac: workFrac,
     legendLayout: legendLayout,
     numbersGet: numbersGet, numbersSet: numbersSet, csvText: csvText, exportName: exportName, inlineStyles: inlineStyles,
-    binCounts: binCounts, binLabel: binLabel, packLanes: packLanes, seqScale: seqScale, MARKERS: MARKERS, markerPath: markerPath,
+    binCounts: binCounts, binLabel: binLabel, packLanes: packLanes, packWorkerLanes: packWorkerLanes, seqScale: seqScale, MARKERS: MARKERS, markerPath: markerPath,
     rungMarker: rungMarker, shiftCells: shiftCells, ganttOutcome: ganttOutcome, ganttFlags: ganttFlags,
     stackOffsets:stackOffsets, arcPath: arcPath, foldSlices: foldSlices, pieAngles: pieAngles, bulletScale: bulletScale,
     gaugeAngle: gaugeAngle, labelFits: labelFits, barPath: barPath, inkFor: inkFor,
@@ -529,6 +584,7 @@
     niceStep: niceStep, linearTicks: linearTicks, timeStep: timeStep, timeTicks: timeTicks, formatTick: formatTick,
     formatTime: formatTime, tzLabel: tzLabel, fmtCount: fmtCount, fmtNum: fmtNum, fmtTokens: fmtTokens, fmtCost: fmtCost,
     fmtPct: fmtPct, fmtPace: fmtPace, fmtDuration: fmtDuration, slotter: slotter, rungSlot: rungSlot, slotClass: slotClass,
+    rungName: rungName, rungAgent: rungAgent,
     nearestIndex: nearestIndex, valueAt: valueAt, unionXs: unionXs, lttb: lttb, linePath: linePath, areaPath: areaPath
   };
   if (!root || !root.document) return api; // Node: pure functions only
@@ -1540,16 +1596,17 @@
   }
 
   // ---------- Gantt timeline (S011): swimlanes, attempt bars by rung, outcome glyphs, retries, escalations, waits, zoom ----------
-  // data: {lanes: [{key, name}], attempts: [[lane, start, end|null, rung, outcome, attempt n, step id]], waits, now}
+  // data: {lanes: [{key, name}], attempts: [[lane, start, end|null, rung, outcome, attempt n, step id(, worker)]], waits, now,
+  //        workers: [worker ids] (parallel mode: each worker's attempts on its own sub-row of the lane)}
   //   (CHARTS § 5.3); opts: tz, xDomain, minSpan (secs, 300), ladder, laneWidth, label, empty, onClick({attempt, lane}),
   //   onZoom({from, to, zoomed})
   function gantt(container, data, opts) {
     opts = opts || {};
-    var lanes = [], atts = [], waits = [], now = null, zoom = null, h, sc = null, drag = null, dragged = false, sel = null, resetBtn = null;
+    var lanes = [], atts = [], waits = [], workers = [], now = null, zoom = null, h, sc = null, drag = null, dragged = false, sel = null, resetBtn = null;
     var minSpan = opts.minSpan || 300;
     function prepare(d) {
       d = d || {};
-      lanes = d.lanes || []; waits = d.waits || []; now = num(d.now) ? d.now : num(opts.now) ? opts.now : Math.floor(Date.now() / 1000);
+      lanes = d.lanes || []; waits = d.waits || []; workers = Array.isArray(d.workers) ? d.workers : []; now = num(d.now) ? d.now : num(opts.now) ? opts.now : Math.floor(Date.now() / 1000);
       atts = (d.attempts || []).filter(function (a) { return num(a[1]); });
     }
     function full() {
@@ -1570,7 +1627,7 @@
       var tz = +opts.tz || 0, flags = ganttFlags(atts), marks = [], laneW = opts.laneWidth || 130, nl = Math.max(1, lanes.length);
       var per = lanes.map(function () { return []; });
       atts.forEach(function (a, i) { if (per[a[0]]) per[a[0]].push(i); });
-      var packs = per.map(function (ids) { return packLanes(ids.map(function (i) { return [atts[i][1], atts[i][2]]; }), now); });
+      var packs = per.map(function (ids) { return packWorkerLanes(ids.map(function (i) { return [atts[i][1], atts[i][2], atts[i][7] || null]; }), workers, now); });
       var rowH = 14, laneH = packs.map(function (p) { return p.rows * rowH + 10; }), totalH = laneH.reduce(function (s, v) { return s + v; }, 0);
       opts.margin = { l: laneW, r: 16, t: 8, b: 40 };
       if (!opts.fixedHeight) opts.height = Math.max(120, 48 + Math.max(totalH, 30));
@@ -1589,7 +1646,7 @@
       atts.forEach(function (a, i) { prev[i] = seen[a[6]] || null; seen[a[6]] = a; });
       h.drawTable(["Step", "Lane", "Model · effort", "Start", "End", "Duration", "Attempt", "Outcome"], atts.map(function (a) {
         var o = ganttOutcome(a[4]);
-        return [String(a[6] || ""), (lanes[a[0]] || {}).name || "", a[3] || "", formatTime(a[1], tz), num(a[2]) ? formatTime(a[2], tz) : "running",
+        return [String(a[6] || ""), ((lanes[a[0]] || {}).name || "") + (a[7] ? " · " + a[7] : ""), a[3] || "", formatTime(a[1], tz), num(a[2]) ? formatTime(a[2], tz) : "running",
           fmtDuration((num(a[2]) ? a[2] : now) - a[1]), String(a[5] || 1), o.word];
       }));
       var fd = opts.xDomain || full();
@@ -1622,7 +1679,7 @@
           if (f.escalated) node.appendChild(svg("text", { x: r2(x0 - 1), y: r2(by + 9), "text-anchor": "end" }, "ch-glyph warn", "↑"));
           node.appendChild(svg("text", { x: r2(x1 + 2), y: r2(by + 9) }, "ch-glyph " + o.cls, o.glyph));
           bars.appendChild(node);
-          var p = prev[i], lines = [String(a[6] || "") + " · " + ((lanes[li] || {}).name || ""), (a[3] || "unknown rung") + " · attempt " + (a[5] || 1),
+          var p = prev[i], lines = [String(a[6] || "") + " · " + ((lanes[li] || {}).name || "") + (a[7] ? " · worker " + a[7] : ""), (a[3] || "unknown rung") + " · attempt " + (a[5] || 1),
             formatTime(a[1], tz) + " → " + (num(a[2]) ? formatTime(a[2], tz) : "now"), fmtDuration(end - a[1]) + " · " + o.glyph + " " + o.word];
           if (f.escalated && p) lines.push("↑ escalated from " + p[3]);
           else if (f.retry) lines.push("↻ retry");

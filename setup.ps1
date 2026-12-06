@@ -120,8 +120,14 @@ foreach ($d in @($KIT, (Join-Path $KIT 'web'), (Join-Path $CLAUDE_HOME 'skills')
 Get-ChildItem -LiteralPath (Join-Path $SRC 'kit') -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $KIT -Force }
 [void][System.IO.Directory]::CreateDirectory((Join-Path $KIT 'engine'))
 Get-ChildItem -LiteralPath (Join-Path (Join-Path $SRC 'kit') 'engine') -File -Filter '*.py' | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $KIT 'engine') -Force }
-# the demo generator and the loop-kit command (kit 4.0: `loop-kit demo`)
-foreach ($sub in 'demo', 'bin') {
+# agent adapters (kit 4.1, FEATURES § 6.2)
+[void][System.IO.Directory]::CreateDirectory((Join-Path (Join-Path $KIT 'engine') 'agents'))
+Get-ChildItem -LiteralPath (Join-Path (Join-Path (Join-Path $SRC 'kit') 'engine') 'agents') -File -Filter '*.py' | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path (Join-Path $KIT 'engine') 'agents') -Force }
+# the preview channel server (kit 4.1, FEATURES § 12.9; off until the policy key `channel` is on)
+[void][System.IO.Directory]::CreateDirectory((Join-Path (Join-Path $KIT 'engine') 'channel'))
+Get-ChildItem -LiteralPath (Join-Path (Join-Path (Join-Path $SRC 'kit') 'engine') 'channel') -File -Filter '*.py' | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path (Join-Path $KIT 'engine') 'channel') -Force }
+# the demo generator, the loop-kit command (kit 4.0: `loop-kit demo`) and the templates library (kit 4.1)
+foreach ($sub in 'demo', 'bin', 'templates') {
     $from = Join-Path (Join-Path $SRC 'kit') $sub
     if (Test-Path -LiteralPath $from) {
         [void][System.IO.Directory]::CreateDirectory((Join-Path $KIT $sub))
@@ -140,6 +146,48 @@ Copy-Item -LiteralPath (Join-Path $SRC 'VERSION') -Destination $verFile -Force
 if (-not $IsWindows) {
     $x = @(Get-ChildItem -LiteralPath $KIT -File | Where-Object { $_.Extension -in '.sh', '.py' } | ForEach-Object FullName)
     if ($x.Count) { & chmod +x @x }
+}
+# the loop-kit command (FEATURES § 8.1): <kit home>\SOURCE for `loop-kit update`, and the command on PATH from
+# LOOP_BIN_DIR (environment, then config.env; Windows default %LOCALAPPDATA%\Programs\loop-kit\bin, else ~/.local/bin)
+Write-Text (Join-Path $KIT 'SOURCE') "$SRC`n"
+$binDir = $env:LOOP_BIN_DIR
+$cfgPath = Join-Path $KIT 'config.env'
+if (-not $binDir -and (Test-Path -LiteralPath $cfgPath)) {
+    $m = @(Get-Content -LiteralPath $cfgPath | Where-Object { $_ -cmatch '^LOOP_BIN_DIR=' }) | Select-Object -Last 1
+    if ($m) { $binDir = ($m -replace '^LOOP_BIN_DIR=', '').Trim('"', "'") }
+}
+if (-not $binDir) {
+    $binDir = if ($IsWindows) { Join-Path $env:LOCALAPPDATA 'Programs\loop-kit\bin' } else { Join-Path $HOME '.local/bin' }
+}
+if ($binDir.StartsWith('~')) { $binDir = Join-Path $HOME $binDir.Substring(1).TrimStart('/', '\') }
+$pathNote = ''
+$kitPs1 = Join-Path (Join-Path $KIT 'bin') 'loop-kit.ps1'
+try {
+    [void][System.IO.Directory]::CreateDirectory($binDir)
+    if ($IsWindows) {
+        $q = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($kitPs1)
+        Write-Text (Join-Path $binDir 'loop-kit.ps1') "& '$q' @args`r`nexit `$LASTEXITCODE`r`n"
+        Write-Text (Join-Path $binDir 'loop-kit.cmd') "@pwsh -NoProfile -ExecutionPolicy Bypass -File `"$kitPs1`" %*`r`n"
+        $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+        if (-not (@("$userPath" -split ';') -contains $binDir)) {
+            [Environment]::SetEnvironmentVariable('Path', ((@("$userPath" -split ';' | Where-Object { $_ }) + $binDir) -join ';'), 'User')
+            $pathNote = "added $binDir to your user PATH: new terminals find loop-kit (this one does not)"
+        }
+    } else {
+        $link = Join-Path $binDir 'loop-kit'
+        $item = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
+        if ($item -and -not $item.LinkType) {
+            [Console]::Error.WriteLine("note: $link exists and is not a link: left alone; run the command as $(Join-Path (Join-Path $KIT 'bin') 'loop-kit')")
+        } else {
+            if ($item) { Remove-Item -LiteralPath $link -Force }
+            [void](New-Item -ItemType SymbolicLink -Path $link -Target (Join-Path (Join-Path $KIT 'bin') 'loop-kit'))
+            if (-not (@("$env:PATH" -split ':') -contains $binDir)) {
+                $pathNote = "loop-kit is in $binDir, which is not on your PATH. Add it to your shell profile, then open a new terminal:`n  export PATH=`"$binDir`:`$PATH`""
+            }
+        }
+    }
+} catch {
+    [Console]::Error.WriteLine("note: could not put loop-kit into $binDir ($($_.Exception.Message)); run it as $kitPs1")
 }
 $skillNames = @()
 foreach ($d in @(Get-ChildItem -LiteralPath (Join-Path $SRC 'skills') -Directory)) {
@@ -192,6 +240,7 @@ if (-not $IsWindows -and -not $FromPlugin -and (Find-App 'bash')) {
     & bash (Join-Path $KIT 'make_bootstrap.sh') *> $null
 }
 "Loopster $version installed in $KIT (was: $old); $(if ($FromPlugin) { 'skills: from the plugin' } else { "skills: $($skillNames -join ' ')" }); CLAUDE.md block updated."
+if ($pathNote) { $pathNote }
 
 if (-not $NoTest) {
     $st = Join-Path $KIT 'selftest.ps1'

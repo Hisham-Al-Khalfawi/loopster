@@ -1,0 +1,645 @@
+#!/usr/bin/env python3
+"""`loop-kit doctor`: check this machine for what the loop needs (FEATURES § 8.2).
+
+One line per check, `ok`, `warn` or `FAIL`, and for every `warn`/`FAIL` a `fix:` line for the current OS.
+Exit 0 when there is no `FAIL`, 1 otherwise. `--json` prints the same as a list of
+{check, status, detail, fix}.
+
+Usage: doctor.py [--json] [--repo <path> …] [--os linux|macos|windows]
+
+Platforms checked: each `--repo`, the current folder's git top level, and the loop folders under
+LOOP_WEB_ROOTS. The signed-in check never calls a model: it asks `claude auth status` only when
+`claude --help` lists an `auth` command, else it looks for the credentials file, the macOS keychain item,
+ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN or the kit's container token.
+
+Every outside call goes through `Env` (which, run, bind, disk, environ, …) so tests fake the machine.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+for _p in (str(HERE), str(HERE.parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+import common  # noqa: E402
+
+OK, WARN, FAIL = "ok", "warn", "FAIL"
+MIN_GIT = (2, 25)
+MIN_PY = (3, 9)
+MIN_PWSH = (7, 2)
+MIN_CLAUDE = (2, 1, 314)          # same floor as engine/sandbox.py (FEATURES § 1.1)
+DEFAULT_PORT = 8765
+DEFAULT_MIN_FREE_MB = 2048
+CRON_RE = re.compile(r"#\s*loop-kit ([0-9a-f]{6}) (/.*?)\s*$")
+VERSION_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
+
+
+def ver(text):
+    """First x.y[.z] in TEXT as a tuple of ints, or None."""
+    m = VERSION_RE.search(text or "")
+    return tuple(int(g) for g in m.groups() if g is not None) if m else None
+
+
+def vstr(v):
+    return ".".join(str(x) for x in v)
+
+
+def _run(argv, timeout=20, env=None):
+    """(returncode, stdout+stderr); (127, reason) when the program cannot start or times out."""
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                           env=env)
+    except (OSError, subprocess.SubprocessError) as e:
+        return 127, str(e)
+    return r.returncode, (r.stdout or "") + (r.stderr or "")
+
+
+def _bind(port):
+    """True when 127.0.0.1:PORT is free."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _kit_server(port):
+    """True when the process on PORT answers like the kit's own web server."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/platforms", timeout=3) as r:
+            return r.headers.get("Server", "").startswith("loop-web")
+    except Exception:  # noqa: BLE001 — anything else on the port is "not ours"
+        return False
+
+
+def _disk_free_mb(path):
+    try:
+        return shutil.disk_usage(path).free // (1024 * 1024)
+    except OSError:
+        return None
+
+
+class Env:
+    """The machine as doctor sees it. Tests replace any attribute."""
+
+    def __init__(self, os_name=None, environ=None, kit=None):
+        self.os = os_name or {"darwin": "macos"}.get(common.platform(), common.platform())
+        self.environ = dict(os.environ if environ is None else environ)
+        self.which = shutil.which
+        self.run = _run
+        self.bind = _bind
+        self.kit_server = _kit_server
+        self.disk_free_mb = _disk_free_mb
+        self.py_version = tuple(sys.version_info[:3])
+        self.py_exe = sys.executable or ""
+        self.kit = Path(kit) if kit else HERE.parent
+        self.platforms = []          # repo roots
+        self.crontab = None          # text; None = read it with `crontab -l`
+        import loop_os
+        self.pid_alive = loop_os.pid_alive
+        self.runner_active = lambda loop_dir: loop_os.runner_active(loop_dir, env=self.environ)
+
+    def kit_home(self):
+        e = self.environ
+        if e.get("LOOP_KIT_HOME"):
+            return Path(os.path.expanduser(e["LOOP_KIT_HOME"]))
+        return Path(os.path.expanduser(e.get("CLAUDE_CONFIG_DIR") or "~/.claude")) / "loop-kit"
+
+    def config_path(self):
+        p = self.environ.get("LOOP_CONFIG")
+        if p is not None:
+            return Path(os.path.expanduser(p)) if p and p != "/dev/null" else None
+        return self.kit_home() / "config.env"
+
+    def config(self):
+        """(values, problems) of config.env; parsed, never sourced."""
+        path = self.config_path()
+        vals, bad = {}, []
+        if path is None or not path.is_file():
+            return vals, bad
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as e:
+            return vals, [f"{path}: {e}"]
+        for n, raw in enumerate(text.splitlines(), 1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            k, sep, v = line.partition("=")
+            if not sep or not re.match(r"^[A-Z][A-Z0-9_]*$", k.strip()):
+                bad.append(f"{path.name} line {n}: expected KEY=VALUE")
+                continue
+            v = v.strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+                v = v[1:-1]
+            vals[k.strip()] = v
+        return vals, bad
+
+    def setting(self, key, default=None):
+        """Machine key: environment > config.env > default."""
+        if self.environ.get(key):
+            return self.environ[key]
+        return self.config()[0].get(key) or default
+
+
+class Doctor:
+    def __init__(self, env):
+        self.env = env
+        self.results = []
+
+    def add(self, check, status, detail, fix=None):
+        """FIX: a string, or {os: line} (the current OS's line is kept)."""
+        if isinstance(fix, dict):
+            fix = fix.get(self.env.os) or fix.get("any")
+        self.results.append({"check": check, "status": status, "detail": detail,
+                             "fix": fix if status != OK else None})
+
+    # --- tools ------------------------------------------------------------------------------------------
+    def tool_version(self, exe, *args):
+        rc, out = self.env.run([exe] + list(args or ["--version"]))
+        return ver(out) if rc == 0 else None
+
+    def check_shell(self):
+        e = self.env
+        if e.os == "windows":
+            pwsh = e.which("pwsh")
+            v = self.tool_version(pwsh, "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()") \
+                if pwsh else None
+            if not v or v < MIN_PWSH:
+                self.add("shell", FAIL, f"PowerShell {vstr(v) if v else 'not found'} (need ≥ {vstr(MIN_PWSH)})",
+                         "winget install Microsoft.PowerShell")
+            else:
+                self.add("shell", OK, f"PowerShell {vstr(v)}")
+            bash = e.which("bash")
+            if not bash or "system32" in bash.lower():
+                self.add("git bash", FAIL, "Git for Windows bash.exe not found (WSL's bash does not count)",
+                         "winget install Git.Git")
+            else:
+                self.add("git bash", OK, bash)
+            return
+        bash = e.which("bash")
+        if not bash:
+            self.add("shell", FAIL, "bash not found",
+                     {"linux": "sudo apt install bash", "macos": "brew install bash"})
+        else:
+            v = self.tool_version(bash)
+            self.add("shell", OK, f"{e.os}, bash {vstr(v) if v else '(version unknown)'}")
+
+    def check_git(self):
+        git = self.env.which("git")
+        v = self.tool_version(git) if git else None
+        fix = {"linux": "sudo apt install git", "macos": "brew install git", "windows": "winget install Git.Git"}
+        if not git:
+            self.add("git", FAIL, "git not found", fix)
+        elif not v or v < MIN_GIT:
+            self.add("git", FAIL, f"git {vstr(v) if v else '?'} is older than {vstr(MIN_GIT)} (worktrees)", fix)
+        else:
+            self.add("git", OK, f"git {vstr(v)}")
+
+    def check_python(self):
+        e = self.env
+        fix = {"linux": "sudo apt install python3", "macos": "brew install python",
+               "windows": "winget install Python.Python.3.12"}
+        if e.os == "windows" and "windowsapps" in e.py_exe.lower():
+            self.add("python", FAIL, f"{e.py_exe} is the Microsoft Store stub, not a real interpreter", fix)
+        elif e.py_version < MIN_PY:
+            self.add("python", FAIL, f"Python {vstr(e.py_version)} is older than {vstr(MIN_PY)}", fix)
+        else:
+            self.add("python", OK, f"Python {vstr(e.py_version)}")
+
+    def check_node(self):
+        node = self.env.which("node")
+        v = self.tool_version(node) if node else None
+        if not node:
+            self.add("node", WARN, "Node not found (optional: only the web tests need it)",
+                     {"linux": "sudo apt install nodejs", "macos": "brew install node",
+                      "windows": "winget install OpenJS.NodeJS.LTS"})
+        else:
+            self.add("node", OK, f"Node {vstr(v) if v else '(version unknown)'}")
+
+    def check_runner_tools(self):
+        e = self.env
+        if e.os == "windows":
+            return
+        fix = {"linux": "sudo apt install tmux util-linux coreutils", "macos": "brew install tmux coreutils flock"}
+        for tool in ("tmux", "flock", "timeout"):
+            found = e.which(tool) or (tool == "timeout" and e.os == "macos" and e.which("gtimeout"))
+            if found:
+                self.add(tool, OK, found)
+            else:
+                self.add(tool, FAIL, f"{tool} not found (the runner needs it)", fix)
+
+    # --- Claude Code --------------------------------------------------------------------------------------
+    def signed_in(self, claude):
+        """(True/False, how) without spending tokens."""
+        e = self.env
+        rc, helptext = e.run([claude, "--help"])
+        if rc == 0 and re.search(r"^\s+auth\b", helptext, re.M):
+            rc, out = e.run([claude, "auth", "status"])
+            low = out.lower()
+            if rc == 0 and "not logged in" not in low and "not signed in" not in low:
+                return True, "claude auth status"
+            if rc != 0 and ("not logged in" in low or "not signed in" in low):
+                return False, "claude auth status"
+        if e.environ.get("ANTHROPIC_API_KEY") or e.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+            return True, "API key / OAuth token in the environment"
+        cfg = Path(os.path.expanduser(e.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"))
+        if (cfg / ".credentials.json").is_file():
+            return True, str(cfg / ".credentials.json")
+        if (e.kit_home() / "secrets" / "claude-token").is_file():
+            return True, "the kit's container token"
+        if e.os == "macos" and e.which("security"):
+            rc, _ = e.run(["security", "find-generic-password", "-s", "Claude Code-credentials"])
+            if rc == 0:
+                return True, "macOS keychain"
+        return False, "no credentials found"
+
+    def check_claude(self):
+        e = self.env
+        claude = e.which(e.environ.get("LOOP_CLAUDE_BIN") or "claude")
+        install = "npm install -g @anthropic-ai/claude-code"
+        if not claude:
+            self.add("claude code", FAIL, "claude not found", install)
+            return
+        v = self.tool_version(claude)
+        if not v:
+            self.add("claude code", WARN, f"{claude}: version unknown", install)
+        elif v < MIN_CLAUDE:
+            self.add("claude code", FAIL, f"Claude Code {vstr(v)} is older than {vstr(MIN_CLAUDE)}",
+                     "claude update")
+        else:
+            self.add("claude code", OK, f"Claude Code {vstr(v)}")
+        ok, how = self.signed_in(claude)
+        if ok:
+            self.add("claude sign-in", OK, f"signed in ({how})")
+        else:
+            self.add("claude sign-in", FAIL, f"not signed in ({how})", "run `claude`, then /login")
+
+    # --- platforms -----------------------------------------------------------------------------------------
+    def platform_values(self, root):
+        """({key: value} effective for ROOT's loop, [errors]) through the kit's controls.py."""
+        try:
+            import controls
+            eff, errors = controls.effective(str(Path(root) / "loop"), with_errors=True)
+            return {k: v[0] for k, v in eff.items()}, list(errors)
+        except Exception as ex:  # noqa: BLE001 — a broken platform is a finding, not a crash
+            return {}, [f"controls: {ex}"]
+
+    def check_platforms(self):
+        e = self.env
+        kit_v = None
+        for p in (e.kit / "VERSION", e.kit.parent / "VERSION"):
+            if p.is_file():
+                kit_v = p.read_text(encoding="utf-8").strip()
+                break
+        roots = []
+        for r in e.platforms:
+            r = str(Path(r).resolve())
+            if r not in roots and (Path(r) / "loop").is_dir():
+                roots.append(r)
+        if not roots:
+            self.add("platforms", OK, "no platform found (pass --repo <path> to check one)")
+        min_free = None
+        for root in roots:
+            name = Path(root).name
+            lv_path = Path(root) / "loop" / "KIT_VERSION"
+            lv = lv_path.read_text(encoding="utf-8").strip() if lv_path.is_file() else None
+            if kit_v and lv and ver(lv) and ver(kit_v) and ver(lv) < ver(kit_v):
+                self.add(f"platform {name}", WARN, f"loop {lv} is older than the kit {kit_v}",
+                         f"loop-kit update, or install.sh {root}")
+            else:
+                self.add(f"platform {name}", OK, f"{root}: loop {lv or 'unknown'}")
+            vals, errors = self.platform_values(root)
+            if errors:
+                self.add(f"config {name}", FAIL, "; ".join(errors[:3]),
+                         f"fix the key in {root}/loop/models.conf or the overlay (loop-kit controls show)")
+            else:
+                self.add(f"config {name}", OK, "models.conf and overlay valid")
+            self.check_sandbox(root, name, vals)
+            self.check_disk(root, name, vals)
+            min_free = vals.get("LOOP_MIN_FREE_MB", min_free)
+            if e.os == "windows":
+                self.check_win_paths(root, name)
+        self.check_agents()
+        self.check_autostart()
+
+    def check_sandbox(self, root, name, vals):
+        mode = vals.get("LOOP_SANDBOX") or "off"
+        if mode == "off":
+            return
+        script = self.env.kit / "engine" / "sandbox.py"
+        rc, out = self.env.run([sys.executable or "python3", "-B", str(script), "check", "--json",
+                                "--loop-dir", str(Path(root) / "loop")], timeout=60)
+        try:
+            r = json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            r = {"ok": rc == 0, "reason": out.strip()[:200]}
+        if r.get("ok"):
+            self.add(f"sandbox {name}", OK, f"mode {mode}")
+        else:
+            self.add(f"sandbox {name}", FAIL, f"mode {mode}: {r.get('reason') or 'unavailable'}",
+                     "install what the reason names, or set LOOP_SANDBOX=off (loop-kit sandbox check)")
+
+    def check_disk(self, root, name, vals):
+        try:
+            need = int(vals.get("LOOP_MIN_FREE_MB") or DEFAULT_MIN_FREE_MB)
+        except ValueError:
+            need = DEFAULT_MIN_FREE_MB
+        free = self.env.disk_free_mb(root)
+        if free is None:
+            self.add(f"disk {name}", WARN, "free space unknown", "check the volume")
+        elif free < need:
+            self.add(f"disk {name}", FAIL, f"{free} MB free, need {need} MB (LOOP_MIN_FREE_MB)",
+                     "free disk space, or lower LOOP_MIN_FREE_MB")
+        else:
+            self.add(f"disk {name}", OK, f"{free} MB free")
+
+    def check_win_paths(self, root, name):
+        rc, out = self.env.run(["git", "config", "--global", "core.longpaths"])
+        if out.strip().lower() != "true":
+            self.add("long paths", WARN, "git core.longpaths is off", "git config --global core.longpaths true")
+        else:
+            self.add("long paths", OK, "git core.longpaths true")
+        if len(root) > 200:
+            self.add(f"path {name}", WARN, f"repository path is {len(root)} characters (worktrees need ≤ 200)",
+                     "move the repository to a shorter path")
+
+    def check_agents(self):
+        e = self.env
+        conf = e.kit_home() / "agents.conf"
+        if not conf.is_file():
+            return
+        try:
+            import agents
+            names = list(agents.parse_conf(conf.read_text(encoding="utf-8")))
+        except Exception as ex:  # noqa: BLE001
+            self.add("agents.conf", FAIL, str(ex), f"fix {conf}")
+            return
+        self.add("agents.conf", OK, f"{len(names)} agent(s)")
+        cli = e.kit / "engine" / "agents" / "cli.py"
+        for n in names:
+            rc, out = e.run([sys.executable or "python3", "-B", str(cli), "check", "--agent", n], timeout=30)
+            try:
+                r = json.loads(out.strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                r = {}
+            if rc == 0:
+                self.add(f"agent {n}", OK, r.get("version") or "installed")
+            else:
+                self.add(f"agent {n}", WARN, r.get("reason") or "not installed or not signed in",
+                         f"install and sign in to the {n} CLI, or remove [{n}] from {conf}")
+
+    def check_autostart(self):
+        e = self.env
+        if e.os == "windows":
+            return
+        text = e.crontab
+        if text is None:
+            if not e.which("crontab"):
+                return
+            rc, text = e.run(["crontab", "-l"])
+            if rc != 0:
+                return
+        for line in text.splitlines():
+            m = CRON_RE.search(line)
+            if m and not Path(m.group(2)).is_dir():
+                self.add("autostart", WARN, f"autostart entry points to missing folder {m.group(2)}",
+                         "crontab -e and delete the line (or loop/autostart.sh disable in the moved repo)")
+
+    # --- machine files -------------------------------------------------------------------------------------
+    def check_config(self):
+        vals, bad = self.env.config()
+        path = self.env.config_path()
+        if bad:
+            self.add("config.env", FAIL, "; ".join(bad[:3]), f"edit {path}")
+        elif path and path.is_file():
+            self.add("config.env", OK, str(path))
+
+    def check_port(self):
+        raw = self.env.setting("LOOP_WEB_PORT", str(DEFAULT_PORT))
+        try:
+            port = int(raw)
+        except ValueError:
+            self.add("web port", FAIL, f"LOOP_WEB_PORT={raw!r} is not a number", "set LOOP_WEB_PORT in config.env")
+            return
+        if self.env.bind(port):
+            self.add("web port", OK, f"{port} free")
+        elif self.env.kit_server(port):
+            self.add("web port", OK, f"{port} held by the kit's own web server")
+        else:
+            self.add("web port", WARN, f"{port} is used by another program",
+                     "set LOOP_WEB_PORT to a free port in config.env")
+
+    def check_secret_files(self):
+        e = self.env
+        home = e.kit_home()
+        web_state = Path(os.path.expanduser(e.setting("LOOP_WEB_STATE") or str(home / "web" / "state")))
+        for p in (home / "notify.env", home / "hosts.conf", web_state / "token"):
+            if not p.is_file():
+                continue
+            if e.os == "windows":
+                continue  # ACLs: written by the kit with icacls; no portable read here
+            mode = stat.S_IMODE(p.stat().st_mode)
+            if mode & 0o077:
+                self.add(f"secret {p.name}", FAIL, f"{p} has mode {mode:o} (others can read it)", f"chmod 600 {p}")
+            else:
+                self.add(f"secret {p.name}", OK, f"{p} mode {mode:o}")
+
+    # --- T3 machine files (FEATURES § 12.11): read only; paths and modes printed, never contents ------
+    def _roots(self):
+        roots = []
+        for r in self.env.platforms:
+            r = str(Path(r).resolve())
+            if r not in roots and (Path(r) / "loop").is_dir():
+                roots.append(r)
+        return roots
+
+    def check_t3(self):
+        e = self.env
+        home = e.kit_home()
+        web_state = Path(os.path.expanduser(e.setting("LOOP_WEB_STATE") or str(home / "web" / "state")))
+        roots = self._roots()
+        # accounts.conf: parsed with the kit's own reader, each CLAUDE_CONFIG_DIR must exist
+        conf = home / "accounts.conf"
+        if conf.is_file():
+            try:
+                import accounts
+                r = accounts.read(conf, env=e.environ)
+                errs = r["errors"]
+            except Exception as ex:  # noqa: BLE001 — AccountsError or a broken file: a finding
+                errs = [str(ex)]
+            if errs:
+                self.add("t3 accounts.conf", WARN, "; ".join(errs[:3]),
+                         f"edit {conf} (loop-kit accounts list shows the accounts; each config_dir must exist)")
+            else:
+                self.add("t3 accounts.conf", OK, f"{len(r['accounts']) - 1} extra account(s)")
+        else:
+            self.add("t3 accounts.conf", OK, "absent (accounts not used)")
+        # tokens.json (FEATURES § 13.2): parsed with the kit's own reader; never a hash or a secret printed
+        tok = home / "tokens.json"
+        if tok.is_file():
+            try:
+                import tokens
+                items = tokens.parse(tok.read_bytes())
+                active = sum(1 for it in items if tokens.state(it, time.time()) == "active")
+                self.add("t3 tokens.json", OK, f"{active} active scoped token(s)")
+            except Exception as ex:  # noqa: BLE001 — CorruptError or an unreadable file: a finding
+                self.add("t3 tokens.json", WARN, f"{tok}: {ex}; every scoped token is refused",
+                         "loop-kit token revoke-all (moves the file aside and starts an empty store)")
+        else:
+            self.add("t3 tokens.json", OK, "absent (no scoped tokens)")
+        # owner-only modes: 0600 files, 0700 folders
+        if e.os == "windows":
+            self.add("t3 modes", OK, "mode test skipped on Windows (the kit sets owner-only ACLs with icacls)")
+        else:
+            paths = [home / "accounts.conf", home / "cloud-sessions.json", home / "scheduler", home / "tokens.json",
+                     home / "tokens.lock", web_state / "tokens.log"]
+            hooks = web_state / "hooks"
+            if hooks.is_dir():
+                paths += sorted(hooks.glob("*.secret"))
+            chan = web_state / "channels"
+            paths.append(chan)
+            if chan.is_dir():
+                paths += sorted(chan.iterdir())
+            sched = home / "scheduler"
+            if sched.is_dir():
+                paths += sorted(x for x in sched.iterdir() if x.is_file())
+            for root in roots:
+                state = Path(root) / "loop" / ".state"
+                paths += [state / "schedule.json", state / "chat.jsonl"]
+            bad = 0
+            for p in paths:
+                try:
+                    st = p.lstat()
+                except OSError:
+                    continue
+                if stat.S_ISLNK(st.st_mode):
+                    continue
+                folder = stat.S_ISDIR(st.st_mode)
+                mode = stat.S_IMODE(st.st_mode)
+                if mode & 0o077:
+                    bad += 1
+                    self.add(f"t3 mode {p.name}", WARN, f"{p} has mode {mode:o} (others can read it)",
+                             f"chmod {'700' if folder else '600'} {p}")
+            if not bad:
+                self.add("t3 modes", OK, "owner-only (or absent: feature not used)")
+        # machine scheduler: a pid file that names a dead process is stale
+        pidf = home / "scheduler" / "pid"
+        running = False
+        if pidf.is_file():
+            try:
+                pid = int(re.search(r"[0-9]+", pidf.read_text(encoding="utf-8")).group(0))
+            except (OSError, AttributeError, ValueError):
+                pid = None
+            running = pid is not None and e.pid_alive(pid)
+            if running:
+                self.add("t3 scheduler", OK, f"running (pid {pid})")
+            else:
+                self.add("t3 scheduler", WARN, f"{pidf} names no live process (stale)",
+                         "loop-kit scheduler stop (clears it), then loop-kit scheduler start if rules wait")
+        else:
+            self.add("t3 scheduler", OK, "not running")
+        # a stopped platform's pending start rule needs the machine scheduler
+        import scheduled
+        for root in roots:
+            name = Path(root).name
+            sj = Path(root) / "loop" / ".state" / "schedule.json"
+            if not sj.is_file():
+                continue
+            try:
+                rules = scheduled.read(Path(root) / "loop")["rules"]
+            except Exception as ex:  # noqa: BLE001
+                self.add(f"t3 schedule {name}", WARN, str(ex), f"loop-kit schedule list --project {root}")
+                continue
+            pend = [r for r in rules if r.get("state") == "pending" and r.get("kind") in scheduled.START_KINDS]
+            if pend and not running and not e.runner_active(Path(root) / "loop"):
+                self.add(f"t3 schedule {name}", WARN,
+                         f"{len(pend)} pending start rule(s) on a stopped platform, and the machine scheduler is "
+                         "not running", "loop-kit scheduler start")
+            else:
+                self.add(f"t3 schedule {name}", OK, f"{len(pend)} pending start rule(s)")
+
+    def check_desktop(self):
+        e = self.env
+        vals = {}
+        for k in ("LOOP_NOTIFY", "LOOP_NOTIFY_CHANNELS"):
+            vals[k] = e.environ.get(k) or e.config()[0].get(k, "")
+        if vals["LOOP_NOTIFY"] != "on" or "desktop" not in vals["LOOP_NOTIFY_CHANNELS"].replace(",", " ").split():
+            return
+        if e.os == "linux" and not (e.environ.get("DBUS_SESSION_BUS_ADDRESS") and e.which("notify-send")):
+            self.add("desktop notifications", WARN, "no session bus or notify-send",
+                     "use another channel (ntfy, telegram, email, webhook)")
+        else:
+            self.add("desktop notifications", OK, "desktop session found")
+
+    def run_all(self):
+        for f in (self.check_shell, self.check_git, self.check_python, self.check_node, self.check_runner_tools,
+                  self.check_claude, self.check_config, self.check_platforms, self.check_port,
+                  self.check_secret_files, self.check_t3, self.check_desktop):
+            try:
+                f()
+            except Exception as ex:  # noqa: BLE001 — one broken check never hides the others
+                self.add(f.__name__[6:], WARN, f"check crashed: {ex}", "report this as a kit bug")
+        return self.results
+
+
+def exit_code(results):
+    return 1 if any(r["status"] == FAIL for r in results) else 0
+
+
+def render(results):
+    lines = []
+    for r in results:
+        lines.append(f"{r['status']:<4}  {r['check']}: {r['detail']}")
+        if r["fix"]:
+            lines.append(f"      fix: {r['fix']}")
+    fails = sum(r["status"] == FAIL for r in results)
+    warns = sum(r["status"] == WARN for r in results)
+    lines.append(f"doctor: {fails} FAIL, {warns} warn, {len(results)} checks")
+    return "\n".join(lines)
+
+
+def discover(env, repos):
+    """Repo roots: --repo values, the current git top level, and loop folders under LOOP_WEB_ROOTS."""
+    out = list(repos)
+    rc, top = env.run(["git", "rev-parse", "--show-toplevel"])
+    if rc == 0 and top.strip():
+        out.append(top.strip().splitlines()[0])
+    roots = env.setting("LOOP_WEB_ROOTS") or ""
+    for base in [os.path.expanduser(b) for b in roots.split(os.pathsep) if b]:
+        for pat in ("*/loop/run_loop.sh", "*/*/loop/run_loop.sh"):
+            out.extend(str(p.parent.parent) for p in sorted(Path(base).glob(pat)))
+    return out
+
+
+def main(argv=None):
+    common.utf8_stdio()
+    ap = argparse.ArgumentParser(prog="loop-kit doctor", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--repo", action="append", default=[], help="a platform to check (repeatable)")
+    ap.add_argument("--os", choices=("linux", "macos", "windows"), help=argparse.SUPPRESS)
+    a = ap.parse_args(argv)
+    env = Env(os_name=a.os)
+    env.platforms = discover(env, a.repo)
+    results = Doctor(env).run_all()
+    print(json.dumps(results, indent=1) if a.json else render(results))
+    return exit_code(results)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

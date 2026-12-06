@@ -2,11 +2,21 @@
 """Loop web dashboard server (PLAN §§ 4-7, 10).
 
 A read-only HTTP server on 127.0.0.1 (port 8765 or --port) for every platform loop on this machine. Fixed
-routes only: "/", "/charts.js", "/drawer.js", "/app.js", "/app.css" (static whitelist), "/api/platforms", "/api/snapshot?p=<id>",
+routes only: "/", "/hub", "/hub.js", "/charts.js", "/drawer.js", "/alerts.js", "/editor.js", "/app.js", "/app.css" (static whitelist), "/api/platforms", "/api/snapshot?p=<id>",
 "/api/tree?p=<id>" (ETag / 304), "/api/log?p=<id>&n=<lines>", "/api/step?p=<id>&program=<key>&step=<id>",
 "/api/series", "/api/series/projects", "/api/timeline" (CHARTS § 5: chart series, ETag / 304),
 "/api/undo-plan?p=<id>&step=<id>" (FEATURES § 4.5: the undo dry run),
-"/events?p=<id>" (Server-Sent Events: snapshot, log, tree, platforms, heartbeat comment every 15 s).
+"/api/hub/hosts", "/api/hub/platform?h=<host>&p=<id>" (FEATURES § 10: only with --hub; GET only, read over SSH by
+engine/hub.py). `--dump summary|platform <id>` prints the JSON a hub reads (scope also from SSH_ORIGINAL_COMMAND).
+`--remote-action` (FEATURES § 12.7) runs one hub control request read from stdin through the same route code, under
+this machine's own `remote_control` cap; `POST /api/hub/action` (hub only, token) sends one to a host.
+"/sessions", "/sessions.js", "/api/accounts", "/api/sessions[?all=1&account=<a>]", "/api/sessions/events" (FEATURES
+§§ 12.1-12.4: the accounts and sessions view; the dump adds `accounts` and `sessions`). "/api/cloud" and
+POST "/api/cloud" (token; FEATURES § 12.5: Claude Code cloud sessions through engine/cloud.py).
+"/chat.js", "/api/chat?p=" (token-only read) and POST "/api/chat" (token; FEATURES § 12.8: the chat box through
+engine/chat.py).
+"/events?p=<id>" (Server-Sent Events: snapshot, log, tree, platforms, controls, chat (no text), heartbeat comment
+every 15 s).
 Platforms are discovered from tmux runner sessions, autostart crontab lines and a scan of $LOOP_WEB_ROOTS.
 A watcher polls each platform's fixed file set every 1 s only while that platform has SSE clients.
 GET and HEAD, plus POST on a fixed route list (POST_ROUTES) only; 405 otherwise. A Host header other than
@@ -22,8 +32,11 @@ $LOOP_WEB_STATE/token (mode 0600) and prints http://127.0.0.1:<port>/#token=<t>;
 from that file (never argv or the environment). Every POST passes, in order: route list (405), Host guard (403),
 Origin = http://127.0.0.1:<port> or http://localhost:<port> (403; missing = 403), Content-Type
 application/json (415), no Transfer-Encoding (400), Content-Length (411) of at most 16 KB (413), the bad-token
-lock-out (429 for 60 s after 5 bad tokens within 60 s), X-Loop-Token by hmac.compare_digest (403 "forbidden"),
-then a JSON object (400). `--read-only` registers no POST route and creates no token.
+lock-out (429 for 60 s after 5 bad tokens within 60 s), X-Loop-Token (401 when missing, unknown, revoked or
+expired: FEATURES § 13.3), then a JSON object (400), then the permission the request needs (ROUTE_PERMS,
+`request_needs`; 403 {"error": "needs permission <id>", "permission": <id>}) and the token's scope (403). The
+admin token (this file's token) holds every permission; scoped tokens (`lt1.<id>.<secret>`) come from
+<kit home>/tokens.json (kit/engine/tokens.py, permissions.py). `--read-only` registers no POST route and creates no token.
 
 On demand: `--start` runs it detached in tmux session `loop-web`, `--stop` ends it, `--status` reports it
 (exit 0 running, 3 stopped), `--token` prints the URL with the token again; without any of these it serves in
@@ -58,6 +71,7 @@ WEB = os.path.dirname(os.path.abspath(__file__))
 if WEB not in sys.path:
     sys.path.insert(0, WEB)
 import model  # noqa: E402  (puts the kit folder on sys.path)
+SCHEDULER_PY = os.path.join(os.path.dirname(WEB), "engine", "scheduler.py")
 import loop_config  # noqa: E402  (machine config, GENERALIZE § 2)
 import loop_os  # noqa: E402  (Windows seams, WINDOWS § 5)
 import status as S  # noqa: E402
@@ -76,6 +90,14 @@ def default_port():
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/charts.js": ("charts.js", "text/javascript; charset=utf-8"),
           "/drawer.js": ("drawer.js", "text/javascript; charset=utf-8"),
+          "/alerts.js": ("alerts.js", "text/javascript; charset=utf-8"),
+          "/editor.js": ("editor.js", "text/javascript; charset=utf-8"),
+          "/hub": ("hub.html", "text/html; charset=utf-8"),
+          "/hub.js": ("hub.js", "text/javascript; charset=utf-8"),
+          "/sessions": ("sessions.html", "text/html; charset=utf-8"),
+          "/sessions.js": ("sessions.js", "text/javascript; charset=utf-8"),
+          "/chat.js": ("chat.js", "text/javascript; charset=utf-8"),
+          "/tokens.js": ("tokens.js", "text/javascript; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8")}
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
@@ -84,6 +106,12 @@ SECURITY_HEADERS = (("Content-Security-Policy", CSP), ("X-Content-Type-Options",
                     ("Referrer-Policy", "no-referrer"), ("X-Frame-Options", "DENY"))
 GZIP_MIN = 8 << 10
 POST_MAX = 16 * 1024  # request body limit (CONTROLS § 6.6)
+DRAFT_POST_MAX = 256 * 1024  # FEATURES § 9.3: the program editor's routes only
+DRAFT_ID_RE = re.compile(r"^d-[0-9a-f]{12}\Z")
+DRAFT_TARGET_RE = re.compile(r"^(queue|running|queued:[A-Za-z0-9_][A-Za-z0-9_.-]{0,199})\Z")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
+NOTE_PREFIX_RE = re.compile(r"^-\s+(?:Note from [^:]{1,80}:\s*)?")
+EDITOR_CHECK_LOCK = threading.Lock()  # one plan check at a time (bounded CPU for a no-token route)
 JSON_CT_RE = re.compile(r"^application/json\s*(;\s*charset=\"?utf-8\"?\s*)?$", re.I)
 BAD_TOKEN_LIMIT = 5  # bad tokens within BAD_TOKEN_WINDOW seconds → every POST gets 429 for LOCKOUT seconds
 BAD_TOKEN_WINDOW = 60.0
@@ -109,8 +137,21 @@ CONTROLS_MIN = (3, 7, 0)
 OLD_ACTIONS = ("stop", "resume", "autostart")
 REQUEST_ACTIONS = ("note", "append-step", "defer", "undefer", "queue-reorder", "queue-hold", "queue-release",
                    "queue-remove", "queue-restore", "queue-program", "save-defaults", "undo-step")
+SCHEDULE_ACTIONS = ("schedule-add", "schedule-cancel", "scheduler-start")
 FULL_ACTIONS = OLD_ACTIONS + ("stop-after-program", "pause", "release", "kill", "upgrade") + REQUEST_ACTIONS + (
-    "request-cancel",)
+    "request-cancel", "notify-test") + SCHEDULE_ACTIONS
+# Scheduled controls (FEATURES § 12.6, S035): shapes only; the platform's engine/scheduled.py checks the rest.
+SCHED_KINDS = {"pause-at": "time", "resume-at": "time", "start-at": "time", "pause-after-step": "step",
+               "stop-after-step": "step", "resume-after": "watch"}
+SCHED_TIME_RE = re.compile(r"^([0-9]{9,11}|\+[0-9]{1,5}[mh]|[0-2]?[0-9]:[0-5][0-9]|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+Z-]{4,30})\Z")
+SCHED_RULE_RE = re.compile(r"^r[0-9a-f]{8}\Z")
+SCHED_PLAT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\Z")
+SCHED_TIMEOUT = 20
+SCHEDULER_PY = None  # the kit's own engine/scheduler.py (set below WEB; tests point it at a stand-in)
+# Notifications (FEATURES § 7.7): "Send test" runs the platform's engine/notify.py, one at a time, 20 s at most.
+NOTIFY_CHANNELS = ("ntfy", "telegram", "email", "desktop", "webhook")
+NOTIFY_TEST_TIMEOUT = 20
+NOTIFY_TEST_LOCK = threading.Lock()
 CTL_STEP_RE = re.compile(r"^S[0-9a-z]{1,16}\Z")
 CTL_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
 CTL_PHASE_RE = re.compile(r"^T[0-9]{1,3}[a-z]?\Z")
@@ -146,7 +187,7 @@ CRON_RE = re.compile(r"#\s*loop-kit ([0-9a-f]{6}) (/.*?)\s*$")
 SNAPSHOT_KEYS = (
     "generated", "program", "archived", "runner_active", "wait", "waiting_until", "controls", "stop_flag", "autostart",
     "interrupted", "deferred_count", "deferred_ids", "owner_queue_lines", "steps_total", "steps_done",
-    "progress_steps", "progress_time", "pace", "pace_text", "token_ratio", "tokens_text", "current", "remaining",
+    "progress_steps", "progress_time", "pace", "pace_text", "token_ratio", "tokens_text", "current", "running", "remaining",
     "remaining_steps", "remaining_expected_secs", "remaining_projected_secs", "remaining_expected_tokens",
     "remaining_projected_tokens", "eta_busy", "eta_wall", "wait_ratio", "next_steps", "build")
 # compact step rows of /api/tree (PLAN § 3): one list per step, field names sent once
@@ -164,6 +205,14 @@ class BadRequest(Exception):
 
 class Conflict(Exception):
     """409: the version gate or a state conflict (CONTROLS § 9)."""
+
+
+class Forbidden(Exception):
+    """403 for a valid token that lacks the permission or the scope (FEATURES § 13.3 steps 4-5)."""
+
+    def __init__(self, msg, perm):
+        super().__init__(msg)
+        self.perm = perm
 
 
 class ChildFailed(Exception):
@@ -410,6 +459,7 @@ class Platform:
         L, g = self.loop, self.git_dir()
         files = [os.path.join(L, n) for n in ("TASKS.md", "PROGRESS.md", "metrics.jsonl", "models.conf", "queue",
                                               "archive", os.path.join(".state", "current"),
+                                              os.path.join(".state", "workers"),
                                               os.path.join(".state", "attempts"), os.path.join(".lock.d", "pid"))]
         files += [model.owner_queue_path(L), os.path.join(g, "HEAD"), os.path.join(g, "packed-refs"),
                   os.path.join(g, "loop-stop")]
@@ -479,10 +529,12 @@ class Platform:
         child slot stays busy for CHILD_WAIT seconds."""
         return run_child(argv, self.root, timeout, "could not run the platform's script")
 
+    ctl_source = "web"  # --remote-action sets "hub" when the platform's controls.py knows it (§ 12.7)
+
     def controls_argv(self, actor, *args):
         head = [sys.executable, "-B", os.path.join(self.loop, "controls.py"), "--loop-dir", self.loop]
         if actor:
-            head += ["--source", "web", "--actor", actor]
+            head += ["--source", self.ctl_source, "--actor", actor]
         return head + list(args)
 
     def clean(self, text):
@@ -570,7 +622,9 @@ class Platform:
                                  "figures": p["figures"], "phases": phases})
             wire = {"version": version, "prefix": tree["prefix"], "step_fields": list(STEP_FIELDS),
                     "programs": programs, "owner_queue": model.owner_queue(self.loop)[-200:], "status": {k: v for k, v in st.items() if k not in SNAPSHOT_KEYS or k == "build"},
-                    "aggregates": aggs}
+                    "aggregates": aggs,
+                    # parallel mode (FEATURES § 5.7): every running attempt beside the snapshot's `current`
+                    "running": model.running_attempts(self.loop, st.get("program")) if active else []}
             self._tree = (version, tree, json.dumps(wire, separators=(",", ":")).encode())
             self._avg = (version, (aggs.get("running") or {}).get("overall"))
             return self._tree
@@ -702,6 +756,7 @@ class Platform:
         commits = model.map_commits(model.git_commits(self.root), tree["programs"]).get(skey, [])
         return {"program": program_key, "step": step_id, "row": row, "text": "\n".join(lines),
                 "progress": model.program_progress(self.loop, prog).get(skey, []),
+                "attempts": model.step_attempts(self.loop, prog, step_id),
                 "commits": [{"sha": c["sha"], "time": c["t"], "subject": c["subject"]} for c in commits]}
 
 
@@ -735,6 +790,7 @@ class Watch:
         self.recomputes = 0
         self.keys = self.log_key = self.tail = self.last = self.version = None
         self.ctl = {}
+        self.chat = None
 
     def log_path(self):
         return os.path.join(self.plat.loop, "loop.log")
@@ -748,6 +804,7 @@ class Watch:
         """Baseline at the first client: the keys now, the log tail at the snapshot's offset."""
         self.keys, self.log_key = self.state()
         self.ctl = self.plat.controls_keys()
+        self.chat = self.chat_key()
         self.tail = LogTailSafe(self.log_path(), offset=snap.get("log_offset") or 0)
         try:
             last = model.last_events(self.log_path(), 1)
@@ -771,7 +828,14 @@ class Watch:
         self.ctl = ctl
         if changed:
             self.broadcast("controls", _json({"changed": changed, "t": int(time.time())}))
+        chat = self.chat_key()
+        if chat != self.chat:  # a web or CLI send, or a channel reply (FEATURES § 12.8): no text in the event
+            self.chat = chat
+            self.broadcast("chat", _json({"t": int(time.time())}))
         return bool(changed)
+
+    def chat_key(self):
+        return _stat_key(os.path.join(self.plat.loop, ".state", "chat.jsonl"))
 
     def tick(self, locks=None):
         sent = self.controls_tick()
@@ -997,16 +1061,53 @@ def new_token():
     return secrets.token_urlsafe(32)
 
 
-class Auth:
-    """The write token in memory, its file (None = in memory only) and the bad-token lock-out."""
+class Principal:
+    """Who a request runs as: the admin token (every permission) or one scoped token (its entry, no hash)."""
 
-    def __init__(self, token, path=None, clock=time.monotonic):
+    def __init__(self, admin, entry=None, actor=None):
+        self.admin, self.entry, self.actor = admin, entry, actor
+
+    @property
+    def id(self):
+        return "admin" if self.admin else self.entry["id"]
+
+    @property
+    def label(self):
+        return "admin" if self.admin else self.entry["label"]
+
+    def holds(self, perm):
+        return self.admin or perm in self.entry["perms"]
+
+    def in_scope(self, perm, platform=None, host=None):
+        """(ok, message) for the token's platform or host scope (FEATURES § 13.3 step 5)."""
+        if self.admin:
+            return True, None
+        scope = perms_mod().by_id().get(perm, {}).get("scope")
+        if scope == "platform" and platform is not _ANY:
+            if self.entry["platforms"] != "*" and platform not in self.entry["platforms"]:
+                return False, "token not valid for this project"
+        if scope == "host" or (host is not None and scope == "platform"):
+            if self.entry["hosts"] != "*" and host not in self.entry["hosts"]:
+                return False, "token not valid for this host"
+        return True, None
+
+
+_ANY = object()  # "no particular platform" for a platform permission's scope check
+
+
+class Auth:
+    """The admin token in memory, its file (None = in memory only), the scoped-token store and the bad-token
+    lock-out (FEATURES § 13.3)."""
+
+    def __init__(self, token, path=None, clock=time.monotonic, store=None):
         self._token = token
         self.path = path
         self.clock = clock
+        self.store = store  # tokens.Store, or None: scoped tokens refused
         self._bad = collections.deque()
         self._locked_until = None
         self._lock = threading.Lock()
+        self._said = {}  # tokens.log rate limit: key -> last time (unreadable store, expired, refused)
 
     def locked(self):
         with self._lock:
@@ -1017,26 +1118,63 @@ class Auth:
             self._locked_until = None
             return False
 
-    def check(self, given):
-        """Whether `given` is the token; a bad one counts toward the lock-out."""
+    def _count_bad(self):
+        now = self.clock()
+        self._bad.append(now)
+        while self._bad and self._bad[0] <= now - BAD_TOKEN_WINDOW:
+            self._bad.popleft()
+        if len(self._bad) >= BAD_TOKEN_LIMIT:
+            self._locked_until = now + LOCKOUT
+            self._bad.clear()
+
+    def verify(self, given, count=True):
+        """(status, Principal or None): ok, missing, bad (counted toward the lock-out when COUNT), revoked,
+        expired, unreadable (tokens.json corrupt: every scoped token refused, the admin token still works)."""
+        if given is None:
+            return "missing", None
+        raw = given.encode("utf-8", "surrogateescape")
         with self._lock:
-            good = given is not None and hmac.compare_digest(given.encode("utf-8", "surrogateescape"),
-                                                             self._token.encode("utf-8"))
-            if good:
-                return True
-            now = self.clock()
-            self._bad.append(now)
-            while self._bad and self._bad[0] <= now - BAD_TOKEN_WINDOW:
-                self._bad.popleft()
-            if len(self._bad) >= BAD_TOKEN_LIMIT:
-                self._locked_until = now + LOCKOUT
-                self._bad.clear()
-            return False
+            if hmac.compare_digest(raw, self._token.encode("utf-8")):
+                return "ok", Principal(True, actor=self._admin_actor())
+        status, entry = ("bad", None) if self.store is None else self.store.verify(given)
+        if status == "ok":
+            self.store.touch(entry["id"])
+            return "ok", Principal(False, entry, "web:%s:%s" % (entry["id"], entry["label"]))
+        if status == "bad" and count:
+            with self._lock:
+                self._count_bad()
+        if status == "unreadable":
+            self.say("unreadable", "tokens: tokens.json unreadable; scoped tokens refused",
+                     every=None, key2=self.store._stat_key())
+        elif status == "expired" and entry:
+            self.say("expired " + entry["id"], "expired %s" % entry["id"], every=None)
+        return status, None
+
+    def say(self, key, text, every=60, key2=None):
+        """One tokens.log line per KEY (and KEY2 change), at most once per EVERY seconds (None = once)."""
+        now = time.time()
+        with self._lock:
+            last = self._said.get(key)
+            if last is not None and (last[1] == key2) and (every is None or now - last[0] < every):
+                return
+            self._said[key] = (now, key2)
+        try:
+            tokens_mod().log_event(os.path.join(state_dir(), "tokens.log"), text)
+        except Exception:
+            pass
+
+    def check(self, given):
+        """Whether `given` is the admin token; a bad one counts toward the lock-out (older callers)."""
+        status, who = self.verify(given)
+        return status == "ok" and who.admin
+
+    def _admin_actor(self):
+        return "web:admin:" + hashlib.sha256(self._token.encode("utf-8")).hexdigest()[:6]
 
     def actor(self):
-        """The audit actor of this token, `web:<first 6 hex of sha256(token)>` (never the token itself)."""
+        """The admin's audit actor, `web:admin:<first 6 hex of sha256(token)>` (never the token itself)."""
         with self._lock:
-            return "web:" + hashlib.sha256(self._token.encode("utf-8")).hexdigest()[:6]
+            return self._admin_actor()
 
     def rotate(self):
         """A new token: written to the file first (when there is one), then swapped in memory."""
@@ -1093,9 +1231,78 @@ class Handler(BaseHTTPRequestHandler):
     def post_error(self, code, msg, field=None):
         self.send(code, json.dumps({"ok": False, "error": msg, "field": field}).encode())
 
+    # ---- tokens and permissions (FEATURES § 13.3) -----------------------------------------------------------
+    principal = None  # the Principal of this request once `authenticate` passed
+
+    def actor(self):
+        """The audit actor of this request: the token's (`web:admin:<6 hex>`, `web:<id>:<label>`)."""
+        return self.principal.actor if self.principal is not None else self.server.auth.actor()
+
+    def deny(self, code, msg, **extra):
+        body = {"ok": False, "error": msg, "field": None} if self.command == "POST" else {"error": msg}
+        body.update(extra)
+        self.send(code, json.dumps(body).encode())
+        return False
+
+    def given_token(self):
+        tokens = self.headers.get_all("X-Loop-Token") or []
+        return tokens[0] if len(tokens) == 1 else None  # none or more than one = no token
+
+    def authenticate(self):
+        """§ 13.3 steps 1-3: True with self.principal set; else the 401 (403 read-only, 429 lock-out) is sent."""
+        auth = getattr(self.server, "auth", None)
+        if auth is None:
+            return self.deny(403, "forbidden")
+        if auth.locked():
+            self.close_connection = True
+            return self.deny(429, "too many bad tokens; try again in a minute")
+        status, who = auth.verify(self.given_token())
+        if status != "ok":
+            self.close_connection = True
+            return self.deny(401, {"missing": "token needed", "revoked": "token revoked",
+                                   "expired": "token expired"}.get(status, "bad token"))
+        self.principal = who
+        return True
+
+    def optional_principal(self):
+        """The Principal of a token sent to a no-token route, or None (nothing counted, nothing refused)."""
+        auth = getattr(self.server, "auth", None)
+        if auth is None or auth.locked():
+            return None
+        status, who = auth.verify(self.given_token(), count=False)
+        return who if status == "ok" else None
+
+    def need(self, perm, platform=None, host=None):
+        """§ 13.3 steps 4-5 for one permission: Forbidden when the token lacks it or is out of scope."""
+        who = self.principal
+        if who is None:
+            raise Forbidden("token needed", perm)
+        if perm == "any":
+            return
+        if not who.holds(perm):
+            self.server.auth.say("refused %s %s" % (who.id, perm), "refused %s %s" % (who.id, perm))
+            raise Forbidden("needs permission " + perm, perm)
+        ok, msg = who.in_scope(perm, platform, host)
+        if not ok:
+            raise Forbidden(msg, perm)
+
+    def authorize(self, method, path, data):
+        """Every permission `request_needs` names; a value that maps to none: the admin goes on to the route
+        (its own 400), a scoped token gets the 400 here."""
+        needs = request_needs(method, path, data)
+        if needs is None:
+            return True if self.principal.admin else self.deny(400, "unknown value: no permission matches it")
+        for perm, plat, host in needs:
+            self.need(perm, plat, host)
+        return True
+
     def do_POST(self):
         """Writes: every check of CONTROLS § 6.6, in order, before the body is parsed."""
         auth = getattr(self.server, "auth", None)
+        if urlsplit(self.path).path == HOOK_ROUTE and auth is not None:
+            return self.hook_event()
+        if urlsplit(self.path).path == CHANNEL_REPLY_ROUTE and auth is not None:
+            return self.channel_reply()
         route = POST_ROUTES.get(urlsplit(self.path).path) if auth is not None else None
         if route is None:
             return self.reject_method()
@@ -1117,8 +1324,10 @@ class Handler(BaseHTTPRequestHandler):
         if len(lengths) != 1 or not re.match(r"^[0-9]{1,9}$", lengths[0].strip()):
             return self.post_error(400, "bad content length")
         n = int(lengths[0])
-        if n > POST_MAX:
-            return self.post_error(413, "body larger than %d bytes" % POST_MAX)
+        limit = DRAFT_POST_MAX if urlsplit(self.path).path in DRAFT_ROUTES or \
+            urlsplit(self.path).path == HUB_ACTION_ROUTE else POST_MAX
+        if n > limit:
+            return self.post_error(413, "body larger than %d bytes" % limit)
         try:
             body = self.rfile.read(n)
         except OSError:
@@ -1129,10 +1338,9 @@ class Handler(BaseHTTPRequestHandler):
         if auth.locked():
             self.close_connection = True
             return self.post_error(429, "too many bad tokens; try again in a minute")
-        tokens = self.headers.get_all("X-Loop-Token") or []
-        if urlsplit(self.path).path not in POST_NO_TOKEN and not auth.check(tokens[0] if len(tokens) == 1 else None):
-            self.close_connection = True
-            return self.post_error(403, "forbidden")
+        path = urlsplit(self.path).path
+        if path not in POST_NO_TOKEN and not self.authenticate():
+            return
         try:
             data = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
@@ -1140,7 +1348,11 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             return self.post_error(400, "body must be a JSON object")
         try:
+            if path not in POST_NO_TOKEN and not self.authorize("POST", path, data):
+                return
             route(self, data)
+        except Forbidden as e:
+            self.deny(403, str(e), permission=e.perm)
         except BadRequest as e:
             self.post_error(400, str(e), getattr(e, "field", None))
         except NotFound as e:
@@ -1154,8 +1366,342 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:  # never leak a trace, a path or a token
             self.post_error(500, "internal error")
 
+    def hook_event(self):
+        """POST /api/hooks/event (FEATURES § 12.3): a Claude Code http hook adds one event to memory. No write
+        token or Origin (Claude Code sends neither); instead the socket's peer must be loopback and the header
+        X-Loopster-Hook must hold the account's secret. Answers `{}` so it never steers Claude."""
+        self.close_connection = True
+        ev = hookevents_mod()
+        if self.client_address[0] not in HOOK_PEERS or not self.host_ok():
+            return self.error(403, "forbidden")
+        values = self.headers.get_all(ev.HEADER) or []
+        label = ev.check_header(values[0]) if len(values) == 1 else None
+        if label is None:
+            return self.error(403, "forbidden")
+        ctypes = self.headers.get_all("Content-Type") or []
+        if len(ctypes) != 1 or not JSON_CT_RE.match(ctypes[0].strip()):
+            return self.error(415, "content type must be application/json")
+        if self.headers.get_all("Transfer-Encoding"):
+            return self.error(400, "transfer encoding not allowed")
+        lengths = self.headers.get_all("Content-Length") or []
+        if not lengths:
+            return self.error(411, "content length required")
+        if len(lengths) != 1 or not re.match(r"^[0-9]{1,9}$", lengths[0].strip()):
+            return self.error(400, "bad content length")
+        n = int(lengths[0])
+        if n > ev.BODY_MAX:
+            return self.error(413, "body larger than %d bytes" % ev.BODY_MAX)
+        try:
+            body = self.rfile.read(n)
+        except OSError:
+            return
+        if len(body) != n:
+            return
+        self.close_connection = False
+        store = self.server.hook_events
+        if not store.allow(label):
+            return self.error(429, "too many events")
+        try:
+            store.add(label, json.loads(body.decode("utf-8")))
+        except (UnicodeDecodeError, ValueError):
+            return self.error(400, "not a hook event")
+        self.send_json({})
+
+    # ---- preview channel into terminal sessions (FEATURES § 12.9) -----------------------------------------
+    def channel_session(self):
+        """(channels module, channel id) for the channel server's own routes, or None after the error was sent:
+        loopback peer, then the policy key (403 OFF while off, queued messages dropped), then the header
+        X-Loopster-Channel: <id>:<secret> compared in constant time with the registration file."""
+        ch = channels_mod()
+        if self.client_address[0] not in HOOK_PEERS or not self.host_ok() or self.server.auth is None:
+            self.close_connection = True
+            self.error(403, "forbidden")
+            return None
+        if not ch.on():
+            ch.drop_all()
+            self.close_connection = True
+            self.error(403, ch.OFF)
+            return None
+        values = self.headers.get_all(ch.HEADER) or []
+        cid = ch.check(values[0]) if len(values) == 1 else None
+        if cid is None:
+            self.close_connection = True
+            self.error(403, "forbidden")
+            return None
+        return ch, cid
+
+    def api_channels(self, q):
+        """GET /api/channels (token): the live terminal-session channels and their projects; 403 while off."""
+        ch = channels_mod()
+        if not ch.on():
+            return self.error(403, ch.OFF)
+        plats = self.server.registry.refresh()
+        out = []
+        for c in ch.live():
+            proj = next((p.id for p in plats.values() if ch.in_project(c, p.root)), None)
+            out.append(dict(c, project=proj))
+        self.send_json({"channels": out})
+
+    def api_channel_poll(self, q):
+        """GET /api/channel/poll?id=<id>[&wait=<s>]: the channel server's long poll (held up to 25 s, one open
+        poll per channel); answers the queued messages and removes them from the queue."""
+        got = self.channel_session()
+        if got is None:
+            return None
+        ch, cid = got
+        if one(q, "id") not in (None, cid):
+            return self.error(403, "forbidden")
+        try:
+            wait = max(0, min(int(one(q, "wait") or ch.POLL_HOLD), ch.POLL_HOLD))
+        except ValueError:
+            raise BadRequest("bad wait")
+        with self.server.channel_lock:
+            if cid in self.server.channel_polls:
+                return self.error(409, "a poll is already open for this channel")
+            self.server.channel_polls.add(cid)
+        try:
+            end = time.monotonic() + wait
+            while True:
+                if not ch.on():
+                    ch.drop_all()
+                    return self.error(403, ch.OFF)
+                msgs = ch.take(cid)
+                if msgs or time.monotonic() >= end:
+                    break
+                time.sleep(CHANNEL_TICK)
+        finally:
+            with self.server.channel_lock:
+                self.server.channel_polls.discard(cid)
+        self.send_json({"messages": msgs})
+
+    def channel_reply(self):
+        """POST /api/channel/reply {msg_id, text}: the `reply` tool of a terminal session. No write token or
+        Origin; loopback and the channel secret instead. Adds the reply to the chat log of the project the
+        message came from (from: session); the text is untrusted (cleaned, capped)."""
+        got = self.channel_session()
+        if got is None:
+            return None
+        ch, cid = got
+        self.close_connection = True
+        ctypes = self.headers.get_all("Content-Type") or []
+        if len(ctypes) != 1 or not JSON_CT_RE.match(ctypes[0].strip()):
+            return self.error(415, "content type must be application/json")
+        if self.headers.get_all("Transfer-Encoding"):
+            return self.error(400, "transfer encoding not allowed")
+        lengths = self.headers.get_all("Content-Length") or []
+        if len(lengths) != 1 or not re.match(r"^[0-9]{1,9}$", lengths[0].strip()):
+            return self.error(411, "content length required")
+        n = int(lengths[0])
+        if n > POST_MAX:
+            return self.error(413, "body larger than %d bytes" % POST_MAX)
+        try:
+            body = self.rfile.read(n)
+        except OSError:
+            return None
+        if len(body) != n:
+            return None
+        self.close_connection = False
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return self.error(400, "body is not valid JSON")
+        if not isinstance(data, dict):
+            return self.error(400, "body must be a JSON object")
+        text = ch.clean_reply(data.get("text"))
+        if not text:
+            return self.error(400, "the reply is empty")
+        root = ch.msg_root(cid, data.get("msg_id"))
+        if root is None or not os.path.isdir(os.path.join(root, "loop")):
+            return self.error(404, "unknown msg_id")
+        chat_mod().append_log(root, {"time": round(time.time(), 3), "actor": "session",
+                                     "target": "channel:" + cid, "text": text, "result": "",
+                                     "from": "session", "msg_id": data["msg_id"]})
+        self.send_json({"ok": True})
+
+    def api_chat(self, q):
+        """GET /api/chat?p= (FEATURES § 12.8; token-only read, the log holds message text): the project's chat
+        targets (chat.targets: notes, background, cloud, channel sessions only while on) and its last 50 entries."""
+        plat = self.platform(q)
+        cm = chat_mod()
+        out = cm.targets(plat.root)
+        out["log"] = cm.read_log(plat.root, CHAT_LOG_N)
+        self.send_json(out)
+
+    def api_chat_post(self, data):
+        """POST /api/chat {p, target, text} (token, Origin): chat.send outside any server lock (a bg or cloud
+        child can take 60 s); refusals keep their status (400 target/text, 403 channel off, 404 unknown target,
+        409 busy, 429 rate). The `/events` `chat` event follows from the log file change."""
+        pid, target, text = data.get("p"), data.get("target"), data.get("text")
+        if not isinstance(pid, str) or not pid:
+            raise BadRequest("missing p")
+        if not isinstance(target, str) or not isinstance(text, str):
+            raise BadRequest("target and text must be text")
+        plats = self.server.registry.refresh()
+        if pid not in plats:
+            raise NotFound("no project %r on this server" % pid)
+        cm = chat_mod()
+        try:
+            r = cm.send(plats[pid].root, target, text, actor=self.actor(), src="web")
+        except cm.ChatError as e:
+            return self.post_error(getattr(e, "status", 400), str(e))
+        self.send_json(r)
+
+    def api_accounts(self, q):
+        """GET /api/accounts (FEATURES § 12.1): labels, notes, default flag, plan usage (§ 12.4), config_dir with
+        ~ and whether this kit's hooks are installed; reads files only, runs no claude child."""
+        self.send_json(accounts_view())
+
+    def api_sessions(self, q):
+        """GET /api/sessions[?all=1&account=<a>] (FEATURES § 12.2): every account's sessions, `last_event` joined
+        from the in-memory hook events (§ 12.3); an unknown account is a 404."""
+        account = one(q, "account") or None
+        if account is not None and not ACCOUNT_RE.match(account):
+            raise BadRequest("bad account")
+        all_ = one(q, "all") in ("1", "true")
+        self.send_json(sessions_view(self.server.registry, account, all_, self.server.hook_events))
+
+    def api_session_events(self, q):
+        """GET /api/sessions/events?account=&session=: the in-memory event buffer of one session (§ 12.3)."""
+        ev = hookevents_mod()
+        label, sid = one(q, "account"), one(q, "session")
+        if not label or not ACCOUNT_RE.match(label) or not sid or not ev.SESSION_RE.match(sid):
+            raise BadRequest("account and session required")
+        self.send_json({"account": label, "session": sid.lower(), "events": self.server.hook_events.events(label, sid)})
+
+    def api_cloud(self, q):
+        """GET /api/cloud (FEATURES § 12.5): the registered cloud sessions with their checked links, the projects
+        a New form may pick, and the statement shown before a create; reads files only, runs no claude child."""
+        self.send_json(cloud_view(self.server.registry))
+
+    def api_cloud_post(self, data):
+        """POST /api/cloud {action: new|add|send|remove} (token): one claude child at a time; audit line
+        `cloud <action> <id>` in the project's controls.log (never the task or message text)."""
+        cl = cloud_mod()
+        action = data.get("action")
+        if action not in ("new", "add", "send", "remove"):
+            raise BadRequest("action must be new, add, send or remove")
+        plats = self.server.registry.refresh()
+
+        def project():
+            pid = data.get("project")
+            if pid in (None, ""):
+                return None, None
+            if not isinstance(pid, str) or pid not in plats:
+                raise NotFound("no project %r on this server" % pid)
+            return pid, plats[pid].root
+
+        def text(key):
+            v = data.get(key)
+            if v is not None and not isinstance(v, str):
+                raise BadRequest("%s must be text" % key)
+            return v
+
+        try:
+            account = text("account") or None
+            if action == "new":
+                if data.get("confirm") is not True:
+                    raise BadRequest("confirm the create: " + cl.STATEMENT)
+                pid, root = project()
+                if root is None:
+                    raise BadRequest("pick the project the cloud session works on")
+                r = cl.create(text("task") or "", account=account, root=root, platform=pid)
+                cl.audit(root, "new", r["id"] or "-", result="ok" if r["ok"] else "no link", src="web")
+                out = {"ok": r["ok"], "id": r["id"], "error": r.get("error"), "tail": r.get("tail", [])}
+            elif action == "add":
+                pid, root = project()
+                e = cl.add(text("ref") or "", title=text("title"), account=account, platform=pid)
+                cl.audit(root, "add", e["id"], src="web")
+                out = {"ok": True, "id": e["id"]}
+            elif action == "send":
+                r = cl.send(text("id") or "", text("message") or "")
+                cl.audit(_cloud_root(plats, r["id"]), "send", r["id"], result="ok" if r["ok"] else "error",
+                         src="web")
+                out = r
+            else:
+                e = cl.remove(text("id") or "")
+                cl.audit(plats[e["platform"]].root if e.get("platform") in plats else None, "remove", e["id"],
+                         src="web")
+                out = {"ok": True, "id": e["id"]}
+        except cl.NotRegistered as e:
+            raise NotFound(str(e))
+        except cl.Busy as e:
+            raise Conflict(str(e))
+        except (cl.RateLimited, cl.ChildError) as e:
+            raise ChildFailed(e.code, str(e))
+        except cl.CloudError as e:
+            raise BadRequest(str(e))
+        self.send_json(out)
+
     def api_token_rotate(self, data):
         self.send_json({"ok": True, "token": self.server.auth.rotate()})
+
+    def token_store(self):
+        st = self.server.auth.store
+        if st is None:
+            raise NotFound("this server has no token store")
+        return st
+
+    def api_tokens(self, q):
+        """GET /api/tokens (admin.tokens): every scoped token's fields but the hash (FEATURES § 13.6)."""
+        T = tokens_mod()
+        try:
+            self.send_json({"tokens": self.token_store().list(), "hosts": hosts_conf_names()})
+        except T.CorruptError as e:
+            raise Conflict(str(e))
+
+    def api_token_me(self, q):
+        """GET /api/token/me (any valid token): its own label, permissions, scope and expiry; never a secret."""
+        who = self.principal
+        if who.admin:
+            return self.send_json({"admin": True, "label": "admin", "actor": who.actor})
+        e = who.entry
+        out = {k: e.get(k) for k in ("id", "label", "perms", "platforms", "hosts", "created", "expires")}
+        self.send_json(dict(out, admin=False, actor=who.actor))
+
+    def api_permissions(self, q):
+        """GET /api/permissions (no token): the catalogue and the presets (§ 13.4, § 13.5)."""
+        P = perms_mod()
+        maps = {"action": P.ACTION_PERM, "control_op": P.CONTROL_OP_PERM, "policy": P.POLICY_PERM,
+                "chat": P.CHAT_PERM, "cloud": P.CLOUD_PERM}  # the page greys out what a scoped token cannot use
+        self.send_json({"catalogue": P.catalogue(), "presets": {n: P.preset(n) for n in P.PRESETS}, "maps": maps})
+
+    def api_tokens_post(self, data):
+        """POST /api/tokens {action: create|revoke|revoke-all} (admin.tokens). create answers the secret once;
+        token events go to <web state>/tokens.log (§ 13.10), never a secret or a hash."""
+        T, P, st = tokens_mod(), perms_mod(), self.token_store()
+        log = os.path.join(state_dir(), "tokens.log")
+        action, by = data.get("action"), self.actor()
+        try:
+            if action == "create":
+                perms = data.get("perms") or []
+                if not isinstance(perms, list):
+                    raise BadRequest("perms must be a list")
+                if data.get("preset") not in (None, ""):
+                    perms = P.preset(data.get("preset")) + perms
+                entry, secret = st.create(data.get("label"), perms, platforms=data.get("platforms", "*"),
+                                          hosts=data.get("hosts", "*"),
+                                          expires_days=data.get("expires_days", T.DEFAULT_DAYS), created_by=by)
+                scope = "platforms=%s hosts=%s" % tuple(v if v == "*" else ",".join(v)
+                                                        for v in (entry["platforms"], entry["hosts"]))
+                T.log_event(log, "create %s %s %d perms %s by %s" % (entry["id"], entry["label"],
+                                                                      len(entry["perms"]), scope, by))
+                return self.send_json({"ok": True, "token": entry, "secret": secret})
+            if action == "revoke":
+                tid = data.get("id")
+                if not isinstance(tid, str):
+                    raise BadRequest("id must be a token id")
+                st.revoke(tid, by=by)
+                T.log_event(log, "revoke %s by %s" % (tid, by))
+                return self.send_json({"ok": True, "id": tid})
+            if action == "revoke-all":
+                n = st.revoke_all(by=by)
+                T.log_event(log, "revoke-all %d by %s" % (n, by))
+                return self.send_json({"ok": True, "revoked": n})
+        except (T.RefusedError, P.GrantError) as e:
+            raise BadRequest(str(e))
+        except T.CorruptError as e:
+            raise Conflict(str(e))
+        raise BadRequest("action must be create, revoke or revoke-all")
 
     # ---- controls (CONTROLS §§ 8, 9) ---------------------------------------------------------------------
     def api_controls(self, q):
@@ -1257,12 +1803,12 @@ class Handler(BaseHTTPRequestHandler):
             raise field_error("set must be a non-empty object", "set")
         C = kit_controls()
         for k, v in changes.items():
-            if k not in ("max_active_workers", "priority", "plan_guard"):
+            if k not in ("max_active_workers", "priority", "plan_guard", "remote_control", "channel"):
                 raise field_error("unknown policy key %s" % str(k)[:40], "set")
         text = json.dumps(changes)
         if len(text) > CTL_VALUE_MAX * 8:
             raise field_error("policy change too large", "set")
-        argv = [sys.executable, "-B", C.__file__, "--source", "web", "--actor", self.server.auth.actor(),
+        argv = [sys.executable, "-B", C.__file__, "--source", "web", "--actor", self.actor(),
                 "policy", "set", "--object", text]
         rc, out, err = run_child(argv, os.path.dirname(C.__file__), CHILD_TIMEOUT, "could not run controls.py")
         if rc != 0:
@@ -1337,7 +1883,7 @@ class Handler(BaseHTTPRequestHandler):
         return plat, ver, full
 
     def run_controls(self, plat, *args):
-        rc, out, err = plat.run_script(plat.controls_argv(self.server.auth.actor(), *args))
+        rc, out, err = plat.run_script(plat.controls_argv(self.actor(), *args))
         if rc == 0:
             return out
         msg = plat.clean((err or out).strip().splitlines()[-1] if (err or out).strip() else "")
@@ -1430,6 +1976,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_script(plat, [script("autostart.sh"), "enable" if state == "on" else "disable"])
         if action in REQUEST_ACTIONS:
             return self.request_action(plat, action, args)
+        if action == "notify-test":
+            return self.notify_test(plat, args.get("channel", data.get("channel")))
+        if action in SCHEDULE_ACTIONS:
+            return self.schedule_action(plat, action, args)
         if action == "stop-after-program":
             if args.get("cancel") is True:
                 cli = ["stop-after-program", "--cancel"]
@@ -1475,8 +2025,126 @@ class Handler(BaseHTTPRequestHandler):
         out = self.run_controls(plat, *cli)
         self.send_json({"ok": True, "result": "done", "output": plat.clean(out)})
 
-    def send_script(self, plat, argv):
-        rc, out, err = plat.run_script(argv)
+    def api_schedule(self, q):
+        """GET /api/schedule?p=: the platform's scheduled controls (`controls.py schedule list --json --all`:
+        rules newest last, the next one) and whether the machine scheduler runs (FEATURES § 12.6)."""
+        plat = self.platform(q)
+        ver, full = kit_gate(plat.loop)
+        view = {"platform": plat.id, "rules": [], "next": None, "error": None,
+                "scheduler": {"running": scheduler_running()}}
+        if not full:
+            view["error"] = needs_kit(ver)
+            return self.send_json(view)
+        rc, out, err = plat.run_script(plat.controls_argv(None, "schedule", "list", "--all", "--json"), SHOW_TIMEOUT)
+        try:
+            got = json.loads(out) if rc == 0 else None
+        except ValueError:
+            got = None
+        if isinstance(got, dict) and isinstance(got.get("rules"), list):
+            view.update(rules=got["rules"], next=got.get("next"))
+        else:
+            text = plat.clean((err or out or "").strip().splitlines()[-1] if (err or out or "").strip() else "")
+            view["error"] = (text[len("controls: "):] if text.startswith("controls: ") else text) or \
+                "controls.py schedule list failed"
+        self.send_json(view)
+
+    def schedule_action(self, plat, action, args):
+        """schedule-add | schedule-cancel | scheduler-start (FEATURES § 12.6). Every value is shape-checked
+        here; the options go before `--`, so no value can read as an option."""
+        if action == "scheduler-start":
+            if not os.path.isfile(SCHEDULER_PY):
+                raise Conflict("this kit has no engine/scheduler.py")
+            return self.send_script(plat, [sys.executable, "-B", SCHEDULER_PY, "start"], SCHED_TIMEOUT)
+        if action == "schedule-cancel":
+            if args.get("all") is True:
+                cli = ["schedule", "cancel", "--all", "--json"]
+            else:
+                cli = ["schedule", "cancel", "--json", "--", ctl_match(args.get("id"), SCHED_RULE_RE, "id")]
+            out = self.run_controls(plat, *cli)
+            try:
+                ids = json.loads(out.strip().splitlines()[0])
+            except (ValueError, IndexError):
+                ids = []
+            return self.send_json({"ok": True, "result": "done", "cancelled": ids,
+                                   "output": "cancelled " + (", ".join(ids) if ids else "nothing")})
+        kind = args.get("kind")
+        if kind not in SCHED_KINDS:
+            raise field_error("kind must be one of " + ", ".join(SCHED_KINDS), "kind")
+        vals = args.get("args")
+        form = SCHED_KINDS[kind]
+        if not isinstance(vals, list) or len(vals) != (2 if form == "watch" else 1):
+            raise field_error("args must be a list of %d value(s)" % (2 if form == "watch" else 1), "args")
+        if form == "time":
+            pos = [ctl_match(vals[0], SCHED_TIME_RE, "time")]
+        elif form == "step":
+            pos = [ctl_match(vals[0], CTL_STEP_RE, "step")]
+        else:
+            target = vals[1]
+            if not (isinstance(target, str) and (CTL_STEP_RE.match(target) or CTL_SLUG_RE.match(target))):
+                raise field_error("bad step or program", "target")
+            pos = [ctl_match(vals[0], SCHED_PLAT_RE, "platform"), target]
+        opts = ["--json"]
+        forms = [k for k in ("hours", "until", "indefinite") if args.get(k) not in (None, False)]
+        if forms and not kind.startswith("pause-"):
+            raise field_error("hours, until and indefinite are for the pause kinds only", forms[0])
+        if len(forms) > 1:
+            raise field_error("give at most one of hours, until or indefinite", "args")
+        if forms == ["hours"]:
+            opts.append("--hours=" + ctl_match(str(args["hours"]), CTL_HOURS_RE, "hours"))
+        elif forms == ["until"]:
+            opts.append("--until=" + ctl_match(str(args["until"]), SCHED_TIME_RE, "until"))
+        elif forms == ["indefinite"]:
+            if args["indefinite"] is not True:
+                raise field_error("indefinite must be true", "indefinite")
+            opts.append("--indefinite")
+        note = ctl_text(args.get("note", ""), "note", 120, empty=True)
+        if note:
+            opts.append("--note=" + note)
+        out = self.run_controls(plat, "schedule", "add", *opts, "--", kind, *pos)
+        lines = out.strip().splitlines()
+        try:
+            rule = json.loads(lines[0])
+        except (ValueError, IndexError):
+            rule = None
+        hint = any("scheduler is not running" in ln for ln in lines[1:])
+        self.send_json({"ok": True, "result": "done", "rule": rule, "scheduler_running": not hint,
+                        "output": plat.clean("\n".join(lines[1:]) if hint else "added " + kind)})
+
+    def notify_argv(self, plat, *args):
+        path = os.path.join(plat.loop, "engine", "notify.py")
+        if not os.path.isfile(path):
+            raise Conflict("this platform's kit has no notifications (loop/engine/notify.py; kit 4.1 or later)")
+        return [sys.executable, "-B", path, "--loop", plat.loop] + list(args)
+
+    def notify_test(self, plat, channel):
+        """notify-test (FEATURES § 7.7): one test message on <channel>; it changes no file of the platform."""
+        if channel not in NOTIFY_CHANNELS:
+            raise field_error("channel must be one of " + ", ".join(NOTIFY_CHANNELS), "channel")
+        argv = self.notify_argv(plat, "test", "--channel", channel)
+        if not NOTIFY_TEST_LOCK.acquire(blocking=False):
+            raise Conflict("a notification test is running; try again in a moment")
+        try:
+            return self.send_script(plat, argv, NOTIFY_TEST_TIMEOUT)
+        finally:
+            NOTIFY_TEST_LOCK.release()
+
+    def api_notify(self, q):
+        """GET /api/notify?p=<id>: each channel configured or not configured, on/off and the events (no values)."""
+        plat = self.platform(q)
+        rc, out, err = plat.run_script(self.notify_argv(plat, "status", "--json"), SHOW_TIMEOUT)
+        try:
+            st = json.loads(out) if rc == 0 else None
+        except ValueError:
+            st = None
+        if not isinstance(st, dict) or not isinstance(st.get("channels"), dict):
+            raise ChildFailed(500, plat.clean(err).strip() or "notify.py status failed")
+        chans = {c: ("configured" if st["channels"].get(c) == "configured" else "not configured") for c in NOTIFY_CHANNELS}
+        self.send_json({"platform": plat.id, "channels": chans, "file": "present" if st.get("file") == "present" else "absent",
+                        "mode_problem": bool(st.get("mode_problem")), "on": bool(st.get("on")),
+                        "events": [e for e in st.get("events") or [] if isinstance(e, str) and CTL_KEY_RE.match(e.upper())]})
+
+    def send_script(self, plat, argv, timeout=CHILD_TIMEOUT):
+        rc, out, err = plat.run_script(argv, timeout)
         text = plat.clean((out or "") + (err or "")).strip()
         if rc != 0:
             raise ChildFailed(500, text or "the script failed (exit %d)" % rc)
@@ -1484,6 +2152,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def request_action(self, plat, action, args):
         """`controls.py request <action> … --json`: applied at once unless a runner is active (§ 1.4)."""
+        code, obj = self.request_result(plat, action, args)
+        if code == 200:
+            return self.send_json(obj)
+        if code == 409:
+            return self.post_error(409, obj["error"])
+        self.send(code, json.dumps(obj).encode())
+
+    def request_result(self, plat, action, args, text_max=CTL_PROGRAM_MAX):
+        """(HTTP code, answer) of one request: 200 applied, 202 pending, 409 failed when applied."""
         cli = ["request", action, "--json"]
         text = None
         if action == "note":
@@ -1512,11 +2189,15 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(order, list) or not order or len(order) > 200:
                 raise field_error("order must be a list of queue entries", "order")
             cli += ["--order"] + [ctl_match(e, CTL_ENTRY_RE, "order") for e in order]
-        elif action.startswith("queue-") and action != "queue-program":
+        elif action.startswith("queue-") and action not in ("queue-program", "queue-edit"):
             cli.append("--entry=" + ctl_match(args.get("entry"), CTL_ENTRY_RE, "entry"))
         elif action == "queue-program":
             cli.append("--slug=" + ctl_match(args.get("slug"), CTL_SLUG_RE, "slug"))
-            text = ctl_text(args.get("text"), "text", CTL_PROGRAM_MAX, multiline=True)
+            text = ctl_text(args.get("text"), "text", text_max, multiline=True)
+        elif action == "queue-edit":  # FEATURES § 9.1: only from /api/draft/submit
+            cli.append("--entry=" + ctl_match(args.get("entry"), CTL_ENTRY_RE, "entry"))
+            cli.append("--sha256=" + ctl_match(args.get("sha256"), SHA256_RE, "sha256"))
+            text = ctl_text(args.get("text"), "text", DRAFT_POST_MAX, multiline=True)
         elif action == "save-defaults":
             keys = args.get("keys")
             if keys is not None:
@@ -1528,7 +2209,7 @@ class Handler(BaseHTTPRequestHandler):
             if text is not None:
                 tmp = write_temp_text(text)
                 cli.append("--text-file=" + tmp)
-            rc, out, err = plat.run_script(plat.controls_argv(self.server.auth.actor(), *cli))
+            rc, out, err = plat.run_script(plat.controls_argv(self.actor(), *cli))
         finally:
             if tmp:
                 try:
@@ -1551,13 +2232,259 @@ class Handler(BaseHTTPRequestHandler):
         app = res.get("apply") or {}
         mine = next((r for r in app.get("results", []) if r.get("id") == rid), None)
         if mine and mine.get("status") == "ok":
-            return self.send_json({"ok": True, "result": "applied", "request_id": rid,
-                                   "commit": plat.clean(str(mine.get("info") or ""))})
+            return 200, {"ok": True, "result": "applied", "request_id": rid,
+                         "commit": plat.clean(str(mine.get("info") or ""))}
         if mine:
-            return self.post_error(409, plat.clean(str(mine.get("info") or "failed")))
+            return 409, {"ok": False, "error": plat.clean(str(mine.get("info") or "failed")), "field": None}
         waiting = (app.get("reasons") or ["runner active"])[0]
-        self.send(202, json.dumps({"ok": True, "result": "pending", "request_id": rid,
-                                   "waiting": plat.clean(str(waiting))}).encode())
+        return 202, {"ok": True, "result": "pending", "request_id": rid, "waiting": plat.clean(str(waiting))}
+
+    # ---- program editor (FEATURES § 9) ---------------------------------------------------------------------
+    def drafts_folder(self, plat):
+        return os.path.join(plat.loop, ".state", "drafts")
+
+    def read_draft(self, plat, did):
+        if not isinstance(did, str) or not DRAFT_ID_RE.match(did):
+            raise field_error("bad draft id", "d")
+        try:
+            with open(os.path.join(self.drafts_folder(plat), did + ".json"), encoding="utf-8") as f:
+                d = json.load(f)
+        except FileNotFoundError:
+            raise NotFound("no draft %s" % did)
+        except (OSError, ValueError):
+            raise ChildFailed(500, "draft %s is unreadable" % did)
+        if not isinstance(d, dict):
+            raise ChildFailed(500, "draft %s is unreadable" % did)
+        return d
+
+    def api_drafts(self, q):
+        """GET /api/drafts?p=: the platform's drafts with a lint summary (read here, never written)."""
+        plat = self.platform(q)
+        out = []
+        folder = self.drafts_folder(plat)
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+            if not name.endswith(".json") or not DRAFT_ID_RE.match(name[:-5]):
+                continue
+            try:
+                d = self.read_draft(plat, name[:-5])
+                text = editor_common().draft_render(editor_common().draft_check(d))
+                res = editor_lint(plat, text)
+                lint = {"errors": len(res["errors"]), "warnings": len(res["warnings"])}
+            except (NotFound, ChildFailed, ValueError):
+                continue
+            out.append({"id": d.get("id"), "rev": d.get("rev"), "title": d.get("title"), "base": d.get("base"),
+                        "updated": d.get("updated"), "lint": lint,
+                        "steps": sum(len(x.get("steps") or []) for x in d.get("sections") or [])})
+        out.sort(key=lambda r: -(r["updated"] or 0))
+        self.send_json({"drafts": out, "max": editor_common().DRAFTS_MAX})
+
+    def api_draft(self, q):
+        """GET /api/draft?p=&d=: one draft."""
+        plat = self.platform(q)
+        self.send_json(self.read_draft(plat, one(q, "d")))
+
+    def api_draft_base(self, q):
+        """GET /api/draft/base?p=&base=running|queued:<file>: the text a new draft starts from, its SHA-256
+        (the `queue-edit` base check) and its parsed draft."""
+        plat = self.platform(q)
+        base = one(q, "base") or ""
+        if base == "running":
+            path = os.path.join(plat.loop, "TASKS.md")
+        elif base.startswith("queued:") and CTL_ENTRY_RE.match(base[7:]) and not base[7:].startswith((".", "-")):
+            path = os.path.join(plat.loop, "queue", base[7:])
+            if not os.path.isfile(path):
+                path = os.path.join(plat.loop, "queue", "held", base[7:])
+        else:
+            raise BadRequest("base must be running or queued:<file>")
+        try:
+            with open(path, "rb") as f:
+                raw = f.read(DRAFT_POST_MAX + 1)
+        except OSError:
+            raise NotFound("no %s" % ("running program" if base == "running" else "queued program " + base[7:]))
+        if len(raw) > DRAFT_POST_MAX:
+            raise Conflict("the program is larger than the editor's %d KB" % (DRAFT_POST_MAX // 1024))
+        text = raw.decode("utf-8", "replace")
+        draft = editor_common().draft_parse(text)
+        draft.update(base=base, base_sha256=hashlib.sha256(raw).hexdigest())
+        self.send_json({"base": base, "base_sha256": draft["base_sha256"], "text": text, "draft": draft,
+                        "read_only": base == "running"})
+
+    def api_draft_post(self, data):
+        """POST /api/draft {p, op: save|delete, draft|d, rev}: `controls.py draft …` child (§ 9.2)."""
+        plat, ver, full = self.write_platform(data)
+        if not full:
+            raise Conflict(needs_kit(ver))
+        op = data.get("op")
+        if op == "save":
+            draft = data.get("draft")
+            try:
+                draft = editor_common().draft_check(draft)
+            except ValueError as e:
+                raise field_error(str(e), "draft")
+            rev = data.get("rev", draft["rev"])
+            if not isinstance(rev, int) or isinstance(rev, bool):
+                raise field_error("rev must be a whole number", "rev")
+            draft["rev"] = rev
+            path = write_temp_text(json.dumps(draft, ensure_ascii=False))
+            try:
+                out = self.run_controls(plat, "draft", "save", path, "--json")
+            finally:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            try:
+                res = json.loads(out)
+            except ValueError:
+                raise ChildFailed(500, "controls.py draft save failed")
+            return self.send_json({"ok": True, "id": res.get("id"), "rev": res.get("rev"),
+                                   "updated": res.get("updated")})
+        if op == "delete":
+            did = data.get("d")
+            if not isinstance(did, str) or not DRAFT_ID_RE.match(did):
+                raise field_error("bad draft id", "d")
+            args = ["draft", "delete", did]
+            if data.get("rev") is not None:
+                if not isinstance(data["rev"], int) or isinstance(data["rev"], bool):
+                    raise field_error("rev must be a whole number", "rev")
+                args.append("--rev=%d" % data["rev"])
+            self.run_controls(plat, *args)
+            return self.send_json({"ok": True, "id": did, "deleted": True})
+        raise field_error("op must be save or delete", "op")
+
+    def api_draft_check(self, data):
+        """POST /api/draft/check {p, draft} | {p, text}: plan checker and estimate in this process, no child
+        (no token; Origin required as every POST). `text` is also the steps-file import: the answer holds the
+        parsed draft."""
+        pid = data.get("p")
+        if not isinstance(pid, str):
+            raise field_error("missing p", "p")
+        plat = self.server.registry.get(pid)
+        C = editor_common()
+        out = {}
+        try:
+            if "text" in data:
+                text = C.draft_clean(data.get("text"), DRAFT_POST_MAX, "text")
+                draft = C.draft_check(C.draft_parse(text))
+                out["draft"] = draft
+            else:
+                draft = C.draft_check(data.get("draft"))
+        except ValueError as e:
+            raise field_error(str(e), "draft")
+        text = C.draft_render(draft)
+        with EDITOR_CHECK_LOCK:
+            res = editor_lint(plat, text)
+            est = editor_estimate(plat, draft)
+        out.update(errors=res["errors"], warnings=res["warnings"], estimate=est, text=text)
+        self.send_json(out)
+
+    def api_draft_submit(self, data):
+        """POST /api/draft/submit {p, d, rev, target}: lint must pass; then queue-program, queue-edit, or
+        note/append-step requests for a draft on the running program (§ 9.1)."""
+        plat, ver, full = self.write_platform(data)
+        if not full:
+            raise Conflict(needs_kit(ver))
+        C = editor_common()
+        stored = self.read_draft(plat, data.get("d"))
+        rev = data.get("rev")
+        if rev != stored.get("rev"):
+            raise Conflict("draft changed in another tab (rev %s, this one %s): reload it" % (stored.get("rev"), rev))
+        try:
+            draft = C.draft_check(stored)
+        except ValueError as e:
+            raise Conflict("stored draft is not valid: %s" % e)
+        target = data.get("target")
+        if not isinstance(target, str) or not DRAFT_TARGET_RE.match(target):
+            raise field_error("target must be queue, queued:<file> or running", "target")
+        if target != ("queue" if draft["base"] == "new" else draft["base"]):
+            raise Conflict("a draft based on %s cannot be submitted to %s" % (draft["base"], target))
+        if target == "running":
+            return self.submit_running(plat, draft)
+        text = C.draft_render(draft)
+        res = editor_lint(plat, text)
+        if res["errors"]:
+            return self.send(409, json.dumps({"ok": False, "error": "the plan checker reports %d error(s)"
+                                              % len(res["errors"]), "field": None,
+                                              "errors": res["errors"]}).encode())
+        if target == "queue":
+            if not draft["slug"]:
+                raise field_error("the draft needs a slug", "slug")
+            code, obj = self.request_result(plat, "queue-program", {"slug": draft["slug"], "text": text},
+                                             text_max=DRAFT_POST_MAX)
+        else:
+            code, obj = self.request_result(plat, "queue-edit", {"entry": target[7:], "text": text,
+                                                                 "sha256": draft["base_sha256"]})
+        self.send(code, json.dumps(obj).encode())
+
+    def submit_running(self, plat, draft):
+        """Only new notes under pending steps and steps appended at the end: anything else is a 409."""
+        C = editor_common()
+        try:
+            with open(os.path.join(plat.loop, "TASKS.md"), encoding="utf-8") as f:
+                cur = C.draft_parse(f.read())
+        except OSError:
+            raise NotFound("no running program")
+        cur_steps = [st for sec in cur["sections"] for st in sec["steps"]]
+        new_steps = [st for sec in draft["sections"] for st in sec["steps"]]
+        if len(new_steps) < len(cur_steps):
+            raise Conflict("the running program only takes notes and appended steps (a step was removed)")
+        plan = []
+        for a, b in zip(cur_steps, new_steps):
+            if C.draft_step_line(a) != C.draft_step_line(b):
+                raise Conflict("the running program only takes notes and appended steps (%s changed; reload "
+                               "if the loop ticked it)" % a["id"])
+            old = [x for x in a["notes"] if x.strip()]
+            new = [x for x in b["notes"] if x.strip()]
+            if new[:len(old)] != old:
+                raise Conflict("notes under %s can only be added, not changed" % a["id"])
+            for x in new[len(old):]:
+                if a["mark"] != " ":
+                    raise Conflict("notes go under pending steps only (%s is not pending)" % a["id"])
+                plan.append(("note", {"step": a["id"], "text": NOTE_PREFIX_RE.sub("", x.strip())}))
+        added = new_steps[len(cur_steps):]
+        for st in added:
+            if st["mark"] != " " or any(x.strip() for x in st["notes"]):
+                raise Conflict("an appended step must be pending and have no notes yet (%s)" % st["id"])
+            line = C.draft_step_line(dict(st, notes=[]))
+            plan.append(("append-step", {"text": line[line.index("**", 8) + 2:].strip()}))
+        # everything but the new notes and steps must be the running file as it is now
+        same = draft["header"] == cur["header"] and len(draft["sections"]) == len(cur["sections"])
+        for i, (ds, cs) in enumerate(zip(draft["sections"], cur["sections"])):
+            ids_d, ids_c = [st["id"] for st in ds["steps"]], [st["id"] for st in cs["steps"]]
+            same = same and (ds["title"], ds["context"]) == (cs["title"], cs["context"]) and \
+                (ids_d[:len(ids_c)] == ids_c if i == len(cur["sections"]) - 1 else ids_d == ids_c)
+        if not same:
+            raise Conflict("the running program only takes notes and steps appended at its end (the header, a "
+                           "section or the order changed)")
+        if not plan:
+            raise Conflict("nothing to submit: no new note and no appended step")
+        for action in sorted({a for a, _ in plan}):
+            self.need(perms_mod().REQUEST_PERM[action], plat.id)
+        results = []
+        for action, args in plan:
+            code, obj = self.request_result(plat, action, args)
+            results.append(dict(obj, action=action, code=code))
+            if code >= 400:
+                break
+        ok = all(r["code"] < 400 for r in results) and len(results) == len(plan)
+        self.send(200 if ok else 409, json.dumps({"ok": ok, "results": results,
+                                                  "error": None if ok else results[-1].get("error")}).encode())
+
+    def api_templates(self, q):
+        """GET /api/templates: the kit's templates index (§ 8.4)."""
+        try:
+            self.send_json({"templates": editor_templates().load_index()})
+        except editor_templates().TemplateError:
+            raise NotFound("the templates are not installed")
+
+    def api_template(self, q):
+        """GET /api/template?name=: one template's index entry and text."""
+        T = editor_templates()
+        try:
+            entry, text = T.find(one(q, "name") or "")
+        except T.TemplateError as e:  # code 1 = an unreadable file: its message holds a path
+            raise NotFound(str(e) if getattr(e, "code", 1) != 1 else "the templates are not installed")
+        self.send_json({"template": entry, "text": text})
 
     def __getattr__(self, name):
         # any other method (PROPFIND, FOO …) gets the same 405 instead of http.server's bare 501
@@ -1593,7 +2520,13 @@ class Handler(BaseHTTPRequestHandler):
             route = ROUTES.get(path)
             if route is None:
                 return self.error(404, "not found")
+            if ROUTE_PERMS.get("GET " + path) not in ("none", "outside"):
+                if not self.authenticate() or \
+                        not self.authorize("GET", path, {k: v[0] for k, v in q.items() if v}):
+                    return
             route(self, q)
+        except Forbidden as e:
+            self.deny(403, str(e), permission=e.perm)
         except BadRequest as e:
             self.error(400, str(e))
         except Conflict as e:
@@ -1628,8 +2561,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json([p.summary(locks) for p in sorted(plats.values(), key=lambda p: p.name)])
 
     def api_config(self, q):
-        """Machine display settings for the page (GENERALIZE § 2.5): the display zone; nothing secret."""
-        self.send_json({"display_tz": loop_config.display_tz(warn=False)})
+        """Machine display settings for the page (GENERALIZE § 2.5): the display zone, the Loopster version
+        shown next to the page title; nothing secret."""
+        self.send_json({"display_tz": loop_config.display_tz(warn=False),
+                        "hub": getattr(self.server, "hub_poller", None) is not None,
+                        "version": dump_kit_version()})
 
     def api_snapshot(self, q):
         self.send_json(self.platform(q).snapshot())
@@ -1739,6 +2675,105 @@ class Handler(BaseHTTPRequestHandler):
         lo, hi = series_range(q)
         self.cached_answer(plat, ["timeline", key, lo, hi],
                            lambda version, tree: plat.timeline(version, tree, key, lo, hi))
+
+    def api_hub_hosts(self, q):
+        """Hub view (FEATURES § 10.4): "this machine" from its own discovery, then a card per hosts.conf host."""
+        poller = self.hub_poller()
+        local = dump_summary(self.server.registry)
+        cards = [{"name": hub_mod().LOCAL, "label": "this machine", "local": True, "ok": True, "updated": int(time.time()),
+                  "error": None, "kit_version": local["kit_version"], "host_label": local["host_label"],
+                  "tz": local["tz"], "generated": local["generated"], "platforms": local["platforms"]}]
+        for k in ("accounts", "sessions"):
+            if k in local:
+                cards[0][k] = local[k]
+        # FEATURES § 13.6: accounts and sessions only for a token with sessions.view (+ hub.view for the host)
+        who = self.optional_principal()
+        out = []
+        for c in cards + poller.cards():
+            c = dict(c)
+            ok = who is not None and who.holds("sessions.view")
+            if ok and not c.get("local"):
+                ok = who.holds("hub.view") and who.in_scope("hub.view", host=c.get("name"))[0]
+            if not ok:
+                c.pop("accounts", None)
+                c.pop("sessions", None)
+            out.append(c)
+        self.send_json({"read_only": True, "error": self.server.hub_error, "hosts": out})
+
+    def api_hub_platform(self, q):
+        poller = self.hub_poller()
+        h, pid = one(q, "h"), one(q, "p")
+        if not h or not pid or not ID_RE.match(pid):
+            raise BadRequest("missing or bad h or p")
+        if h == hub_mod().LOCAL:
+            plat = self.server.registry.get(pid)
+            return self.send_json(dict(dump_platform(plat), host=h, ok=True, updated=int(time.time()), error=None))
+        if h not in poller.hosts:
+            raise NotFound("unknown host")
+        e = poller.entry(h, "platform", pid)
+        d = e["data"] or {}
+        self.send_json({"host": h, "ok": e["error"] is None and e["data"] is not None, "updated": e["at"],
+                        "error": e["error"], "snapshot": d.get("snapshot"), "tree": d.get("tree"), "log": d.get("log")})
+
+    def api_hub_action(self, data):
+        """POST /api/hub/action {h, p, verb, args, confirm} (FEATURES § 12.7): token and Origin (do_POST), the
+        host's effective level, the same argument shapes as the local routes, one action at a time per host, at
+        most 30 a minute; the request goes on the control key's stdin; audit line in hub-actions.log."""
+        poller = self.hub_poller()
+        H = hub_mod()
+        extra = set(data) - {"h", "p", "verb", "args", "confirm"}
+        if extra:
+            raise field_error("unknown field %s" % str(sorted(extra)[0])[:40], "body")
+        name, pid, verb = data.get("h"), data.get("p"), data.get("verb")
+        if name == H.LOCAL:
+            raise field_error("this machine: use its own controls", "h")
+        if not isinstance(name, str) or name not in poller.hosts:
+            raise NotFound("unknown host")
+        if not isinstance(pid, str) or not ID_RE.match(pid):
+            raise field_error("bad p", "p")
+        if not isinstance(verb, str) or H.verb_level(verb) is None:
+            raise field_error("unknown verb", "verb")
+        args = data.get("args")
+        args = {} if args is None else args
+        if not isinstance(args, dict):
+            raise field_error("args must be an object", "args")
+        confirm = data.get("confirm")
+        hub_precheck(args, confirm, verb)
+        level = poller.level(name)
+        known = [r.get("id") for r in (poller.entry(name)["data"] or {}).get("platforms") or []]
+        if level != "off" and pid not in known:
+            raise NotFound("unknown platform on this host")
+        if not H.verb_allowed(verb, level):
+            raise ChildFailed(403, "remote control is off for this host: hosts.conf control and the remote's "
+                                   "remote_control must both allow it" if level == "off" else
+                              "%s needs full control on both sides (this host: %s)" % (verb, level))
+        actor = "hub:%s:%s" % (hub_label(), self.principal.id if self.principal is not None else "admin")
+        request = {"remote_action": 1, "rid": secrets.token_hex(8), "verb": verb, "platform": pid, "args": args,
+                   "confirm": confirm, "actor": actor}
+        gate = self.server.hub_actions
+        try:
+            gate.acquire(name)
+        except H.GateBusy as e:
+            raise Conflict(str(e))
+        except H.GateRate as e:
+            raise ChildFailed(429, str(e))
+        try:
+            status, ans = H.run_action(poller.hosts[name], request, ssh=poller.ssh, os_kind=poller.detected.get(name))
+        finally:
+            gate.release(name)
+        H.audit_action(os.path.join(state_dir(), "hub-actions.log"),
+                       {"t": int(time.time()), "host": name, "platform": pid, "verb": verb, "actor": actor,
+                        "status": status, "rid": request["rid"]})
+        if not ans["ok"]:
+            return self.post_error(status, ans["error"], ans.get("field"))
+        self.send(status if status in (200, 202) else 200,
+                  json.dumps({"ok": True, "host": name, "status": status, "result": ans["result"]}).encode())
+
+    def hub_poller(self):
+        poller = getattr(self.server, "hub_poller", None)
+        if poller is None:
+            raise NotFound("not a hub (start with --hub)")
+        return poller
 
     def api_series_projects(self, q):
         """Cross-project series (CHARTS § 5.2): each platform's part cached per its own version and unit."""
@@ -1881,6 +2916,14 @@ def series_points(q):
     return max(POINTS_MIN, min(POINTS_MAX, int(v)))
 
 
+def scheduler_running():
+    """True when the machine scheduler (FEATURES § 12.6) runs; False when it does not or cannot be read."""
+    try:
+        return bool(_engine("scheduler").running_pid())
+    except Exception:  # noqa: BLE001 — a display value: an older kit or a broken pid file reads as not running
+        return False
+
+
 def field_error(msg, field):
     e = BadRequest(msg)
     e.field = field
@@ -1933,6 +2976,103 @@ def write_temp_text(text):
     return path
 
 
+def _engine(name):
+    """A module of the kit's own engine/ (kit/engine or <kit home>/engine), never platform code."""
+    eng = os.path.join(os.path.dirname(WEB), "engine")
+    if eng not in sys.path:
+        sys.path.append(eng)
+    import importlib
+    return importlib.import_module(name)
+
+
+def editor_common():
+    return _engine("common")
+
+
+def perms_mod():
+    return _engine("permissions")
+
+
+def hosts_conf_names():
+    """The host names of <kit home>/hosts.conf for the Tokens panel's host picker; [] without a usable file."""
+    hub = hub_mod()
+    try:
+        return [h["name"] for h in hub.read_hosts(hub.default_hosts_file())]
+    except hub.HostsError:
+        return []
+
+
+def tokens_mod():
+    return _engine("tokens")
+
+
+def editor_templates():
+    return _engine("templates")
+
+
+def editor_ladder(plat):
+    """The platform's LOOP_LADDER without a child: its overlay, else models.conf parsed (never sourced), else
+    the environment, else the kit ladder."""
+    try:
+        with open(os.path.join(plat.loop, ".state", "controls.json"), encoding="utf-8") as f:
+            v = (json.load(f).get("values") or {}).get("LOOP_LADDER")
+        if isinstance(v, str) and v.split():
+            return v.split()
+    except (OSError, ValueError, AttributeError):
+        pass
+    conf = os.path.join(plat.loop, "models.conf")
+    try:
+        v = loop_os.read_models_conf(conf, keys={"LOOP_LADDER"}).get("LOOP_LADDER") if os.path.isfile(conf) else None
+    except Exception:
+        v = None
+    v = v or os.environ.get("LOOP_LADDER")
+    return v.split() if v and v.split() else None
+
+
+def editor_records(plat):
+    lm = model.lm
+    return lm.load_records(lm.history_files(plat.loop))
+
+
+def editor_lint(plat, text):
+    return _engine("plan_lint").lint(text, ladder=editor_ladder(plat), records=editor_records(plat))
+
+
+def editor_estimate(plat, draft):
+    """FEATURES § 9.4: per pending step est/tok from its tag, else the rung's calibrated median ("auto");
+    totals and per rung."""
+    PL = _engine("plan_lint")
+    cal = model.lm.calibration(plat.loop, editor_records(plat))
+    steps, total = [], {"steps": 0, "minutes": 0.0, "tokens": 0}
+    per = {}
+    for sec in draft.get("sections") or []:
+        for st in sec.get("steps") or []:
+            if st.get("mark", " ") != " ":
+                continue
+            rung = st.get("rung") or ""
+            secs, tok, src = cal.get(rung) or (None, None, None)
+            m = PL.EST_RE.match(st.get("est") or "")
+            mins = (int(m.group(1) or 0) * 60 + int(m.group(2) or 0) + int(m.group(3) or 0) / 60.0) if m else None
+            est_auto = mins is None and secs is not None
+            mins = mins if mins is not None else (secs / 60.0 if secs is not None else 0.0)
+            t = PL._tokens(st.get("tok") or "")
+            tok_auto = t is None and tok is not None
+            t = int(t) if t is not None else int(tok or 0)
+            steps.append({"id": st["id"], "rung": rung, "minutes": round(mins, 1), "tokens": t,
+                          "est_auto": est_auto, "tok_auto": tok_auto, "source": src if (est_auto or tok_auto) else "tag"})
+            total["steps"] += 1
+            total["minutes"] += mins
+            total["tokens"] += t
+            r = per.setdefault(rung or "-", {"steps": 0, "minutes": 0.0, "tokens": 0})
+            r["steps"] += 1
+            r["minutes"] += mins
+            r["tokens"] += t
+    total["minutes"] = round(total["minutes"], 1)
+    for r in per.values():
+        r["minutes"] = round(r["minutes"], 1)
+    return {"steps": steps, "total": total, "per_rung": per}
+
+
 def old_kit_view(plat):
     """The controls view of a platform older than 3.7: read only, nothing under its loop/.state/ written."""
     stop_flag = os.path.exists(os.path.join(plat.root, ".git", "loop-stop"))
@@ -1950,16 +3090,131 @@ def old_kit_view(plat):
             "requests": {"pending": [], "failed": []}, "audit": [], "presets": {"builtin": [], "owner": []}}
 
 
-ROUTES = {"/api/platforms": Handler.api_platforms, "/api/config": Handler.api_config, "/api/snapshot": Handler.api_snapshot,
+ROUTES = {"/api/notify": Handler.api_notify, "/api/platforms": Handler.api_platforms, "/api/config": Handler.api_config, "/api/snapshot": Handler.api_snapshot,
           "/api/tree": Handler.api_tree, "/api/log": Handler.api_log, "/api/step": Handler.api_step,
           "/events": Handler.events, "/api/controls": Handler.api_controls, "/api/policy": Handler.api_policy,
           "/api/series": Handler.api_series, "/api/series/projects": Handler.api_series_projects,
-          "/api/timeline": Handler.api_timeline, "/api/undo-plan": Handler.api_undo_plan}
+          "/api/timeline": Handler.api_timeline, "/api/undo-plan": Handler.api_undo_plan,
+          "/api/drafts": Handler.api_drafts, "/api/draft": Handler.api_draft, "/api/draft/base": Handler.api_draft_base,
+          "/api/templates": Handler.api_templates, "/api/template": Handler.api_template,
+          "/api/hub/hosts": Handler.api_hub_hosts, "/api/hub/platform": Handler.api_hub_platform,
+          "/api/sessions/events": Handler.api_session_events, "/api/accounts": Handler.api_accounts,
+          "/api/sessions": Handler.api_sessions, "/api/cloud": Handler.api_cloud,
+          "/api/schedule": Handler.api_schedule, "/api/channels": Handler.api_channels,
+          "/api/channel/poll": Handler.api_channel_poll, "/api/chat": Handler.api_chat,
+          "/api/tokens": Handler.api_tokens, "/api/token/me": Handler.api_token_me,
+          "/api/permissions": Handler.api_permissions}
 # POST routes (CONTROLS § 6.6.1); POST_NO_TOKEN routes skip only the X-Loop-Token check (§ 9: what-if)
 POST_ROUTES = {"/api/token/rotate": Handler.api_token_rotate, "/api/control": Handler.api_control,
                "/api/action": Handler.api_action, "/api/policy": Handler.api_policy_post,
-               "/api/whatif": Handler.api_whatif}
-POST_NO_TOKEN = frozenset({"/api/whatif"})
+               "/api/whatif": Handler.api_whatif, "/api/draft": Handler.api_draft_post,
+               "/api/draft/check": Handler.api_draft_check, "/api/draft/submit": Handler.api_draft_submit,
+               "/api/cloud": Handler.api_cloud_post, "/api/hub/action": Handler.api_hub_action,
+               "/api/chat": Handler.api_chat_post, "/api/tokens": Handler.api_tokens_post}
+POST_NO_TOKEN = frozenset({"/api/whatif", "/api/draft/check"})
+DRAFT_ROUTES = frozenset({"/api/draft", "/api/draft/check", "/api/draft/submit"})
+HUB_ACTION_ROUTE = "/api/hub/action"  # FEATURES § 12.7: body up to DRAFT_POST_MAX (a draft can ride in it)
+# Claude Code http hooks (FEATURES § 12.3): own checks (loopback peer, account secret), no write token or Origin
+HOOK_ROUTE = "/api/hooks/event"
+# the preview channel's reply (FEATURES § 12.9): loopback and the channel secret, no write token or Origin
+CHANNEL_REPLY_ROUTE = "/api/channel/reply"
+# FEATURES § 13.6: every route and what it needs. "none" = no token (as before 4.1); "outside" = its own
+# secret check (hook, channel); "any" = any valid token; a permission id; or "by <field>" = per request, see
+# `request_needs`. test_token_auth.py fails for a route of ROUTES or POST_ROUTES without a row here.
+ROUTE_PERMS = {
+    "GET /api/platforms": "none", "GET /api/config": "none", "GET /api/snapshot": "none", "GET /api/tree": "none",
+    "GET /api/log": "none", "GET /api/step": "none", "GET /api/series": "none", "GET /api/series/projects": "none",
+    "GET /api/timeline": "none", "GET /api/notify": "none", "GET /api/controls": "none", "GET /api/policy": "none",
+    "GET /api/schedule": "none", "GET /api/undo-plan": "none", "GET /events": "none", "GET /api/drafts": "none",
+    "GET /api/draft": "none", "GET /api/draft/base": "none", "GET /api/templates": "none",
+    "GET /api/template": "none", "GET /api/permissions": "none",
+    "GET /api/hub/hosts": "none", "GET /api/hub/platform": "none",  # accounts/sessions parts: sessions.view
+    "GET /api/accounts": "sessions.view", "GET /api/sessions": "sessions.view",
+    "GET /api/sessions/events": "sessions.view", "GET /api/cloud": "sessions.view",
+    "GET /api/chat": "chat.view", "GET /api/channels": "chat.channel",
+    "GET /api/tokens": "admin.tokens", "GET /api/token/me": "any",
+    "GET /api/channel/poll": "outside", "POST /api/channel/reply": "outside", "POST /api/hooks/event": "outside",
+    "POST /api/whatif": "none", "POST /api/draft/check": "none",
+    "POST /api/action": "by action", "POST /api/control": "by op", "POST /api/policy": "by set",
+    "POST /api/draft": "editor.drafts", "POST /api/draft/submit": "by target", "POST /api/cloud": "by action",
+    "POST /api/chat": "by target", "POST /api/hub/action": "by verb", "POST /api/token/rotate": "admin.rotate",
+    "POST /api/tokens": "admin.tokens",
+}
+
+
+def _pid(v):
+    return v if isinstance(v, str) else None
+
+
+def request_needs(method, path, data):
+    """[(permission, platform, host)] a request needs (FEATURES § 13.6), [] for none, or None when a value of a
+    multiplexed route maps to no permission (the route answers it with 400). DATA: the POST body, or the GET
+    query as {name: first value}."""
+    rule = ROUTE_PERMS.get("%s %s" % (method, path))
+    if rule in (None, "none", "outside"):
+        return []
+    P = perms_mod()
+    pid = _pid(data.get("p"))
+    if rule == "any":
+        return [("any", None, None)]
+    if not rule.startswith("by "):
+        scope = P.by_id()[rule]["scope"]
+        return [(rule, pid if scope == "platform" else None, None)]
+    if path == "/api/action":
+        perm = P.ACTION_PERM.get(data.get("action")) if isinstance(data.get("action"), str) else None
+        return None if perm is None else [(perm, pid, None)]
+    if path == "/api/control":
+        op, key = data.get("op"), data.get("key")
+        perm = P.for_control(op, key) if isinstance(op, str) else None
+        return None if perm is None else [(perm, pid, None)]
+    if path == "/api/policy":
+        ch = data.get("set")
+        if not isinstance(ch, dict) or not ch or any(k not in P.POLICY_PERM for k in ch):
+            return None
+        return [(P.POLICY_PERM[k], None, None) for k in sorted(ch)]
+    if path == "/api/draft/submit":
+        target = data.get("target")
+        if target == "running":  # note and/or append-step: `need` per request in submit_running
+            return []
+        perm = P.for_draft_submit(target) if isinstance(target, str) else None
+        return None if perm is None else [(perm, pid, None)]
+    if path == "/api/cloud":
+        perm = P.CLOUD_PERM.get(data.get("action")) if isinstance(data.get("action"), str) else None
+        return None if perm is None else [(perm, None, None)]
+    if path == "/api/chat":
+        try:
+            kind = chat_mod().parse_target(data.get("target"))[0]
+        except Exception:
+            return None
+        perm = P.CHAT_PERM.get(kind)
+        return None if perm is None else [(perm, pid, None)]
+    if path == "/api/hub/action":
+        verb, host, args = data.get("verb"), data.get("h"), data.get("args")
+        args = args if isinstance(args, dict) else {}
+        hub_perm = P.HUB_VERB_PERM.get(verb) if isinstance(verb, str) else None
+        if hub_perm is None or not isinstance(host, str):
+            return None
+        out = [(hub_perm, _ANY, host)]
+        # the remote runs args.op for `control`, and decides note/append-step for a draft on `running` itself
+        # (its submit_running ignores a `request` field): map from what the remote runs (S055)
+        own = P.hub_own_perm(verb, key=args.get("key"), target=args.get("target"), op=args.get("op"))
+        if own is None and verb not in P._HUB_READ:
+            if verb == "draft-submit" and args.get("target") == "running":
+                own = "request.note"
+                out.append((own, _ANY, host))
+                out.append(("request.append-step", _ANY, host))
+                return out
+            return None
+        if own is not None:
+            out.append((own, _ANY, host))
+        return out
+    return None
+
+
+CHAT_LOG_N = 50  # chat log entries GET /api/chat answers (FEATURES § 12.8)
+CHANNEL_TICK = 0.25  # seconds between queue checks of a held channel poll
+HOOK_PEERS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
+ACCOUNT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}\Z")
 
 
 class Server(ThreadingHTTPServer):
@@ -1979,15 +3234,449 @@ class Server(ThreadingHTTPServer):
         super().server_close()
 
 
-def make_server(port=DEFAULT_PORT, roots=None, token=None, token_path=None, read_only=False, clock=time.monotonic):
+def make_server(port=DEFAULT_PORT, roots=None, token=None, token_path=None, read_only=False, clock=time.monotonic,
+                hosts=None, ssh=None, tokens_path=None):
     """The server bound to 127.0.0.1:<port> (0 = a free port). `roots` fixes the platform list (tests).
-    POST routes exist only with a `token` and not `read_only`; `token_path` is the file a rotation rewrites."""
+    POST routes exist only with a `token` and not `read_only`; `token_path` is the file a rotation rewrites.
+    `hosts` (a hosts.conf path) turns on the GET-only hub routes; `ssh` replaces the ssh binary (tests);
+    `tokens_path` is the scoped-token store (default <kit home>/tokens.json, FEATURES § 13.2)."""
     httpd = Server((HOST, port), Handler)
-    httpd.auth = None if read_only or not token else Auth(token, token_path, clock)
+    httpd.auth = None if read_only or not token else Auth(token, token_path, clock,
+                                                          store=tokens_mod().Store(tokens_path))
     httpd.registry = Registry(roots)
     httpd.registry.refresh(force=True)
     httpd.hub = Hub(httpd.registry)
+    httpd.hook_events = hookevents_mod().EventStore()  # live session events, memory only (FEATURES § 12.3)
+    httpd.channel_polls, httpd.channel_lock = set(), threading.Lock()  # open channel polls (FEATURES § 12.9)
+    httpd.hub_poller, httpd.hub_error = None, None
+    if hosts is not None:  # a bad file still serves "this machine" and says why the hosts are missing
+        hub = hub_mod()
+        try:
+            found = hub.read_hosts(hosts or hub.default_hosts_file())
+        except hub.HostsError as e:
+            found, httpd.hub_error = [], str(e)
+        httpd.hub_poller = hub.Poller(found, ssh=ssh)
+        httpd.hub_actions = hub.ActionGate()
     return httpd
+
+
+def hub_mod():
+    return _engine("hub")
+
+
+def hookevents_mod():
+    return _engine("hookevents")
+
+
+def accounts_mod():
+    return _engine("accounts")
+
+
+def sessions_mod():
+    return _engine("sessions")
+
+
+def channels_mod():
+    return _engine("channels")
+
+
+def chat_mod():
+    return _engine("chat")
+
+
+def cloud_mod():
+    return _engine("cloud")
+
+
+def _cloud_root(plats, sid):
+    for e in cloud_mod().list_sessions():
+        if e["id"] == sid and e.get("platform") in plats:
+            return plats[e["platform"]].root
+    return None
+
+
+def cloud_view(registry):
+    """{sessions, projects, statement, status_text, error}: the cloud registry (§ 12.5) with checked links."""
+    cl = cloud_mod()
+    plats = registry.refresh()
+    try:
+        rows, error = cl.list_sessions(), None
+    except cl.CloudError as e:
+        rows, error = [], str(e)
+    for r in rows:
+        p = plats.get(r["platform"]) if r.get("platform") else None
+        r["project"] = p.name if p is not None else None
+    return {"sessions": rows, "error": error, "statement": cl.STATEMENT, "status_text": cl.STATUS_TEXT,
+            "projects": sorted(({"id": pid, "name": p.name} for pid, p in plats.items()),
+                               key=lambda x: (x["name"], x["id"]))}
+
+
+def accounts_view():
+    """{accounts, errors, configured}: accounts.conf (a refused file: the default account and the reason)."""
+    acc = accounts_mod()
+    kit = acc.kit_home()
+    try:
+        r = acc.read()
+        accs, errors, configured = r["accounts"], list(r["errors"]), r["exists"]
+    except acc.AccountsError as e:
+        accs, _ = acc.parse("")
+        errors, configured = [str(e)], True
+    ev = hookevents_mod()
+    rows = []
+    for a in accs:
+        try:
+            hooks = ev.read_secret(a["label"]) is not None
+        except Exception:
+            hooks = False
+        rows.append({"label": a["label"], "config_dir": acc.tilde(a["config_dir"]), "note": a["note"],
+                     "default": a["default"], "plan_usage": acc.plan_usage(a["label"], kit), "hooks": hooks})
+    return {"accounts": rows, "errors": errors, "configured": configured}
+
+
+def sessions_view(registry, account=None, all_=False, events=None):
+    """sessions.collect over the registry's platform roots, `last_event` joined from EVENTS (§ 12.3)."""
+    acc = accounts_mod()
+    roots = [p.root for p in registry.refresh().values()]
+    try:
+        data = sessions_mod().collect(account, all_, roots=roots)
+    except acc.AccountsError as e:
+        raise NotFound(str(e))
+    for a in data["accounts"]:
+        for s in a["sessions"]:
+            if events is not None:
+                s["last_event"] = events.last(a["label"], s["session_id"]) if s.get("session_id") else None
+    return data
+
+
+# ---- the dump (FEATURES § 10.3): what a hub reads over SSH; writes nothing -------------------------------
+DUMP_SCOPE_RE = re.compile(r"(?:^|\s)--dump(?:\s+(summary|platform\s+([A-Za-z0-9._-]{1,120})))?\s*\Z")
+
+
+def dump_scope(args, env=None):
+    """("summary", None) or ("platform", id): the arguments, else SSH_ORIGINAL_COMMAND (a forced command
+    `loop_web.py --dump`); anything else is the summary."""
+    if args:
+        if len(args) == 2 and args[0] == "platform" and ID_RE.match(args[1]):
+            return "platform", args[1]
+        return "summary", None
+    m = DUMP_SCOPE_RE.search((env if env is not None else os.environ).get("SSH_ORIGINAL_COMMAND") or "")
+    if m and m.group(2):
+        return "platform", m.group(2)
+    return "summary", None
+
+
+def dump_kit_version():
+    """VERSION of the kit this file belongs to (<kit home>/VERSION, or the source tree's)."""
+    kit = os.path.dirname(WEB)
+    for path in (os.path.join(kit, "VERSION"), os.path.join(os.path.dirname(kit), "VERSION")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return f.read(40).strip() or None
+        except OSError:
+            continue
+    return None
+
+
+def dump_head():
+    return {"dump": 1, "kit_version": dump_kit_version(), "host_label": socket.gethostname()[:64], "generated": int(time.time()),
+            "tz": loop_config.display_tz(warn=False), "remote_control": remote_cap()}
+
+
+def dump_row(plat, locks):
+    """An /api/platforms row plus the hub card figures (runner, done/total, running ids, wait, pace, finish)."""
+    row = plat.summary(locks)
+    row.update({"runner": row["runner_active"], "done": row["steps_done"], "total": row["steps_total"],
+                "running": [row["step"]] if row.get("step") else [], "wait": None, "pace": None, "finish": None})
+    try:
+        snap = plat.snapshot()
+    except Exception:
+        return row
+    run = [r.get("id") for r in snap.get("running") or [] if isinstance(r, dict) and r.get("id")]
+    row.update({"running": run or row["running"], "wait": snap.get("wait"), "pace": snap.get("pace"),
+                "finish": snap.get("eta_busy")})
+    return row
+
+
+def dump_summary(registry):
+    plats = registry.refresh()
+    locks = _proc_lock_keys()
+    out = dict(dump_head(), platforms=[dump_row(p, locks) for p in sorted(plats.values(), key=lambda p: p.name)])
+    out.update(dump_accounts(registry))
+    return out
+
+
+DUMP_ACCOUNT_KEYS = ("label", "note", "default", "plan_usage")
+DUMP_GROUP_KEYS = ("label", "error", "age", "truncated")
+DUMP_SESSION_KEYS = ("id", "session_id", "name", "kind", "state", "status", "waiting_for", "alive", "started", "cwd",
+                     "account", "platform", "worker", "role", "step", "actions")
+
+
+def dump_accounts(registry):
+    """The dump's `accounts` and `sessions` (FEATURES § 12.2): no pid, root, config_dir or event buffer.
+    `sessions` is null without an accounts.conf (§ 12: no claude child for these features by default)."""
+    try:
+        view = accounts_view()
+    except Exception:
+        return {}
+    out = {"accounts": [{k: a[k] for k in DUMP_ACCOUNT_KEYS} for a in view["accounts"]], "sessions": None}
+    if view["configured"]:
+        try:
+            data = sessions_view(registry)
+        except Exception:
+            return out
+        out["sessions"] = [dict({k: g[k] for k in DUMP_GROUP_KEYS if k in g},
+                                sessions=[{k: s[k] for k in DUMP_SESSION_KEYS if k in s} for s in g["sessions"]])
+                           for g in data["accounts"]]
+    return out
+
+
+def dump_platform(plat):
+    return {"snapshot": plat.snapshot(), "tree": json.loads(plat.tree()[2].decode("utf-8")), "log": plat.log(200)}
+
+
+def dump(args, roots=None, out=None):
+    """Print one dump JSON object (exit 0; 2 = unknown platform, the object says why)."""
+    os.environ["GIT_OPTIONAL_LOCKS"] = "0"
+    sys.dont_write_bytecode = True
+    out = out or sys.stdout
+    scope, pid = dump_scope(args)
+    reg = Registry(roots)
+    obj = dump_summary(reg)
+    code = 0
+    if scope == "platform":
+        try:
+            obj.update(dump_platform(reg.get(pid)))
+        except NotFound:
+            obj["error"], code = "unknown platform", 2
+    out.write(json.dumps(obj, separators=(",", ":")) + "\n")
+    out.flush()
+    return code
+
+
+# ---- remote control (FEATURES § 12.7) ---------------------------------------------------------------------
+REMOTE_KEYS = frozenset(("remote_action", "rid", "verb", "platform", "args", "confirm", "actor"))
+REMOTE_RID_RE = re.compile(r"^[0-9a-f]{16}\Z")
+REMOTE_ACTOR_RE = re.compile(r"^hub:[A-Za-z0-9._-]{1,40}:[A-Za-z0-9._-]{1,16}\Z")
+REMOTE_CMD_RE = re.compile(r"(?:^|\s)--remote-action\s*\Z")
+CONFIRM_MAX = 200
+# verbs answered by a route other than POST /api/action (the rest are /api/action actions of the same name)
+REMOTE_POST = {"control": ("api_control", None), "whatif": ("api_whatif", None),
+               "draft-save": ("api_draft_post", "save"), "draft-delete": ("api_draft_post", "delete"),
+               "draft-check": ("api_draft_check", None), "draft-submit": ("api_draft_submit", None)}
+REMOTE_GET = {"controls-show": ("api_controls", ()), "schedule-show": ("api_schedule", ()), "drafts": ("api_drafts", ()), "draft-get": ("api_draft", ("d",)),
+              "draft-base": ("api_draft_base", ("base",)), "templates": ("api_templates", ()),
+              "template": ("api_template", ("name",)), "undo-plan": ("api_undo_plan", ("step",))}
+REMOTE_READ = frozenset(REMOTE_GET) | {"whatif", "draft-check"}
+# the hub checks these argument shapes before sending (the remote checks everything again)
+HUB_ARG_RES = {"step": CTL_STEP_RE, "entry": CTL_ENTRY_RE, "key": CTL_KEY_RE, "rung": CTL_RUNG_RE,
+               "until": CTL_UNTIL_RE, "hours": CTL_HOURS_RE}
+
+
+def remote_cap():
+    """This machine's cap on remote control: policy key remote_control (off unless set, also when unreadable)."""
+    try:
+        pol, err, _ = kit_controls().read_policy()
+    except Exception:  # an old or broken kit: off
+        return "off"
+    v = None if err else pol.get("remote_control")
+    return v if v in ("off", "actions", "full") else "off"
+
+
+def hub_label():
+    """This hub's name in an actor (`hub:<label>:<token id>`): the host name, cut to the actor's shape."""
+    return re.sub(r"[^A-Za-z0-9._-]", "-", socket.gethostname())[:40] or "hub"
+
+
+def hub_precheck(args, confirm, verb=None):
+    """The hub's own check before anything is sent (FEATURES § 12.7): the local routes' regexes for the
+    argument names they share; free text only by size. BadRequest on a bad shape. `draft-submit`'s target is
+    the editor's (queue, running, queued:<file>), not a step or phase id."""
+    for k, rx in HUB_ARG_RES.items():
+        if k in args:
+            v = args[k]
+            if isinstance(v, bool) or not isinstance(v, (str, int, float)) or not rx.match(str(v)):
+                raise field_error("bad " + k, k)
+    if verb == "draft-submit":
+        if "target" in args and not (isinstance(args["target"], str) and DRAFT_TARGET_RE.match(args["target"])):
+            raise field_error("bad target", "target")
+    elif "target" in args and not (isinstance(args["target"], str) and (CTL_STEP_RE.match(args["target"]) or
+                                                                       CTL_PHASE_RE.match(args["target"]))):
+        raise field_error("bad target", "target")
+    if "program" in args and args["program"] != "current":
+        ctl_match(args["program"], CTL_SLUG_RE, "program")
+    if "id" in args and not (isinstance(args["id"], str) and (CTL_REQ_ID_RE.match(args["id"]) or
+                                                             SCHED_RULE_RE.match(args["id"]))):
+        raise field_error("bad id", "id")
+    if "kind" in args and args["kind"] not in SCHED_KINDS:
+        raise field_error("bad kind", "kind")
+    if isinstance(args.get("args"), list):
+        for v in args["args"]:
+            if not (isinstance(v, str) and (SCHED_TIME_RE.match(v) or CTL_STEP_RE.match(v) or SCHED_PLAT_RE.match(v))):
+                raise field_error("bad schedule argument", "args")
+    if confirm is not None and not (isinstance(confirm, str) and len(confirm) <= CONFIRM_MAX and
+                                    (CTL_STEP_RE.match(confirm) or CTL_ENTRY_RE.match(confirm))):
+        raise field_error("bad confirm", "confirm")
+
+
+class _RemoteAuth:
+    """The auth a remote request runs under: its actor only (the hub checked the token)."""
+
+    def __init__(self, actor):
+        self._actor = actor
+
+    def actor(self):
+        return self._actor
+
+    def locked(self):
+        return False
+
+
+class RemoteHandler(Handler):
+    """A Handler without a socket: `--remote-action` calls the same route methods as the local POST and GET
+    routes (same argument checks, confirm rules and children); `send` keeps the answer instead of writing it."""
+
+    def __init__(self, registry, actor):  # noqa: the socket handler's __init__ would serve a request
+        import http.client
+        import types
+        self.server = types.SimpleNamespace(registry=registry, auth=_RemoteAuth(actor), server_address=(HOST, 0),
+                                            hub_poller=None, hub_error=None, hook_events=None)
+        self.headers = http.client.HTTPMessage()  # no If-None-Match, no gzip
+        self.command, self.path, self.answer = "POST", "/", None
+
+    def need(self, perm, platform=None, host=None):  # the hub checked the token and its permissions
+        return
+
+    def send(self, code, body=b"", ctype="application/json; charset=utf-8", headers=(), api=True):
+        self.answer = (code, body)
+
+    def dispatch(self, verb, pid, args, confirm):
+        if verb in REMOTE_GET:
+            name, keys = REMOTE_GET[verb]
+            q = {"p": [pid]}
+            for k in keys:
+                if isinstance(args.get(k), str):
+                    q[k] = [args[k]]
+            return getattr(self, name)(q)
+        if verb in REMOTE_POST:
+            name, op = REMOTE_POST[verb]
+            data = dict(args, p=pid)
+            if op:
+                data["op"] = op
+            return getattr(self, name)(data)
+        data = {"p": pid, "action": verb, "args": args}
+        if confirm is not None:
+            data["confirm"] = confirm
+        return self.api_action(data)
+
+
+def _remote_fail(status, msg, field=None):
+    return status, {"ok": False, "status": status, "error": msg, "field": field}
+
+
+def _remote_run(raw, env, roots, row):
+    """(status, answer) of one request; `row` collects the validated audit fields."""
+    H = hub_mod()
+    cmd = env.get("SSH_ORIGINAL_COMMAND")
+    if cmd and not REMOTE_CMD_RE.search(cmd):
+        return _remote_fail(400, "this key runs only --remote-action")
+    if len(raw) > H.REQUEST_MAX:
+        return _remote_fail(413, "request larger than %d KB" % (H.REQUEST_MAX // 1024))
+    try:
+        req = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return _remote_fail(400, "request is not valid JSON")
+    if not isinstance(req, dict):
+        return _remote_fail(400, "request must be a JSON object")
+    extra = set(req) - REMOTE_KEYS
+    if extra:
+        return _remote_fail(400, "unknown key %s" % str(sorted(extra)[0])[:40])
+    if req.get("remote_action") != 1 or not isinstance(req.get("rid"), str) or not REMOTE_RID_RE.match(req["rid"]):
+        return _remote_fail(400, "not a remote action request (version 1)")
+    actor = req.get("actor")
+    if not isinstance(actor, str) or not REMOTE_ACTOR_RE.match(actor):
+        return _remote_fail(400, "bad actor", "actor")
+    row.update(actor=actor, rid=req["rid"])
+    verb = req.get("verb")
+    if not isinstance(verb, str) or H.verb_level(verb) is None:
+        return _remote_fail(400, "unknown verb", "verb")
+    row["verb"] = verb
+    pid = req.get("platform")
+    if not isinstance(pid, str) or not ID_RE.match(pid):
+        return _remote_fail(400, "bad platform", "platform")
+    row["platform"] = pid
+    args = req.get("args")
+    args = {} if args is None else args
+    if not isinstance(args, dict):
+        return _remote_fail(400, "args must be an object", "args")
+    confirm = req.get("confirm")
+    if confirm is not None and (not isinstance(confirm, str) or len(confirm) > CONFIRM_MAX):
+        return _remote_fail(400, "bad confirm", "confirm")
+    cap = remote_cap()
+    if not H.verb_allowed(verb, cap):
+        return _remote_fail(403, "remote control is off on this machine" if cap == "off" else
+                            "this machine allows a hub only runner actions (remote_control = %s)" % cap)
+    registry = Registry(roots)
+    handler = RemoteHandler(registry, actor)
+    try:
+        plat = registry.get(pid)
+        try:
+            with open(os.path.join(plat.loop, "controls.py"), encoding="utf-8") as f:
+                if '"web", "cli", "hub"' in f.read():
+                    plat.ctl_source = "hub"
+        except OSError:
+            pass
+        handler.dispatch(verb, pid, args, confirm)
+    except BadRequest as e:
+        return _remote_fail(400, str(e), getattr(e, "field", None))
+    except NotFound as e:
+        return _remote_fail(404, str(e))
+    except Conflict as e:
+        return _remote_fail(409, str(e))
+    except ChildFailed as e:
+        return _remote_fail(e.code, str(e))
+    except Exception:  # never a trace or a path
+        return _remote_fail(500, "internal error")
+    if handler.answer is None:
+        return _remote_fail(500, "no answer")
+    code, body = handler.answer
+    try:
+        obj = json.loads(body.decode("utf-8")) if body else None
+    except (UnicodeDecodeError, ValueError):
+        obj = None
+    if 200 <= code < 300:
+        return code, {"ok": True, "status": code, "result": obj}
+    obj = obj if isinstance(obj, dict) else {}
+    return _remote_fail(code, str(obj.get("error") or "refused"), obj.get("field"))
+
+
+def remote_action(roots=None, stdin=None, out=None, env=None):
+    """`loop_web.py --remote-action` (FEATURES § 12.7), the forced command of the hub's control key: one JSON
+    request from stdin (at most 300 KB; nothing from it reaches a command line), checked against this machine's
+    own cap and by the same code as its POST routes; prints one JSON answer, appends remote-actions.log. Exit 0
+    whenever an answer was printed."""
+    sys.dont_write_bytecode = True
+    env = os.environ if env is None else env
+    H = hub_mod()
+    stdin = stdin if stdin is not None else sys.stdin.buffer
+    out = out or sys.stdout
+    try:
+        raw = stdin.read(H.REQUEST_MAX + 1)
+    except OSError:
+        raw = b""
+    row = {"t": int(time.time()), "client": (env.get("SSH_CONNECTION") or "").split(" ")[0][:64] or None,
+           "actor": None, "verb": None, "platform": None}
+    status, ans = _remote_run(raw, env, roots, row)
+    text = json.dumps(ans, separators=(",", ":"))
+    limit = H.READ_ANSWER_MAX if row["verb"] in REMOTE_READ else H.ANSWER_MAX
+    if len(text.encode("utf-8")) > limit:
+        ans = {"ok": ans["ok"], "status": status, "result": {"ok": ans["ok"], "result": "done", "cut": True}} \
+            if ans["ok"] else {"ok": False, "status": status, "error": str(ans.get("error"))[:400]}
+        text = json.dumps(ans, separators=(",", ":"))
+    row["status"] = status
+    H.audit_action(os.path.join(state_dir(), "remote-actions.log"), row)
+    out.write(text + "\n")
+    out.flush()
+    return 0
 
 
 SESSION = "loop-web"
@@ -2109,7 +3798,7 @@ def port_free(port):
     return True
 
 
-def start(port, roots, read_only=False):
+def start(port, roots, read_only=False, hosts=None):
     running = server_state()
     if running:
         print("loop web: already running (pid %d)\n%s"
@@ -2139,6 +3828,8 @@ def start(port, roots, read_only=False):
            "--pid-file", pid_file, "--log", log] + (["--read-only"] if read_only else [])
     for r in roots or ():
         cmd += ["--root", os.path.abspath(r)]
+    if hosts is not None:
+        cmd += ["--hub"] + ([os.path.abspath(os.path.expanduser(hosts))] if hosts else [])
     if loop_os.IS_WINDOWS:  # no tmux: a detached child inherits this environment (WINDOWS § 5.8)
         try:
             child = subprocess.Popen(cmd, cwd=state_dir(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -2248,9 +3939,19 @@ def main(argv=None):
     ap.add_argument("--read-only", action="store_true", help="no write route at all, no token")
     ap.add_argument("--pid-file", help=argparse.SUPPRESS)  # set by --start for the detached server
     ap.add_argument("--log", help=argparse.SUPPRESS)
+    ap.add_argument("--hub", nargs="?", const="", metavar="HOSTS_CONF",
+                    help="also show other machines' loops read-only over SSH (default <kit home>/hosts.conf)")
+    ap.add_argument("--dump", nargs="*", metavar="SCOPE",
+                    help="print one JSON dump and exit: summary (default) or platform <id>; read by a hub over SSH")
+    ap.add_argument("--remote-action", action="store_true",
+                    help="run one hub control request read from stdin and exit (the control key's forced command)")
     a = ap.parse_args(argv)
+    if a.remote_action:
+        return remote_action(a.root)
+    if a.dump is not None:
+        return dump(a.dump, a.root)
     if a.start:
-        return start(a.port, a.root, a.read_only)
+        return start(a.port, a.root, a.read_only, a.hub)
     if a.stop:
         return stop()
     if a.status:
@@ -2264,7 +3965,7 @@ def main(argv=None):
         os.close(fd)
     detached = bool(a.pid_file)
     token, token_path = boot_token(a.read_only, detached)
-    httpd = make_server(a.port, a.root, token=token, token_path=token_path, read_only=a.read_only)
+    httpd = make_server(a.port, a.root, token=token, token_path=token_path, read_only=a.read_only, hosts=a.hub)
     if a.pid_file:  # written once the port is bound: --start waits for it
         tmp = a.pid_file + ".tmp"
         loop_os.write_text(tmp, pid_line(os.getpid(), httpd.server_address[1]))

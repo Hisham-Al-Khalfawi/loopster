@@ -1,6 +1,6 @@
 ---
 name: loop-status
-description: Show the autonomous loop's progress for this repository's loop, in two views, each once or after every step in THIS session only. Short view ("steps status", "steps watch"): steps finished, the running step, the remaining steps. Detailed view ("loop status", "/loop-status", "watch the loop", "/loop-status watch", "update me after every step"): the full status table (steps done and %, actual vs expected time, pace, tokens, % per model · effort, current step, remaining steps). Stop with "steps stop", "stop loop updates" or "/loop-status stop". Also the browser dashboard of every loop on this machine ("loop web", "loop web token", "loop web --read-only", "loop web stop", "loop web status") and loop controls ("loop controls": show or change a loop's settings, pause, resume, kill, queue). Not for loop worker sessions.
+description: Show the autonomous loop's progress for this repository's loop, in two views, each once or after every step in THIS session only. Short view ("steps status", "steps watch"): steps finished, the running step, the remaining steps. Detailed view ("loop status", "/loop-status", "watch the loop", "/loop-status watch", "update me after every step"): the full status table (steps done and %, actual vs expected time, pace, tokens, % per model · effort, current step, remaining steps). Stop with "steps stop", "stop loop updates" or "/loop-status stop". Also the browser dashboard of every loop on this machine ("loop web", "loop web token", "loop web --read-only", "loop web stop", "loop web status") and loop controls ("loop controls": show or change a loop's settings, pause, resume, kill, queue) and scoped web tokens ("create a token for …", "list tokens", "revoke token …"). Not for loop worker sessions.
 ---
 
 # Loop status (opt-in)
@@ -22,6 +22,7 @@ Two views, both only on command:
 | `loop web token` | print the token URL of the running server again |
 | `loop web stop` / `loop web status` | stop it / say whether it runs |
 | `loop controls`, or a request to change how a loop runs (pause, model ceiling, budget, queue …) | show or change this repository's loop controls (below) |
+| `create a token for …`, `list tokens`, `revoke token …` | scoped tokens for the web dashboard (§ Tokens, below) |
 
 `--all-steps`: every remaining step in the short view, every done step in the detailed table; add it when the user asks for every step ("steps status all").
 
@@ -126,6 +127,15 @@ Settings of one platform's loop: from the page above, or on the command line whe
 - Exit 3 means a state conflict (for example no step is running). Post the message as it is.
 - Report what changed (key or action, old and new value) and when it takes effect. `undo` reverts the last settings change.
 - Machine-wide limits (workers at once, platform priority, plan guard) bind every 3.7 loop on this machine: `policy show`, `policy set <key> <value>`. Change them only when the user asks for a machine-wide limit.
+
+## Tokens (kit 4.1)
+
+Scoped tokens let someone else use the web dashboard with only some permissions (for example pause and release, no settings). The `#token=` admin token of `loop web` still holds every permission. Token commands are admin only: run them as the user who owns the kit home (`whoami`; for root add `sudo -u <user> `). They need no running `loop web`. Windows: `loop-kit.ps1 token …`.
+
+- **"create a token for …"**: ask nothing. Pick the label from the request (letters, digits, `. _ -`, at most 32) and the smallest preset that does what the user named: `viewer` (watch only), `operator` (also pause, release, resume, stop), `editor` (also settings, requests, queue, program editor). Add `--platform <id or folder>` when the user named one project, `--host <name>` for named hub hosts, `--expires <n>d` or `never` when the user gave a duration (default 30 days). Run `loop-kit token create --label <label> --preset <preset> [...]`. Reply with the command you ran, the token id and the link it printed (`http://127.0.0.1:<port>/#token=<secret>`), once. Say plainly that the secret is not shown again and that permissions marked "runs code" let the holder make workers or sessions run new instructions. Never repeat the secret in a summary, a file, a commit or memory. Exit 3 = refused (unknown permission, project or host, duplicate label, a machine-wide permission with `--platform`): post the message and pick again (for one project use `--perm` ids from `loop-kit token catalog` instead of a preset that holds machine-wide ones).
+- **"list tokens"**: `loop-kit token list`; post the table. `loop-kit token show <id>` gives one token's permissions with their risk. `loop-kit token catalog [--group <group>]` lists every permission, what it allows, its risk, and the presets.
+- **"revoke token …"**: find the id with `loop-kit token list` (by label), then `loop-kit token revoke <id>`; it is refused from the next request. "revoke all tokens": `loop-kit token revoke-all --yes` only when the user asked for all; the admin token stays (to end it too: "Rotate token" on the page, or restart `loop web`).
+- A corrupt `tokens.json` refuses every token command but `revoke-all`, which moves the file aside and starts empty: say so and run it only when the user agrees.
 
 ## Once
 

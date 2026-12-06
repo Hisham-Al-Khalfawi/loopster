@@ -171,5 +171,23 @@ class TreeModelTest(unittest.TestCase):
         self.assertEqual(before, after)
 
 
+
+class ParallelLogLineTest(unittest.TestCase):
+    """A parallel attempt's lines end with ` · worker=w<n>` (FEATURES § 5.7): same event, worker read apart (S003)."""
+
+    def test_step_done_with_worker(self):
+        ev = model.parse_log_line("[2026-12-05 10:00:00 UTC] step done: S002 [par] — 2/3 steps (67%), 4s; next: S003 · worker=w2")
+        self.assertEqual((ev["type"], ev["step"], ev["program"], ev.get("worker")), ("step_done", "S002", "par", "w2"))
+
+    def test_safety_cap_line_with_worker(self):
+        ev = model.parse_log_line("[2026-12-05 10:00:00 UTC] iteration 3 hit the 6s limit (safety cap; session killed) after 6s. · worker=w1")
+        self.assertEqual((ev["type"], ev.get("worker")), ("iteration_end", "w1"))
+
+    def test_serial_line_has_no_worker_key(self):
+        ev = model.parse_log_line("[2026-12-05 10:00:00 UTC] step done: S003 [par] — 3/3 steps (100%), 4s; next: ")
+        self.assertEqual(ev["type"], "step_done")
+        self.assertNotIn("worker", ev)
+
+
 if __name__ == "__main__":
     unittest.main()
