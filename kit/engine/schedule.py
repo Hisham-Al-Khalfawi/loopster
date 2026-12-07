@@ -8,10 +8,14 @@ names plus that barrier. A step marked serial (loop/.state/serial/<id>, set afte
 `ready` gives the steps that may start now, in file order, at most SLOTS of them. SLOTS = LOOP_PARALLEL minus
 running workers, capped by the machine policy's free max_active_workers slots.
 
+A stage gate (`{gate}`, kind `gate`, OWNER-UX § 6.4) is returned like a `par` step so the runner can open it;
+the runner never dispatches it. HELD (`--held`, the open `continue` gates) leaves the gate and every step that
+depends on it out, as BLOCKED does.
+
 At LOOP_PARALLEL=1 the runner does not call this module: it picks the first unchecked step as 3.x does.
 `next_steps(parallel=1)` gives exactly that step, so the in-process path keeps the same guarantee.
 
-    python3 -B loop/engine/schedule.py ready --tasks loop/TASKS.md [--running S040,S041] [--blocked S039]
+    python3 -B loop/engine/schedule.py ready --tasks loop/TASKS.md [--running S040,S041] [--blocked S039] [--held S020]
         [--slots N | --parallel N [--policy-max M --policy-busy B]] [--serial-dir DIR] [--json]
 
 Exit codes as every engine module (common.py): 0 ok, 2 usage error, 4 internal error."""
@@ -30,8 +34,10 @@ RESOLVED = ("x", "~")               # done or deferred: a dependency that no lon
 
 
 def kind(step, serial=()):
-    """barrier | par | after."""
+    """barrier | par | after | gate."""
     tag = step.tag or {}
+    if tag.get("gate"):
+        return "gate"
     if step.id in serial:
         return "barrier"
     if tag.get("after"):
@@ -62,19 +68,20 @@ def _steps(text_or_steps):
     return common.parse_tasks(text_or_steps) if isinstance(text_or_steps, str) else list(text_or_steps)
 
 
-def ready(text_or_steps, running=(), slots=MAX_PARALLEL, serial=(), blocked=()):
+def ready(text_or_steps, running=(), slots=MAX_PARALLEL, serial=(), blocked=(), held=()):
     """The Step objects that may start now, in file order, at most SLOTS: unticked, not running, every dependency
     done or deferred; a barrier only when no step runs. BLOCKED (FEATURES § 14.5): blocked step ids; they and every
-    step that depends on one (deps.py dependents) are left out, also by the safety net."""
+    step that depends on one (deps.py dependents) are left out, also by the safety net. HELD: open `continue`
+    stage gates, left out the same way."""
     steps = _steps(text_or_steps)
     running = set(running)
     if slots <= 0:
         return []
     out_of_play = set()
-    if blocked:
+    if blocked or held:
         g = deps.Graph(steps, serial)
         known = {s.id for s in steps}
-        for b in blocked:
+        for b in list(blocked) + list(held):
             if b in known:
                 out_of_play.add(b)
                 out_of_play |= set(g.dependents(b))
@@ -151,6 +158,7 @@ def cmd_ready(a):
         raise _Usage(f"cannot read {a.tasks}: {e.strerror or e}")
     running = _ids(a.running)
     blocked = _ids(a.blocked, "--blocked")
+    held = _ids(a.held, "--held")
     serial_dir = a.serial_dir or os.path.join(os.path.dirname(os.path.abspath(a.tasks)), ".state", "serial")
     serial = serial_marks(serial_dir)
     if a.slots is not None:
@@ -159,8 +167,9 @@ def cmd_ready(a):
         n = slots(_nonneg(a.parallel, "--parallel"), len(running), _nonneg(a.policy_max, "--policy-max"),
                   _nonneg(a.policy_busy, "--policy-busy"))
     steps = common.parse_tasks(text)
-    got = ready(steps, running=running, slots=n, serial=serial, blocked=blocked)
-    obj = {"ready": [s.id for s in got], "slots": n, "running": running, "blocked": blocked, "serial": sorted(serial),
+    got = ready(steps, running=running, slots=n, serial=serial, blocked=blocked, held=held)
+    obj = {"ready": [s.id for s in got], "slots": n, "running": running, "blocked": blocked, "held": held,
+           "serial": sorted(serial),
            "steps": [{"id": s.id, "kind": kind(s, serial), "line_no": s.line_no,
                       "rung": (s.tag or {}).get("rung")} for s in got]}
     common.emit(obj, a.json, "\n".join(obj["ready"]))
@@ -174,6 +183,7 @@ def main(argv=None):
     r.add_argument("--tasks", required=True)
     r.add_argument("--running", default="", help="comma-separated ids of the running steps")
     r.add_argument("--blocked", default="", help="comma-separated ids of the blocked steps (FEATURES § 14.5)")
+    r.add_argument("--held", default="", help="comma-separated ids of the open `continue` stage gates (OWNER-UX § 6.4)")
     r.add_argument("--slots", default=None, help="free worker slots (overrides --parallel and the policy)")
     r.add_argument("--parallel", default="1", help="LOOP_PARALLEL (1–8)")
     r.add_argument("--policy-max", default="0", help="the policy's max_active_workers (0 = no limit)")

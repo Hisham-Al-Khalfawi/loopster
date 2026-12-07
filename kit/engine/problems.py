@@ -2,7 +2,7 @@
 
 Turns a platform's loop files into the list of its current problems: blocked, waiting on blocked steps, connection
 lost, environment fault, usage-limit wait, stuck, being diagnosed, deferred, killed or crashed, merge conflict,
-escalated. status.py, `loop-kit problems`, the terminal dashboard, the web server and the alert code all read this
+escalated, looping (the loop guard, FEATURES § 18.3). status.py, `loop-kit problems`, the terminal dashboard, the web server and the alert code all read this
 list. It only reads: no lock, no write, no network; the one subprocess is a read-only
 `git for-each-ref refs/heads/loop/parked/` (only when a problem's step has no blocked.json row). Inputs are cached
 by path, size and mtime, so a long-lived reader (the web server) pays the parse once per change.
@@ -23,6 +23,11 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common  # noqa: E402
 import deps  # noqa: E402
+import signin  # noqa: E402
+try:
+    import gates  # noqa: E402  (kit 4.7: stage gates)
+except ImportError:   # an older engine copy without gates.py
+    gates = None
 
 VERSION = 1
 LOG_TAIL = 512 * 1024
@@ -35,18 +40,20 @@ LABELS = {
     "blocked": "Blocked", "waiting_blocked": "Waiting on blocked steps", "connection": "Connection lost",
     "env_fault": "Environment fault", "usage_wait": "Usage-limit wait", "stuck": "Stuck",
     "diagnosing": "Being diagnosed", "deferred": "Deferred", "killed": "Killed or crashed",
-    "merge_conflict": "Merge conflict", "escalation": "Escalated",
+    "merge_conflict": "Merge conflict", "escalation": "Escalated", "gate": "Questions waiting",
+    "signin": "Sign-in expiring", "looping": "Looping",
 }
 SEVERITY = {
     "blocked": "red", "waiting_blocked": "red", "connection": "red", "env_fault": "red", "usage_wait": "amber",
     "stuck": "red", "diagnosing": "amber", "deferred": "amber", "killed": "amber", "merge_conflict": "amber",
-    "escalation": "info",
+    "escalation": "info", "gate": "amber", "signin": "red", "looping": "amber",
 }
 ACTIONS = {
     "blocked": ["retry-now", "resolve", "defer", "note"], "waiting_blocked": [], "connection": ["retry-now"],
     "env_fault": ["retry-now", "skip", "defer", "note"], "usage_wait": [], "stuck": ["defer", "note"],
     "diagnosing": ["note", "defer"], "deferred": ["undefer", "note"], "killed": ["note", "defer"],
-    "merge_conflict": ["note"], "escalation": ["note"],
+    "merge_conflict": ["note"], "escalation": ["note"], "gate": ["answer"], "signin": [],
+    "looping": ["note", "defer"],
 }
 
 ID = r"S[0-9][0-9a-z]*"
@@ -68,6 +75,9 @@ INTERRUPT_RE = re.compile(r"^(?:step (" + ID + r") interrupted (?:by signal|[0-9
                           + r") \(interrupted at )")
 CONN_RE = re.compile(r"^connection: (down|back)(?: \((.*?)\))?")
 SAME_FAULT_RE = re.compile(r"^same fault: (" + ID + r") — \S+ as blocked (" + ID + r")")
+# FEATURES § 18.3 (4.7 S018): the loop guard's runner lines
+GUARD_LOOP_RE = re.compile(r"^loop guard: (" + ID + r") looping \((\w+): (.*), ([0-9]+) times; ([0-9]+) redirects?\)")
+GUARD_END_RE = re.compile(r"^loop guard: (" + ID + r") ending the attempt \((\w+)\)")
 USAGE_RE = re.compile(r"^account usage limit reached; .*retrying step (" + ID + r"|\?)")
 ENTRY_RE = re.compile(r"^### (" + ID + r") [—-] ([A-Z_]+) [—-] ")
 ENTRY_END_RE = re.compile(r"^(### |---)")
@@ -236,7 +246,7 @@ def _log_facts(text, program):
         """An attempt of STEP ended: problems of an earlier attempt end with it."""
         n = f.starts.get(step, 0)
         evs = f.ev.get(step, {})
-        for k in ("killed", "merge_conflict", "escalation"):
+        for k in ("killed", "merge_conflict", "escalation", "looping"):
             if k in evs and evs[k][2] < n:
                 del evs[k]
 
@@ -311,6 +321,17 @@ def _log_facts(text, program):
         i = INTERRUPT_RE.match(body)
         if i:
             put(i.group(1) or i.group(2), "killed", at, {"how": "interrupted"})
+            continue
+        gl = GUARD_LOOP_RE.match(body)
+        if gl:
+            put(gl.group(1), "looping", at, {"trigger": gl.group(2), "what": gl.group(3), "n": int(gl.group(4)),
+                                             "nudges": int(gl.group(5))})
+            continue
+        ge = GUARD_END_RE.match(body)
+        if ge:
+            old = f.ev.get(ge.group(1), {}).get("looping")
+            data = dict(old[1] if old else {"trigger": ge.group(2)}, ended=True)
+            put(ge.group(1), "looping", old[0] if old else at, data)
             continue
         cn = CONN_RE.match(body)
         if cn:
@@ -422,6 +443,48 @@ def _running(loop_dir):
     return ids
 
 
+def _guard_live(loop_dir):
+    """{step: guard state} of the running attempts (FEATURES § 18.2): `.state/guard.json` of the serial runner,
+    `.state/guard-<worker>.json` of a parallel worker; only a state whose step is the one running."""
+    st_dir = os.path.join(loop_dir, ".state")
+    pairs = []
+    wdir = os.path.join(st_dir, "workers")
+    try:
+        names = sorted(n for n in os.listdir(wdir) if re.match(r"^w[0-9]+$", n))
+    except OSError:
+        names = []
+    for n in names:
+        kv = _kv(os.path.join(wdir, n)) or {}
+        if kv.get("step"):
+            pairs.append((kv["step"], os.path.join(st_dir, f"guard-{n}.json")))
+    if not pairs:
+        kv = _kv(os.path.join(st_dir, "current")) or {}
+        if kv.get("step"):
+            pairs.append((kv["step"], os.path.join(st_dir, "guard.json")))
+    out = {}
+    for sid, path in pairs:
+        try:
+            st = json.loads(_read(path) or "null")
+        except ValueError:
+            continue
+        if isinstance(st, dict) and st.get("step") == sid:
+            try:
+                st["_mtime"] = int(os.stat(path).st_mtime)
+            except OSError:
+                st["_mtime"] = None
+            out[sid] = st
+    return out
+
+
+def looping_reason(trigger, what, n, nudges):
+    """"<trigger>: <what>, <n> times after <k> redirect(s)" (FEATURES § 18.3)."""
+    k = _int(nudges) or 0
+    tail = f"after {k} redirect{'' if k == 1 else 's'}"
+    if what and _int(n):
+        return f"{trigger or '?'}: {what}, {_int(n)} times {tail}"
+    return f"{trigger or '?'} {tail}"
+
+
 def _blocked_state(loop_dir, program):
     try:
         data = json.loads(_read(os.path.join(loop_dir, ".state", "blocked.json")) or "null")
@@ -525,9 +588,17 @@ def build(loop_dir, now=None, env=None):
         if sid not in blocked_ids:
             continue
         owner = e.get("kind") == "owner"
+        # OWNER-UX § 6d.1 (4.7 S005): the worker said Kind: owner; its probe (if any) is re-run between steps,
+        # without one only the owner's retry now or resolve brings it back
+        oact = e.get("kind") == "owner_action"
+        nds = e.get("kind") == "needs"   # OWNER-UX § 6d.2 (4.7 S006): unmet `needs:`, found before any session
         det = {"block_kind": e.get("kind") or "", "probe": _mask(e.get("probe") or "", env),
                "checks": _int(e.get("checks")) or 0, "check_result": one_line(e.get("check_result") or "", env),
                "by": e.get("by") or "runner", "scope": e.get("scope") or "step", "waited": _int(e.get("waited")) or 0}
+        if oact:
+            det["owner_action"] = one_line(re.sub(r"^owner:\s*", "", e.get("reason") or ""), env)
+        if nds:
+            det["needs"] = one_line(re.sub(r"^needs:\s*", "", e.get("reason") or ""), env)
         pk = e.get("parked")
         if isinstance(pk, dict):
             det["parked"] = {"ref": pk.get("ref") or f"loop/parked/{sid}",
@@ -535,10 +606,22 @@ def build(loop_dir, now=None, env=None):
             if pk.get("worktree"):
                 det["parked"]["worktree"] = pk["worktree"]
         others = [r for r in running if r != sid]
-        add("blocked", sid, _int(e.get("since")), e.get("reason") or "", "owner" if owner else "blocked.json",
+        add("blocked", sid, _int(e.get("since")), e.get("reason") or "",
+            "owner" if owner else "owner action" if oact else "needs" if nds else "blocked.json",
             f"runs the steps that do not depend on it (now: {others[0]})" if others
             else "waits on it: nothing else is ready",
-            None if owner else _int(e.get("next_check")), open_dependents(sid), detail=det)
+            None if owner or (oact and not e.get("probe")) else _int(e.get("next_check")), open_dependents(sid),
+            detail=det)
+        if oact:   # OWNER-UX § 6d.3 (4.7 S007): the red banner names the action and the command, without `detail`
+            problems[-1]["action"] = det["owner_action"]
+            problems[-1]["command"] = command("retry-now", sid)
+    # OWNER-UX § 6d.3 (4.7 S007): the Claude Code sign-in ends within 3 days (the runners' daily check)
+    si = signin.state(loop_dir, now)
+    if si:
+        add("signin", None, _int(si.get("checked")), si["detail"], "sign-in check",
+            "keeps running until the sign-in ends; then every session fails")
+        problems[-1]["action"] = si["detail"] + "; renew it before then"
+        problems[-1]["command"] = "claude setup-token"
     # waits
     wkind = (wait or {}).get("kind")
     wsince, wuntil = _int((wait or {}).get("since")), _int((wait or {}).get("until")) or None
@@ -648,6 +731,57 @@ def build(loop_dir, now=None, env=None):
         if es:
             add("escalation", sid, es[0], f"{es[1]['rung']} did not finish it", "log",
                 f"retries it on {es[1]['next']}", detail={"rung": es[1]["rung"], "next_rung": es[1]["next"]})
+    # looping (FEATURES § 18.3): live from the running attempt's guard state, ended from the metrics field
+    live = _guard_live(loop_dir)
+    stop_on = (_conf(loop_dir, "LOOP_GUARD_STOP", env) or "off").strip().lower() == "on"
+    for sid in sorted(set(live) | set(metrics), key=lambda x: pos.get(x, -1)):
+        if not is_open(sid):
+            continue
+        ev = (log.ev.get(sid) or {}).get("looping")
+        st = live.get(sid)
+        if st is not None and st.get("looping"):
+            stop = stop_on or st.get("stop") in ("note", "ended")
+            add("looping", sid, ev[0] if ev else st.get("_mtime"),
+                looping_reason(st.get("trigger"), st.get("what"), st.get("n"), st.get("nudges")), "guard",
+                "ends the attempt; the next attempt runs one rung stronger" if stop
+                else "the worker goes on (LOOP_GUARD_STOP is off)",
+                detail={"trigger": st.get("trigger"), "nudges": _int(st.get("nudges")) or 0, "live": True,
+                        "stop": st.get("stop")})
+            continue
+        r = metrics.get(sid) or {}
+        if str(r.get("guard_looping") or "") not in ("1", "True", "true"):
+            continue
+        d = ev[1] if ev else {}
+        reason = looping_reason(d.get("trigger") or r.get("guard_trigger"), d.get("what"), d.get("n"),
+                                d.get("nudges") if ev else r.get("guard_nudges"))
+        n = attempts.get(sid, 0) + 1
+        add("looping", sid, ev[0] if ev else _int(r.get("ended")), reason, "metrics",
+            f"retries it (attempt {n} of {cap}) and tells the worker it looped",
+            detail={"trigger": r.get("guard_trigger"), "nudges": _int(r.get("guard_nudges")) or 0, "live": False,
+                    "stop": r.get("guard_stop")})
+    # open stage gates (OWNER-UX § 6.5): questions the loop needs answered
+    if gates is not None:
+        try:
+            gsum = gates.summary(tasks, os.path.join(loop_dir, ".state"), now=now)
+        except Exception:   # noqa: BLE001 — a broken gate state never hides the other problems
+            gsum = []
+        for d in gsum:
+            if d["status"] != "open":
+                continue
+            n = len(d["questions"])
+            left = d["seconds_left"]
+            if d["strategy"] == "continue" and left is None:
+                now_text = "runs the steps that do not need the answers"
+            elif left is None:
+                now_text = "waits for your answers"
+            else:
+                now_text = f"waits; takes the recommended answers in {_age(left)} ({_clock(d['default_at'], tz)})"
+            opened = (gates.load(os.path.join(loop_dir, ".state"), d["step"], program, now=now, readonly=True)[0]
+                      or {}).get("opened")
+            add("gate", d["step"], opened, f"{n} question{'s' if n != 1 else ''} to answer", "gates", now_text,
+                d["default_at"] if left is not None else None, d["holds"],
+                detail={"questions": n, "seconds_left": left, "strategy": d["strategy"],
+                        "answered": len(d["answers"])})
     # parked work of a step without a blocked.json row (§ 14.3: it survives a lost state file)
     rowless = [p for p in problems if p["step"] and p["kind"] != "blocked" and p["step"] not in blocked_ids]
     if rowless:
@@ -676,6 +810,8 @@ def _age(secs):
 
 
 def command(verb, step):
+    if verb == "answer":
+        return f"loop-kit gate answer {step} Q1=<n> …"
     if verb == "note":
         return f'loop-kit controls request note --step {step} --text "…"'
     if verb in ("defer", "undefer"):
@@ -702,6 +838,8 @@ def render(data, tz="", now=None):
         if p["reason"]:
             lines.append(f"    reason: {p['reason']} ({p['reason_source']})")
         lines.append(f"    the loop {p['now']}")
+        if p.get("action"):
+            lines.append(f"    owner: {p['action']}" + (f" — run `{p['command']}`" if p.get("command") else ""))
         if p["next_check"]:
             lines.append(f"    next check: {_clock(p['next_check'], tz)}")
         if len(p["steps"]) > 1:
@@ -733,14 +871,34 @@ def public(data):
     return [{k: v for k, v in p.items() if k != "detail"} for p in (data or {}).get("problems") or []]
 
 
+def gates_line(data):
+    """`Open gates: S020 (2 questions, default in 4 h 12 min; holds S021, S022)` (OWNER-UX § 6.5), '' without an
+    open stage gate. Needs the problems with their `detail` (build(), not public())."""
+    parts = []
+    for p in (data or {}).get("problems") or []:
+        if p["kind"] != "gate":
+            continue
+        d = p.get("detail") or {}
+        n = d.get("questions") or 0
+        bits = f"{n} question{'s' if n != 1 else ''}"
+        if d.get("seconds_left") is not None:
+            bits += f", default in {_age(d['seconds_left'])}"
+        elif d.get("strategy") == "continue":
+            bits += ", other steps run"
+        if p.get("held_up"):
+            bits += "; holds " + ", ".join(p["held_up"])
+        parts.append(f"{p['step']} ({bits})")
+    return ("Open gates: " + "; ".join(parts)) if parts else ""
+
+
 def alarming(data):
     """The red and amber problems (the ones the status views show)."""
     return [p for p in (data or {}).get("problems") or [] if p["severity"] in ("red", "amber")]
 
 
 def step_labels(data, short=False):
-    """{step id: [label, …]} for the step lists: `blocked`, `parked`, `held up by S010` (short: `held up`),
-    `deferred`, `diagnosing`, `stuck`."""
+    """{step id: [label, …]} for the step lists: `blocked`, `owner action`, `needs`, `parked`, `held up by S010` (short: `held up`),
+    `deferred`, `diagnosing`, `stuck`, `looping`."""
     out = {}
 
     def put(sid, label):
@@ -751,10 +909,18 @@ def step_labels(data, short=False):
         k, sid = p["kind"], p["step"]
         if k == "blocked":
             put(sid, "blocked")
+            if (p.get("detail") or {}).get("block_kind") == "owner_action":   # 4.7 S005: waits for the owner
+                put(sid, "owner action")
+            if (p.get("detail") or {}).get("block_kind") == "needs":          # 4.7 S006: a prerequisite is missing
+                put(sid, "needs")
             if (p.get("detail") or {}).get("parked"):
                 put(sid, "parked")
-        elif k in ("deferred", "diagnosing", "stuck"):
+        elif k in ("deferred", "diagnosing", "stuck", "looping"):
             put(sid, k)
+        elif k == "gate":                            # OWNER-UX § 6.5: `[gate]`, and `[held]` on the steps it holds
+            put(sid, "gate")
+            for h in p.get("held_up") or []:
+                put(h, "held")
         if k in ("blocked", "deferred"):
             for h in p.get("held_up") or []:
                 holders.setdefault(h, [])

@@ -3,7 +3,11 @@
     python3 loop/engine/plan_lint.py check <steps-file> [--ladder "<rung> …"] [--metrics <metrics.jsonl>]…
                                           [--loop-dir <loop>] [--allow-untagged] [--json]
 
-Errors E1–E7 and warnings W1–W9 as the tables in FEATURES § 3.1 (W9: § 14.1). Only open steps (`- [ ]`) are checked for E3, E4,
+Errors E1–E9 and warnings W1–W12 as the tables in FEATURES § 3.1 (W9: § 14.1; E8, E9, W10, W11: stage gates,
+OWNER-UX § 6.2; W12: a `needs:` item of an unknown kind, OWNER-UX § 6d.2). The open steps' `needs:` items are listed
+too (`plan_lint: note S005: needs: bwrap, gh:repo`; --json "needs": [{step, line, needs}]) so the planner can check them
+with `loop-kit doctor --needs <list>` before handing off. A gate step (`{gate}`) needs no Verify: and no rung (E3, E4, W7, W8 do not apply) and is never a
+W9 barrier. Only open steps (`- [ ]`) are checked for E3, E4,
 E5 and E7 and for the warnings about a single step: done and deferred steps are history and never run again, so a
 3.x program keeps linting clean. E1, E2 and E6 look at every step.
 
@@ -25,6 +29,8 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 import common  # noqa: E402
+import gates  # noqa: E402
+import needs  # noqa: E402
 
 LADDER = ["haiku-low", "sonnet-medium", "sonnet-high", "sonnet-xhigh", "opus-medium", "opus-high", "opus-xhigh", "fable-high"]
 ERRORS_EXIT, USAGE_EXIT = 65, 2
@@ -34,10 +40,11 @@ TEXT_MAX = 1500
 
 STEPISH_RE = re.compile(r"^- \[[ x~]\] \*\*")
 TAG_KEYS = ("rung", "est", "tok", "after")
-TAG_START_RE = re.compile(r"\{\s*(?:(?:rung|est|tok|after)\s*:|par\b)")
+TAG_START_RE = re.compile(r"\{\s*(?:(?:rung|est|tok|after|needs|tests)\s*:|par\b|gate\b)")
 EST_RE = re.compile(r"^(?=\d)(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$")   # 3.x durations: 12m, 1h30m, 90s
 TOK_RE = re.compile(r"^\d+(?:\.\d+)?[kKmMgG]$")
 ID_RE = re.compile(r"^S[0-9a-z]+$")
+TEST_LEVELS = ("full", "smart", "changed", "fast", "off")    # engine/testlevel.py LEVELS (kept here: no extra import)
 INSERTS_RE = re.compile(r"\b(may insert|inserts? (?:\S+ )?steps|insert(?:ing)? (?:follow-up |new |more )?steps|into (?:\S+ )?steps|planning step|"
                         r"insert one (?:\S+ )?step per|steps inserted after)",
                         re.I)
@@ -78,6 +85,8 @@ def _parse_tag(body):
         key, sep, val = w.partition(":")
         if w == "par":
             tag["par"] = True
+        elif w == "gate":
+            tag["gate"] = True
         elif not sep:
             pass                                   # bare words (`pin`, the trial's pinned steps) are not keys
         elif sep and key == "after":
@@ -87,6 +96,12 @@ def _parse_tag(body):
                 ids += [x for x in words[i].split(",") if x]
             tag["after"] = ids
             bad += [f"after: {x!r} is not a step id" for x in ids if not ID_RE.match(x)]
+        elif sep and key == "needs":
+            tag["needs"] = needs.parse(val)      # kinds are checked by lint (W12), never an error
+        elif sep and key == "tests":             # OWNER-UX § 6n: a step's tests level (engine/testlevel.py)
+            tag["tests"] = val
+            if val not in TEST_LEVELS:
+                bad.append(f"tests:{val} is not one of {', '.join(TEST_LEVELS)}")
         elif sep and key in ("rung", "est", "tok"):
             tag[key] = val
             if key == "est" and not EST_RE.match(val):
@@ -169,10 +184,41 @@ def _stays_barrier(s):
     return any(BARRIER_KW_RE.match(w) for w in lead)
 
 
+def _lint_gates(text, steps, header_mode, err, warn):
+    """E8 gate syntax, E9 `affects:`, W10 a gate that affects no open step, W11 a gate under `Questions: upfront`
+    (OWNER-UX § 6.2). Open gates only: a done gate is history."""
+    pos = {s.id: i for i, s in enumerate(steps)}
+    by_id = {s.id: s for s in steps}
+    for g in gates.parse(steps):
+        if g["mark"] != " ":
+            continue
+        sid = g["step"]
+        for line, msg in g["errors"]:
+            err("E8", sid, line, msg)
+        live = 0
+        for q in g["questions"]:
+            for t in q["affects"]:
+                o = by_id.get(t)
+                if o is None:
+                    err("E9", sid, g["line"], f"{q['id']} affects {t}: names no step")
+                elif pos[t] <= pos[sid]:
+                    err("E9", sid, g["line"], f"{q['id']} affects {t}: at or before the gate")
+                elif gates.is_gate(o):
+                    err("E9", sid, g["line"], f"{q['id']} affects {t}: a gate")
+                elif o.mark != " ":
+                    err("E9", sid, g["line"], f"{q['id']} affects {t}: already done or deferred")
+                else:
+                    live += 1
+        if not live:
+            warn("W10", sid, g["line"], "the gate's questions affect no open step (it would answer nothing)")
+        if header_mode == "upfront":
+            warn("W11", sid, g["line"], "a stage gate in a program whose header says `Questions: upfront`")
+
+
 def lint(text, ladder=None, records=None, allow_untagged=False):
     """{"errors": [...], "warnings": [...]}, each item {id, step, line, msg}."""
     ladder = list(ladder or LADDER)
-    errors, warnings = [], []
+    errors, warnings, needed = [], [], []
 
     def err(rule, sid, line, msg):
         errors.append({"id": rule, "step": sid, "line": line, "msg": msg})
@@ -217,6 +263,14 @@ def lint(text, ladder=None, records=None, allow_untagged=False):
                                                             else "names no step"))
         if s.mark != " ":
             continue
+        if tag and tag.get("needs"):
+            needed.append({"step": s.id, "line": s.line_no, "needs": [x["text"] for x in tag["needs"]]})
+            for b in needs.problems(tag["needs"]):
+                warn("W12", s.id, s.line_no, b)
+        if gates.is_gate(s):
+            for b in bad:
+                err("E7", s.id, s.line_no, b)
+            continue
         if not s.verify and "Verify:" not in s.line:
             err("E3", s.id, s.line_no, "no 'Verify:' clause")
         elif not CODE_RE.search(s.verify or ""):
@@ -252,10 +306,11 @@ def lint(text, ladder=None, records=None, allow_untagged=False):
             warn("W6", s.id, s.line_no, "{par}/after: on a step that may insert steps (such steps run alone)")
         # W9 also spares the wrap-up steps after a step-inserting step of the same section: they wait for the
         # inserted steps, whose ids nobody knows when the program is written
-        if idx > first and not (tag and (tag["par"] or tag["after"])) and not _stays_barrier(s) \
+        if idx > first and not (tag and (tag["par"] or tag["after"] or tag.get("gate"))) and not _stays_barrier(s) \
                 and s.section not in expanding:
             warn("W9", s.id, s.line_no, W9_MSG)
 
+    _lint_gates(text, steps, header_mode=gates.header(text)["questions"], err=err, warn=warn)
     # W3: a `## T…` section with 4 or more steps and no review step
     by_sec = {}
     for s in steps:
@@ -287,7 +342,10 @@ def lint(text, ladder=None, records=None, allow_untagged=False):
             run.append(s)
         elif s is None or s.mark == " ":
             run = []
-    return {"errors": errors, "warnings": warnings}
+    res = {"errors": errors, "warnings": warnings}
+    if needed:
+        res["needs"] = needed
+    return res
 
 
 def render(result):
@@ -295,6 +353,8 @@ def render(result):
     for kind, key in (("error", "errors"), ("warning", "warnings")):
         for x in result[key]:
             out.append(f"plan_lint: {kind} {x['id']} {x['step'] or 'line %d' % x['line']}: {x['msg']}")
+    for x in result.get("needs", []):
+        out.append(f"plan_lint: note {x['step']}: needs: {', '.join(x['needs'])}")
     out.append(f"plan_lint: {len(result['errors'])} errors, {len(result['warnings'])} warnings")
     return "\n".join(out)
 

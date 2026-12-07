@@ -47,7 +47,7 @@ grep -q '^## Context loading' "$src" || { echo "$src: missing '## Context loadin
 grep -q '^- \[ \] \*\*S[0-9]' "$src" || { echo "$src: no unchecked steps ('- [ ] **S001** …')" >&2; exit 65; }
 dups="$(grep -o '^- \[[ x~]\] \*\*S[0-9a-z]*\*\*' "$src" | grep -o 'S[0-9a-z]*' | sort | uniq -d)"
 [ -z "$dups" ] || { echo "$src: duplicate step ids: $dups" >&2; exit 65; }
-noverify="$(grep '^- \[ \] \*\*S' "$src" | grep -v 'Verify:' | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*' | tr '\n' ' ')"
+noverify="$(grep '^- \[ \] \*\*S' "$src" | grep -v 'Verify:' | grep -vE '\{([^}]* )?gate( [^}]*)?\}' | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*' | tr '\n' ' ')"
 [ -z "$noverify" ] || { echo "$src: steps without a 'Verify:' clause: $noverify" >&2; exit 65; }
 
 # Model ladder (kit 2.0): every {rung:…} tag must name a rung on this platform's ladder (max effort never is);
@@ -60,13 +60,21 @@ while IFS= read -r r; do
   case " $LOOP_LADDER " in *" $r "*) ;; *) badrung="$badrung $r" ;; esac
 done < <(grep '^- \[ \] \*\*S' "$src" | sed -nE 's/.*\{[^}]*rung:[[:space:]]*([A-Za-z0-9._:/@+-]+)[^}]*\}.*/\1/p')
 [ -z "$badrung" ] || { echo "$src: rung(s) not on the ladder ($LOOP_LADDER):$badrung" >&2; exit 65; }
-untagged="$(grep '^- \[ \] \*\*S' "$src" | grep -v '{[^}]*rung:' | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*' | tr '\n' ' ')"
+untagged="$(grep '^- \[ \] \*\*S' "$src" | grep -v '{[^}]*rung:' | grep -vE '\{([^}]* )?gate( [^}]*)?\}' | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*' | tr '\n' ' ')"
 [ -z "$untagged" ] || echo "note: steps without a {rung:…} tag run on $LOOP_DEFAULT_RUNG: $untagged" >&2
 # Plan checker (kit 4.0, FEATURES § 3): the rules above keep their 3.x messages; plan_lint adds the rest
 # (E1 E2 E6 E7 errors exit 65; warnings only print). Untagged steps stay a note (--allow-untagged).
 if command -v python3 >/dev/null 2>&1 && [ -f "$LOOP_DIR/engine/plan_lint.py" ]; then
   python3 -B "$LOOP_DIR/engine/plan_lint.py" check "$src" --ladder "$LOOP_LADDER" --loop-dir "$LOOP_DIR" --allow-untagged >&2 \
     || { echo "$src: plan_lint found errors" >&2; exit 65; }
+fi
+# Stage gates (kit 4.7, OWNER-UX § 6.2): a loop older than 4.7 would hand a gate step to a worker session.
+if grep -qE '^- \[.\] \*\*S[0-9a-z]+\*\*.*\{([^}]* )?gate( [^}]*)?\}' "$src"; then
+  kv="$(tr -d ' \r\n' <"$LOOP_DIR/KIT_VERSION" 2>/dev/null)"
+  if [ ! -f "$LOOP_DIR/engine/gates.py" ] || { [ -n "$kv" ] && [ "$(printf '4.7\n%s\n' "$kv" | sort -V | head -n 1)" != 4.7 ]; }; then
+    echo "$src: stage gate steps ({gate}) need loop kit 4.7 or newer; this loop has ${kv:-an older kit}. Upgrade the loop first, or plan without gates." >&2
+    exit 65
+  fi
 fi
 # The brief (kit 4.2, FEATURES § 15.3): brief.py check against the steps file must pass, and its title must name
 # the slug; errors install nothing (exit 65, like plan_lint).
@@ -99,6 +107,18 @@ if [ "${LOOP_PLAN_REVIEW:-off}" = on ]; then
       || echo "note: plan review step not inserted (plan_review.py failed)" >&2
   else
     echo "note: plan review step not inserted (needs python3 and loop/engine/plan_review.py)" >&2
+  fi
+fi
+# Scheduled full test (kit 4.7, OWNER-UX § 6n.1 item 5): LOOP_TESTS_FINAL=program|build inserts one "Full test"
+# step S<n>ft before the docs or release topic (else at the end); build only while no program waits in the queue.
+if [ "${LOOP_TESTS_FINAL:-off}" = program ] || [ "${LOOP_TESTS_FINAL:-off}" = build ]; then
+  ft_rung="${LOOP_TESTS_FINAL_RUNG:-opus-high}"
+  case " $LOOP_LADDER " in *" $ft_rung "*) ;; *) echo "note: LOOP_TESTS_FINAL_RUNG '$ft_rung' is not on the ladder; using opus-high" >&2; ft_rung=opus-high ;; esac
+  if command -v python3 >/dev/null 2>&1 && [ -f "$LOOP_DIR/engine/fulltest.py" ]; then
+    python3 -B "$LOOP_DIR/engine/fulltest.py" insert "$tmp" --mode "$LOOP_TESTS_FINAL" --rung "$ft_rung" --queue-dir "$QUEUE_DIR" >&2 \
+      || echo "note: full test step not inserted (fulltest.py failed)" >&2
+  else
+    echo "note: full test step not inserted (needs python3 and loop/engine/fulltest.py)" >&2
   fi
 fi
 

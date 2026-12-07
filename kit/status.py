@@ -47,6 +47,7 @@ import statistics
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True  # never leave loop/__pycache__ behind: workers treat untracked files as a dirty tree
@@ -75,6 +76,10 @@ try:  # kit 4.5: step reports "How it went" (OWNER-UX § 6f.1); an older loop/en
     import step_report as SRP  # noqa: E402
 except ImportError:  # pragma: no cover
     SRP = None
+try:  # kit 4.7: tests level per step (OWNER-UX § 6n.1); an older loop/engine/ has none and shows no level
+    import testlevel as TL  # noqa: E402
+except ImportError:  # pragma: no cover
+    TL = None
 
 
 def problems_of(loop_dir, now):
@@ -460,6 +465,71 @@ def _conf(loop_dir, key):
         return None
 
 
+def tests_reduced(vals):
+    """OWNER-UX § 6n (4.7 S008): the amber "tests reduced" line when LOOP_TESTS or LOOP_TESTS_AT_REVIEW (VALS:
+    key -> value) is fast or off, else None."""
+    lv = (vals.get("LOOP_TESTS") or "smart").strip().lower()
+    ar = (vals.get("LOOP_TESTS_AT_REVIEW") or "full").strip().lower()
+    if lv in ("fast", "off"):
+        return "tests reduced: %s (LOOP_TESTS; review and release steps: %s)" % (lv, ar)
+    if ar in ("fast", "off"):
+        return "tests reduced: %s at review and release steps (LOOP_TESTS_AT_REVIEW)" % ar
+    return None
+
+
+def tests_values(loop_dir, ctl=None):
+    """LOOP_TESTS and LOOP_TESTS_AT_REVIEW in the runner's order: environment < models.conf < overlay."""
+    vals = {}
+    for k in ("LOOP_TESTS", "LOOP_TESTS_AT_REVIEW"):
+        v = (((ctl or {}).get("overlay")) or {}).get(k) or _conf(loop_dir, k) or os.environ.get(k)
+        if v:
+            vals[k] = v
+    return vals
+
+
+def _overlay_values(loop_dir):
+    """The overlay's values (loop/.state/controls.json "values"), {} when missing or broken."""
+    try:
+        with open(os.path.join(loop_dir, ".state", "controls.json"), encoding="utf-8") as f:
+            v = json.load(f).get("values")
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+TESTS_TAG_RE = re.compile(r"\btests\s*:\s*([A-Za-z]+)")
+
+
+def annotate_tests(loop_dir, program, steps, recs=()):
+    """OWNER-UX § 6n.1 (4.7 S008c): each step's effective tests level by the one resolver (engine/testlevel.py):
+    st["tests"], st["tests_from"] (its source) and st["tests_default"] (what the settings alone give it: the
+    platform default the page's badge compares with). A finished step keeps the level its last attempt ran
+    with (the metrics line's `tests`/`tests_from`) when recorded. No resolver (older engine): nothing added."""
+    if TL is None:
+        return
+    vals = dict(tests_values(loop_dir), **{k: v for k, v in _overlay_values(loop_dir).items()
+                                          if k in ("LOOP_TESTS", "LOOP_TESTS_AT_REVIEW") and v})
+    ov = TL.load_overrides(loop_dir, program) if program else {}
+    last = {}
+    for r in recs or ():
+        if r.get("tests") in TL.LEVELS:
+            last[r.get("step")] = (r["tests"], r.get("tests_from") or "")
+    for st in steps:
+        m = TESTS_TAG_RE.search("".join(re.findall(r"\{[^{}]*\}", st.get("line") or "")[:1]))
+        one = SimpleNamespace(id=st["id"], line=st.get("line") or "", section=st.get("section") or "",
+                              tag={"tests": m.group(1)} if m else {})
+        a, b = vals.get("LOOP_TESTS"), vals.get("LOOP_TESTS_AT_REVIEW")
+        st["tests"], st["tests_from"] = TL.resolve(one, a, b, ov, program)
+        st["tests_default"] = TL.resolve(SimpleNamespace(id=one.id, line=one.line, section=one.section, tag={}), a, b)[0]
+        if st.get("done") and st["id"] in last:
+            st["tests"], st["tests_from"] = last[st["id"]]
+
+
+def ftests(s):
+    """"tests changed" for a step dict with a level, "" without one."""
+    return ("tests " + s["tests"]) if s.get("tests") else ""
+
+
 def max_continues(loop_dir):
     """LOOP_MAX_CONTINUES as the runner reads it: environment, then loop/models.conf, else 4."""
     for v in (_conf(loop_dir, "LOOP_MAX_CONTINUES"), os.environ.get("LOOP_MAX_CONTINUES")):
@@ -530,7 +600,8 @@ def parse_tasks(path):
             full = re.split(r"(?<=[a-z0-9)`])\.\s", title, maxsplit=1)[0]
             title = full[:67].rstrip() + "…" if len(full) > 70 else full
             steps.append({"id": s.group(2), "done": s.group(1) == "x", "deferred": s.group(1) == "~", "title": title,
-                          "full_title": full, "name": step_name(rest), "section": section, "tag": tag})
+                          "full_title": full, "name": step_name(rest), "section": section, "tag": tag,
+                          "line": line})
     return program, steps
 
 
@@ -763,6 +834,8 @@ def annotate(loop_dir, steps, recs, cal, drung, rw_map=None, rw_pending=False):
         st["base_context_median"] = base_ctx_median(rs)
         st["continues"] = sum(1 for r in rs if r.get("outcome") == "continue")
         st["verify"] = lm.verify_marks(rs)
+        # FEATURES § 18.3 (4.7 S018): the loop guard's first trigger over the step's attempts (None: it never fired)
+        st["guard"] = next((str(r["guard_trigger"]) for r in rs if r.get("guard_trigger")), None)
         st["rw"] = lm.rw_level(rs, rw_map, rw_pending)
 
 
@@ -876,6 +949,7 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
     rw_map = lm.load_sidecar(loop_dir)  # § 17.3: metrics line, then this platform's sidecar (no web cache here)
 
     annotate(loop_dir, steps, recs, cal, drung, rw_map)
+    annotate_tests(loop_dir, None if archived else program, steps, recs)
 
     done = [s for s in steps if s["done"]]
     left = [s for s in steps if not s["done"] and not s.get("deferred")]  # deferred steps do not run
@@ -946,7 +1020,9 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         "token_ratio": ratio(s["tokens"], s["est_tokens"]), "cost": s["cost"],
         "base_context_median": s["base_context_median"], "continues": s["continues"],
         "outcome": "done" if s["done"] else "deferred", "blocked_secs": s.get("blocked_secs") or 0,
-        "verify": s.get("verify") or "", "rw": s["rw"]} for s in steps if s["done"] or s.get("deferred")]
+        "verify": s.get("verify") or "", "rw": s["rw"], "tests": s.get("tests"), "tests_from": s.get("tests_from"),
+        "guard": s.get("guard")}
+        for s in steps if s["done"] or s.get("deferred")]
 
     retries = sum(1 for r in recs if r.get("outcome") in lm.RETRY_OUTCOMES)
     continues = sum(1 for r in recs if r.get("outcome") == "continue")
@@ -1073,6 +1149,7 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
     out = {
         "program": program, "archived": archived, "runner_active": active, "waiting_until": waiting_until,
         "wait": wait, "controls": ctl, "stop_flag": facts.get("stop flag") == "set", "autostart": facts.get("autostart", "unknown"),
+        "tests_reduced": tests_reduced(tests_values(loop_dir, ctl)),
         "deferred_count": len(deferred_ids), "deferred_ids": deferred_ids,
         "owner_queue_lines": int(queue_m.group()) if queue_m else 0, "interrupted": interrupted,
         "generated": now, "steps_total": len(steps), "steps_done": len(done),
@@ -1097,10 +1174,11 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         "eta_wall": now + int(max(rem_proj, 0) * (1 + wait_ratio)) if left else None,
         "wait_ratio": wait_ratio, "remaining_by_rung": left_rungs,
         "next_steps": [{"id": s["id"], "rung": s["rung"], "est_secs": s["est_secs"], "title": s["title"],
-                        "full_title": s["full_title"], "name": s["name"]}
+                        "full_title": s["full_title"], "name": s["name"], "tests": s.get("tests")}
                        for s in nexts][:5],
         "remaining_list": [dict({"id": s["id"], "rung": s["rung"], "est_secs": s["est_secs"], "est_tokens": s["est_tokens"],
-                                 "name": s["name"], "section": s["section"]},
+                                 "name": s["name"], "section": s["section"], "tests": s.get("tests"),
+                                 "tests_from": s.get("tests_from")},
                                 **({"labels": labels[s["id"]]} if labels.get(s["id"]) else {}))
                            for s in left if s["id"] not in run_ids],
         "estimate_sources": srcs, "remaining": remaining,
@@ -1108,6 +1186,7 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         "quality": lm.quality_table(loop_dir, order),
         "trial": lm.trial_table(loop_dir),
         "problems": PR.public(pdata) if pdata else [],
+        "gates_line": PR.gates_line(pdata) if pdata and hasattr(PR, "gates_line") else "",
         "blocked_secs": sum(s.get("blocked_secs") or 0 for s in steps),
         "brief": None if archived else brief_of(loop_dir, ctl),
     }
@@ -1283,6 +1362,8 @@ def render_done(out, d):
     if d["wait"]:
         rows.append(["Waiting", d["wait"]])
     rows.append(["Owner queue", "%d line(s)" % d["owner_queue_lines"]])
+    if d.get("tests_reduced"):
+        rows.append(["Tests", "⚠ " + d["tests_reduced"]])   # amber note (§ 6n); a table cell has no colour
     for line in controls_lines(d.get("controls") or {}):
         k, _, v = line.partition(": ")
         rows.append(["Controls" if k == "controls" else k[:1].upper() + k[1:], line if k == "controls" else v])
@@ -1380,14 +1461,16 @@ def render_done_steps(out, d, all_steps):
               frw_pair(x.get("rw"), "read_secs", "work_secs", True), frw_pair(x.get("rw"), "read_tokens", "work_tokens", False),
               frw_pct(x.get("rw")), ftok(x["est_tokens"]),
               fpct(x["token_ratio"], 0), fcost(x["cost"]), fctx(x.get("base_context_median")),
-              x["outcome"] + (" " + x["verify"] if x.get("verify") else "")] for x in shown]
+              x.get("tests") or "—",
+              x["outcome"] + (" " + x["verify"] if x.get("verify") else "")
+              + (" guard " + x["guard"] if x.get("guard") else "")] for x in shown]
     hows = any("how" in x for x in shown)
     if hows:
         for r, x in zip(trows, shown):
             r.append(how_text(x.get("how")))
     table(out, ["Step", "Topic", "Title", "Model · effort", "Rungs tried", "Attempts", "Time", "Expected", "Pace",
                 "Tokens", "Read · work", "Read · work tok.", "Read %", "Expected tokens", "% of expected", "Cost-eq.",
-                "Base ctx", "Outcome"] + (["How it went"] if hows else []), trows)
+                "Base ctx", "Tests", "Outcome"] + (["How it went"] if hows else []), trows)
     rw_note(out, trows, [10, 11, 12])
     if hows:
         out.append("")
@@ -1463,8 +1546,9 @@ def render_remaining(out, d):
          ftok(r["projected_tokens"]), fin]])
     if d["next_steps"]:
         out.append("")
-        out.append("Next: " + "; ".join("%s (%s, ~%s) %s" % (s["id"], frung(s["rung"]), fdur(s["est_secs"]),
-                                                          s["name"]) for s in d["next_steps"][:3]))
+        out.append("Next: " + "; ".join("%s (%s, ~%s%s) %s" % (s["id"], frung(s["rung"]), fdur(s["est_secs"]),
+                                                            ", " + ftests(s) if s.get("tests") else "", s["name"])
+                                         for s in d["next_steps"][:3]))
 
 
 def render_remaining_by_rung(out, d):
@@ -1533,6 +1617,8 @@ def render_steps(d, all_steps=False):
     """The short view (--steps): steps finished, the running step, the remaining steps."""
     out = ["**Steps · %s** · %s · runner %s" % (d["program"], utc(d["generated"]), run_state(d)), ""]
     out += problems_section(d)
+    if d.get("gates_line"):
+        out += [d["gates_line"], ""]
     wl = WN.steps_line(d.get("warnings")) if WN is not None else None
     if wl:
         out += [wl, ""]
@@ -1575,8 +1661,8 @@ def render_steps(d, all_steps=False):
                                             (" in this program" if multi else ""), later))
     shown = rest if all_steps else rest[:STEPS_ROWS]
     for s in shown:
-        out.append("  - %s%s — %s (%s, ~%s)" % (s["id"], flabels(s), short_name(s["name"]) or "—", frung(s["rung"]),
-                                              fdur(s["est_secs"])))
+        out.append("  - %s%s — %s (%s, ~%s%s)" % (s["id"], flabels(s), short_name(s["name"]) or "—", frung(s["rung"]),
+                                                fdur(s["est_secs"]), ", " + ftests(s) if s.get("tests") else ""))
     if len(shown) < len(rest):
         out.append("  - … %d more (--all-steps lists every one)" % (len(rest) - len(shown)))
     if d.get("deferred_ids"):
@@ -1594,6 +1680,8 @@ def render(d, all_steps=False):
     sec = problems_section(d)
     if sec:
         out += [""] + sec[:-1]
+    if d.get("gates_line"):
+        out += ["", d["gates_line"]]
     sec = warnings_section(d)
     if sec:
         out += [""] + sec[:-1]

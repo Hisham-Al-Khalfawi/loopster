@@ -12,7 +12,8 @@ test("types cover the notify.py events and mark the urgent ones", () => {
     "owner_queue", "stuck", "usage_wait", "runner_stopped", "hold", "over_time", "env_fault", "owner_change"]) {
     assert.ok(keys.includes(k), k);
   }
-  assert.deepEqual(keys.filter(A.isUrgent).sort(), ["blocked", "env_fault", "runner_stopped", "stuck", "verify_failed", "waiting_blocked"]);
+  assert.deepEqual(keys.filter(A.isUrgent).sort(), ["blocked", "env_fault", "owner_action", "runner_stopped", "signin_expiring",
+    "stuck", "verify_failed", "waiting_blocked"]);
   assert.equal(A.label("verify_failed"), "Verify failed");
   assert.equal(A.label("odd_thing"), "odd thing");
 });
@@ -96,6 +97,17 @@ test("repeatDue: urgent, unacknowledged, every N minutes, off by default", () =>
   assert.equal(A.repeatDue({ ...a, ack: true }, 9000, c), false);
   assert.equal(A.repeatDue({ ...a, type: "step_done" }, 9000, c), false);
   assert.equal(A.repeatDue({ type: "env_fault" }, 9000, c), false); // never fired
+});
+
+test("logAlert: owner action and sign-in expiry lines (OWNER-UX § 6d.3)", () => {
+  const ev = (type, text, step) => ({ t: 1, type: type, step: step || null, program: "p", text: text });
+  assert.deepEqual(A.logAlert(ev("blocked", "blocked: S007 — owner action: install bubblewrap; set aside at once (Kind: owner); parked", "S007")),
+    { type: "owner_action", step: "S007", text: "blocked: S007 — owner action: install bubblewrap; set aside at once (Kind: owner); parked" });
+  assert.equal(A.logAlert(ev("blocked", "blocked: S008 — probe: x; waited 5 min", "S008")).type, "blocked");
+  assert.deepEqual(A.logAlert(ev("other", "sign-in expiring: Claude Code sign-in expires 2026-12-09 10:00 UTC (in 2 days); run claude setup-token")),
+    { type: "signin_expiring", step: null, text: "sign-in expiring: Claude Code sign-in expires 2026-12-09 10:00 UTC (in 2 days); run claude setup-token" });
+  assert.equal(A.label("owner_action"), "Owner action needed");
+  assert.equal(A.label("signin_expiring"), "Claude Code sign-in expiring");
 });
 
 test("logAlert maps runner log lines to alert types", () => {
@@ -209,4 +221,21 @@ test("setupInfo: the terminal command and what it asks for, per channel, as noti
   assert.match(A.setupInfo("desktop").text, /^Asks nothing/);
   assert.match(A.setupInfo("telegram").text, /^Asks for: bot token \(typed hidden\), chat id\.$/);
   assert.equal(A.setupInfo("pigeon"), null);
+});
+
+test("logAlert: loop guard and learned pitfall lines (FEATURES § 18.3, 4.7 S018)", () => {
+  const ev = (type, text, step) => ({ t: 1, type: type, step: step || null, program: "p", text: text });
+  const t = (k) => A.TYPES.find((x) => x[0] === k);
+  assert.deepEqual(t("looping").slice(1), ["Step looping (loop guard)", false, true]);
+  assert.deepEqual(t("pitfall_learned").slice(1), ["Pitfall learned", false, false]);
+  assert.equal(t("pitfall_dropped"), undefined); // a notify event only
+  assert.deepEqual(A.logAlert(ev("looping", "loop guard: S010 looping (repeat: pytest, 4 times; 1 redirect)", "S010")),
+    { type: "looping", step: "S010", text: "step S010 looping (loop guard): repeat: pytest, 4 times; 1 redirect" });
+  assert.deepEqual(A.logAlert(ev("looping", "loop guard: S010 ending the attempt (flip)", "S010")),
+    { type: "looping", step: "S010", text: "step S010 looping (loop guard): flip; the attempt ends" });
+  assert.deepEqual(A.logAlert(ev("pitfall_learned", "pitfall learned: k-pit-0a1b2c3d — `pytest` not found → `python3 -m pytest` (3 confirmations: p S001/1, p S002/1, p S003/1)")),
+    { type: "pitfall_learned", step: null, text: "pitfall learned: `pytest` not found → `python3 -m pytest`" });
+  assert.equal(A.logAlert(ev("pitfall_dropped", "pitfall dropped: k-pit-0a1b2c3d — x (contradicted)")), null);
+  assert.equal(A.parseCfg(null).types.looping.list, true);
+  assert.equal(A.parseCfg(null).types.pitfall_learned.list, false);
 });

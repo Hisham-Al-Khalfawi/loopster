@@ -14,8 +14,8 @@ DELIM="__LOOPKIT_FILE__"
 FENCE="~~~~~~"
 
 kit_files=(README.md VERSION lib.sh run_loop.sh start.sh watchdog.sh autostart.sh new_program.sh install.sh detach.sh waitpid.sh selftest.sh make_bootstrap.sh
-           turn_budget.sh loop_metrics.py loop_os.py lean_settings.py status.py dashboard.py controls.py loop_config.py config.env.example upgrade_helper.sh PROMPT.md PROGRESS.template.md TASKS.template.md RULES.template.md models.conf.template
-           engine/__init__.py engine/common.py engine/sandbox.py engine/verify.py engine/plan_lint.py engine/plan_review.py engine/schedule.py engine/deps.py engine/connectivity.py engine/blocked.py engine/parking.py engine/problems.py engine/worktrees.py engine/fallback.py engine/notify.py engine/scheduled.py engine/brief.py engine/knowledge.py engine/readwork.py engine/activity.py engine/warns.py engine/step_report.py
+           turn_budget.sh loop_guard.sh loop_metrics.py loop_os.py lean_settings.py status.py dashboard.py controls.py loop_config.py config.env.example upgrade_helper.sh PROMPT.md PROGRESS.template.md TASKS.template.md RULES.template.md models.conf.template
+           engine/__init__.py engine/common.py engine/sandbox.py engine/verify.py engine/plan_lint.py engine/needs.py engine/signin.py engine/testlevel.py engine/fulltest.py engine/pitfalls.py engine/guard.py engine/plan_review.py engine/schedule.py engine/deps.py engine/gates.py engine/connectivity.py engine/blocked.py engine/parking.py engine/problems.py engine/worktrees.py engine/fallback.py engine/notify.py engine/scheduled.py engine/brief.py engine/knowledge.py engine/readwork.py engine/activity.py engine/warns.py engine/step_report.py
            engine/agents/__init__.py engine/agents/base.py engine/agents/claude.py engine/agents/cli.py engine/agents/codex.py engine/agents/gemini.py engine/agents/custom.py VERIFY_PROMPT.md)
 
 sha() { if command -v sha256sum >/dev/null 2>&1; then awk 1 "$1" | sha256sum | cut -d' ' -f1; else awk 1 "$1" | shasum -a 256 | cut -d' ' -f1; fi; }

@@ -3,14 +3,19 @@
 
 usage: lean_settings.py <settings out> <repo root> <hook command or ''> <LOOP_WORKER_CLAUDEAI> <LOOP_WORKER_HOOKS>
                         <LOOP_WORKER_PLUGINS_DROP> <plugin list file or ''> <MCP config out> <LOOP_WORKER_MCP> [<hook shell>]
+                        [<guard hook command or ''>]
 
 Writes the lean worker's settings file and, with LOOP_WORKER_CLAUDEAI=0, the strict MCP config holding only
 the LOOP_WORKER_MCP servers; prints one message per line for the runner's lean_log_once. <hook shell>
-(run_loop.ps1: powershell) adds "shell" to the turn-budget hook entry; empty or absent = no "shell" key.
+(run_loop.ps1: powershell) adds "shell" to the kit's hook entries; empty or absent = no "shell" key. The hooks are a
+list: the turn-budget hook (<hook command>, on PostToolUse) and the loop guard (<guard hook command>, kit 4.7,
+FEATURES § 18.2: on PostToolUse and PostToolUseFailure); an empty or absent one is not registered.
 """
 import json, os, sys
 out, repo, hook, claudeai, hooks, drop, plist, mcpout, keep = sys.argv[1:10]
 hook_shell = sys.argv[10] if len(sys.argv) > 10 else ""
+guard_hook = sys.argv[11] if len(sys.argv) > 11 else ""
+HOOKS = [(c, ev) for c, ev in ((hook, ("PostToolUse",)), (guard_hook, ("PostToolUse", "PostToolUseFailure"))) if c]
 os.umask(0o077)  # both files copy user config (env, MCP headers): may hold tokens
 def write_private(p, d):
     with open(p, "w", encoding="utf-8") as f:
@@ -43,13 +48,14 @@ for src in (os.path.join(cfg_dir, "settings.json"), os.path.join(repo, ".claude"
 s = {}
 if hooks == "0":  # --setting-sources "": the platform's settings come back here, without hooks
     s = {k: v for k, v in merged.items() if k not in ("hooks", "statusLine")}
-    if not hook:
+    if not HOOKS:
         s["disableAllHooks"] = True
-if hook:
-    entry = {"type": "command", "command": hook}
+for cmd, events in HOOKS:
+    entry = {"type": "command", "command": cmd}
     if hook_shell:
         entry["shell"] = hook_shell
-    s["hooks"] = {"PostToolUse": [{"matcher": "*", "hooks": [entry]}]}
+    for ev in events:
+        s.setdefault("hooks", {}).setdefault(ev, [{"matcher": "*", "hooks": []}])[0]["hooks"].append(entry)
 if claudeai == "0":
     s["disableClaudeAiConnectors"] = True
     s["syncClaudeAiSkills"] = False

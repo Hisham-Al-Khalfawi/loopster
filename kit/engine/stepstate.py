@@ -3,7 +3,7 @@
 One state per step, from what the tree and the problems list know about it:
 
 - `done`  finished (steady green), even when it needed several attempts;
-- `run`   running on its first attempt (blinking dark cyan);
+- `run`   running on its first attempt (blinking teal);
 - `retry` running on its 2nd attempt or later, a retry or an escalation (blinking yellow);
 - `halt`  halted (steady magenta): deferred, stuck, blocked or parked, a failed or incomplete attempt with no
           attempt running, or the step the runner is held on (usage-limit wait, environment fault, gate, paused,

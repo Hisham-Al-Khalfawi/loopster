@@ -41,21 +41,33 @@ import common  # noqa: E402
 CHANNELS = ("ntfy", "telegram", "email", "desktop", "webhook")
 EVENTS = ("step_done", "program_done", "all_done", "stuck", "deferred", "owner_queue", "verify_failed",
           "usage_wait", "env_fault", "runner_stopped", "merge_conflict", "limit_fallback",
-          "blocked", "skip_ahead", "unblocked", "waiting_blocked")
+          "blocked", "skip_ahead", "unblocked", "waiting_blocked", "gate_open", "gate_default", "owner_action",
+          "signin_expiring", "pitfall_learned", "pitfall_dropped", "looping")
 EVENT_NAMES = {"step_done": "step done", "program_done": "program done", "all_done": "all done",
                "stuck": "stuck", "deferred": "deferred", "owner_queue": "owner queue",
                "verify_failed": "verify failed", "usage_wait": "usage wait", "env_fault": "environment fault",
                "runner_stopped": "runner stopped", "merge_conflict": "merge conflict",
                "limit_fallback": "limit fallback", "blocked": "blocked", "skip_ahead": "skipped ahead",
-               "unblocked": "unblocked", "waiting_blocked": "waiting on blocked", "test": "test"}
-URGENT = {"stuck", "deferred", "env_fault", "runner_stopped", "blocked", "waiting_blocked"}
+               "unblocked": "unblocked", "waiting_blocked": "waiting on blocked",
+               "gate_open": "stage gate open", "gate_default": "stage gate default taken",
+               "owner_action": "owner action needed", "signin_expiring": "sign-in expiring",
+               "pitfall_learned": "pitfall learned", "pitfall_dropped": "pitfall dropped",
+               "looping": "step looping (loop guard)", "test": "test"}
+# pitfall_learned / pitfall_dropped (FEATURES § 18.3, 4.7 S016): the runner's miner wrote or removed a learned pitfall;
+# not urgent and not in the default event list
+# looping (FEATURES § 18.2/18.3, 4.7 S017): the loop guard found an attempt looping or ended it; not urgent, on by default
+# gate_open (OWNER-UX § 6.5, 4.7 S002): the owner's answers are wanted before the default time, so it is urgent
+# owner_action (OWNER-UX § 6d.1, 4.7 S005): a step set aside until the owner acts (installs, signs in, decides)
+# signin_expiring (OWNER-UX § 6d.3, 4.7 S007): the Claude Code sign-in ends within 3 days (engine/signin.py)
+URGENT = {"stuck", "deferred", "env_fault", "runner_stopped", "blocked", "waiting_blocked", "gate_open", "owner_action",
+          "signin_expiring"}
 # FEATURES § 14.5/14.10 (kit 4.2): step title cut to 60 characters, the detail keeps only the step ids, the kind and
 # the held-up count (a "<word>: <text>" part such as a fault or probe text is dropped, "held up:"/"blocked:" stay).
 PROBLEM_EVENTS = {"blocked", "skip_ahead", "unblocked", "waiting_blocked"}
 _PROBLEM_PART_RE = re.compile(r"^(?:held up|blocked): |^[^:]*$")
 DEFAULTS = {"LOOP_NOTIFY": "off", "LOOP_NOTIFY_CHANNELS": "",
             "LOOP_NOTIFY_EVENTS": "program_done all_done stuck deferred owner_queue env_fault runner_stopped "
-                                  "blocked waiting_blocked",
+                                  "blocked waiting_blocked gate_open gate_default owner_action signin_expiring looping",
             "LOOP_NOTIFY_DETAIL": "ids", "LOOP_NOTIFY_RATE": "6", "LOOP_NOTIFY_DIGEST": "1h",
             "LOOP_NOTIFY_QUIET": "", "LOOP_NOTIFY_LABEL": ""}
 # notify.env keys per channel; the first list = required to count as configured.

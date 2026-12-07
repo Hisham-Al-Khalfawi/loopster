@@ -51,6 +51,15 @@
 #   5h tokens    token CLI, a revoked token refused by a server  -> tokens (loop-kit.ps1 token, tokens.json ACL, S053)
 #   blocked      block clock, parking, skip ahead, return         -> blocked (run_loop.ps1 block_*, 4.2 S011)
 #   skipahead    skip-ahead integration: diamond, branch, parking -> skipahead (run_loop.ps1 block_*, 4.2 S012)
+#   owneraction  owner-action faults: Kind: owner parks at once  -> owneraction (run_loop.ps1 owner_fault/owner_block, 4.7 S005)
+#   needs        step prerequisites: unmet needs: blocks at once -> needs (run_loop.ps1 needs_gate, engine/needs.py, 4.7 S006)
+#   signin       daily sign-in expiry check: log, queue, event    -> signin (run_loop.ps1 signin_daily, engine/signin.py, 4.7 S007)
+#   pitfalls     learned pitfalls: miner, commit, off, dirty     -> pitfalls (run_loop.ps1 pitfalls_after_attempt, engine/pitfalls.py, 4.7 S016)
+#   guard        in-session loop guard: hooks, redirect, looping  -> guard (run_loop.ps1 worker_launch_prep/guard_watch, loop_guard.ps1, engine/guard.py, 4.7 S017)
+#   guardpit     pitfalls and loop guard end to end               -> guardpit (run_loop.ps1, loop_guard.ps1, engine/guard.py, engine/pitfalls.py, engine/problems.py, web/loop_web.py, 4.7 S019)
+#   tests        tests level per step: prompt line and env         -> tests (run_loop.ps1 tests_resolve/tests_apply, engine/testlevel.py, 4.7 S008;
+#                full test step from new_program.ps1, engine/fulltest.py, 4.7 S008b)
+#   gates        stage gates: wait-then-default, wait, continue  -> gates (run_loop.ps1 stage_gate_*, 4.7 S002)
 #   brief        program briefs: -Brief, stale check, archive    -> brief (run_loop.ps1 brief_*, lib.ps1, 4.2 S030;
 #                knowledge pointers, LOOP_KNOWLEDGE, installers leave loop/knowledge/ alone: S037)
 param([switch]$List, [string[]]$Only = @(), [string[]]$Skip = @(), [string]$Jobs = '1', [switch]$Changed,
@@ -68,6 +77,14 @@ $Sections = [ordered]@{
     faults   = 'claude missing (3g)'
     blocked  = 'block clock, parking, skip ahead, return and waiting on blocked in run_loop.ps1 (4.2 S011)'
     skipahead = 'skip-ahead integration on a 6-step program: diamond, independent branch (4.2 S012)'
+    owneraction = 'owner-action faults: Kind: owner sets a step aside at once, later steps run, the loop holds and probes, the step returns (4.7 S005)'
+    needs    = 'step prerequisites: an unmet needs: blocks the step before any session, later steps run, the needs check brings it back (4.7 S006)'
+    signin   = 'daily Claude Code sign-in expiry check: log line, committed owner-queue line, signin_expiring event, once a day (4.7 S007)'
+    pitfalls = 'learned pitfalls in run_loop.ps1: the miner after each attempt, pitfall learned: and its commit, LOOP_PITFALLS=off, a dirty facts.md (4.7 S016)'
+    guard    = 'in-session loop guard in run_loop.ps1: both hooks in the worker settings (normal, lean), LOOP_GUARD=0 = 4.6, a looping worker: one redirect, log line, event, metrics fields, retry prompt line (4.7 S017)'
+    guardpit = 'learned pitfalls and the loop guard end to end in run_loop.ps1: a looping worker (one redirect, looping in loop-kit problems and the web), LOOP_GUARD_STOP=on ends it and escalates, three attempts learn a pitfall and a fourth drops it, a red-green cycle fires nothing, no transcript text stored (4.7 S019)'
+    tests    = 'tests level: the runner passes each step its level (tag, review step, LOOP_TESTS) in one prompt line and LOOP_TESTS_LEVEL (4.7 S008)'
+    gates    = 'stage gates in run_loop.ps1: wait-then-default, wait, continue; new_program.ps1 refuses gates on a loop older than 4.7 (4.7 S002)'
     brief    = 'program briefs: new_program -Brief, stale check, prompt and environment, metrics, promotion, archive; knowledge pointers, LOOP_KNOWLEDGE (4.2 S030, S037)'
     parallel = 'parallel steps in worktrees: dispatch, handoff records, per-worker caps, merge-back, conflicts, crash recovery (5c parallel)'
     agents   = 'other agents as rungs: mixed ladder, LOOP_LIMIT_FALLBACK while Claude waits (5d agents)'
@@ -186,6 +203,7 @@ $fixed = @{
     LOOP_POLICY = (Join-Path $T 'no-policy.json'); LOOP_CONFIG = (Join-Path $T 'no-config.env'); LOOP_KIT_HOME = (Join-Path $T 'kit-home')
     LOOP_SCHTASKS_FAKE = (Join-Path $T 'tasks'); LOOP_CRONTAB_BIN = (Join-Path $T 'no-crontab'); LOOP_TURN_BUDGET = '0'
     LOOP_BOOT_ID = 'selftest-boot'; LOOP_PYTHON = $Python; PYTHONDONTWRITEBYTECODE = '1'
+    SIGNIN_CHECK = '0'   # kit 4.7 (OWNER-UX 6d.3): no daily sign-in check against the stand-in claude
 }
 foreach ($k in $fixed.Keys) { [Environment]::SetEnvironmentVariable($k, $fixed[$k]) }
 
@@ -996,6 +1014,1148 @@ else:
         ([System.IO.File]::ReadAllText((Join-Path $PWD 'owner-draft.txt')).Replace("`r", '') -ceq "owner draft`n") -and ($st5 -ccontains ' M notes.txt') -and ($st5 -ccontains '?? owner-draft.txt') -and
         -not ((Get-Content -Raw -LiteralPath "$T/sa.order.pd") -match 'notes.txt|owner-draft') -and ((@(git log --format=%s -- notes.txt) -join ' ') -ceq 'app') -and
         -not (git log --all --format=%h -- owner-draft.txt) } { git status --short; $st0 }
+  }
+  'owneraction' {
+    # kit 4.7 (S005, OWNER-UX 6d.1; the twin of selftest.sh section owneraction): S001 reports an ENV_FAULT with
+    # `Kind: owner` and a probe: set aside at once (LOOP_BLOCK_AFTER=1h, so no clock could have done it), its attempt
+    # file parked, S002 (after:S001) held up, S003 and S004 run. The probe passes only after S004 has run and one
+    # re-check has failed: the loop holds with `waiting for owner:`, re-probes, then S001 runs next, then S002.
+    BaseRepo -Ready
+    $txt = "# Loop tasks - oad`n`n## Context loading`n- none`n`n## T1`n`n- [ ] **S001** {rung:opus-high par} Needs the widget. Verify: true`n- [ ] **S002** {rung:opus-high after:S001} Uses it. Verify: true`n" +
+        "- [ ] **S003** {rung:opus-high par} Other. Verify: true`n- [ ] **S004** {rung:opus-high after:S003} Other end. Verify: true`n"
+    [System.IO.File]::WriteAllText((Join-Path $T 'oad.md'), $txt)
+    [void](Invoke-KitScript loop/new_program.ps1 oad (Join-Path $T 'oad.md') -NoStart)
+    $Tf = $T -replace '\\', '/'; $em = [char]0x2014; $md = [char]0xB7
+    # the probe: fails until S004 has run, then fails once more (the re-check after S004), then passes
+    [System.IO.File]::WriteAllText((Join-Path $T 'oa-probe.sh'), "[ -f `"$Tf/oa.flag`" ] || exit 1`n[ -f `"$Tf/oa.flag.seen`" ] && exit 0`n: >`"$Tf/oa.flag.seen`"; exit 1`n")
+    @'
+import json, os, re, shutil, subprocess, sys
+DN = subprocess.DEVNULL
+if sys.stdin is not None and not sys.stdin.isatty():
+    sys.stdin.read()
+def out(text):
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": text,
+                      "session_id": "sess-oa", "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+    sys.stdout.flush()
+def git(*a):
+    subprocess.run(["git"] + list(a), stdout=DN, check=True)
+tp, pp = os.path.join("loop", "TASKS.md"), os.path.join("loop", "PROGRESS.md")
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]*)\*\*", open(tp, encoding="utf-8").read())
+step = os.environ.get("LOOP_STEP_ID") or (m.group(1) if m else "-")
+oa = os.environ["OA"]
+open(oa, "a").write(step + "\n")
+files = []
+if step == "S001":
+    if not os.path.exists(oa + ".first"):
+        open(oa + ".first", "w").close(); open("s1-work.txt", "w", newline="\n").write("half work\n")
+        with open(pp, "a", encoding="utf-8", newline="\n") as f:
+            f.write("\n### S001 — ENV_FAULT — now\n- Error: widget missing\n- Kind: owner — install the widget: sudo apt install widget\n"
+                    "- Fault scope: step\n- Probe: `%s`\n" % os.environ["OA_PROBE"])
+        git("add", pp); git("commit", "-qm", "chore(loop): env fault S001", "--", pp)
+        out("LOOP_ENV_FAULT"); sys.exit(0)
+    open(oa + ".restored", "w").write(open("s1-work.txt").read())
+    files = ["s1-work.txt"]; git("add", *files)
+if step == "S003":
+    shutil.copy(os.path.join("loop", ".state", "blocked.json"), oa + ".bj")
+if step == "S004":
+    open(os.environ["OA_FLAG"], "w").close()
+s = open(tp, encoding="utf-8", newline="").read()
+open(tp, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % step, "- [x] **%s**" % step, s, count=1))
+with open(pp, "a", encoding="utf-8", newline="\n") as f:
+    f.write("\n### %s — DONE — now\n- Did: stand-in\n" % step)
+paths = [tp, pp] + files
+git("add", *paths); git("commit", "-qm", "feat: %s [%s]" % (step, step), "--", *paths)
+out("STEP_DONE " + step)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/oa_claude.py') -Encoding utf8NoBOM
+    @'
+import json, sys
+mode, path = sys.argv[1], sys.argv[2]
+if mode == "bj":  # blocked.json while S003 ran
+    b = json.load(open(path, encoding="utf-8"))["blocked"]
+    assert len(b) == 1, b
+    b = b[0]
+    assert (b["step"], b["kind"], b["reason"], b["waited"]) == ("S001", "owner_action", "owner:install the widget: sudo apt install widget", 0), b
+    assert b["probe"] == sys.argv[3] and b["held_up"] == ["S002"] and b["parked"]["files"] == ["s1-work.txt"], b
+elif mode == "metrics":
+    att = [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()]
+    s1 = [r for r in att if r.get("step") == "S001"]
+    assert [r.get("outcome") for r in s1] == ["env_fault", "done"], s1
+    assert s1[0].get("env_kind") == "owner_action" and s1[0].get("fault_scope") == "step", s1[0]
+    assert str(s1[1].get("returned")) == "1" and str(s1[1].get("unparked")) == "1", s1[1]
+else:
+    sys.exit("unknown mode")
+'@ | Set-Content -LiteralPath (Join-Path $T 'oa_check.py') -Encoding utf8NoBOM
+    $script:OaErr = ''
+    function OaPy { param([string[]]$A) $o = & $Python -B (Join-Path $T 'oa_check.py') @A 2>&1; if ($LASTEXITCODE -ne 0) { $script:OaErr = ($o | Out-String) }; $LASTEXITCODE -eq 0 }
+    function OaText { param([string]$Sfx) if (Test-Path -LiteralPath "$T/oa.order$Sfx") { (@(Get-Content -LiteralPath "$T/oa.order$Sfx") -join ' ') } else { '' } }
+    $nf = Join-Path $PWD 'loop/engine/notify.py'; $keep = [System.IO.File]::ReadAllText($nf)
+    "import os, sys`nwith open(os.environ[`"OA_NOTIFY`"], `"a`") as f:`n    f.write(`" `".join(sys.argv[1:]) + `"\n`")`n" | Set-Content -LiteralPath $nf -Encoding utf8NoBOM -NoNewline
+    $calls = Join-Path $T 'oa.notify'; [System.IO.File]::WriteAllText($calls, '')
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $PWD 'loop/.state'))
+    [System.IO.File]::WriteAllText((Join-Path $PWD 'loop/.state/connection.json'), "{`"at`": $([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()), `"result`": {`"ok`": true, `"kind`": `"connection`", `"checks`": []}}`n")
+    $n0 = LogLines
+    $probe = "sh $Tf/oa-probe.sh"
+    $E = @{ OA = "$Tf/oa.order"; OA_FLAG = "$Tf/oa.flag"; OA_PROBE = $probe; OA_NOTIFY = $calls; LOOP_CLAUDE_BIN = (Join-Path $T 'bin/oa_claude.py')
+        ENV_BACKOFF_MAX = '1s'; LOOP_CONN_MAX_AGE = '86400'; LOOP_BLOCK_AFTER = '1h'; LOOP_NOTIFY = 'on' }
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$E[$k]) }
+    $p = Start-Process -FilePath $Pwsh -ArgumentList "-NoProfile -NonInteractive -File `"$(Join-Path $PWD 'loop/run_loop.ps1')`"" -RedirectStandardOutput (Join-Path $T 'oa.out') -NoNewWindow -PassThru
+    $null = $p.Handle
+    $rc = if ($p.WaitForExit(240000)) { $p.ExitCode } else { try { $p.Kill($true) } catch { }; -1 }
+    $L = @(Get-Content -LiteralPath loop/loop.log | Select-Object -Skip $n0)
+    for ($i = 0; $i -lt 50; $i++) { if ((Get-Content -Raw -LiteralPath $calls) -match '--event owner_action') { break }; Start-Sleep -Milliseconds 200 }
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $null) }
+    $env:LOOP_CLAUDE_BIN = $fixed.LOOP_CLAUDE_BIN
+    [System.IO.File]::WriteAllText($nf, $keep)
+    $d = @(Get-ChildItem loop/archive -Directory -Filter '*-oad' -ErrorAction SilentlyContinue); $A = if ($d.Count) { $d[0].FullName } else { Join-Path $PWD 'loop' }
+    Check "owner action: order S001 S003 S004 S001 S002; the parked step ran next once its probe passed (rc=$rc)" {
+        ($rc -eq 0) -and ((OaText '') -ceq 'S001 S003 S004 S001 S002') -and ((OaText '.restored') -ceq 'half work') } { "order: $(OaText '')"; $L }
+    Check 'owner action: set aside at once (no back-off wait, no clock), skip ahead, waiting for owner, unblocked, unpark, in order' {
+        $keys = @($L | ForEach-Object { if ($_ -cmatch "^\[[^]]*\] (blocked: S001|skip ahead: S003|waiting for owner: S001|unblocked: S001|unpark: S001)") { $Matches[1] } })
+        (($keys -join '|') -ceq 'blocked: S001|skip ahead: S003|waiting for owner: S001|unblocked: S001|unpark: S001') -and
+        (@($L | Where-Object { $_ -cmatch "blocked: S001 $em owner action: install the widget: sudo apt install widget; set aside at once \(Kind: owner\); parked 1 files on loop/parked/S001$" }).Count -eq 1) -and
+        (@($L | Where-Object { $_ -cmatch 'skip ahead: S003 \(S001 blocked; held up: S002\)$' }).Count -eq 1) -and
+        (@($L | Where-Object { $_ -cmatch "blocked check: S001 $em still failing \(waits for the owner; probe sh .* exited 1\)$" }).Count -ge 1) -and
+        (@($L | Where-Object { $_ -cmatch 'waiting for owner: S001 \(install the widget: sudo apt install widget\)$' }).Count -eq 1) -and
+        (@($L | Where-Object { $_ -cmatch "unblocked: S001 $em probe passed; runs next$" }).Count -eq 1) -and
+        (@($L | Where-Object { $_ -cmatch "unpark: S001 $em restored 1 files from loop/parked/S001$" }).Count -eq 1) -and
+        -not @($L | Where-Object { $_ -cmatch 'environment fault \(worker|park failed|same fault' }).Count } { $L | Where-Object { $_ -match 'blocked|skip ahead|owner|unpark|fault' } }
+    Check 'owner action: blocked.json while S003 ran: kind owner_action, reason owner:<what>, the entry''s probe, held up S002, 1 parked file' {
+        OaPy @('bj', "$T/oa.order.bj", $probe) } { $script:OaErr; Get-Content -LiteralPath "$T/oa.order.bj" -ErrorAction SilentlyContinue }
+    Check 'owner action: BLOCKED entry says set aside at once; owner-queue line names the action and the probe; notify owner_action (not blocked)' {
+        $pl = @(Get-Content -LiteralPath (Join-Path $A 'PROGRESS.md')); $oq = @(Get-Content -LiteralPath loop/OWNER_QUEUE.md); $c = Get-Content -Raw -LiteralPath $calls
+        ($pl -ccontains '- Did: runner set the step aside at once: the worker reported an action only the owner can take (Kind: owner): install the widget: sudo apt install widget') -and
+        ($pl -ccontains '- Held up: S002 (they depend on it); next: S003 (skip ahead)') -and
+        (@($oq | Where-Object { $_.Contains("oad S001 owner action $md owner: install the widget: sudo apt install widget (the loop runs it again by itself once ``sh ") }).Count -eq 1) -and
+        ($c -cmatch '(?m)emit --event owner_action --program oad --step S001 --detail S001 owner action; held up: 1\r?$') -and -not $c.Contains('--event blocked ') } {
+        Get-Content -LiteralPath (Join-Path $A 'PROGRESS.md') | Select-Object -Last 25; Get-Content -LiteralPath loop/OWNER_QUEUE.md; Get-Content -LiteralPath $calls }
+    Check 'owner action: metrics: S001 env_fault env_kind=owner_action fault_scope=step, then its return done returned=1 unparked=1' {
+        OaPy @('metrics', (Join-Path $A 'metrics.jsonl')) } { $script:OaErr }
+    # -- LOOP_PARALLEL=2 (review S009, 4.7 S009b; the twin of the selftest.sh case): S001 and S003 (par) run on
+    # workers. S001's handoff is ENV_FAULT with `- Kind: owner — …` and its probe only in the `--- probe` section, half
+    # work left in its worktree: par_finish sets it aside at once (kind owner_action, worktree kept, no clock), S002
+    # (after:S001) is held, S003 runs on. S003 waits for the block, snapshots blocked.json and the kept worktree, then
+    # makes the probe pass. After S003 the re-check unblocks S001: it returns on its kept worktree and finishes, then S002.
+    @'
+import json, os, re, shutil, subprocess, sys, time
+DN = subprocess.DEVNULL
+if sys.stdin is not None and not sys.stdin.isatty():
+    sys.stdin.read()
+def out(text):
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": text,
+                      "session_id": "sess-op", "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+    sys.stdout.flush()
+def git(*a):
+    subprocess.run(["git"] + list(a), stdout=DN, check=True)
+tp, pp = os.path.join("loop", "TASKS.md"), os.path.join("loop", "PROGRESS.md")
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]*)\*\*", open(tp, encoding="utf-8").read())
+step = os.environ.get("LOOP_STEP_ID") or (m.group(1) if m else "-")
+op, main = os.environ["OP"], os.environ["OP_MAIN"]
+open(op, "a").write(step + "\n")
+if os.environ.get("LOOP_PARALLEL_WORKER") == "1":
+    wt = os.path.join(main, "loop", ".worktrees", step)
+    open(op + ".wt", "a").write("%s %s\n" % (step, "wt" if os.path.isdir(wt) and os.path.samefile(os.getcwd(), wt) else os.getcwd()))
+    hd = os.path.join("loop", ".state", "handoff"); os.makedirs(hd, exist_ok=True)
+    def handoff(text):
+        with open(os.path.join(hd, step + ".md"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+    if step == "S001" and not os.path.exists(op + ".first"):
+        open(op + ".first", "w").close(); open("s1-work.txt", "w", newline="\n").write("half work\n")
+        handoff("status: ENV_FAULT\nmarker: LOOP_ENV_FAULT\n--- progress\n### S001 — ENV_FAULT — 2026-12-07 10:00 UTC\n- Did: nothing yet\n"
+                "- Error: widget missing\n- Kind: owner — install the widget: sudo apt install widget\n- Fault scope: step\n--- probe\n%s\n" % os.environ["OP_PROBE"])
+        out("LOOP_ENV_FAULT"); sys.exit(0)
+    files = ["out-%s.txt" % step]
+    open(files[0], "w").write(step + "\n")
+    if step == "S001":
+        open(op + ".restored", "w").write(open("s1-work.txt").read() if os.path.exists("s1-work.txt") else "")
+        files.append("s1-work.txt")
+    if step == "S003":
+        bj = os.path.join(main, "loop", ".state", "blocked.json")
+        for _ in range(150):
+            try:
+                if '"owner_action"' in open(bj, encoding="utf-8").read():
+                    break
+            except OSError:
+                pass
+            time.sleep(0.2)
+        if os.path.exists(bj):
+            shutil.copy(bj, op + ".bj")
+        kw = os.path.join(main, "loop", ".worktrees", "S001", "s1-work.txt")
+        open(op + ".kept", "w").write(open(kw).read() if os.path.exists(kw) else "")
+        open(os.environ["OP_FLAG"], "w").close()
+    git("add", *files); git("commit", "-qm", "feat: %s [%s]" % (step, step), "--", *files)
+    handoff("status: DONE\nmarker: STEP_DONE %s\n--- progress\n### %s — DONE — 2026-12-07 10:00 UTC\n- Did: stand-in\n- Verified: true\n"
+            "- Commit: see git log\n- Handoff: none\n" % (step, step))
+else:
+    s = open(tp, encoding="utf-8", newline="").read()
+    open(tp, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % step, "- [x] **%s**" % step, s, count=1))
+    with open(pp, "a", encoding="utf-8", newline="\n") as f:
+        f.write("\n### %s — DONE — now\n- Did: stand-in\n" % step)
+    git("add", tp, pp); git("commit", "-qm", "feat: %s [%s]" % (step, step), "--", tp, pp)
+out("STEP_DONE " + step)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/op_claude.py') -Encoding utf8NoBOM
+    @'
+import json, sys
+mode, path = sys.argv[1], sys.argv[2]
+if mode == "bj":  # blocked.json while S003 ran
+    b = json.load(open(path, encoding="utf-8"))["blocked"]
+    assert len(b) == 1, b
+    b = b[0]
+    assert (b["step"], b["kind"], b["reason"], b["waited"]) == ("S001", "owner_action", "owner:install the widget: sudo apt install widget", 0), b
+    assert b["probe"] == sys.argv[3] and b["held_up"] == ["S002"], b
+    assert b["parked"] == {"worktree": "loop/.worktrees/S001"}, b
+elif mode == "metrics":
+    att = [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()]
+    s1 = [r for r in att if r.get("step") == "S001"]
+    assert [r.get("outcome") for r in s1] == ["env_fault", "done"], s1
+    assert s1[0].get("env_kind") == "owner_action" and s1[0].get("fault_scope") == "step", s1[0]
+    assert s1[0].get("worker") in ("w1", "w2") and s1[0].get("worktree") is True, s1[0]
+    assert str(s1[1].get("returned")) == "1" and s1[1].get("worker") in ("w1", "w2") and s1[1].get("merge") == "ff", s1[1]
+else:
+    sys.exit("unknown mode")
+'@ | Set-Content -LiteralPath (Join-Path $T 'op_check.py') -Encoding utf8NoBOM
+    function OpPy { param([string[]]$A) $o = & $Python -B (Join-Path $T 'op_check.py') @A 2>&1; if ($LASTEXITCODE -ne 0) { $script:OaErr = ($o | Out-String) }; $LASTEXITCODE -eq 0 }
+    function OpText { param([string]$Sfx) if (Test-Path -LiteralPath "$T/op.order$Sfx") { (@(Get-Content -LiteralPath "$T/op.order$Sfx") -join ' ') } else { '' } }
+    $txt = "# Loop tasks - opp`n`n## Context loading`n- none`n`n## T1`n`n- [ ] **S001** {rung:opus-high par} Needs the widget. Verify: true`n" +
+        "- [ ] **S002** {rung:opus-high after:S001} Uses it. Verify: true`n- [ ] **S003** {rung:opus-high par} Other. Verify: true`n"
+    [System.IO.File]::WriteAllText((Join-Path $T 'opp.md'), $txt)
+    [void](Invoke-KitScript loop/new_program.ps1 opp (Join-Path $T 'opp.md') -NoStart)
+    [System.IO.File]::WriteAllText((Join-Path $T 'op-probe.sh'), "[ -f `"$Tf/op.flag`" ]`n")
+    "import os, sys`nwith open(os.environ[`"OA_NOTIFY`"], `"a`") as f:`n    f.write(`" `".join(sys.argv[1:]) + `"\n`")`n" | Set-Content -LiteralPath $nf -Encoding utf8NoBOM -NoNewline
+    $calls = Join-Path $T 'op.notify'; [System.IO.File]::WriteAllText($calls, '')
+    [System.IO.File]::WriteAllText((Join-Path $PWD 'loop/.state/connection.json'), "{`"at`": $([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()), `"result`": {`"ok`": true, `"kind`": `"connection`", `"checks`": []}}`n")
+    $n0 = LogLines
+    $probe = "sh $Tf/op-probe.sh"
+    $E = @{ OP = "$Tf/op.order"; OP_MAIN = (Get-Location).Path; OP_FLAG = "$Tf/op.flag"; OP_PROBE = $probe; OA_NOTIFY = $calls
+        LOOP_CLAUDE_BIN = (Join-Path $T 'bin/op_claude.py'); LOOP_PARALLEL = '2'; ENV_BACKOFF_MAX = '1s'; LOOP_CONN_MAX_AGE = '86400'; LOOP_BLOCK_AFTER = '1h'; LOOP_NOTIFY = 'on' }
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$E[$k]) }
+    $p = Start-Process -FilePath $Pwsh -ArgumentList "-NoProfile -NonInteractive -File `"$(Join-Path $PWD 'loop/run_loop.ps1')`"" -RedirectStandardOutput (Join-Path $T 'op.out') -NoNewWindow -PassThru
+    $null = $p.Handle
+    $rc = if ($p.WaitForExit(240000)) { $p.ExitCode } else { try { $p.Kill($true) } catch { }; -1 }
+    $L = @(Get-Content -LiteralPath loop/loop.log | Select-Object -Skip $n0)
+    for ($i = 0; $i -lt 50; $i++) { if ((Get-Content -Raw -LiteralPath $calls) -match '--event unblocked') { break }; Start-Sleep -Milliseconds 200 }
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $null) }
+    $env:LOOP_CLAUDE_BIN = $fixed.LOOP_CLAUDE_BIN
+    [System.IO.File]::WriteAllText($nf, $keep)
+    $d = @(Get-ChildItem loop/archive -Directory -Filter '*-opp' -ErrorAction SilentlyContinue); $A = if ($d.Count) { $d[0].FullName } else { Join-Path $PWD 'loop' }
+    Check "owner action, parallel: S001 and S003 on workers, S001 returns on its kept worktree with its half work, then S002 (rc=$rc)" {
+        $o = @(if (Test-Path -LiteralPath "$T/op.order") { Get-Content -LiteralPath "$T/op.order" })
+        ($rc -eq 0) -and ((@($o | Select-Object -First 2 | Sort-Object) -join ' ') -ceq 'S001 S003') -and ((@($o | Select-Object -Skip 2) -join ' ') -ceq 'S001 S002') -and
+        (@(Get-Content -LiteralPath "$T/op.order.wt" -ErrorAction SilentlyContinue | Where-Object { $_ -ceq 'S001 wt' }).Count -eq 2) -and
+        ((OpText '.restored') -ceq 'half work') -and ((OpText '.kept') -ceq 'half work') } { "order: $(OpText '')"; "wt: $(OpText '.wt')"; $L }
+    Check 'owner action, parallel: set aside at once with the worktree kept (no clock, no dispatch hold), unblocked by the probe, dispatched again, in order' {
+        $keys = @($L | ForEach-Object { if ($_ -cmatch "^\[[^]]*\] (blocked: S001|step done: S003|unblocked|dispatch: S00[12])") { $Matches[1] } })
+        (($keys -join '|') -ceq 'dispatch: S001|blocked: S001|step done: S003|unblocked|dispatch: S001|dispatch: S002') -and
+        (@($L | Where-Object { $_ -cmatch "blocked: S001 $em owner action: install the widget: sudo apt install widget; set aside at once \(Kind: owner\); work kept in worktree loop/\.worktrees/S001$" }).Count -eq 1) -and
+        (@($L | Where-Object { $_ -cmatch "unblocked: S001 $em probe passed; runs next$" }).Count -eq 1) -and
+        -not @($L | Where-Object { $_ -cmatch 'environment fault \(worker|park failed|no new dispatch' }).Count } { "keys: $(@($L | ForEach-Object { if ($_ -cmatch '^\[[^]]*\] (blocked: S001|step done: S003|unblocked|dispatch: S00[12])') { $Matches[1] } }) -join '|')"; $L | Where-Object { $_ -match 'blocked|dispatch|owner|fault|step done' } }
+    Check 'owner action, parallel: blocked.json while S003 ran: kind owner_action, the handoff''s probe, held up S002, the worktree kept' {
+        OpPy @('bj', "$T/op.order.bj", $probe) } { $script:OaErr; Get-Content -LiteralPath "$T/op.order.bj" -ErrorAction SilentlyContinue }
+    Check 'owner action, parallel: BLOCKED entry and owner-queue line; notify owner_action (not blocked); metrics env_fault owner_action then done returned=1; clean end' {
+        $pl = @(Get-Content -LiteralPath (Join-Path $A 'PROGRESS.md')); $oq = @(Get-Content -LiteralPath loop/OWNER_QUEUE.md); $c = Get-Content -Raw -LiteralPath $calls
+        ($pl -ccontains '- Did: runner set the step aside at once: the worker reported an action only the owner can take (Kind: owner): install the widget: sudo apt install widget') -and
+        ($pl -ccontains '- Parked: work kept in worktree loop/.worktrees/S001 (branch loop/S001)') -and
+        (@($oq | Where-Object { $_.Contains("opp S001 owner action $md owner: install the widget: sudo apt install widget") }).Count -eq 1) -and
+        $c.Contains('emit --event owner_action --program opp --step S001 ') -and -not $c.Contains('--event blocked ') -and
+        (OpPy @('metrics', (Join-Path $A 'metrics.jsonl'))) -and ((Get-Content -Raw -LiteralPath (Join-Path $A 'TASKS.md')) -cmatch '(?m)^- \[x\] \*\*S002\*\*') -and
+        -not @(Get-ChildItem -LiteralPath loop/.worktrees -Force -ErrorAction SilentlyContinue).Count -and -not (git branch --list 'loop/*') -and (IsClean) } {
+        $script:OaErr; Get-Content -LiteralPath (Join-Path $A 'PROGRESS.md') | Select-Object -Last 25; Get-Content -LiteralPath loop/OWNER_QUEUE.md; Get-Content -LiteralPath $calls; git status --short; git branch --list 'loop/*' }
+  }
+  'needs' {
+    # kit 4.7 (S006, OWNER-UX 6d.2; the twin of selftest.sh section needs): S001 needs file:widget.txt, which is
+    # missing: blocked before any session (kind needs, nothing parked), S002 (after:S001) held up, S003 runs and
+    # provides the file; the re-check runs the needs check, S001 runs, then S002. S001 gets exactly one session.
+    BaseRepo -Ready
+    $txt = "# Loop tasks - ndp`n`n## Context loading`n- none`n`n## T1`n`n- [ ] **S001** {rung:opus-high par needs:file:widget.txt} Needs the widget. Verify: true`n" +
+        "- [ ] **S002** {rung:opus-high after:S001} Uses it. Verify: true`n- [ ] **S003** {rung:opus-high par} Provides it. Verify: true`n"
+    [System.IO.File]::WriteAllText((Join-Path $T 'ndp.md'), $txt)
+    $np = "$((Invoke-KitScript loop/new_program.ps1 ndp (Join-Path $T 'ndp.md') -NoStart).Out)"
+    $Tf = $T -replace '\\', '/'; $em = [char]0x2014; $md = [char]0xB7
+    @'
+import json, os, re, shutil, subprocess, sys
+DN = subprocess.DEVNULL
+if sys.stdin is not None and not sys.stdin.isatty():
+    sys.stdin.read()
+def git(*a):
+    subprocess.run(["git"] + list(a), stdout=DN, check=True)
+tp, pp = os.path.join("loop", "TASKS.md"), os.path.join("loop", "PROGRESS.md")
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]*)\*\*", open(tp, encoding="utf-8").read())
+step = os.environ.get("LOOP_STEP_ID") or (m.group(1) if m else "-")
+nd = os.environ["ND"]
+open(nd, "a").write(step + "\n")
+files = []
+if step == "S003":
+    shutil.copy(os.path.join("loop", ".state", "blocked.json"), nd + ".bj")
+    open("widget.txt", "w", newline="\n").write("widget\n"); files = ["widget.txt"]; git("add", *files)
+s = open(tp, encoding="utf-8", newline="").read()
+open(tp, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % step, "- [x] **%s**" % step, s, count=1))
+with open(pp, "a", encoding="utf-8", newline="\n") as f:
+    f.write("\n### %s — DONE — now\n- Did: stand-in\n" % step)
+paths = [tp, pp] + files
+git("add", *paths); git("commit", "-qm", "feat: %s [%s]" % (step, step), "--", *paths)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": "STEP_DONE " + step,
+                  "session_id": "sess-nd", "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/nd_claude.py') -Encoding utf8NoBOM
+    $nf = Join-Path $PWD 'loop/engine/notify.py'; $keep = [System.IO.File]::ReadAllText($nf)
+    "import os, sys`nwith open(os.environ[`"ND_NOTIFY`"], `"a`") as f:`n    f.write(`" `".join(sys.argv[1:]) + `"\n`")`n" | Set-Content -LiteralPath $nf -Encoding utf8NoBOM -NoNewline
+    $calls = Join-Path $T 'nd.notify'; [System.IO.File]::WriteAllText($calls, '')
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $PWD 'loop/.state'))
+    [System.IO.File]::WriteAllText((Join-Path $PWD 'loop/.state/connection.json'), "{`"at`": $([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()), `"result`": {`"ok`": true, `"kind`": `"connection`", `"checks`": []}}`n")
+    $n0 = LogLines
+    $E = @{ ND = "$Tf/nd.order"; ND_NOTIFY = $calls; LOOP_CLAUDE_BIN = (Join-Path $T 'bin/nd_claude.py')
+        ENV_BACKOFF_MAX = '1s'; LOOP_CONN_MAX_AGE = '86400'; LOOP_BLOCK_AFTER = '1h'; LOOP_NOTIFY = 'on' }
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$E[$k]) }
+    $p = Start-Process -FilePath $Pwsh -ArgumentList "-NoProfile -NonInteractive -File `"$(Join-Path $PWD 'loop/run_loop.ps1')`"" -RedirectStandardOutput (Join-Path $T 'nd.out') -NoNewWindow -PassThru
+    $null = $p.Handle
+    $rc = if ($p.WaitForExit(240000)) { $p.ExitCode } else { try { $p.Kill($true) } catch { }; -1 }
+    $L = @(Get-Content -LiteralPath loop/loop.log | Select-Object -Skip $n0)
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $null) }
+    $env:LOOP_CLAUDE_BIN = $fixed.LOOP_CLAUDE_BIN
+    [System.IO.File]::WriteAllText($nf, $keep)
+    $d = @(Get-ChildItem loop/archive -Directory -Filter '*-ndp' -ErrorAction SilentlyContinue); $A = if ($d.Count) { $d[0].FullName } else { Join-Path $PWD 'loop' }
+    $order = if (Test-Path -LiteralPath "$T/nd.order") { (@(Get-Content -LiteralPath "$T/nd.order") -join ' ') } else { '' }
+    Check 'needs: plan checker lists the step''s needs at install' { $np.Contains('plan_lint: note S001: needs: file:widget.txt') } { $np }
+    Check "needs: order S003 S001 S002 (no session for S001 while unmet; rc=$rc)" { ($rc -eq 0) -and ($order -ceq 'S003 S001 S002') } { "order: $order"; $L }
+    Check 'needs: blocked before any session, skip ahead, unblocked by the needs check, in order' {
+        $keys = @($L | ForEach-Object { if ($_ -cmatch "^\[[^]]*\] (blocked: S001|skip ahead: S003|unblocked: S001)") { $Matches[1] } })
+        (($keys -join '|') -ceq 'blocked: S001|skip ahead: S003|unblocked: S001') -and
+        (@($L | Where-Object { $_ -cmatch "blocked: S001 $em needs: file:widget.txt: widget.txt is missing $em fix: provide widget.txt; set aside before any session; nothing to park$" }).Count -eq 1) -and
+        (@($L | Where-Object { $_ -cmatch 'skip ahead: S003 \(S001 blocked; held up: S002\)$' }).Count -eq 1) -and
+        (@($L | Where-Object { $_ -cmatch "unblocked: S001 $em needs met; runs next$" }).Count -eq 1) } { $L | Where-Object { $_ -match 'blocked|skip ahead|needs|fault' } }
+    Check 'needs: blocked.json while S003 ran: kind needs, the needs check as probe, held up S002, nothing parked' {
+        $b = @((Get-Content -Raw -LiteralPath "$T/nd.order.bj" -ErrorAction SilentlyContinue | ConvertFrom-Json).blocked)
+        ($b.Count -eq 1) -and ($b[0].step -ceq 'S001') -and ($b[0].kind -ceq 'needs') -and $b[0].reason.StartsWith('needs:file:widget.txt: widget.txt is missing') -and
+        ($b[0].probe -ceq 'python3 -B loop/engine/needs.py check --tasks loop/TASKS.md --step S001') -and ((@($b[0].held_up) -join ',') -ceq 'S002') -and -not $b[0].parked } {
+        Get-Content -LiteralPath "$T/nd.order.bj" -ErrorAction SilentlyContinue }
+    Check 'needs: BLOCKED entry, owner-queue line with the fix, notify owner_action' {
+        $pl = @(Get-Content -LiteralPath (Join-Path $A 'PROGRESS.md')); $oq = @(Get-Content -LiteralPath loop/OWNER_QUEUE.md); $c = Get-Content -Raw -LiteralPath $calls
+        ($pl -ccontains "- Did: runner set the step aside before starting it: its needs: prerequisites are missing: file:widget.txt: widget.txt is missing $em fix: provide widget.txt") -and
+        (@($oq | Where-Object { $_.Contains("ndp S001 needs $md owner: provide file:widget.txt: widget.txt is missing $em fix: provide widget.txt (the loop runs it by itself once ") }).Count -eq 1) -and
+        ($c -cmatch '(?m)emit --event owner_action --program ndp --step S001 ') } {
+        Get-Content -LiteralPath (Join-Path $A 'PROGRESS.md') | Select-Object -Last 25; Get-Content -LiteralPath loop/OWNER_QUEUE.md; Get-Content -LiteralPath $calls }
+  }
+  'tests' {
+    # kit 4.7 (S008, OWNER-UX 6n; the twin of selftest.sh section tests): four steps, one per level, LOOP_TESTS=fast:
+    # S001 (no tag) fast from LOOP_TESTS, S002 {tests:off} from the tag, S003 {tests:smart} but `changed` from an
+    # owner override (S008a, 6n.1), S004 (a review step) full from LOOP_TESTS_AT_REVIEW. The stand-in claude records
+    # the prompt's "Tests for this step:" line (stdin), LOOP_TESTS_LEVEL and the current file's tests= line; the
+    # metrics lines carry tests= and tests_from=.
+    BaseRepo -Ready
+    $txt = "# Loop tasks - tlp`n`n## Context loading`n- none`n`n## T1`n`n- [ ] **S001** {rung:opus-high} Plain. Verify: true`n" +
+        "- [ ] **S002** {rung:opus-high tests:off} Label. Verify: true`n- [ ] **S003** {rung:opus-high tests:smart} Code. Verify: true`n" +
+        "- [ ] **S004** {rung:opus-high} T1 review: read the diff. May insert follow-up steps. Verify: true`n"
+    [System.IO.File]::WriteAllText((Join-Path $T 'tlp.md'), $txt)
+    $np = "$((Invoke-KitScript loop/new_program.ps1 tlp (Join-Path $T 'tlp.md') -NoStart).Out)"
+    $ov = & $Python -B loop/controls.py --loop-dir loop override set --program tlp --target S003 --tests changed 2>&1 | Out-String
+    $Tf = $T -replace '\\', '/'
+    @'
+import json, os, re, subprocess, sys
+DN = subprocess.DEVNULL
+prompt = sys.stdin.read() if sys.stdin is not None and not sys.stdin.isatty() else ""
+def git(*a):
+    subprocess.run(["git"] + list(a), stdout=DN, check=True)
+tp, pp = os.path.join("loop", "TASKS.md"), os.path.join("loop", "PROGRESS.md")
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]*)\*\*", open(tp, encoding="utf-8").read())
+step = m.group(1) if m else "-"
+lines = re.findall(r"(?m)^Tests for this step: [a-z]* \(set by [A-Za-z_0-9:]*\)", prompt)
+cur = [x for x in open(os.path.join("loop", ".state", "current"), encoding="utf-8").read().splitlines() if x.startswith("tests=")]
+with open(os.environ["TL"], "a", encoding="utf-8", newline="\n") as f:
+    f.write("%s|%s|%s|%d|%s\n" % (step, lines[0] if lines else "", os.environ.get("LOOP_TESTS_LEVEL", ""), len(lines), cur[0] if cur else ""))
+s = open(tp, encoding="utf-8", newline="").read()
+open(tp, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % step, "- [x] **%s**" % step, s, count=1))
+with open(pp, "a", encoding="utf-8", newline="\n") as f:
+    f.write("\n### %s — DONE — now\n- Did: stand-in\n" % step)
+git("add", tp, pp); git("commit", "-qm", "feat: %s [%s]" % (step, step), "--", tp, pp)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": "STEP_DONE " + step,
+                  "session_id": "sess-tl", "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/tl_claude.py') -Encoding utf8NoBOM
+    $E = @{ TL = "$Tf/tl.out"; LOOP_CLAUDE_BIN = (Join-Path $T 'bin/tl_claude.py'); LOOP_TESTS = 'fast' }
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$E[$k]) }
+    $p = Start-Process -FilePath $Pwsh -ArgumentList "-NoProfile -NonInteractive -File `"$(Join-Path $PWD 'loop/run_loop.ps1')`"" -RedirectStandardOutput (Join-Path $T 'tl.stdout') -NoNewWindow -PassThru
+    $null = $p.Handle
+    $rc = if ($p.WaitForExit(240000)) { $p.ExitCode } else { try { $p.Kill($true) } catch { }; -1 }
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $null) }
+    $env:LOOP_CLAUDE_BIN = $fixed.LOOP_CLAUDE_BIN
+    $got = if (Test-Path -LiteralPath "$T/tl.out") { @(Get-Content -LiteralPath "$T/tl.out") -join "`n" } else { '' }
+    $want = "S001|Tests for this step: fast (set by LOOP_TESTS)|fast|1|tests=fast`nS002|Tests for this step: off (set by tag)|off|1|tests=off`n" +
+        "S003|Tests for this step: changed (set by override:S003)|changed|1|tests=changed`nS004|Tests for this step: full (set by LOOP_TESTS_AT_REVIEW)|full|1|tests=full"
+    Check 'tests: the plan checker accepts {tests:off} and {tests:smart}' { -not $np.Contains('plan_lint: error') } { $np }
+    Check "tests: each step's prompt line, LOOP_TESTS_LEVEL and current file: fast from LOOP_TESTS, off from the tag, changed from an override over the tag, full at review (rc=$rc)" { ($rc -eq 0) -and ($got -ceq $want) } { $got; $np; $ov }
+    $mc = @'
+import glob, json, sys
+r = {x.get("step"): x for f in glob.glob("loop/archive/*-tlp/metrics.jsonl") + glob.glob("loop/metrics.jsonl") for x in map(json.loads, filter(str.strip, open(f, encoding="utf-8")))}
+ok = (r["S003"].get("tests"), r["S003"].get("tests_from")) == ("changed", "override:S003") and (r["S001"].get("tests"), r["S001"].get("tests_from")) == ("fast", "LOOP_TESTS")
+print("ok" if ok else json.dumps([r.get("S001"), r.get("S003")]))
+'@
+    $mo = "$(& $Python -B -c $mc 2>&1)".Trim()
+    Check 'tests: the metrics lines record the level and its source (tests, tests_from)' { $mo -ceq 'ok' } { $mo }
+    # Scheduled full test (4.7 S008b, OWNER-UX 6n.1 item 5): LOOP_TESTS_FINAL=program puts S002ft before the release
+    # topic of the installed program; build inserts one into a program queued while the queue is empty and none into
+    # the next; a program that already has one gets no second.
+    $ftq = "# Loop tasks - ftq`n`n## Context loading`n- none`n`n## T1`n`n- [ ] **S001** {rung:opus-high} One. Verify: true`n"
+    [System.IO.File]::WriteAllText((Join-Path $T 'ftp.md'), "# Loop tasks - ftp`n`n## Context loading`n- none`n`n## T1`n`n" +
+        "- [ ] **S001** {rung:opus-high} One. Verify: true`n- [ ] **S002** {rung:opus-high} Two. Verify: true`n`n" +
+        "## T2 - Release`n`n- [ ] **S003** {rung:opus-high} Ship. Verify: true`n")
+    [System.IO.File]::WriteAllText((Join-Path $T 'ftq.md'), $ftq)
+    [System.IO.File]::WriteAllText((Join-Path $T 'fts.md'), $ftq + "- [ ] **S001ft** {rung:opus-high} Full test. Verify: true`n")
+    $ftOut = ''
+    foreach ($run in @(@('ftp', 'ftp', 'program', 'opus-xhigh'), @('ftq', 'ftq', 'build', ''), @('ftr', 'ftq', 'build', ''), @('fts', 'fts', 'program', ''))) {
+        $env:LOOP_TESTS_FINAL = $run[2]; $env:LOOP_TESTS_FINAL_RUNG = $run[3]
+        $ftOut += "$((Invoke-KitScript loop/new_program.ps1 $run[0] (Join-Path $T "$($run[1]).md") -NoStart).Out)"
+    }
+    $env:LOOP_TESTS_FINAL = $null; $env:LOOP_TESTS_FINAL_RUNG = $null
+    $tk = [System.IO.File]::ReadAllText((Join-Path $PWD 'loop/TASKS.md'))
+    $ids = @([regex]::Matches($tk, '(?m)^(?:- \[ \] \*\*(S[0-9a-z]+)\*\*|## (T2) )') | ForEach-Object { if ($_.Groups[1].Success) { $_.Groups[1].Value } else { $_.Groups[2].Value } }) -join ' '
+    Check 'tests: LOOP_TESTS_FINAL=program puts S002ft on its rung before the release topic' {
+        ($ids -ceq 'S001 S002 S002ft T2 S003') -and $tk.Contains('**S002ft** {rung:opus-xhigh ') } { $ids; $ftOut }
+    $qt = { param($n) [System.IO.File]::ReadAllText(@(Get-ChildItem -LiteralPath loop/queue -Filter "*-$n.md")[0].FullName) }
+    Check 'tests: LOOP_TESTS_FINAL=build: one full test in the program queued while the queue is empty, none in the next, no second in a program that has one' {
+        ([regex]::Matches((& $qt 'ftq'), '\*\*S001ft\*\*').Count -eq 1) -and -not (& $qt 'ftr').Contains('ft**') -and
+        ([regex]::Matches((& $qt 'fts'), 'ft\*\*').Count -eq 1) } { $ftOut; Get-ChildItem -LiteralPath loop/queue -Name }
+  }
+  'signin' {
+    # kit 4.7 (S007, OWNER-UX 6d.3; the twin of selftest.sh section signin): a stand-in claude whose `auth status`
+    # prints an expiry warning (2 days): one `sign-in expiring:` log line, one committed owner-queue line, one
+    # signin_expiring event, loop/.state/signin.json; a second program run the same day does not check again.
+    BaseRepo -Ready
+    $Tf = $T -replace '\\', '/'
+    @'
+import json, os, re, subprocess, sys
+DN = subprocess.DEVNULL
+if sys.argv[1:3] == ["auth", "status"]:
+    open(os.environ["SI"] + ".auth", "a").write("auth\n")
+    print("Logged in. Warning: your sign-in expires in 2 days"); sys.exit(0)
+if sys.stdin is not None and not sys.stdin.isatty():
+    sys.stdin.read()
+def git(*a):
+    subprocess.run(["git"] + list(a), stdout=DN, check=True)
+tp, pp = os.path.join("loop", "TASKS.md"), os.path.join("loop", "PROGRESS.md")
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]*)\*\*", open(tp, encoding="utf-8").read())
+step = m.group(1) if m else "-"
+s = open(tp, encoding="utf-8", newline="").read()
+open(tp, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % step, "- [x] **%s**" % step, s, count=1))
+with open(pp, "a", encoding="utf-8", newline="\n") as f:
+    f.write("\n### %s — DONE — now\n- Did: stand-in\n" % step)
+git("add", tp, pp); git("commit", "-qm", "feat: %s [%s]" % (step, step), "--", tp, pp)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": "STEP_DONE " + step,
+                  "session_id": "sess-si", "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/si_claude.py') -Encoding utf8NoBOM
+    $nf = Join-Path $PWD 'loop/engine/notify.py'; $keep = [System.IO.File]::ReadAllText($nf)
+    "import os, sys`nwith open(os.environ[`"SI_NOTIFY`"], `"a`") as f:`n    f.write(`" `".join(sys.argv[1:]) + `"\n`")`n" | Set-Content -LiteralPath $nf -Encoding utf8NoBOM -NoNewline
+    $calls = Join-Path $T 'si.notify'; [System.IO.File]::WriteAllText($calls, '')
+    $n0 = LogLines
+    $E = @{ SI = "$Tf/si"; SI_NOTIFY = $calls; LOOP_CLAUDE_BIN = (Join-Path $T 'bin/si_claude.py'); SIGNIN_CHECK = '1'; LOOP_NOTIFY = 'on' }
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$E[$k]) }
+    foreach ($prog in @('sia', 'sib')) {
+        [System.IO.File]::WriteAllText((Join-Path $T "$prog.md"), "# Loop tasks - $prog`n`n## Context loading`n- none`n`n## T1`n`n- [ ] **S001** {rung:opus-high} One. Verify: true`n")
+        $null = Invoke-KitScript loop/new_program.ps1 $prog (Join-Path $T "$prog.md") -NoStart
+        $p = Start-Process -FilePath $Pwsh -ArgumentList "-NoProfile -NonInteractive -File `"$(Join-Path $PWD 'loop/run_loop.ps1')`"" -RedirectStandardOutput (Join-Path $T "si-$prog.out") -NoNewWindow -PassThru
+        $null = $p.Handle
+        if (-not $p.WaitForExit(240000)) { try { $p.Kill($true) } catch { } }
+    }
+    $L = @(Get-Content -LiteralPath loop/loop.log | Select-Object -Skip $n0)
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $null) }
+    $env:LOOP_CLAUDE_BIN = $fixed.LOOP_CLAUDE_BIN; $env:SIGNIN_CHECK = '0'
+    [System.IO.File]::WriteAllText($nf, $keep)
+    Check 'signin: log line names the expiry and claude setup-token, once' {
+        @($L | Where-Object { $_ -cmatch 'sign-in expiring: Claude Code sign-in expires .* \(in 2 days\); run claude setup-token' }).Count -eq 1 } { $L }
+    Check 'signin: one committed owner-queue line, tree clean' {
+        $oq = @(Get-Content -LiteralPath loop/OWNER_QUEUE.md -ErrorAction SilentlyContinue)
+        (@($oq | Where-Object { $_ -cmatch 'Claude Code sign-in expires .* sia sign-in . owner: run `claude setup-token`' }).Count -eq 1) -and
+        (@(git log --format=%s) -ccontains 'chore(loop): sign-in expiring') -and -not "$(git status --short)" } { Get-Content -LiteralPath loop/OWNER_QUEUE.md -ErrorAction SilentlyContinue; git status --short }
+    Check 'signin: signin_expiring event sent once; state file; claude auth status ran once in two runs' {
+        $c = Get-Content -Raw -LiteralPath $calls
+        (([regex]::Matches($c, '--event signin_expiring')).Count -eq 1) -and
+        ((Get-Content -Raw -LiteralPath loop/.state/signin.json) -cmatch '"status": "expiring"') -and
+        (@(Get-Content -LiteralPath "$T/si.auth").Count -eq 1) } { Get-Content -LiteralPath $calls; Get-Content -LiteralPath "$T/si.auth" -ErrorAction SilentlyContinue }
+  }
+  'pitfalls' {
+    # kit 4.7 (S016, FEATURES 18.1 "The runner"; the twin of selftest.sh section pitfalls): three earlier attempts
+    # (metrics lines + transcripts in a stand-in Claude config folder) failed on `pytest: command not found` and passed
+    # with `python3 -m pytest`. One repository, three programs: LOOP_PITFALLS=off gives no miner call; a facts.md with
+    # someone else's uncommitted change is left alone; once it is clean the runner learns the pitfall and commits
+    # facts.md and the owner queue (log line, pitfall_learned event, tree clean).
+    BaseRepo -Ready
+    & $Python -B loop/engine/knowledge.py skeleton --repo . *> $null
+    git add loop/knowledge; git commit -qm knowledge -- loop/knowledge
+    @'
+import datetime, json, os, sys, time
+repo, cfg = sys.argv[1], sys.argv[2]
+os.makedirs(os.path.join(cfg, "projects", "p"), exist_ok=True)
+iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+t = int(time.time()) - 3600
+for n, step in enumerate(("S101", "S102", "S103"), 1):
+    sid, start, rows = f"pit-{n}", t, []
+    rows.append({"type": "user", "timestamp": iso(t), "message": {"role": "user", "content": "go"}})
+    for i, (cmd, err) in enumerate([("pytest -q tests/", "Exit code 127\n/bin/bash: line 1: pytest: command not found"),
+                                    ("python3 -m pytest -q tests/", None)]):
+        t += 2
+        rows.append({"type": "assistant", "timestamp": iso(t), "message": {"id": f"m{n}{i}", "role": "assistant",
+                     "content": [{"type": "tool_use", "id": f"t{n}{i}", "name": "Bash", "input": {"command": cmd}}]}})
+        res = {"type": "tool_result", "tool_use_id": f"t{n}{i}", "content": err or "ok"}
+        if err:
+            res["is_error"] = True
+        rows.append({"type": "user", "timestamp": iso(t + 1), "message": {"role": "user", "content": [res]}})
+    with open(os.path.join(cfg, "projects", "p", sid + ".jsonl"), "w") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in rows))
+    with open(os.path.join(repo, "loop", "metrics.jsonl"), "a") as f:
+        f.write(json.dumps({"program": "pit-old", "step": step, "attempt": 1, "started": start, "ended": t + 5,
+                            "outcome": "done", "session_id": sid}) + "\n")
+    t += 60
+'@ | Set-Content -LiteralPath (Join-Path $T 'pit_seed.py') -Encoding utf8NoBOM
+    $cfg = Join-Path $T 'pit.cfg'
+    & $Python -B (Join-Path $T 'pit_seed.py') . $cfg
+    @'
+import json, os, re, subprocess, sys
+DN = subprocess.DEVNULL
+if sys.stdin is not None and not sys.stdin.isatty():
+    sys.stdin.read()
+def git(*a):
+    subprocess.run(["git"] + list(a), stdout=DN, check=True)
+tp, pp = os.path.join("loop", "TASKS.md"), os.path.join("loop", "PROGRESS.md")
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]*)\*\*", open(tp, encoding="utf-8").read())
+step = m.group(1) if m else "-"
+s = open(tp, encoding="utf-8", newline="").read()
+open(tp, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % step, "- [x] **%s**" % step, s, count=1))
+with open(pp, "a", encoding="utf-8", newline="\n") as f:
+    f.write("\n### %s — DONE — now\n- Did: stand-in\n" % step)
+git("add", tp, pp); git("commit", "-qm", "feat: %s [%s]" % (step, step), "--", tp, pp)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": "STEP_DONE " + step,
+                  "session_id": "sess-pit", "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/pit_claude.py') -Encoding utf8NoBOM
+    $nf = Join-Path $PWD 'loop/engine/notify.py'; $keep = [System.IO.File]::ReadAllText($nf)
+    $calls = Join-Path $T 'pit.notify'; [System.IO.File]::WriteAllText($calls, '')
+    $E = @{ CLAUDE_CONFIG_DIR = $cfg; PIT_NOTIFY = $calls; LOOP_CLAUDE_BIN = (Join-Path $T 'bin/pit_claude.py'); LOOP_NOTIFY = 'on' }
+    function PitRun { param([string]$Prog, [string]$Pitfalls = '')
+        [System.IO.File]::WriteAllText((Join-Path $T "$Prog.md"), "# Loop tasks - $Prog`n`n## Context loading`n- none`n`n## T1`n`n- [ ] **S001** {rung:opus-high} One. Verify: true`n")
+        $null = Invoke-KitScript loop/new_program.ps1 $Prog (Join-Path $T "$Prog.md") -NoStart
+        "import os, sys`nwith open(os.environ[`"PIT_NOTIFY`"], `"a`") as f:`n    f.write(`" `".join(sys.argv[1:]) + `"\n`")`n" | Set-Content -LiteralPath $nf -Encoding utf8NoBOM -NoNewline
+        foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$E[$k]) }
+        $env:LOOP_PITFALLS = $(if ($Pitfalls) { $Pitfalls } else { $null })
+        $n0 = LogLines
+        $p = Start-Process -FilePath $Pwsh -ArgumentList "-NoProfile -NonInteractive -File `"$(Join-Path $PWD 'loop/run_loop.ps1')`"" -RedirectStandardOutput (Join-Path $T "pit-$Prog.out") -NoNewWindow -PassThru
+        $null = $p.Handle
+        if (-not $p.WaitForExit(240000)) { try { $p.Kill($true) } catch { } }
+        foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $null) }
+        $env:LOOP_PITFALLS = $null; $env:LOOP_CLAUDE_BIN = $fixed.LOOP_CLAUDE_BIN
+        [System.IO.File]::WriteAllText($nf, $keep)
+        return @(Get-Content -LiteralPath loop/loop.log | Select-Object -Skip $n0)
+    }
+    $L = PitRun 'pitoff' 'off'
+    Check 'pitfalls: LOOP_PITFALLS=off gives no call: no pitfall line, no state file, facts.md unchanged' {
+        (@($L | Where-Object { $_ -cmatch 'pitfall' }).Count -eq 0) -and -not (Test-Path -LiteralPath loop/.state/pitfalls.json) -and
+        ([System.IO.File]::ReadAllText((Join-Path $PWD 'loop/knowledge/facts.md')) -cnotmatch 'k-pitfalls') -and
+        (@($L | Where-Object { $_ -cmatch 'step done: S001' }).Count -eq 1) } { $L }
+    $fp = Join-Path $PWD 'loop/knowledge/facts.md'
+    [System.IO.File]::AppendAllText($fp, "`nsomeone else`n"); $dirty = [System.IO.File]::ReadAllText($fp)
+    $L = PitRun 'pitdirty'
+    Check 'pitfalls: a dirty facts.md is not touched or committed; one log line says so' {
+        ([System.IO.File]::ReadAllText($fp) -ceq $dirty) -and
+        (@($L | Where-Object { $_ -cmatch 'pitfalls: facts\.md has uncommitted changes; not written' }).Count -eq 1) -and
+        (@($L | Where-Object { $_ -cmatch 'pitfall learned' }).Count -eq 0) -and
+        (@(git log --format=%s | Where-Object { $_ -cmatch 'pitfall' }).Count -eq 0) -and ("$(git status --short)" -ceq ' M loop/knowledge/facts.md') } { $L; git status --short }
+    git checkout -q -- loop/knowledge/facts.md
+    $L = PitRun 'piton'
+    Check 'pitfalls: log line `pitfall learned: <anchor> — <title> (3 confirmations: …)`' {
+        @($L | Where-Object { $_ -cmatch 'pitfall learned: k-pit-[0-9a-f]{8} — `pytest` not found → `python3 -m pytest` \(3 confirmations: pit-old S101/1, pit-old S102/1, pit-old S103/1\)' }).Count -eq 1 } { $L }
+    Check 'pitfalls: one runner commit of facts.md and the owner queue, tree clean' {
+        $c = @(git log --format='%H %s' | Where-Object { $_ -cmatch '^[0-9a-f]+ chore\(loop\): pitfall learned k-pit-[0-9a-f]{8} \[S001\]$' })
+        $files = if ($c.Count -eq 1) { (@(git diff-tree --no-commit-id --name-only -r $c[0].Split(' ')[0]) | Sort-Object -CaseSensitive) -join ' ' } else { '' }
+        $facts = [System.IO.File]::ReadAllText($fp)
+        ($c.Count -eq 1) -and (($files -ceq 'loop/OWNER_QUEUE.md loop/knowledge/facts.md') -or ($files -ceq 'loop/knowledge/facts.md loop/OWNER_QUEUE.md')) -and
+        $facts.Contains('{#k-pitfalls}') -and $facts.Contains('- Do instead: `python3 -m pytest`.') -and
+        (@(Get-Content -LiteralPath loop/OWNER_QUEUE.md | Where-Object { $_ -cmatch 'pitfall learned: `pytest` not found → `python3 -m pytest` · piton S001 · owner: keep it, or drop it with loop-kit pitfalls drop k-pit-' }).Count -eq 1) -and
+        -not "$(git status --short)" } { git status --short; git log -4 --format=%s; Get-Content -LiteralPath loop/OWNER_QUEUE.md }
+    Check 'pitfalls: pitfall_learned event sent; the owner-queue line is not sent again as owner_queue' {
+        $c = Get-Content -Raw -LiteralPath $calls
+        (([regex]::Matches($c, '--event pitfall_learned')).Count -eq 1) -and -not $c.Contains('--event owner_queue') } { Get-Content -LiteralPath $calls }
+  }
+  'guard' {
+    # kit 4.7 (S017, FEATURES 18.2; the twin of selftest.sh section guard): the in-session loop guard in
+    # run_loop.ps1. The stand-in claude records its argv, environment (LOOP_GUARD_* and LOOP_STEP_ID), settings file
+    # and prompt (stdin); with GD_LOOP=1 its first attempt runs the registered guard hook (pwsh and the script parsed
+    # from the PostToolUseFailure command) four times with the same failed Bash call, copies the guard state, outlives
+    # two watchdog polls and ends without progress; every other attempt does the step. One repository, one program
+    # per run (gd: looping, gdlean: lean, gdoff/gdtb: LOOP_GUARD=0 without and with the turn budget).
+    BaseRepo -Ready
+    @'
+import json, os, re, shutil, subprocess, sys, time
+DN = subprocess.DEVNULL
+gd = os.environ["GD"]
+prompt = sys.stdin.read() if sys.stdin is not None and not sys.stdin.isatty() else ""
+p = lambda name: os.path.join(gd, name)
+n = (int(open(p("n")).read()) if os.path.exists(p("n")) else 0) + 1
+open(p("n"), "w").write(str(n))
+a = sys.argv[1:]
+open(p("args.%d" % n), "w", encoding="utf-8").write(json.dumps(a))
+if "--settings" in a:
+    shutil.copy(a[a.index("--settings") + 1], p("set.%d" % n))
+open(p("prompt.%d" % n), "w", encoding="utf-8", newline="\n").write(prompt)
+env = sorted("%s=%s" % (k, v) for k, v in os.environ.items() if k.startswith("LOOP_GUARD_") or k == "LOOP_STEP_ID")
+open(p("env.%d" % n), "w", encoding="utf-8", newline="\n").write("".join(x + "\n" for x in env))
+def result(text):
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": text,
+                      "session_id": "sess-gd-%d" % n, "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+tp, pp = os.path.join("loop", "TASKS.md"), os.path.join("loop", "PROGRESS.md")
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]*)\*\*", open(tp, encoding="utf-8").read())
+step = m.group(1) if m else "-"
+if os.environ.get("GD_LOOP") == "1" and n == 1:
+    hooks = json.load(open(p("set.1"), encoding="utf-8"))["hooks"] if os.path.exists(p("set.1")) else {}
+    cmd = hooks["PostToolUseFailure"][0]["hooks"][0]["command"] if "PostToolUseFailure" in hooks else ""
+    m = re.fullmatch(r"& '((?:[^']|'')*)' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '((?:[^']|'')*)'", cmd)
+    if m:
+        exe, script = (g.replace("''", "'") for g in m.groups())
+        inp = json.dumps({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "tool_input": {"command": "pytest -q tests"},
+                          "error": "Exit code 127\n/bin/bash: line 1: pytest: command not found"})
+        with open(p("hook.out"), "a", encoding="utf-8", newline="\n") as f:
+            for i in range(4):
+                r = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
+                                   input=inp, capture_output=True, text=True, encoding="utf-8")
+                f.write(r.stdout if r.stdout.endswith("\n") or not r.stdout else r.stdout + "\n")
+        st = os.environ.get("LOOP_GUARD_STATE", "")
+        if st and os.path.exists(st):
+            shutil.copy(st, p("state.1"))
+    time.sleep(5)
+    result("no progress")
+    sys.exit(0)
+def git(*a):
+    subprocess.run(["git"] + list(a), stdout=DN, check=True)
+s = open(tp, encoding="utf-8", newline="").read()
+open(tp, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % step, "- [x] **%s**" % step, s, count=1))
+with open(pp, "a", encoding="utf-8", newline="\n") as f:
+    f.write("\n### %s — DONE — now\n- Did: stand-in\n" % step)
+git("add", tp, pp); git("commit", "-qm", "feat: %s [%s]" % (step, step), "--", tp, pp)
+result("STEP_DONE " + step)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/gd_claude.py') -Encoding utf8NoBOM
+    $nf = Join-Path $PWD 'loop/engine/notify.py'; $keep = [System.IO.File]::ReadAllText($nf)
+    $gst = Join-Path $PWD 'loop/.state/guard.json'
+    # GdRun <program> <variables>: one program of one step, one runner run with a recording notify.py; returns the new log lines
+    function GdRun { param([string]$Prog, [hashtable]$Vars)
+        $gd = Join-Path $T "gd/$Prog"; New-Item -ItemType Directory -Path $gd -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $T "$Prog.md"), "# Loop tasks - $Prog`n`n## Context loading`n- none`n`n## T1`n`n- [ ] **S001** {rung:sonnet-high} One. Verify: true`n")
+        $null = Invoke-KitScript loop/new_program.ps1 $Prog (Join-Path $T "$Prog.md") -NoStart
+        "import os, sys`nwith open(os.environ[`"GD`"] + `"/notify`", `"a`") as f:`n    f.write(`" `".join(sys.argv[1:]) + `"\n`")`n" | Set-Content -LiteralPath $nf -Encoding utf8NoBOM -NoNewline
+        $E = @{ GD = $gd; LOOP_CLAUDE_BIN = (Join-Path $T 'bin/gd_claude.py'); LOOP_NOTIFY = 'on' }
+        foreach ($k in $Vars.Keys) { $E[$k] = $Vars[$k] }
+        foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$E[$k]) }
+        $n0 = LogLines
+        $p = Start-Process -FilePath $Pwsh -ArgumentList "-NoProfile -NonInteractive -File `"$(Join-Path $PWD 'loop/run_loop.ps1')`"" -RedirectStandardOutput (Join-Path $T "gd-$Prog.out") -NoNewWindow -PassThru
+        $null = $p.Handle
+        if (-not $p.WaitForExit(240000)) { try { $p.Kill($true) } catch { } }
+        foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $(if ($fixed.ContainsKey($k)) { $fixed[$k] } else { $null })) }
+        [System.IO.File]::WriteAllText($nf, $keep)
+        return @(Get-Content -LiteralPath loop/loop.log | Select-Object -Skip $n0)
+    }
+    function GdFile { param([string]$Prog, [string]$Name) $f = Join-Path $T "gd/$Prog/$Name"; if ([System.IO.File]::Exists($f)) { [System.IO.File]::ReadAllText($f) } else { '' } }
+    # GdPy <program> <python assertions over d (hooks of set.1), env (lines of env.1), rows (S001 metrics lines)>: 'ok' or the error
+    function GdPy { param([string]$Prog, [string]$Expr)
+        $code = @'
+import glob, json, os, sys
+gd, prog = sys.argv[1], sys.argv[2]
+rd = lambda n: open(os.path.join(gd, n), encoding="utf-8").read() if os.path.exists(os.path.join(gd, n)) else ""
+d = json.loads(rd("set.1") or "{}").get("hooks", {})
+env = {k: v for k, v in (x.split("=", 1) for x in rd("env.1").splitlines() if x) if v}   # .NET on Unix passes a removed variable as empty
+rows = [json.loads(l) for f in glob.glob("loop/archive/*-%s/metrics.jsonl" % prog) for l in open(f, encoding="utf-8") if l.strip()]
+rows = [r for r in rows if r.get("step") == "S001" and not r.get("kind")]
+cmds = lambda ev: [h.get("command", "") for e in d.get(ev, []) for h in e.get("hooks", [])]
+shells = lambda ev: [h.get("shell") for e in d.get(ev, []) for h in e.get("hooks", [])]
+try:
+    assert (EXPR), (d, env, rows)
+    print("ok")
+except Exception as e:
+    print("%s: %s" % (type(e).__name__, e))
+'@
+        return "$(& $Python -B -c $code.Replace('EXPR', $Expr) (Join-Path $T "gd/$Prog") $Prog 2>&1)".Trim()
+    }
+    # 1. A looping first attempt (defaults: 3 repeats, 1 nudge, stop off; turn budget on), then a retry that does the step.
+    $L = GdRun 'gd' @{ GD_LOOP = '1'; LOOP_TURN_BUDGET = '50' }
+    $o = GdPy 'gd' "sorted(d) == ['PostToolUse', 'PostToolUseFailure'] and len(cmds('PostToolUse')) == 2 and cmds('PostToolUse')[0].endswith(`"turn_budget.ps1'`") and cmds('PostToolUse')[1].endswith(`"loop_guard.ps1'`") and cmds('PostToolUseFailure') == cmds('PostToolUse')[1:] and set(shells('PostToolUse') + shells('PostToolUseFailure')) == {'powershell'}"
+    Check 'guard: the worker settings hold the turn-budget and guard hooks on PostToolUse and the guard hook on PostToolUseFailure, all shell powershell' { $o -ceq 'ok' } { $o }
+    $o = GdPy 'gd' "sorted(env) == ['LOOP_GUARD_NUDGES', 'LOOP_GUARD_PY', 'LOOP_GUARD_REPEATS', 'LOOP_GUARD_STATE', 'LOOP_GUARD_STOP', 'LOOP_STEP_ID'] and (env['LOOP_GUARD_NUDGES'], env['LOOP_GUARD_REPEATS'], env['LOOP_GUARD_STOP'], env['LOOP_STEP_ID']) == ('1', '3', 'off', 'S001') and env['LOOP_GUARD_STATE'].replace(os.sep, '/').endswith('/loop/.state/guard.json') and env['LOOP_GUARD_PY']"
+    Check 'guard: the worker gets LOOP_GUARD_STATE=<loop>/.state/guard.json, LOOP_GUARD_REPEATS=3, LOOP_GUARD_NUDGES=1, LOOP_GUARD_STOP=off, LOOP_GUARD_PY, LOOP_STEP_ID' { $o -ceq 'ok' } { $o; GdFile 'gd' 'env.1' }
+    $ho = GdFile 'gd' 'hook.out'
+    Check 'guard: four identical failures get exactly one redirect note (additionalContext on PostToolUseFailure)' {
+        ([regex]::Matches($ho, 'LOOP GUARD: you are repeating yourself: the command .pytest -q tests. failed the same way \(3 times\)').Count -eq 1) -and
+        ([regex]::Matches($ho, 'hookEventName.: .PostToolUseFailure').Count -eq 1) } { $ho; LogTail }
+    $calls = GdFile 'gd' 'notify'
+    Check 'guard: log line `loop guard: S001 looping (repeat: pytest, 4 times; 1 redirect)` once; the looping event sent without the command' {
+        (@($L | Where-Object { $_ -cmatch 'loop guard: S001 looping \(repeat: pytest, 4 times; 1 redirect\)$' }).Count -eq 1) -and
+        ([regex]::Matches($calls, '--event looping').Count -eq 1) -and -not $calls.Contains('pytest -q tests') } { $L; $calls }
+    $o = GdPy 'gd' "len(rows) == 2 and rows[0].get('guard_nudges') == 1 and rows[0].get('guard_trigger') == 'repeat' and rows[0].get('guard_looping') == 1 and 'guard_stop' not in rows[0] and not [k for k in rows[1] if k.startswith('guard_')]"
+    Check "guard: attempt 1's metrics line has guard_nudges 1, guard_trigger repeat, guard_looping 1; the retry's has no guard field" { $o -ceq 'ok' } { $o }
+    Check "guard: the retry's prompt says the previous attempt was looping (loop guard: repeat on pytest); the first prompt does not" {
+        (GdFile 'gd' 'prompt.2').Contains('The previous attempt of this step was looping (loop guard: repeat on pytest): do not repeat it; read its PROGRESS entry and take a different approach.') -and
+        -not (GdFile 'gd' 'prompt.1').Contains('previous attempt of this step was looping') -and (@($L | Where-Object { $_ -cmatch 'step done: S001' }).Count -eq 1) } { $L }
+    $st1 = GdFile 'gd' 'state.1'
+    Check 'guard: the state file was written and holds no command text or error text' { $st1 -and -not $st1.Contains('pytest -q') -and -not $st1.Contains('command not found') } { $st1 }
+    # 2. Lean workers get both hooks in the one settings file lean_settings.py writes.
+    $L = GdRun 'gdlean' @{ LOOP_WORKER_LEAN = '1'; LOOP_TURN_BUDGET = '50' }
+    $o = GdPy 'gdlean' "len(cmds('PostToolUse')) == 2 and cmds('PostToolUse')[1].endswith(`"loop_guard.ps1'`") and cmds('PostToolUseFailure') == cmds('PostToolUse')[1:] and set(shells('PostToolUse') + shells('PostToolUseFailure')) == {'powershell'}"
+    Check "guard: a lean worker's settings file holds both hooks (turn budget + guard on PostToolUse, guard on PostToolUseFailure)" { $o -ceq 'ok' } { $o; $L }
+    # 3. LOOP_GUARD=0 = the 4.6 worker: with the turn budget, its settings file only (no PostToolUseFailure); without
+    # it, no --settings at all; no guard variable, log line, metrics field or state file.
+    Remove-Item -LiteralPath $gst -Force -ErrorAction SilentlyContinue
+    $L = GdRun 'gdoff' @{ LOOP_GUARD = '0'; GD_LOOP = '1' }
+    $o = GdPy 'gdoff' "'--settings' not in json.loads(rd('args.1')) and not env and not rows[0].get('guard_looping') and not [k for r in rows for k in r if k.startswith('guard_')]"
+    Check 'guard: LOOP_GUARD=0 with no turn budget keeps the 4.6 argv (no --settings) and env (no LOOP_GUARD_*, no LOOP_STEP_ID), no guard field' { $o -ceq 'ok' } { $o }
+    Check 'guard: LOOP_GUARD=0 writes no loop guard line and no state file' {
+        (@($L | Where-Object { $_ -cmatch 'loop guard' }).Count -eq 0) -and -not [System.IO.File]::Exists($gst) -and (@($L | Where-Object { $_ -cmatch 'step done: S001' }).Count -eq 1) } { $L }
+    $L = GdRun 'gdtb' @{ LOOP_GUARD = '0'; LOOP_TURN_BUDGET = '50' }
+    $o = GdPy 'gdtb' "sorted(d) == ['PostToolUse'] and len(cmds('PostToolUse')) == 1 and cmds('PostToolUse')[0].endswith(`"turn_budget.ps1'`") and sorted(env) == ['LOOP_STEP_ID']"
+    Check 'guard: LOOP_GUARD=0 with the turn budget writes the 4.6 settings (the turn-budget hook only) and no LOOP_GUARD_* variable' { $o -ceq 'ok' } { $o; $L }
+  }
+  'guardpit' {
+    # kit 4.7 (S019, FEATURES 18.3 "End to end"; the twin of selftest.sh section guardpit): learned pitfalls and the
+    # loop guard end to end in run_loop.ps1. The same Python stand-in worker as the bash section feeds the registered
+    # guard hook (pwsh and the script parsed from its settings file) recorded tool calls and writes Claude Code
+    # transcripts into a stand-in config folder; a marker string is planted in every command, error, tool output and
+    # message it writes. One repository with knowledge files, three programs: gxloop (attempt 1 fails `pytest` four
+    # times, reads `loop-kit problems --json` and the web's /api/problems while live, ends without progress), gxstop
+    # (LOOP_GUARD_STOP=on: fails until the hook answers continue:false), gxpit (a red-green cycle through the hook;
+    # S001-S003 fail on `pytest: command not found` and pass with `python3 -m pytest`, S004 runs `pytest` fine).
+    BaseRepo -Ready
+    & $Python -B loop/engine/knowledge.py skeleton --repo . *> $null
+    git add loop/knowledge; git commit -qm knowledge -- loop/knowledge
+    @'
+import datetime, json, os, re, subprocess, sys, time, urllib.request
+gx, mode, MARK = os.environ["GX"], os.environ.get("GX_MODE", ""), os.environ["GX_MARK"]
+if os.environ.get("GX_STDIN") == "1":
+    sys.stdin.read()
+p = lambda name: os.path.join(gx, name)
+n = (int(open(p("n")).read()) if os.path.exists(p("n")) else 0) + 1
+open(p("n"), "w").write(str(n))
+a = sys.argv[1:]
+open(p("args.%d" % n), "w", encoding="utf-8").write(json.dumps(a))
+hooks = json.load(open(a[a.index("--settings") + 1], encoding="utf-8")).get("hooks", {}) if "--settings" in a else {}
+tp, pp = os.path.join("loop", "TASKS.md"), os.path.join("loop", "PROGRESS.md")
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]*)\*\*", open(tp, encoding="utf-8").read())
+step = m.group(1) if m else "-"
+sid = "gx-%s-%d" % (mode, n)
+FAIL = "pytest -q tests/ --rootdir=" + MARK
+ERR = "Exit code 127\n/bin/bash: line 1: pytest: command not found\n" + MARK
+
+def hook(ev, tool, inp, **kw):
+    cmd = next((h.get("command", "") for e in hooks.get(ev, []) for h in e.get("hooks", [])
+                if "loop_guard" in h.get("command", "")), "")
+    if not cmd:
+        return ""
+    data = json.dumps(dict(kw, hook_event_name=ev, session_id=sid, cwd=os.getcwd(), tool_name=tool, tool_input=inp))
+    ps = re.fullmatch(r"& '((?:[^']|'')*)' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '((?:[^']|'')*)'", cmd)
+    if ps:
+        exe, script = (g.replace("''", "'") for g in ps.groups())
+        argv, sh = [exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], False
+    else:
+        argv, sh = cmd, True
+    out = subprocess.run(argv, shell=sh, input=data, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+    with open(p("hook.out"), "a", encoding="utf-8", newline="\n") as f:
+        f.write("%d %s %s\n" % (n, ev, out.replace("\n", " ")))
+    return out
+
+def fail():
+    return hook("PostToolUseFailure", "Bash", {"command": FAIL}, error=ERR, is_interrupt=False, tool_use_id="t")
+
+def wait_log(text, secs=30):
+    end = time.time() + secs
+    while time.time() < end:
+        if os.path.exists("loop/loop.log") and text in open("loop/loop.log", encoding="utf-8").read():
+            return True
+        time.sleep(0.2)
+    return False
+
+def web_problems():
+    state = p("webstate.%d" % n)
+    os.makedirs(state, exist_ok=True)
+    srv = subprocess.Popen([sys.executable, "-B", os.path.join(os.environ["GX_KIT"], "web", "loop_web.py"), "--port", "0",
+                            "--root", os.getcwd(), "--pid-file", os.path.join(state, "pid")],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, LOOP_WEB_STATE=state))
+    try:
+        end, port = time.time() + 30, 0
+        while not port and time.time() < end and srv.poll() is None:
+            try:
+                port = int(open(os.path.join(state, "pid")).read().split()[1])
+            except (OSError, IndexError, ValueError):
+                time.sleep(0.1)
+        get = lambda path: urllib.request.urlopen("http://127.0.0.1:%d%s" % (port, path), timeout=20).read().decode("utf-8")
+        root = os.path.realpath(os.getcwd())
+        pid = [x["id"] for x in json.loads(get("/api/platforms")) if os.path.realpath(x["root"]) == root][0]
+        return get("/api/problems?p=%s" % pid)
+    except Exception as e:  # noqa: BLE001 — the check reports it
+        return json.dumps({"error": str(e)})
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(10)
+        except subprocess.TimeoutExpired:
+            srv.kill()
+
+def transcript(calls):
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    if not cfg:
+        return
+    os.makedirs(os.path.join(cfg, "projects", "p"), exist_ok=True)
+    iso = lambda: datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    rows = [{"type": "user", "timestamp": iso(), "message": {"role": "user", "content": "do it " + MARK}},
+            {"type": "assistant", "timestamp": iso(), "message": {"id": "m0", "role": "assistant",
+                                                                  "content": [{"type": "text", "text": "thinking " + MARK}]}}]
+    for i, (cmd, err) in enumerate(calls):
+        rows.append({"type": "assistant", "timestamp": iso(), "message": {"id": "m%d" % (i + 1), "role": "assistant",
+                     "content": [{"type": "tool_use", "id": "t%d" % i, "name": "Bash", "input": {"command": cmd}}]}})
+        res = {"type": "tool_result", "tool_use_id": "t%d" % i, "content": err or ("1 passed " + MARK)}
+        if err:
+            res["is_error"] = True
+        rows.append({"type": "user", "timestamp": iso(), "message": {"role": "user", "content": [res]}})
+        time.sleep(0.05)
+    with open(os.path.join(cfg, "projects", "p", sid + ".jsonl"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in rows))
+
+def result(text):
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": text,
+                      "session_id": sid, "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+    sys.stdout.flush()
+
+if mode == "loop" and n == 1:
+    for i in range(4):
+        fail()
+    wait_log("loop guard: %s looping" % step)
+    r = subprocess.run([sys.executable, "-B", os.path.join(os.environ["GX_KIT"], "engine", "loopkit.py"), "problems", "--json"],
+                       capture_output=True, text=True, encoding="utf-8")
+    open(p("problems.json"), "w", encoding="utf-8").write(r.stdout)
+    open(p("web.json"), "w", encoding="utf-8").write(web_problems())
+    result("no progress")
+    sys.exit(0)
+if mode == "stop" and n == 1:
+    for i in range(1, 13):
+        if '"continue": false' in fail():
+            open(p("ended_at"), "w").write(str(i))
+            break
+    wait_log("loop guard: %s ending the attempt" % step)
+    result("stopped")
+    sys.exit(0)
+if mode == "pit":
+    if n == 1:   # a red-green cycle: run, fail, change, run, fail, change, run, fail, change, run, pass
+        f = os.path.join(os.getcwd(), "src", "calc.py")
+        for i in range(3):
+            hook("PostToolUseFailure", "Bash", {"command": "python3 -m pytest -q tests/test_calc.py"},
+                 error="Exit code 1\nFAILED tests/test_calc.py::test_add - assert 3 == 4\n" + MARK, is_interrupt=False)
+            hook("PostToolUse", "Edit", {"file_path": f, "old_string": "x = %d # %s" % (i, MARK), "new_string": "x = %d # %s" % (i + 1, MARK)},
+                 tool_response={"filePath": f})
+        hook("PostToolUse", "Bash", {"command": "python3 -m pytest -q tests/test_calc.py"},
+             tool_response={"stdout": "1 passed " + MARK, "stderr": "", "interrupted": False})
+    if step == "S004":
+        transcript([("pytest -q tests/", None)])
+    else:
+        transcript([("pytest -q tests/", ERR), ("python3 -m pytest -q tests/", None)])
+
+def git(*args):
+    subprocess.run(["git"] + list(args), stdout=subprocess.DEVNULL, check=True)
+s = open(tp, encoding="utf-8", newline="").read()
+open(tp, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % step, "- [x] **%s**" % step, s, count=1))
+with open(pp, "a", encoding="utf-8", newline="\n") as f:
+    f.write("\n### %s — DONE — now\n- Did: stand-in\n" % step)
+git("add", tp, pp)
+git("commit", "-qm", "feat: %s [%s]" % (step, step), "--", tp, pp)
+result("STEP_DONE " + step)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/gx_claude.py') -Encoding utf8NoBOM
+    $mark = 'PLANTED-MARK-5f2c9e'
+    $nf = Join-Path $PWD 'loop/engine/notify.py'; $keep = [System.IO.File]::ReadAllText($nf)
+    # GxRun <program> <mode> <steps> <variables>: one program, one runner run with a recording notify.py; returns the new log lines
+    function GxRun { param([string]$Prog, [string]$Mode, [int]$Steps, [hashtable]$Vars = @{})
+        $gx = Join-Path $T "gx/$Prog"; New-Item -ItemType Directory -Path $gx -Force | Out-Null
+        $lines = @(1..$Steps | ForEach-Object { "- [ ] **S00$_** {rung:sonnet-high} Step $_. Verify: true" })
+        [System.IO.File]::WriteAllText((Join-Path $T "$Prog.md"), "# Loop tasks - $Prog`n`n## Context loading`n- none`n`n## T1`n`n" + ($lines -join "`n") + "`n")
+        $null = Invoke-KitScript loop/new_program.ps1 $Prog (Join-Path $T "$Prog.md") -NoStart
+        "import os, sys`nwith open(os.environ[`"GX`"] + `"/notify`", `"a`") as f:`n    f.write(`" `".join(sys.argv[1:]) + `"\n`")`n" | Set-Content -LiteralPath $nf -Encoding utf8NoBOM -NoNewline
+        $E = @{ GX = $gx; GX_MODE = $Mode; GX_MARK = $mark; GX_KIT = $Kit; GX_STDIN = '1'; CLAUDE_CONFIG_DIR = (Join-Path $gx 'cfg')
+                LOOP_CLAUDE_BIN = (Join-Path $T 'bin/gx_claude.py'); LOOP_NOTIFY = 'on' }
+        foreach ($k in $Vars.Keys) { $E[$k] = $Vars[$k] }
+        foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$E[$k]) }
+        $n0 = LogLines
+        $p = Start-Process -FilePath $Pwsh -ArgumentList "-NoProfile -NonInteractive -File `"$(Join-Path $PWD 'loop/run_loop.ps1')`"" -RedirectStandardOutput (Join-Path $T "gx-$Prog.out") -NoNewWindow -PassThru
+        $null = $p.Handle
+        if (-not $p.WaitForExit(300000)) { try { $p.Kill($true) } catch { } }
+        foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $(if ($fixed.ContainsKey($k)) { $fixed[$k] } else { $null })) }
+        [System.IO.File]::WriteAllText($nf, $keep)
+        return @(Get-Content -LiteralPath loop/loop.log | Select-Object -Skip $n0)
+    }
+    function GxFile { param([string]$Prog, [string]$Name) $f = Join-Path $T "gx/$Prog/$Name"; if ([System.IO.File]::Exists($f)) { [System.IO.File]::ReadAllText($f) } else { '' } }
+    # GxPy <program> <python condition over prob (loop-kit problems), web (/api/problems), rows (S001 metrics lines), hook (hook.out lines)>: 'ok' or the error
+    function GxPy { param([string]$Prog, [string]$Expr)
+        $code = @'
+import glob, json, os, sys
+gx, prog = sys.argv[1], sys.argv[2]
+rd = lambda n: open(os.path.join(gx, n), encoding="utf-8").read() if os.path.exists(os.path.join(gx, n)) else ""
+ld = lambda s: json.loads(s) if s.strip() else {}
+prob, web = ld(rd("problems.json")), ld(rd("web.json"))
+one = lambda d, i: [x for x in d.get("problems", []) if x.get("id") == i]
+rows = [json.loads(l) for f in glob.glob("loop/archive/*-%s/metrics.jsonl" % prog) for l in open(f, encoding="utf-8") if l.strip()]
+rows = [r for r in rows if r.get("step") == "S001" and not r.get("kind")]
+hook = rd("hook.out").splitlines()
+try:
+    assert (EXPR), (hook, rows)
+    print("ok")
+except Exception as e:
+    print("%s: %s" % (type(e).__name__, e))
+'@
+        return "$(& $Python -B -c $code.Replace('EXPR', $Expr) (Join-Path $T "gx/$Prog") $Prog 2>&1)".Trim()
+    }
+    # 1. A looping attempt (defaults: 3 repeats, 1 nudge, stop off): one redirect; looping in loop-kit problems and the web.
+    $L = GxRun 'gxloop' 'loop' 1
+    $o = GxPy 'gxloop' "len(hook) == 4 and sum('LOOP GUARD: you are repeating yourself' in h for h in hook) == 1 and not [h for h in hook if 'LOOP GUARD STOP' in h or 'continue' in h]"
+    Check 'guardpit: four identical failed runs get exactly one redirect note and no stop note' { $o -ceq 'ok' } { $o }
+    $o = GxPy 'gxloop' "[x.get('severity') for x in one(prob, 'looping:S001')] == ['amber']"
+    Check 'guardpit: the live attempt shows as looping in `loop-kit problems --json` (looping:S001, amber)' { $o -ceq 'ok' } { $o; GxFile 'gxloop' 'problems.json' }
+    $o = GxPy 'gxloop' "len(one(web, 'looping:S001')) == 1"
+    Check 'guardpit: and in the web (/api/problems of loop_web.py on a free port)' { $o -ceq 'ok' } { $o; GxFile 'gxloop' 'web.json' }
+    Check 'guardpit: one looping log line; the retry does the step' {
+        (@($L | Where-Object { $_ -cmatch 'loop guard: S001 looping \(repeat: pytest, 4 times; 1 redirect\)$' }).Count -eq 1) -and
+        (@($L | Where-Object { $_ -cmatch 'step done: S001' }).Count -eq 1) } { $L }
+    # 2. LOOP_GUARD_STOP=on: the stop note at the 4th failure, the end at the 5th; the runner escalates the retry.
+    $L = GxRun 'gxstop' 'stop' 1 @{ LOOP_GUARD_STOP = 'on' }
+    $o = GxPy 'gxstop' "rd('ended_at') == '5' and len(hook) == 5 and 'LOOP GUARD: you are repeating' in hook[2] and 'LOOP GUARD STOP' in hook[3] and '`"continue`": false' in hook[4] and 'loop guard: repeat' in hook[4]"
+    Check 'guardpit: with LOOP_GUARD_STOP=on the hook ends the session at the 5th of 12 planned calls (redirect, stop note, continue:false)' { $o -ceq 'ok' } { $o; GxFile 'gxstop' 'hook.out' }
+    $esc = @($L | ForEach-Object { if ($_ -cmatch 'step S001 not finished on sonnet-high; next attempt escalates to ([a-z0-9-]+)\.$') { $Matches[1] } })
+    Check "guardpit: the runner logs the end, escalates (sonnet-high → $($esc -join ',')) and the retry runs on the stronger rung" {
+        $m, $e = if ($esc.Count -eq 1) { $esc[0] -split '-(?=[^-]+$)' } else { '', '' }
+        (@($L | Where-Object { $_ -cmatch 'loop guard: S001 ending the attempt \(repeat\)' }).Count -eq 1) -and ($esc.Count -eq 1) -and ($esc[0] -cne 'sonnet-high') -and
+        (GxFile 'gxstop' 'args.2').Contains("`"--model`", `"$m`", `"--effort`", `"$e`"") -and (@($L | Where-Object { $_ -cmatch 'step done: S001' }).Count -eq 1) } { $L; GxFile 'gxstop' 'args.2' }
+    $o = GxPy 'gxstop' "len(rows) == 2 and rows[0].get('guard_stop') == 'ended' and rows[0].get('guard_looping') == 1 and rows[0].get('outcome') != 'done'"
+    Check "guardpit: attempt 1's metrics line: guard_stop ended, guard_looping 1, not done" { $o -ceq 'ok' } { $o }
+    # 3. Pitfalls: S001-S003 learn `pytest` not found → `python3 -m pytest`, S004 (pytest runs) drops it; a red-green cycle fires nothing.
+    $L = GxRun 'gxpit' 'pit' 4
+    $ho = @((GxFile 'gxpit' 'hook.out') -split "`n" | Where-Object { $_ })
+    Check 'guardpit: a red-green cycle (fail, edit, fail, edit, fail, edit, pass) gets no hook output and no guard line or field' {
+        ($ho.Count -eq 7) -and (@($ho | Where-Object { $_ -cnotmatch '^1 Post[A-Za-z]* *$' }).Count -eq 0) -and
+        (@($L | Where-Object { $_ -cmatch 'loop guard' }).Count -eq 0) -and
+        -not (@(Get-ChildItem -Path loop/archive -Filter metrics.jsonl -Recurse | Where-Object { $_.DirectoryName -like '*-gxpit' } | Select-String -SimpleMatch 'guard_').Count) } { $ho; $L }
+    $fp = Join-Path $PWD 'loop/knowledge/facts.md'
+    $learned = @($L | Where-Object { $_ -cmatch 'pitfall learned: ' })
+    Check 'guardpit: three attempts learn one pitfall (3 confirmations: gxpit S001/1, S002/1, S003/1), committed in facts.md' {
+        $c = @(git log --format=%H --grep='pitfall learned k-pit-')
+        ($learned.Count -eq 1) -and ($learned[0] -cmatch 'pitfall learned: k-pit-[0-9a-f]{8} — `pytest` not found → `python3 -m pytest` \(3 confirmations: gxpit S001/1, gxpit S002/1, gxpit S003/1\)') -and
+        ($c.Count -eq 1) -and (@(git show "$($c[0]):loop/knowledge/facts.md" | Where-Object { $_ -cmatch '^Learned:' }).Count -eq 1) } { $L; git log -12 --format=%s }
+    Check 'guardpit: the fourth attempt contradicts it: `pitfall dropped: … (contradicted by gxpit S004/1)`, facts.md without it, committed, tree clean' {
+        $a = if ($learned.Count -eq 1 -and $learned[0] -cmatch 'pitfall learned: (k-pit-[0-9a-f]+) ') { $Matches[1] } else { 'none' }
+        $facts = [System.IO.File]::ReadAllText($fp)
+        (@($L | Where-Object { $_.Contains("pitfall dropped: $a — ") -and $_.Contains('(contradicted by gxpit S004/1)') }).Count -eq 1) -and
+        -not $facts.Contains($a) -and ($facts -cnotmatch '(?m)^Learned:') -and (@(git log --format=%s | Where-Object { $_.Contains("pitfall dropped $a") }).Count -eq 1) -and
+        (@(& $Python -B loop/engine/knowledge.py check 2>&1 | Where-Object { "$_" -match 'pit' }).Count -eq 0) -and -not "$(git status --short)" } { $L; git status --short; git log -12 --format=%s }
+    # 4. Privacy: the marker planted in commands, errors, outputs, edits and messages is stored nowhere: not in the loop
+    # (state, metrics, log, knowledge, owner queue, archives), its git history, the notifications or the views.
+    Check 'guardpit: the planted marker appears in no loop file, commit, notification, problems or web answer' {
+        $views = foreach ($f in 'gxloop/problems.json', 'gxloop/web.json', 'gxloop/notify', 'gxstop/notify') { GxFile ($f -split '/')[0] ($f -split '/')[1] }
+        (GxFile 'gxpit' 'cfg/projects/p/gx-pit-1.jsonl').Contains($mark) -and
+        (@(Get-ChildItem -LiteralPath loop -Recurse -File | Select-String -SimpleMatch $mark -List).Count -eq 0) -and
+        -not ("$(git log -p --all)").Contains($mark) -and -not ($views -join "`n").Contains($mark) } {
+        Get-ChildItem -LiteralPath loop -Recurse -File | Select-String -SimpleMatch $mark -List | Select-Object -First 5 | ForEach-Object { $_.Path } }
+  }
+  'gates' {
+    # kit 4.7 (S002, OWNER-UX 6.4; the twin of selftest.sh section gates): stage gates in run_loop.ps1 with a stand-in
+    # claude, one program per strategy in the same repository. Each program: S001, the gate S002 (Q1 affects S003),
+    # S003, S004 (independent), S005 (barrier); no session ever runs S002. wait-then-default: a helper moves the default
+    # time to the past once the runner waits (wait kind gate); wait: a helper answers with gates.py answer; continue:
+    # S004 runs as a skip-ahead step and answers the gate. new_program.ps1 refuses gate steps on a loop older than 4.7.
+    BaseRepo -Ready
+    @'
+import json, os, re, subprocess, sys
+DN = subprocess.DEVNULL
+prompt = sys.stdin.read() if sys.stdin is not None and not sys.stdin.isatty() else ""
+tp, pp = os.path.join("loop", "TASKS.md"), os.path.join("loop", "PROGRESS.md")
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]*)\*\*", open(tp, encoding="utf-8").read())
+step = os.environ.get("LOOP_STEP_ID") or (m.group(1) if m else "-")
+gt = os.environ["GT"]
+open(gt, "a").write(step + "\n")
+if ("Skip-ahead: this session does step %s; steps S003, S005 wait for answers at stage gate S002 and are not yours." % step) in prompt:
+    open(gt + ".skip", "a").write(step + "\n")
+if step == "S004" and os.environ.get("GT_ANSWER"):
+    subprocess.run([sys.executable, "-B", os.path.join("loop", "engine", "gates.py"), "answer", "--tasks", tp, "--step", "S002",
+                    "Q1=2", "--source", "chat"], stdout=DN, stderr=DN)
+s = open(tp, encoding="utf-8", newline="").read()
+if step == "S003":
+    open(gt + ".s3", "w", encoding="utf-8").write(s.split("**S003**", 1)[1].split("\n- [", 1)[0])
+open(tp, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % step, "- [x] **%s**" % step, s, count=1))
+with open(pp, "a", encoding="utf-8", newline="\n") as f:
+    f.write("\n### %s — DONE — now\n- Did: stand-in\n" % step)
+subprocess.run(["git", "add", tp, pp], stdout=DN, check=True)
+subprocess.run(["git", "commit", "-qm", "feat: %s [%s]" % (step, step), "--", tp, pp], stdout=DN, check=True)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": "STEP_DONE " + step,
+                  "session_id": "sess-gt", "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/gt_claude.py') -Encoding utf8NoBOM
+    @'
+import json, os, subprocess, sys, time
+mode, out = sys.argv[1], sys.argv[2]
+st, wf = os.path.join("loop", ".state", "gates", "S002.json"), os.path.join("loop", ".state", "wait")
+end = time.time() + 90
+w = ""
+while time.time() < end:
+    try:
+        w = open(wf, encoding="utf-8").read()
+    except OSError:
+        w = ""
+    if os.path.exists(st) and "kind=gate" in w:
+        break
+    time.sleep(0.2)
+open(out, "w", encoding="utf-8").write(w)
+if mode == "default":
+    d = json.load(open(st, encoding="utf-8")); d["default_at"] = int(time.time()) - 1
+    with open(st + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(d, f)
+    os.replace(st + ".tmp", st)
+elif mode == "answer":
+    subprocess.run([sys.executable, "-B", os.path.join("loop", "engine", "gates.py"), "answer", "--tasks", os.path.join("loop", "TASKS.md"),
+                    "--step", "S002", "Q1=2", "--source", "cli"], check=False)
+'@ | Set-Content -LiteralPath (Join-Path $T 'gt_help.py') -Encoding utf8NoBOM
+    $em = [char]0x2014; $md = [char]0xB7; $Tf = $T -replace '\\', '/'
+    [System.IO.File]::WriteAllText((Join-Path $PWD 'loop/KIT_VERSION'), "4.7.0`n"); git commit -qm kit -- loop/KIT_VERSION | Out-Null
+    function GtProg { param([string]$Slug, [string]$Strategy)
+        $txt = "# Loop tasks - $Slug`n`nGate strategy: $Strategy`nGate timeout: 1h`n`n## Context loading`n- none`n`n## T1`n`n- [ ] **S001** {rung:opus-high} First. Verify: true`n" +
+            "- [ ] **S002** {gate} Stage gate for T1.`n  - Q1: Which database? | options: SQLite (recommended) / PostgreSQL | affects: S003`n" +
+            "- [ ] **S003** {rung:opus-high after:S001} Store. Verify: true`n- [ ] **S004** {rung:opus-high after:S001} Independent. Verify: true`n- [ ] **S005** {rung:opus-high} Record. Verify: true`n"
+        $f = Join-Path $T "$Slug.md"; [System.IO.File]::WriteAllText($f, $txt); return $f
+    }
+    function GtRun { param([string]$Slug, [string]$Strategy, [string]$Help, [hashtable]$Extra = @{})
+        $r = Invoke-KitScript loop/new_program.ps1 $Slug (GtProg $Slug $Strategy) -NoStart
+        $script:GtNp = "$($r.Out)"
+        $n0 = LogLines; $hp = $null
+        if ($Help) { $hp = Start-Process -FilePath $Python -ArgumentList @('-B', (Join-Path $T 'gt_help.py'), $Help, "$Tf/$Slug.wait") -WorkingDirectory $PWD -NoNewWindow -PassThru }
+        $E = @{ GT = "$Tf/$Slug.order"; LOOP_CLAUDE_BIN = (Join-Path $T 'bin/gt_claude.py') } + $Extra
+        foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$E[$k]) }
+        $p = Start-Process -FilePath $Pwsh -ArgumentList "-NoProfile -NonInteractive -File `"$(Join-Path $PWD 'loop/run_loop.ps1')`"" -RedirectStandardOutput (Join-Path $T "$Slug.out") -NoNewWindow -PassThru
+        $null = $p.Handle
+        $script:GtRc = if ($p.WaitForExit(240000)) { $p.ExitCode } else { try { $p.Kill($true) } catch { }; -1 }
+        if ($hp) { [void]$hp.WaitForExit(30000) }
+        foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $null) }
+        $env:LOOP_CLAUDE_BIN = $fixed.LOOP_CLAUDE_BIN
+        $script:GtL = @(Get-Content -LiteralPath loop/loop.log | Select-Object -Skip $n0)
+        $d = @(Get-ChildItem loop/archive -Directory -Filter "*-$Slug" -ErrorAction SilentlyContinue); $script:GtA = if ($d.Count) { $d[0].FullName } else { Join-Path $PWD 'loop' }
+    }
+    function GtText { param([string]$P) if (Test-Path -LiteralPath $P) { (@(Get-Content -LiteralPath $P) -join ' ') } else { '' } }
+    function GtHas { param([string]$Re) @($script:GtL | Where-Object { $_ -cmatch $Re }).Count -eq 1 }
+    # -- new_program.ps1 refuses gates on an older loop
+    [System.IO.File]::WriteAllText((Join-Path $PWD 'loop/KIT_VERSION'), "4.6.0`n")
+    $r = Invoke-KitScript loop/new_program.ps1 gtold (GtProg 'gtold' 'wait') -NoStart
+    git checkout -q -- loop/KIT_VERSION
+    Check 'gates: new_program.ps1 refuses gate steps on a loop older than 4.7 (exit 65)' {
+        ($r.Code -eq 65) -and ("$($r.Out)" -match 'need loop kit 4\.7 or newer; this loop has 4\.6\.0') -and -not (Test-Path -LiteralPath loop/TASKS.md) } { $r.Code; $r.Out }
+    # -- wait-then-default (with a recording stand-in for loop/engine/notify.py)
+    $nf = Join-Path $PWD 'loop/engine/notify.py'; $keep = [System.IO.File]::ReadAllText($nf)
+    "import os, sys`nwith open(os.environ[`"GT_NOTIFY`"], `"a`") as f:`n    f.write(`" `".join(sys.argv[1:]) + `"\n`")`n" | Set-Content -LiteralPath $nf -Encoding utf8NoBOM -NoNewline
+    $calls = Join-Path $T 'gt.notify'; [System.IO.File]::WriteAllText($calls, '')
+    GtRun 'gtd' 'wait-then-default' 'default' @{ GT_NOTIFY = $calls; LOOP_NOTIFY = 'on' }
+    for ($i = 0; $i -lt 50; $i++) { if ((Get-Content -Raw -LiteralPath $calls) -match '--event gate_default') { break }; Start-Sleep -Milliseconds 200 }
+    [System.IO.File]::WriteAllText($nf, $keep)
+    Check "gates: wait-then-default: no session for S002, order S001 S003 S004 S005; the runner waited with kind=gate (rc=$GtRc)" {
+        ($GtRc -eq 0) -and ((GtText "$T/gtd.order") -ceq 'S001 S003 S004 S005') -and ((Get-Content -Raw -LiteralPath "$T/gtd.wait") -cmatch '(?m)^kind=gate\r?$') -and
+        ((Get-Content -Raw -LiteralPath "$T/gtd.wait") -cmatch '(?m)^reason=waiting for answers to stage gate S002\r?$') } { $GtNp; $GtL; GtText "$T/gtd.order" }
+    Check 'gates: wait-then-default: log gate open / gate default taken, commits, note under S003, owner-queue lines, metrics kind=gate' {
+        $q = [System.IO.File]::ReadAllText((Join-Path $PWD 'loop/OWNER_QUEUE.md'))
+        (GtHas "gate open: S002 $em 1 question \(wait-then-default; default at [0-9]{2}:[0-9]{2} UTC\); affects S003$") -and (GtHas "gate default taken: S002 $em after 1h; Q1=SQLite$") -and
+        (@(git log --format=%s) -ccontains 'chore(loop): gate S002 open') -and (@(git log --format=%s) -ccontains 'chore(loop): gate S002 default taken') -and
+        ((Get-Content -Raw -LiteralPath "$T/gtd.order.s3") -cmatch '(?m)^  - Note from owner \(gate S002, default taken after 1h\): Which database\? = SQLite\r?$') -and
+        $q.Contains("stage gate S002 (T1): 1 question $md gtd S002") -and $q.Contains("Which database? = SQLite (default after 1h) $md gtd S002") -and
+        ((Get-Content -Raw -LiteralPath "$GtA/PROGRESS.md") -cmatch "(?m)^### S002 $em DONE $em ") -and ((Get-Content -Raw -LiteralPath "$GtA/metrics.jsonl") -match '"kind": "gate"') -and (IsClean) } { $GtL; Get-Content -LiteralPath loop/OWNER_QUEUE.md; git status --short }
+    Check 'gates: wait-then-default: notify events gate_open and gate_default' {
+        $c = Get-Content -Raw -LiteralPath $calls
+        ($c -cmatch '(?m)emit --event gate_open --program gtd --step S002 --until [0-9]+ --detail 1 question\r?$') -and ($c -cmatch '(?m)emit --event gate_default --program gtd --step S002 --detail Q1=SQLite\r?$') } { Get-Content -LiteralPath $calls }
+    # -- wait
+    GtRun 'gtw' 'wait' 'answer'
+    Check "gates: wait: held with kind=gate and no default time until answered; gate answered line, commit, note; order S001 S003 S004 S005 (rc=$GtRc)" {
+        $w = Get-Content -Raw -LiteralPath "$T/gtw.wait"
+        ($GtRc -eq 0) -and ((GtText "$T/gtw.order") -ceq 'S001 S003 S004 S005') -and ($w -cmatch '(?m)^kind=gate\r?$') -and ($w -cmatch '(?m)^until=0\r?$') -and
+        (GtHas "gate open: S002 $em 1 question \(wait\); affects S003$") -and (GtHas "gate answered: S002 $em Q1=PostgreSQL \(by cli\)$") -and
+        (@(git log --format=%s) -ccontains 'chore(loop): gate S002 answered') -and
+        ((Get-Content -Raw -LiteralPath "$T/gtw.order.s3") -cmatch '(?m)^  - Note from owner \(gate S002\): Which database\? = PostgreSQL\r?$') -and (IsClean) } { $GtNp; $GtL; Get-Content -LiteralPath "$T/gtw.wait" -ErrorAction SilentlyContinue }
+    # -- continue
+    GtRun 'gtc' 'continue' '' @{ GT_ANSWER = '1' }
+    Check "gates: continue: S004 runs as skip-ahead with the gate clause while S003, S005 are held; the answer is applied, then S003, S005 (rc=$GtRc)" {
+        ($GtRc -eq 0) -and ((GtText "$T/gtc.order") -ceq 'S001 S004 S003 S005') -and ((GtText "$T/gtc.order.skip") -ceq 'S004') -and
+        (GtHas "gate open: S002 $em 1 question \(continue\); affects S003$") -and (GtHas 'gate held: S003, S005 wait for S002 \(continue\); next: S004$') -and
+        (GtHas "gate answered: S002 $em Q1=PostgreSQL \(by chat\)$") -and -not @($GtL | Where-Object { $_ -match 'nothing else to run' }).Count -and
+        ((Get-Content -Raw -LiteralPath "$T/gtc.order.s3") -cmatch '(?m)^  - Note from owner \(gate S002\): Which database\? = PostgreSQL\r?$') -and
+        ([System.IO.File]::ReadAllText((Join-Path $PWD 'loop/OWNER_QUEUE.md')).Contains('meanwhile: steps that do not need the answers run; held: S003, S005')) -and (IsClean) } { $GtNp; $GtL; GtText "$T/gtc.order" }
+    # -- continue at LOOP_PARALLEL=2 (review S009, 4.7 S009b; the twin of the selftest.sh case): S001 and S003 (par)
+    # run on workers while the gate S002 is open; S004 (par, its only affected step) is held. The gate never gets a
+    # worker. Once both have finished and the runner waits (kind gate), a helper answers with `controls.py gate answer`;
+    # then S004 runs, with the note.
+    @'
+import json, os, re, subprocess, sys, time
+DN = subprocess.DEVNULL
+if sys.stdin is not None and not sys.stdin.isatty():
+    sys.stdin.read()
+tp, pp = os.path.join("loop", "TASKS.md"), os.path.join("loop", "PROGRESS.md")
+s = open(tp, encoding="utf-8", newline="").read()
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]*)\*\*", s)
+step = os.environ.get("LOOP_STEP_ID") or (m.group(1) if m else "-")
+gp, main = os.environ["GP"], os.environ["GP_MAIN"]
+open(gp, "a").write(step + "\n")
+if step == "S004":
+    open(gp + ".s4", "w", encoding="utf-8").write(s.split("**S004**", 1)[1].split("\n- [", 1)[0])
+def git(*a):
+    subprocess.run(["git"] + list(a), stdout=DN, check=True)
+if os.environ.get("LOOP_PARALLEL_WORKER") == "1":
+    wt = os.path.join(main, "loop", ".worktrees", step)
+    open(gp + ".wt", "a").write("%s %s\n" % (step, "wt" if os.path.isdir(wt) and os.path.samefile(os.getcwd(), wt) else os.getcwd()))
+    time.sleep(2)
+    f = "out-%s.txt" % step
+    open(f, "w").write(step + "\n"); git("add", f); git("commit", "-qm", "feat: %s [%s]" % (step, step), "--", f)
+    hd = os.path.join("loop", ".state", "handoff"); os.makedirs(hd, exist_ok=True)
+    with open(os.path.join(hd, step + ".md"), "w", encoding="utf-8", newline="\n") as h:
+        h.write("status: DONE\nmarker: STEP_DONE %s\n--- progress\n### %s — DONE — 2026-12-07 10:00 UTC\n- Did: stand-in\n- Verified: true\n"
+                "- Commit: see git log\n- Handoff: none\n" % (step, step))
+else:
+    open(tp, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % step, "- [x] **%s**" % step, s, count=1))
+    with open(pp, "a", encoding="utf-8", newline="\n") as h:
+        h.write("\n### %s — DONE — now\n- Did: stand-in\n" % step)
+    git("add", tp, pp); git("commit", "-qm", "feat: %s [%s]" % (step, step), "--", tp, pp)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": "STEP_DONE " + step,
+                  "session_id": "sess-gp", "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/gp_claude.py') -Encoding utf8NoBOM
+    @'
+import os, subprocess, sys, time
+order, out = sys.argv[1], sys.argv[2]
+end = time.time() + 90
+w, o = "", []
+while time.time() < end:
+    try:
+        w, o = open(os.path.join("loop", ".state", "wait"), encoding="utf-8").read(), open(order).read().split()
+    except OSError:
+        w, o = "", []
+    if "kind=gate" in w and "S001" in o and "S003" in o:
+        break
+    time.sleep(0.2)
+open(out, "w", encoding="utf-8").write(" ".join(o) + "\n" + w)
+with open(out + ".ans", "w", encoding="utf-8") as f:
+    subprocess.run([sys.executable, "-B", os.path.join("loop", "controls.py"), "gate", "answer", "S002", "Q1=2"], stdout=f, stderr=subprocess.STDOUT, check=False)
+'@ | Set-Content -LiteralPath (Join-Path $T 'gp_help.py') -Encoding utf8NoBOM
+    $txt = "# Loop tasks - gp`n`nGate strategy: continue`nGate timeout: 1h`n`n## Context loading`n- none`n`n## T1`n`n- [ ] **S001** {rung:opus-high par} One. Verify: true`n" +
+        "- [ ] **S002** {gate} Stage gate for T1.`n  - Q1: Which database? | options: SQLite (recommended) / PostgreSQL | affects: S004`n" +
+        "- [ ] **S003** {rung:opus-high par} Independent. Verify: true`n- [ ] **S004** {rung:opus-high par} Store. Verify: true`n"
+    [System.IO.File]::WriteAllText((Join-Path $T 'gp.md'), $txt)
+    $r = Invoke-KitScript loop/new_program.ps1 gp (Join-Path $T 'gp.md') -NoStart; $GtNp = "$($r.Out)"
+    $n0 = LogLines
+    $hp = Start-Process -FilePath $Python -ArgumentList @('-B', (Join-Path $T 'gp_help.py'), "$Tf/gp.order", "$Tf/gp.snap") -WorkingDirectory $PWD -NoNewWindow -PassThru
+    $E = @{ GP = "$Tf/gp.order"; GP_MAIN = (Get-Location).Path; LOOP_PARALLEL = '2'; LOOP_CLAUDE_BIN = (Join-Path $T 'bin/gp_claude.py') }
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$E[$k]) }
+    $p = Start-Process -FilePath $Pwsh -ArgumentList "-NoProfile -NonInteractive -File `"$(Join-Path $PWD 'loop/run_loop.ps1')`"" -RedirectStandardOutput (Join-Path $T 'gp.out') -NoNewWindow -PassThru
+    $null = $p.Handle
+    $GtRc = if ($p.WaitForExit(240000)) { $p.ExitCode } else { try { $p.Kill($true) } catch { }; -1 }
+    [void]$hp.WaitForExit(30000)
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $null) }
+    $env:LOOP_CLAUDE_BIN = $fixed.LOOP_CLAUDE_BIN
+    $script:GtL = @(Get-Content -LiteralPath loop/loop.log | Select-Object -Skip $n0)
+    $d = @(Get-ChildItem loop/archive -Directory -Filter '*-gp' -ErrorAction SilentlyContinue); $GtA = if ($d.Count) { $d[0].FullName } else { Join-Path $PWD 'loop' }
+    Check "gates: parallel continue: S001 and S003 on workers while the gate is open, S004 held until the answer, then run; the gate never dispatched (rc=$GtRc)" {
+        $snap = @(Get-Content -LiteralPath "$T/gp.snap" -ErrorAction SilentlyContinue); $wt = @(Get-Content -LiteralPath "$T/gp.order.wt" -ErrorAction SilentlyContinue)
+        ($GtRc -eq 0) -and ($snap.Count -ge 2) -and ((@($snap[0] -split ' ' | Sort-Object) -join ' ') -ceq 'S001 S003') -and ($snap -ccontains 'kind=gate') -and
+        ((@(Get-Content -LiteralPath "$T/gp.order" | Select-Object -Skip 2) -join ' ') -ceq 'S004') -and ($wt -ccontains 'S001 wt') -and ($wt -ccontains 'S003 wt') -and
+        (@($GtL | Where-Object { $_ -cmatch 'dispatch: S001 → w[12] ' }).Count -eq 1) -and (@($GtL | Where-Object { $_ -cmatch 'dispatch: S003 → w[12] ' }).Count -eq 1) -and
+        -not @($GtL | Where-Object { $_ -cmatch 'dispatch: S002' }).Count } { $GtNp; $GtL; GtText "$T/gp.order"; GtText "$T/gp.snap"; GtText "$T/gp.order.wt" }
+    Check 'gates: parallel continue: gate open, answered by controls.py gate answer, the note under S004, S004 dispatched after the answer; clean tree' {
+        $keys = @($GtL | ForEach-Object { if ($_ -cmatch '^\[[^]]*\] (gate open|gate answered|dispatch: S00[0-9])') { $Matches[1] } }) -join '|'
+        (GtHas "gate open: S002 $em 1 question \(continue\); affects S004$") -and (GtHas "gate answered: S002 $em Q1=PostgreSQL \(by cli\)$") -and
+        ($keys -ceq 'gate open|dispatch: S001|dispatch: S003|gate answered|dispatch: S004' -or $keys -ceq 'gate open|dispatch: S003|dispatch: S001|gate answered|dispatch: S004') -and
+        ((GtText "$T/gp.snap.ans") -match 'gate-answer S002') -and (@(git log --format=%s) -ccontains 'chore(loop): gate S002 answered') -and
+        ((Get-Content -Raw -LiteralPath "$T/gp.order.s4") -cmatch '(?m)^  - Note from owner \(gate S002\): Which database\? = PostgreSQL\r?$') -and
+        ((Get-Content -Raw -LiteralPath (Join-Path $GtA 'TASKS.md')) -cmatch '(?m)^- \[x\] \*\*S004\*\*') -and (IsClean) } {
+        "keys: $(@($GtL | ForEach-Object { if ($_ -cmatch '^\[[^]]*\] (gate open|gate answered|dispatch: S00[0-9])') { $Matches[1] } }) -join '|')"; $GtL; GtText "$T/gp.snap.ans"; GtText "$T/gp.order.s4"; git status --short }
   }
   'brief' {
     # kit 4.2 (S030, FEATURES 15.2-15.3; the twin of selftest.sh section brief). Program bp (brief, two topics) is

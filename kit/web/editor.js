@@ -10,11 +10,13 @@
 })(typeof window !== "undefined" ? window : this, function (win) {
   "use strict";
   var ID_RE = /^S([0-9]+)([a-z0-9]*)$/, SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
-  var TAG_FIELDS = { rung: 1, est: 1, tok: 1, par: 1, after: 1 };
+  var TAG_FIELDS = { rung: 1, est: 1, tok: 1, tests: 1, par: 1, after: 1 };
+  // OWNER-UX § 6n.1 (4.7 S008c): the step's {tests:…} level ("" = none: the platform's LOOP_TESTS decides)
+  var TESTS_LEVELS = ["full", "smart", "changed", "fast", "off"];
 
   // ---------- pure helpers (tested under node --test) ----------
   function newStep(id) {
-    return { id: id, mark: " ", text: "", rung: "", est: "", tok: "", est_auto: false, tok_auto: false, par: false,
+    return { id: id, mark: " ", text: "", rung: "", est: "", tok: "", tests: "", est_auto: false, tok_auto: false, par: false,
       after: [], files: "", verify: "", tag_raw: "", notes: [] };
   }
   function blankDraft() {
@@ -41,7 +43,7 @@
   // The same text as engine/common.py draft_step_line / draft_render (the server renders what is submitted).
   function tagWords(st) {
     var w = [];
-    ["rung", "est", "tok"].forEach(function (k) { if (st[k]) w.push(k + ":" + st[k]); });
+    ["rung", "est", "tok", "tests"].forEach(function (k) { if (st[k]) w.push(k + ":" + st[k]); });
     if (st.after && st.after.length) w.push("after:" + st.after.join(","));
     if (st.par) w.push("par");
     return w;
@@ -357,7 +359,7 @@
   // ⓘ tips on the editor's fields (OWNER-UX § 6b, 4.6 S002): the page records of tips.js, keyed by field
   var FIELD_TIPS = { "Title": "field:title", "Slug": "field:slug", "Section": "field:section", "Context": "field:context",
     "Step": "field:step", "est": "field:est", "tok": "field:tok", "Files": "field:files", "Verify": "field:verify",
-    "Add note": "field:note", "Rung": "field:rung", "after:": "field:after", "par": "field:par" };
+    "Add note": "field:note", "Rung": "field:rung", "tests": "field:tests", "after:": "field:after", "par": "field:par" };
   function fieldTip(after, label, into) {
     var LT = window.LoopTips, key = FIELD_TIPS[label];
     if (LT && key) LT.attach(after, label.replace(/:$/, ""), function () { return LT.lookup(key); }, into ? { into: into, id: key } : { id: key });
@@ -531,6 +533,14 @@
       var c = { st: st, card: li, estOut: estOut };
       c.estIn = input(row, "est", st.est, function (v) { setField(st, "est", v.trim()); }, { max: 20, cls: "ed-num", ph: "auto" });
       c.tokIn = input(row, "tok", st.tok, function (v) { setField(st, "tok", v.trim()); }, { max: 20, cls: "ed-num", ph: "auto" });
+      var tl = el("label", "ed-field"), tlab = el("span", "field-label", "tests"); tl.appendChild(tlab); fieldTip(tlab, "tests");
+      var ts = el("select"), tlv = TESTS_LEVELS.slice();
+      if (st.tests && tlv.indexOf(st.tests) < 0) tlv.push(st.tests);
+      var t0 = el("option", null, "(platform setting)"); t0.value = ""; ts.appendChild(t0);
+      tlv.forEach(function (v) { var o = el("option", null, v); o.value = v; ts.appendChild(o); });
+      ts.value = st.tests || ""; ts.className = "ed-tests";
+      ts.addEventListener("change", function () { setField(st, "tests", ts.value); changed(); });
+      tl.appendChild(ts); row.appendChild(tl);
       var pl = el("label", "ed-check"), pc = el("input"); pc.type = "checkbox"; pc.checked = !!st.par;
       pc.addEventListener("change", function () { setField(st, "par", pc.checked); changed(); });
       pl.appendChild(pc); pl.appendChild(doc.createTextNode(" par")); row.appendChild(pl); fieldTip(null, "par", pl);

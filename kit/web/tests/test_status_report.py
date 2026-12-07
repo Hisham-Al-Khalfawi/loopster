@@ -109,5 +109,38 @@ class StatusReport(unittest.TestCase):
             self.assertTrue(want in text, want)
 
 
+class GuardMarks(unittest.TestCase):
+    """FEATURES § 18.3 (4.7 S018): a `guard <trigger>` mark on a Done steps row whose attempts fired, and the
+    `looping` problem in the Problems section and the step labels of `--steps`."""
+
+    def test_done_row_mark_and_looping_label(self):
+        with tempfile.TemporaryDirectory() as d:
+            loop = Path(d) / "loop"
+            loop.mkdir()
+            (loop / "TASKS.md").write_text(
+                "<!-- program: %s -->\n# Loop tasks\n\n## T1 — Guard\n\n"
+                "- [x] **S001** {rung:opus-high est:10m tok:2M} First: x.\n"
+                "- [ ] **S002** {rung:opus-high est:10m tok:2M} Second: y.\n" % PROG, encoding="utf-8")
+            base = {"program": PROG, "rung": "opus-high", "started": 1796544000, "ended": 1796544600, "secs": 600}
+            recs = [dict(base, step="S001", attempt=1, outcome="incomplete", guard_nudges=1, guard_trigger="flip",
+                         guard_looping=1),
+                    dict(base, step="S001", attempt=2, outcome="done"),
+                    dict(base, step="S002", attempt=1, outcome="incomplete", guard_nudges=1, guard_trigger="repeat",
+                         guard_looping=1)]
+            (loop / "metrics.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
+            (loop / "loop.log").write_text("[2026-12-06 08:00:00 UTC] active program: %s\n" % PROG)
+            (loop / "PROGRESS.md").write_text("# Loop progress log\n", encoding="utf-8")
+            p = run(loop, "--json")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual([x.get("guard") for x in json.loads(p.stdout)["done_steps"]], ["flip"])
+            p = run(loop)
+            row = next(ln for ln in p.stdout.splitlines() if ln.startswith("| S001 |"))
+            self.assertIn("done guard flip", row)
+            self.assertIn("S002 looping", p.stdout)
+            p = run(loop, "--steps")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("looping", next(ln for ln in p.stdout.splitlines() if "S002" in ln))
+
+
 if __name__ == "__main__":
     unittest.main()

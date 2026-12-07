@@ -179,7 +179,7 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 
 ## Settings
 
-80 settings in 10 groups. **Applies** says when a change takes effect; **Web** names the panel of the Controls drawer that edits the key (every key is also in the drawer's **All settings** table).
+93 settings in 10 groups. **Applies** says when a change takes effect; **Web** names the panel of the Controls drawer that edits the key (every key is also in the drawer's **All settings** table).
 
 ### Time
 
@@ -202,6 +202,9 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 | `LOOP_ACTIVITY_KEEP_DAYS` | How many days the kept work stream of each attempt stays for the step work view and the Live screen; 0 keeps every stream. Caution: A removed stream cannot be replayed again; its summary and the step's commits stay. With 0 the streams grow without limit (each one capped by LOOP_ACTIVITY_MAX_MB). | int | 0–3650 | `30` | 4.5 | next attempt | All settings (read only) |
 | `LOOP_LIVE_VIEW` | Whether the web page offers the Live screen: the running step's session as it happens, and a screen button on every step that shows its whole session. Caution: The screen needs a token that holds the Live screen permission; secrets in the stream are masked. | enum | `off`, `on` | `off` | 4.5 | next attempt | All settings (read only) |
 | `LOOP_LIVE_PARTIAL` | Whether workers send their text word by word (partial messages), so the Live screen shows it as it is written. Caution: Other agents ignore it. | enum | `off`, `on` | `off` | 4.5 | attempt start | All settings (read only) |
+| `LOOP_QUESTIONS` | When Claude asks you the planning questions of a new program: all before it starts, or the questions of each stage when the loop reaches that stage. | enum | `upfront`, `gates` | `upfront` | 4.7 | next program | All settings (read only) |
+| `LOOP_GATE_STRATEGY` | What the loop does while a stage's questions are open: wait and then take the recommended answers, wait as long as it takes, or keep running the steps that do not depend on the answers. Caution: With continue, the steps that need the answers wait; when nothing else is left the loop takes the recommended answers after LOOP_GATE_TIMEOUT. | enum | `wait-then-default`, `wait`, `continue` | `wait-then-default` | 4.7 | next attempt | All settings (read only) |
+| `LOOP_GATE_TIMEOUT` | How long the loop waits for your answers before it takes the recommended ones (only with wait-then-default). Caution: The recommended answer is used for real work; you can still change it before the affected steps start. | duration | 1m–720h | `12h` | 4.7 | next attempt | All settings (read only) |
 
 ### Models
 
@@ -260,6 +263,16 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 | `LOOP_WORKER_PLUGINS_DROP` | Plugins (the name before `@`) that lean workers start without. | names | — | empty | 3.1 | next attempt | Worker settings |
 | `LOOP_BRIEF` | Whether workers read the program's brief (1) instead of the full rules and context files (0). Caution: With 0 every step reads more, which costs more tokens. | bool | `0`, `1` | `1` | 4.2 | next attempt | Worker settings |
 | `LOOP_KNOWLEDGE` | Whether the project's knowledge files under loop/knowledge/ are used and kept current (1) or left alone (0). | bool | `0`, `1` | `1` | 4.2 | next attempt | Worker settings |
+| `LOOP_TESTS` | Which tests workers run in each step: every suite, the fast suites plus the slow ones the step's changes touch, only the tests for what the step changed, only the fast suites, or none. Caution: fast and off let defects through until a review or release step runs the tests; the status table and Settings show them in amber. | enum | `full`, `smart`, `changed`, `fast`, `off` | `smart` | 4.7 | next attempt | Worker settings |
+| `LOOP_TESTS_AT_REVIEW` | Which tests review and release steps run (steps that may insert follow-up steps, and the steps of a release section). Caution: off means nothing in the loop runs the full suites. | enum | `full`, `smart`, `changed`, `fast`, `off` | `full` | 4.7 | next attempt | Worker settings |
+| `LOOP_TESTS_FINAL` | Whether new programs get a "Full test" step that runs every test suite in full before their docs or release steps (at the end when they have none): never, in every program, or only in a program handed to the loop while no other program waits in the queue (the last of a build). Caution: Adds one step per program (build: per build), which costs time and tokens; failures it finds become fix steps after it. | enum | `off`, `program`, `build` | `off` | 4.7 | next program | Worker settings |
+| `LOOP_TESTS_FINAL_RUNG` | The model and effort of the "Full test" step. | rung | a ladder rung | `opus-high` | 4.7 | next program | Worker settings |
+| `LOOP_PITFALLS` | Whether the loop learns pitfalls: a command that failed the same way in 3 attempts, paired with what worked instead, is written into loop/knowledge/facts.md so later workers read it first. Caution: Rule-based, no model call. A contradiction (the failing command works later) removes a pitfall on its own. | enum | `on`, `off` | `on` | 4.7 | next attempt | Worker settings |
+| `LOOP_PITFALLS_PROPOSE` | Whether review steps are asked to propose pitfalls the rules did not pair with a fix (at most 3 per review, through `loop-kit pitfalls propose`). Caution: Costs tokens at each review step. | bool | `0`, `1` | `0` | 4.7 | next attempt | Worker settings |
+| `LOOP_GUARD` | Whether each worker gets the in-session loop guard: a hook that notices when the worker repeats the same failing command, edits a file back and forth, or fails call after call, and tells it once to stop and try another way. Caution: Rule-based, no model call; it stores only counts and short signatures, never commands or output. | bool | `0`, `1` | `1` | 4.7 | next attempt | Worker settings |
+| `LOOP_GUARD_REPEATS` | How many times the same thing must happen before the loop guard speaks: the same command failing the same way, or the same file edited back and forth (twice this many failed calls in a row also count). | int | 2–20 | `3` | 4.7 | next attempt | Worker settings |
+| `LOOP_GUARD_NUDGES` | How many redirect notes the loop guard gives in one attempt before it counts the attempt as looping. | int | 0–5 | `1` | 4.7 | next attempt | Worker settings |
+| `LOOP_GUARD_STOP` | Whether a looping attempt ends early: the worker is told to hand off, and the session ends 8 tool calls later, so the runner retries the step one rung stronger instead of waiting for the safety cap. Caution: An ended attempt counts as unfinished, like any other. | enum | `off`, `on` | `off` | 4.7 | next attempt | Worker settings |
 
 ### Safety
 
@@ -297,7 +310,7 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 |---|---|---|---|---|---|---|---|
 | `LOOP_NOTIFY` | Whether this project's events are sent to your notification channels. Caution: Messages leave this computer; LOOP_NOTIFY_DETAIL=full also sends step titles. | enum | `off`, `on` | `off` | 4.1 | next attempt | Notifications settings |
 | `LOOP_NOTIFY_CHANNELS` | Which notification channels to use; empty means every channel set up on this machine. | names | — | empty | 4.1 | next attempt | Notifications settings |
-| `LOOP_NOTIFY_EVENTS` | Which events send a message. | names | — | `program_done all_done stuck deferred owner_queue env_fault runner_stopped blocked waiting_blocked` | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY_EVENTS` | Which events send a message. | names | — | `program_done all_done stuck deferred owner_queue env_fault runner_stopped blocked waiting_blocked gate_open gate_default owner_action signin_expiring looping` | 4.1 | next attempt | Notifications settings |
 | `LOOP_NOTIFY_DETAIL` | How much a message says: `ids` only ids and counts, `full` also the step title and the reason. Caution: `full` sends project text to the channel's service. | enum | `ids`, `full` | `ids` | 4.1 | next attempt | Notifications settings |
 | `LOOP_NOTIFY_RATE` | The most messages per hour per channel; events above it are sent later as one summary. | int | 1–60 | `6` | 4.1 | next attempt | Notifications settings |
 | `LOOP_NOTIFY_DIGEST` | The shortest gap between two summaries of held events. | duration | 1m–24h | `1h` | 4.1 | next attempt | Notifications settings |
@@ -388,6 +401,7 @@ Queued under `loop/.state/requests/` and applied by one writer between steps (`a
 | `defer` | `request defer --step <id> [--reason <text>]` | Mark a pending step `- [~]` (skipped) and add a line to the owner queue. |
 | `undefer` | `request undefer --step <id>` | Make a deferred step pending again, with fresh attempt counts. |
 | `undo-step` | `request undo-step --step <id> [--reason <text>] [--force]` | Revert a done step's commits and reopen it. See [Undo](undo.md). |
+| `gate-answer` | `request gate-answer --step <id>, --answer Q1=<n\|text> (repeat), [--other Q1], [--amend]` | Answer the questions of a stage gate (also `gate answer <id> Q1=<n> …`). Each answer becomes a note under the steps the question affects. With no runner active an open gate whose questions all have answers is written at once (committed); otherwise the runner writes it. Answers for a gate the loop has not reached yet are kept until it does. |
 | `queue-reorder` | `request queue-reorder --order <entry> …` | Put the queued programs in a new order (every entry once). |
 | `queue-hold` | `request queue-hold --entry <name>` | Hold a queued program: the runner skips it until it is released. |
 | `queue-release` | `request queue-release --entry <name>` | Release a held program. |
@@ -422,8 +436,9 @@ Queued under `loop/.state/requests/` and applied by one writer between steps (`a
 | `preset` | list\|apply NAME\|save NAME\|delete NAME |
 | `env` | KEY=VALUE lines for the runner (raw values, catalogue keys only) |
 | `request` | queue an owner action on loop/TASKS.md, then apply it unless a runner is active (it applies it between attempts) |
+| `gate` | stage gates (OWNER-UX § 6.7): list \| show <id> \| answer <id> Q1=<n\|text> … |
 | `draft` | program editor drafts in loop/.state/drafts/: list \| get ID \| save FILE (JSON; no id = new) \| delete ID |
-| `override` | rung override for a pending step or phase: set\|clear |
+| `override` | rung or tests override for a pending step, phase or program: set\|list\|clear |
 | `apply` | apply pending requests (needs the loop lock; busy = left for the runner) |
 | `window-next` | 0 when now is inside a run window (or none is set), else the epoch of the next window start (effective LOOP_RUN_WINDOWS / LOOP_RUN_TZ) |
 | `rung` | the model policy for one attempt: base=, planned=, rung=, top=, fallback=, up= and log= lines for run_loop.sh choose_rung |

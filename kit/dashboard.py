@@ -252,7 +252,12 @@ def wait_text(st):
     cw = (st.get("controls") or {}).get("wait") or {}
     reason = cw.get("reason") or w.rsplit(" until ", 1)[0]
     u = st.get("waiting_until")
-    if isinstance(u, (int, float)) and not isinstance(u, bool) and u > 0:
+    has_u = isinstance(u, (int, float)) and not isinstance(u, bool) and u > 0
+    if cw.get("kind") == "gate":                     # OWNER-UX § 6.5: a stage gate's questions
+        m = re.search(r"\bS[0-9][0-9a-z]*\b", reason or "")
+        return "Waiting for your answers (stage gate %s)%s" % (m.group(0) if m else "?",
+                                                              ", default at %s" % at(u) if has_u else "")
+    if has_u:
         return "waiting until %s (%s)" % (at(u), reason)
     return "waiting: %s" % w
 
@@ -807,6 +812,9 @@ def render(data, now, width, height=None, view="main", skip=0):
     pline = problems_line(st, width)
     if pline:
         lines.append(pline)
+    if st.get("gates_line"):                         # OWNER-UX § 6.5: open stage gates
+        g = st["gates_line"]
+        lines.append(paint(g if len(g) <= width else g[:max(10, width) - 1] + "…", WARN))
     wline = warnings_line(st, width)
     if wline:
         lines.append(wline)

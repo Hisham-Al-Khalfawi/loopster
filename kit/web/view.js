@@ -53,7 +53,7 @@
   // Status colours (OWNER-UX § 6l): one colour per step state, saved as #rrggbb under view.status.
   var STATUS = {
     done: { dflt: "#2da44e", label: "Finished" },
-    run: { dflt: "#008b8b", label: "Running" },
+    run: { dflt: "#008080", label: "Running" },
     retry: { dflt: "#e3b300", label: "Retry" },
     halt: { dflt: "#c13067", label: "Halted" }
   };

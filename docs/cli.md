@@ -417,9 +417,11 @@ positional arguments:
     env                 KEY=VALUE lines for the runner (raw values, catalogue keys only)
     request             queue an owner action on loop/TASKS.md, then apply it unless a runner is
                         active (it applies it between attempts)
+    gate                stage gates (OWNER-UX § 6.7): list | show <id> | answer <id> Q1=<n|text> …
     draft               program editor drafts in loop/.state/drafts/: list | get ID | save FILE
                         (JSON; no id = new) | delete ID
-    override            rung override for a pending step or phase: set|clear
+    override            rung or tests override for a pending step, phase or program:
+                        set|list|clear
     apply               apply pending requests (needs the loop lock; busy = left for the runner)
     window-next         0 when now is inside a run window (or none is set), else the epoch of the
                         next window start (effective LOOP_RUN_WINDOWS / LOOP_RUN_TZ)
@@ -590,18 +592,22 @@ options:
 `controls.py override --help`:
 
 ```text
-usage: controls.py override [-h] [--program PROGRAM] [--target TARGET] [--rung RUNG] [--all]
-                            {set,clear}
+usage: controls.py override [-h] [--program PROGRAM] [--target TARGET] [--rung [RUNG]]
+                            [--tests [TESTS]] [--all] [--json]
+                            {set,list,clear}
 
 positional arguments:
-  {set,clear}
+  {set,list,clear}
 
 options:
   -h, --help         show this help message and exit
   --program PROGRAM
-  --target TARGET    step id (S012) or phase id (T3)
-  --rung RUNG
-  --all              clear: every override
+  --target TARGET    step id (S012), phase/topic id (T3) or, --tests only, the program slug
+  --rung [RUNG]      set: the rung; clear: a bare --rung clears only the rung override
+  --tests [TESTS]    set: the tests level (full, smart, changed, fast, off); clear: a bare --tests
+                     clears only the tests override
+  --all              clear: every override (of --rung or --tests only)
+  --json             list: JSON {rung, tests}
 ```
 
 `controls.py request --help`:
@@ -610,11 +616,12 @@ options:
 usage: controls.py request [-h] [--step STEP] [--order ORDER [ORDER ...]] [--entry ENTRY]
                            [--slug SLUG] [--keys KEYS [KEYS ...]] [--sha256 SHA256] [--context]
                            [--text TEXT] [--text-file TEXT_FILE] [--reason REASON] [--force]
+                           [--answer Q1=<n|text>] [--other Q1] [--amend] [--via {web,cli,chat}]
                            [--source {web,cli}] [--actor ACTOR] [--no-apply] [--json]
-                           {note,append-step,defer,undefer,undo-step,queue-reorder,queue-hold,queue-release,queue-remove,queue-restore,queue-program,queue-edit,save-defaults,retry-now,resolve,skip}
+                           {note,append-step,defer,undefer,undo-step,gate-answer,queue-reorder,queue-hold,queue-release,queue-remove,queue-restore,queue-program,queue-edit,save-defaults,retry-now,resolve,skip}
 
 positional arguments:
-  {note,append-step,defer,undefer,undo-step,queue-reorder,queue-hold,queue-release,queue-remove,queue-restore,queue-program,queue-edit,save-defaults,retry-now,resolve,skip}
+  {note,append-step,defer,undefer,undo-step,gate-answer,queue-reorder,queue-hold,queue-release,queue-remove,queue-restore,queue-program,queue-edit,save-defaults,retry-now,resolve,skip}
 
 options:
   -h, --help            show this help message and exit
@@ -632,6 +639,10 @@ options:
   --reason REASON       defer, undo-step, resolve, skip: why (at most 200 characters)
   --force               undo-step: override the refusals for later steps on the same files and
                         done inserted steps
+  --answer Q1=<n|text>  gate-answer: one answer (repeat for more questions)
+  --other Q1            gate-answer: this question's answer is your own text, not an option
+  --amend               gate-answer: change an answer already applied
+  --via {web,cli,chat}  gate-answer: where the answer came from (default: the source)
   --source {web,cli}
   --actor ACTOR
   --no-apply            only queue it
@@ -943,7 +954,7 @@ usage: loop-kit <subcommand> [args…]
 Platform subcommands work on the git repository you are in, or the one given with --repo <path>.
 
 Subcommands:
-  doctor [--json]                                               check this machine for what the loop needs
+  doctor [--json] [--needs <a,b>]                               check this machine for what the loop needs (or only those step prerequisites)
   init [<repo>] [--yes …]                                       set up a repository for the loop (wizard)
   new [--template <t>] [--set K=V …] [--out <f>] [--queue]      write a steps file from a template
   templates [show <t>]                                          list the templates, or print one
@@ -960,9 +971,11 @@ Subcommands:
   status [--repo <path>] [--json]                               the detailed status table
   steps [--repo <path>]                                         the short view: done, running and remaining steps
   problems [--repo <path>] [--json]                             every problem of the loop (blocked, waits, stuck, deferred …) with the owner's commands
+  gate list|show <id>|answer <id> Q1=<n> … [--repo <path>]      stage gates: the questions a program asks at a stage, and your answers
   deps [--repo <path>] [--step <id>] [--json]                   step dependencies with their states (--program, --depth: see deps --help)
   brief skeleton|check|stale|topic|stamp|gain [--repo <path>]   program briefs: build, check, stale sources, what a step reads (see brief --help)
   knowledge skeleton|check|stale|section|stamp [--repo <path>]  project knowledge files: build, check, stale entries, read a section (see knowledge --help)
+  pitfalls list|candidates|apply|drop|propose [--repo <path>]   learned pitfalls: mistakes the loop saw in 3 attempts and the fix that worked (see pitfalls --help)
   dashboard [--repo <path>] [--once]                            the terminal dashboard
   controls <args> [--repo <path>]                               show or change settings, send requests
   schedule add|list|cancel|due [--project <path>]               pause, stop, resume or start the runner at a time or after a step

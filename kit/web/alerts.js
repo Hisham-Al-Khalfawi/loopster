@@ -29,7 +29,13 @@
     ["blocked", "Step blocked (set aside)", true, true],
     ["waiting_blocked", "Waiting on blocked steps", true, true],
     ["unblocked", "Blocked step back", false, true],
-    ["skip_ahead", "Skipped ahead past a blocked step", false, false]];
+    ["skip_ahead", "Skipped ahead past a blocked step", false, false],
+    // OWNER-UX § 6d.3 (4.7 S007): a step set aside until the owner acts, and the Claude Code sign-in ending soon
+    ["owner_action", "Owner action needed", true, true],
+    ["signin_expiring", "Claude Code sign-in expiring", true, true],
+    // FEATURES § 18.3 (4.7 S018): the loop guard found a step looping; a learned pitfall was written (off by default)
+    ["looping", "Step looping (loop guard)", false, true],
+    ["pitfall_learned", "Pitfall learned", false, false]];
   var URGENT = {};
   TYPES.forEach(function (t) { if (t[2]) URGENT[t[0]] = true; });
   var REPEAT_MIN = 1, REPEAT_MAX = 120, REPEAT_DEF = 5, VOL_DEF = 0.5;
@@ -111,7 +117,9 @@
     var text = String(e.text || ""), step = e.step || null;
     if (memo && typeof memo === "object" && WAIT_END[e.type]) memo.waitingBlocked = false;
     switch (e.type) {
-      case "blocked": case "unblocked": case "skip_ahead": return { type: e.type, step: step, text: text };
+      case "blocked":
+        return { type: /^blocked: \S+ — owner action: /.test(text) ? "owner_action" : "blocked", step: step, text: text };
+      case "unblocked": case "skip_ahead": return { type: e.type, step: step, text: text };
       case "waiting_blocked":
         if (memo && typeof memo === "object") { if (memo.waitingBlocked) return null; memo.waitingBlocked = true; }
         return { type: "waiting_blocked", step: step, text: text };
@@ -120,10 +128,20 @@
       case "stuck": case "deferred": return { type: "stuck", step: step, text: text };
       case "usage_wait": return { type: "usage_wait", step: step, text: text };
       case "env_fault": return /probe passed/.test(text) ? null : { type: "env_fault", step: step, text: text };
+      case "looping": { // the message names the step, the trigger and the shape or path, never a command line
+        var lg = /^loop guard: \S+ looping \((.*)\)$/.exec(text), le = /^loop guard: \S+ ending the attempt \((\w+)\)/.exec(text);
+        var what = lg ? lg[1] : le ? le[1] + "; the attempt ends" : "";
+        return { type: "looping", step: step, text: "step " + (step || "?") + " looping (loop guard)" + (what ? ": " + what : "") };
+      }
+      case "pitfall_learned": {
+        var pl = /^pitfall learned: \S+ — (.*?)(?: \(\d+ confirmations?:.*)?$/.exec(text);
+        return { type: "pitfall_learned", step: null, text: "pitfall learned: " + (pl ? pl[1] : "") };
+      }
       case "stop":
         if (/^No unchecked steps and no queued program/.test(text)) return { type: "all_done", step: e.program || null, text: "all steps and queued phases are done" };
         return { type: "runner_stopped", step: e.program || null, text: text };
     }
+    if (/^sign-in expiring: /.test(text)) return { type: "signin_expiring", step: null, text: text };
     for (var i = 0; i < TEXT_RE.length; i++) {
       var m = TEXT_RE[i][1].exec(text);
       if (m) return { type: TEXT_RE[i][0], step: m[1].replace(/[.,;:]+$/, ""), text: text };

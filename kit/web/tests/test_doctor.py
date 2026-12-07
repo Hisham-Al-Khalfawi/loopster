@@ -20,8 +20,9 @@ class FakeMachine:
     """which/run fakes: TOOLS present on PATH; RUN records every argv."""
 
     def __init__(self, tools=("bash", "git", "node", "tmux", "flock", "timeout", "claude"), auth=True,
-                 auth_cmd=True, versions=None):
+                 auth_cmd=True, versions=None, auth_text=None):
         self.tools = set(tools)
+        self.auth_text = auth_text
         self.auth, self.auth_cmd = auth, auth_cmd
         self.versions = dict(VERSIONS, **(versions or {}))
         self.calls = []
@@ -35,6 +36,8 @@ class FakeMachine:
         if exe == "claude" and argv[1:] == ["--help"]:
             return 0, "Usage: claude [options]\nCommands:\n  auth  manage sign-in\n" if self.auth_cmd else "Usage"
         if exe == "claude" and argv[1:] == ["auth", "status"]:
+            if self.auth_text:
+                return 0, self.auth_text
             return (0, "Logged in as demo@example.com") if self.auth else (1, "Not logged in")
         if exe in self.versions:
             return 0, self.versions[exe]
@@ -64,6 +67,7 @@ class Base(unittest.TestCase):
         env.py_version = py
         env.platforms = list(platforms)
         env.crontab = crontab
+        env.now = getattr(m, "now", env.now)
         self.machine = m
         self.results = doctor.Doctor(env).run_all()
         return {r["check"]: r for r in self.results}
@@ -140,6 +144,20 @@ class ClaudeChecks(Base):
         by = self.doctor(FakeMachine(auth=False))
         self.assertEqual(self.status(by, "claude sign-in"), "FAIL")
         self.assertIn("/login", by["claude sign-in"]["fix"])
+
+    def test_signin_expiry_warns_3_days_ahead(self):
+        # OWNER-UX § 6d.3 (4.7 S007): a fake clock and a fake `claude auth status` that prints an expiry warning
+        m = FakeMachine(auth_text="Logged in.\nWarning: your sign-in expires in 2 days")
+        m.now = lambda: 1796600000
+        by = self.doctor(m)
+        self.assertEqual(self.status(by, "claude sign-in"), "warn")
+        self.assertIn("expires", by["claude sign-in"]["detail"])
+        self.assertIn("claude setup-token", by["claude sign-in"]["fix"])
+        m = FakeMachine(auth_text="Logged in. Sign-in expires on 2027-06-01")
+        m.now = lambda: 1796600000
+        by = self.doctor(m)
+        self.assertEqual(self.status(by, "claude sign-in"), "ok")
+        self.assertIn("valid until 2027-06-01", by["claude sign-in"]["detail"])
 
     def test_no_auth_command_falls_back_to_files_and_never_runs_a_prompt(self):
         m = FakeMachine(auth_cmd=False)

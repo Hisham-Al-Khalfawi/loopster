@@ -41,10 +41,10 @@ if [ -n "$parent" ] && [ -f "$parent/loop/run_loop.sh" ]; then
 fi
 
 mkdir -p "$loop"
-files=(lib.sh run_loop.sh start.sh watchdog.sh autostart.sh new_program.sh detach.sh waitpid.sh turn_budget.sh loop_metrics.py loop_os.py lean_settings.py status.py dashboard.py controls.py loop_config.py upgrade_helper.sh PROMPT.md PROGRESS.template.md
-       TASKS.template.md models.conf.template engine/__init__.py engine/common.py engine/sandbox.py engine/verify.py engine/plan_lint.py engine/plan_review.py engine/schedule.py engine/deps.py engine/connectivity.py engine/blocked.py engine/parking.py engine/problems.py engine/worktrees.py engine/fallback.py engine/notify.py engine/scheduled.py engine/brief.py engine/knowledge.py engine/readwork.py engine/activity.py engine/warns.py engine/step_report.py
+files=(lib.sh run_loop.sh start.sh watchdog.sh autostart.sh new_program.sh detach.sh waitpid.sh turn_budget.sh loop_guard.sh loop_metrics.py loop_os.py lean_settings.py status.py dashboard.py controls.py loop_config.py upgrade_helper.sh PROMPT.md PROGRESS.template.md
+       TASKS.template.md models.conf.template engine/__init__.py engine/common.py engine/sandbox.py engine/verify.py engine/plan_lint.py engine/needs.py engine/signin.py engine/testlevel.py engine/fulltest.py engine/pitfalls.py engine/guard.py engine/plan_review.py engine/schedule.py engine/deps.py engine/gates.py engine/connectivity.py engine/blocked.py engine/parking.py engine/problems.py engine/worktrees.py engine/fallback.py engine/notify.py engine/scheduled.py engine/brief.py engine/knowledge.py engine/readwork.py engine/activity.py engine/warns.py engine/step_report.py
        engine/agents/__init__.py engine/agents/base.py engine/agents/claude.py engine/agents/cli.py engine/agents/codex.py engine/agents/gemini.py engine/agents/custom.py VERIFY_PROMPT.md)
-execs=(run_loop.sh start.sh watchdog.sh autostart.sh new_program.sh detach.sh waitpid.sh turn_budget.sh loop_metrics.py loop_os.py lean_settings.py status.py dashboard.py controls.py loop_config.py upgrade_helper.sh)
+execs=(run_loop.sh start.sh watchdog.sh autostart.sh new_program.sh detach.sh waitpid.sh turn_budget.sh loop_guard.sh loop_metrics.py loop_os.py lean_settings.py status.py dashboard.py controls.py loop_config.py upgrade_helper.sh)
 # Installed kit version (kit 3.7): the version gate of the controls reads it. The installed kit holds
 # VERSION next to this script; the source tree holds it one level up.
 kv=""
@@ -58,7 +58,7 @@ for f in "${files[@]}"; do cp "$KIT/$f" "$stage/$f"; done
 for f in "${execs[@]}"; do chmod +x "$stage/$f"; done
 # The PowerShell set (kit 4.0, WINDOWS.md 2.1): one loop/ serves every OS. Installed kit: next to this script;
 # source tree: kit/win/. A kit home without it (set up by an older setup.sh) installs the bash set only.
-ps1s=(lib.ps1 run_loop.ps1 start.ps1 new_program.ps1 detach.ps1 waitpid.ps1 turn_budget.ps1 autostart.ps1 watchdog.ps1 upgrade_helper.ps1)
+ps1s=(lib.ps1 run_loop.ps1 start.ps1 new_program.ps1 detach.ps1 waitpid.ps1 turn_budget.ps1 loop_guard.ps1 autostart.ps1 watchdog.ps1 upgrade_helper.ps1)
 psdir=""
 for d in "$KIT" "$KIT/win"; do [ -f "$d/run_loop.ps1" ] && { psdir="$d"; break; }; done
 if [ -n "$psdir" ]; then

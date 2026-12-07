@@ -93,6 +93,7 @@ def _step_row(key, st, recs, running, times=None, run_started=None):
                   if S.to_int(r.get("started")) and S.work_secs(r)] +
                  ([[run_started, None]] if running and run_started else []),
         "rw": st.get("rw"),
+        "tests": st.get("tests"), "tests_from": st.get("tests_from"), "tests_default": st.get("tests_default"),
     }
 
 
@@ -105,6 +106,8 @@ def _program(loop_dir, key, slug, state, tasks_path, recs, cal, drung, prefix, c
     yet): each step, phase and the figures carry the § 17.4 level `rw`."""
     _, steps = S.parse_tasks(tasks_path)
     S.annotate(loop_dir, steps, recs, cal, drung, rw, rw_pending)
+    if hasattr(S, "annotate_tests"):   # OWNER-UX § 6n.1 (4.7 S008c): effective tests level, its source, the default
+        S.annotate_tests(loop_dir, slug, steps, recs)
     runs = list(current) if isinstance(current, list) else ([current] if current else [])
     run_ids = {c[0] for c in runs}
     run_start = {c[0]: c[2] for c in runs if len(c) > 2 and c[2]}
@@ -439,6 +442,11 @@ _EVENTS = [
     ("park_failed", r"^park failed: (?P<step>" + _SID + r")"),
     ("same_fault", r"^same fault: (?P<step>" + _SID + r")"),
     ("connection", r"^connection: (?:down|back)"),
+    # FEATURES § 18.3 (kit 4.7): the loop guard and learned pitfalls; `pitfalls: …; skipped` and
+    # `loop guard: …; off` stay plain lines
+    ("looping", r"^loop guard: (?P<step>" + _SID + r") (?:looping|ending the attempt) \("),
+    ("pitfall_learned", r"^pitfall learned: k-pit-"),
+    ("pitfall_dropped", r"^pitfall dropped: k-pit-"),
 ]
 _EVENTS = [(t, re.compile(rx)) for t, rx in _EVENTS]
 _ACTIVE_RE = re.compile(r"^active program: (\S+)")
@@ -743,7 +751,9 @@ def step_attempts(loop_dir, program, step_id, rw=None):
                     "outcome": r.get("outcome"), "started": S.to_int(r.get("started")), "ended": S.to_int(r.get("ended")),
                     "secs": r.get("secs"), "tokens": r.get("tokens_total"), "cost_source": src,
                     "cost": None if src == "none" or not isinstance(c, (int, float)) else c,
-                    "worker": r.get("worker"), "verify": r.get("verify")})
+                    "worker": r.get("worker"), "verify": r.get("verify"),
+                    # FEATURES § 18.3 (4.7 S018): the loop guard's fields, present only when it fired
+                    **{k: r[k] for k in ("guard_nudges", "guard_trigger", "guard_looping", "guard_stop") if k in r}})
         lv = lm.rw_level([r], side, rw is not None)
         out[-1].update({k: lv[k] for k in lm.RW_SUMS + ("read_pct_time", "read_pct_tokens")},
                        rw_source="pending" if lv["rw_pending"] else ((lm.rw_of(r) or side.get(lm.rw_key(r)) or {})

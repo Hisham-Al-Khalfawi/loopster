@@ -319,6 +319,19 @@ test("bannerView: severity, one line per problem (60-char title), at most 3 then
     "Connection lost · waits");
 });
 
+test("bannerView: owner action and sign-in lines carry the action and the command to run (OWNER-UX § 6d.3)", () => {
+  const oa = { id: "blocked:S007", kind: "blocked", label: "Blocked", severity: "red", step: "S007", title: "Seven",
+    action: "install bubblewrap", command: "loop-kit controls request retry-now --step S007" };
+  const si = { id: "signin:-", kind: "signin", label: "Sign-in expiring", severity: "red", step: null,
+    action: "Claude Code sign-in expires 2026-12-09 10:00 UTC (in 2 days); renew it before then", command: "claude setup-token" };
+  const v = D.bannerView([oa, si], {});
+  assert.equal(v.lines[0].text, "Owner action · S007 Seven · install bubblewrap");
+  assert.equal(v.lines[0].command, "loop-kit controls request retry-now --step S007");
+  assert.equal(v.lines[1].text, "Sign-in expiring · Claude Code sign-in expires 2026-12-09 10:00 UTC (in 2 days); renew it before then");
+  assert.equal(v.lines[1].command, "claude setup-token");
+  assert.equal(D.bannerView(PB, {}).lines[0].command, null);
+});
+
 test("stepBadges: at most 2 per step, most severe first, every label in the tip; held up; skip ahead", () => {
   const b = D.stepBadges(PB, { skipAhead: { S012: ["S010"] } });
   assert.deepEqual(b.S010.badges.map((x) => [x.text, x.cls]), [["blocked", "pb-red"], ["parked", "pb-red-outline"]]);
@@ -365,7 +378,7 @@ test("problemSource names where a reason came from; problemsSig changes with sin
 
 // OWNER-UX § 6k.4 5–6 (4.5 S009w): the drawer keeps the actions; the settings panels render in the Settings tabs.
 test("layout: drawer panels are actions only, settings go to their tab", () => {
-  assert.deepEqual(D.layout("drawer").panels, ["runner", "schedule", "tasks", "requests", "overrides"]);
+  assert.deepEqual(D.layout("drawer").panels, ["runner", "questions", "schedule", "tasks", "requests", "overrides"]);
   assert.deepEqual(D.layout("drawer").forms, []);
   // 4.5 S009x: browser alerts, outside channels and the Notifications form group share the Notifications tab
   assert.deepEqual(D.layout("notifications").panels, ["alerts", "notify", "form-Notifications"]);
@@ -393,4 +406,71 @@ test("layout: an old kit's gated panels split between the drawer (actions) and T
   assert.deepEqual(ids("project"), ["form-Time", "form-Models", "form-Budget", "form-Retries", "form-Worker", "presets", "history"]);
   assert.deepEqual(ids("machine"), []);
   for (const g of D.gatedPanels("project")) assert.ok(typeof g[1] === "string" && g[1].length > 0, g[0]);
+});
+
+// ---------- stage gates (OWNER-UX § 6.7, 4.7 S003) ----------
+const GATE = { step: "S020", section: "T2 — Storage", status: "open", strategy: "wait-then-default", default_at: 1000 + 15120,
+  seconds_left: 15120, holds: ["S021", "S022"], answers: { Q2: { value: "Yes", by: "cli:me", source: "cli" } },
+  questions: [{ id: "Q1", text: "Which database?", options: ["PostgreSQL", "SQLite", "Keep files"], recommended: 1, affects: ["S021"] },
+    { id: "Q2", text: "Keep the old format?", options: ["Yes", "No"], recommended: 0, affects: ["S024"] }] };
+test("gateView: recommended option first, answers, time left counted from default_at", () => {
+  const v = D.gateView(GATE, 1000);
+  assert.equal(v.step, "S020");
+  assert.equal(v.leftText, "4 h 12 min");
+  assert.deepEqual(v.questions[0].options.map((o) => [o.n, o.text, o.recommended]), [[2, "SQLite", true], [1, "PostgreSQL", false], [3, "Keep files", false]]);
+  assert.equal(v.questions[1].answer.value, "Yes");
+  assert.equal(v.unanswered, 1);
+  assert.equal(D.gateView(GATE, 1000 + 15120 - 30).leftText, "under a minute");
+  assert.equal(D.gateView(Object.assign({}, GATE, { status: "answered" }), 1000), null);
+  assert.equal(D.gateView(Object.assign({}, GATE, { status: "upcoming", default_at: null }), 1000).left, null);
+  assert.equal(D.gateView(null), null);
+});
+test("gateRequest: option numbers, other text, all or nothing", () => {
+  assert.deepEqual(D.gateRequest("S020", { Q1: { n: 2 } }, ["Q1"]), { step: "S020", answers: { Q1: "2" } });
+  assert.deepEqual(D.gateRequest("S020", { Q1: { other: "  DuckDB  local " }, Q2: { n: 1 } }, ["Q1", "Q2"]),
+    { step: "S020", answers: { Q1: "DuckDB local", Q2: "1" }, other: ["Q1"] });
+  assert.equal(D.gateRequest("S020", { Q1: { n: 2 } }, ["Q1", "Q2"]), null);
+  assert.equal(D.gateRequest("S020", { Q1: { other: "   " } }, ["Q1"]), null);
+  assert.equal(D.gateRequest("S020", {}, []), null);
+});
+test("stepBadges: a gate gets 'questions', the steps it holds 'held'; problemActions: answer", () => {
+  const b = D.stepBadges([{ id: "gate:S020", kind: "gate", step: "S020", reason: "2 questions to answer", held_up: ["S021"] }]);
+  assert.equal(b.S020.badges[0].text, "questions");
+  assert.equal(b.S021.badges[0].text, "held");
+  assert.equal(b.S020.badges[0].tip, "2 questions to answer");
+  const t = D.stepBadges([{ id: "gate:S020", kind: "gate", step: "S020", reason: "2 questions to answer", held_up: ["S021"],
+    detail: { seconds_left: 15120 } }]);
+  assert.equal(t.S020.badges[0].tip, "2 questions to answer · recommended answers taken in 4 h 12 min");
+  assert.equal(t.S021.badges[0].tip, "waits for the answers at stage gate S020 · recommended answers taken in 4 h 12 min");
+  assert.deepEqual(D.problemActions(["answer"]), [{ verb: "answer", label: "Answer…", perm: "request.gate-answer" }]);
+});
+
+test("stepBadges: a step set aside for an owner action shows 'owner action' with the action (4.7 S005)", () => {
+  const b = D.stepBadges([{ id: "blocked:S030", kind: "blocked", severity: "red", step: "S030", reason: "owner:install bubblewrap",
+    held_up: ["S031"], detail: { block_kind: "owner_action", owner_action: "install bubblewrap", parked: { ref: "loop/parked/S030" } } }]);
+  assert.equal(b.S030.badges[0].text, "owner action");
+  assert.equal(b.S030.badges[0].tip, "waits for the owner: install bubblewrap");
+  assert.equal(b.S030.badges[1].text, "parked");
+  assert.equal(b.S031.badges[0].text, "held up");
+});
+
+// OWNER-UX § 6n (4.7 S008): the amber "tests reduced" note of the Settings form and the drawer.
+test("testsReduced names a fast or off level, null otherwise", () => {
+  assert.equal(D.testsReduced({}), null);
+  assert.equal(D.testsReduced({ LOOP_TESTS: { value: "smart" }, LOOP_TESTS_AT_REVIEW: { value: "full" } }), null);
+  assert.equal(D.testsReduced({ LOOP_TESTS: { value: "full" } }), null);
+  assert.equal(D.testsReduced({ LOOP_TESTS: { value: "fast" } }),
+    "tests reduced: fast (LOOP_TESTS; review and release steps: full)");
+  assert.equal(D.testsReduced({ LOOP_TESTS: { value: "off" }, LOOP_TESTS_AT_REVIEW: { value: "off" } }),
+    "tests reduced: off (LOOP_TESTS; review and release steps: off)");
+  assert.equal(D.testsReduced({ LOOP_TESTS: { value: "smart" }, LOOP_TESTS_AT_REVIEW: { value: "off" } }),
+    "tests reduced: off at review and release steps (LOOP_TESTS_AT_REVIEW)");
+  assert.equal(D.testsReduced({ LOOP_TESTS: "fast" }), "tests reduced: fast (LOOP_TESTS; review and release steps: full)");
+});
+
+test("stepBadges: a looping step (FEATURES § 18.3, 4.7 S018)", () => {
+  const b = D.stepBadges([{ id: "looping:S004", kind: "looping", severity: "amber", step: "S004",
+    reason: "repeat: pytest, 4 times after 1 redirect", held_up: [] }]);
+  assert.deepEqual(b.S004.badges.map((x) => [x.text, x.cls]), [["looping", "pb-amber"]]);
+  assert.match(b.S004.tip, /repeat: pytest, 4 times after 1 redirect/);
 });

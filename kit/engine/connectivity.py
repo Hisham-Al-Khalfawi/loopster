@@ -15,6 +15,7 @@ ENV_FAULT entry (PROGRESS.md or a parallel handoff file); missing = step, anothe
                                                     [--no-remote] [--cache FILE] [--max-age 60]
     python3 -B loop/engine/connectivity.py classify --text-file FILE
     python3 -B loop/engine/connectivity.py scope    --progress FILE --step ID
+    python3 -B loop/engine/connectivity.py kind     --progress FILE --step ID   `owner <what>` | `transient` (4.7)
 
 `check` exits 0 whether the connection is up or down (stdout says which). Exit codes as every engine module
 (common.py): 0 ok, 2 usage error, 4 internal error. Tests inject a fake resolver and connector."""
@@ -48,6 +49,10 @@ SCOPES = ("machine", "step")
 ENTRY_RE = re.compile(r"^### (S[0-9a-z]+) [—-] ([A-Z_]+) [—-] ")
 ENTRY_END_RE = re.compile(r"^(### |---)")
 SCOPE_RE = re.compile(r"^- Fault scope:\s*(.*?)\s*$", re.I)
+# OWNER-UX § 6d.1 (4.7 S005): `- Kind: owner — <what the owner must do>` | `- Kind: transient`; `- Owner action: <what>`
+KIND_RE = re.compile(r"^- Kind:\s*([A-Za-z_`*]+)\s*(.*?)\s*$", re.I)
+ACTION_RE = re.compile(r"^- Owner action:\s*(.*?)\s*$", re.I)
+FAULT_KINDS = ("owner", "transient")
 SCP_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(?!//)")
 
 
@@ -272,6 +277,55 @@ def fault_scope(text, step):
     return "step", f'fault scope: unknown value "{value}" for {step}; using step'
 
 
+def _last_entry(text, step):
+    """The lines of STEP's last ENV_FAULT entry (None when it has none)."""
+    lines, inside = None, False
+    for line in (text or "").splitlines():
+        line = line.rstrip("\r")
+        m = ENTRY_RE.match(line)
+        if m:
+            inside = m.group(1) == step and m.group(2) == "ENV_FAULT"
+            if inside:
+                lines = []
+            continue
+        if ENTRY_END_RE.match(line):
+            inside = False
+            continue
+        if inside:
+            lines.append(line)
+    return lines
+
+
+def fault_kind(text, step):
+    """(kind, what, warning) from the step's last ENV_FAULT entry (OWNER-UX § 6d.1): kind `owner` (an action only
+    the owner can take: a package that needs sudo, a credential, a sign-in, a licence, hardware, a decision) or
+    `transient` (retried with back-off as before). A missing line, a missing entry or `Fault scope: machine` means
+    transient (a fault of the whole machine sets no step aside); an unknown value means transient with WARNING (the
+    runner's log line). WHAT = the text after the kind or the `- Owner action:` line, one line."""
+    lines = _last_entry(text, step)
+    if not lines:
+        return "transient", "", ""
+    value, what, action = None, "", ""
+    for line in lines:
+        k = KIND_RE.match(line)
+        if k and value is None:
+            value, what = k.group(1).strip("`* ").lower(), (k.group(2) or "").strip()
+            if what.startswith("(") and what.endswith(")"):
+                what = what[1:-1]
+            what = what.lstrip("—–-:( ").strip()
+        a = ACTION_RE.match(line)
+        if a and not action:
+            action = a.group(1).strip()
+    if value is None:
+        return "transient", "", ""
+    if value not in FAULT_KINDS:
+        return "transient", "", f'fault kind: unknown value "{value}" for {step}; using transient'
+    if value == "transient" or fault_scope(text, step)[0] == "machine":
+        return "transient", "", ""
+    what = " ".join((what or action or f"see the ENV_FAULT entry of {step} in loop/PROGRESS.md").split())
+    return "owner", what[:180], ""
+
+
 # ---------- CLI ----------
 
 class _Usage(Exception):
@@ -324,6 +378,14 @@ def cmd_scope(a):
     return common.OK
 
 
+def cmd_kind(a):
+    kind, what, warning = fault_kind(_read(a.progress), a.step)
+    if warning:
+        sys.stderr.write(warning + "\n")
+    print(f"{kind} {what}".rstrip())
+    return common.OK
+
+
 def main(argv=None):
     common.utf8_stdio()
     p = _Parser(prog="connectivity.py", description="Connection check and fault scope (FEATURES § 14.2).")
@@ -341,11 +403,14 @@ def main(argv=None):
     s = sub.add_parser("scope", help="machine | step of the step's last ENV_FAULT entry")
     s.add_argument("--progress", required=True)
     s.add_argument("--step", required=True)
+    o = sub.add_parser("kind", help="owner <what> | transient of the step's last ENV_FAULT entry (OWNER-UX § 6d.1)")
+    o.add_argument("--progress", required=True)
+    o.add_argument("--step", required=True)
     try:
         a = p.parse_args(argv)
-        if a.cmd not in ("check", "classify", "scope"):
-            raise _Usage("subcommand: check | classify | scope")
-        return {"check": cmd_check, "classify": cmd_classify, "scope": cmd_scope}[a.cmd](a)
+        if a.cmd not in ("check", "classify", "scope", "kind"):
+            raise _Usage("subcommand: check | classify | scope | kind")
+        return {"check": cmd_check, "classify": cmd_classify, "scope": cmd_scope, "kind": cmd_kind}[a.cmd](a)
     except _Usage as e:
         sys.stderr.write(f"connectivity.py: {e}\n")
         return common.USAGE

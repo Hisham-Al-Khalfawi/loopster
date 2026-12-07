@@ -230,6 +230,74 @@ class Cli(unittest.TestCase):
         self.assertIn("warning W1 S001", out)
 
 
+GATE = ("- [ ] **S010** {gate} Stage gate for T1 — Storage.\n"
+        "  - Q1: Which database? | options: SQLite (recommended) / PostgreSQL | affects: S011, S012\n"
+        "  - Q2: Keep the old format? | options: Yes (recommended) / No / Ask later | affects: S012\n")
+
+
+class StageGates(unittest.TestCase):
+    """OWNER-UX § 6.2 (4.7 S001): E8 gate syntax, E9 `affects:`, W10 a gate that affects nothing, W11 a gate under
+    `Questions: upfront`; a gate needs no Verify: and no rung (E3/E4) and is not a W9 barrier."""
+
+    def gated(self, gate=GATE, head=HEAD):
+        return head + step("S005", tag="{rung:opus-medium est:7m tok:2M}") + "\n" + gate + \
+            step("S011", tag="{rung:opus-medium est:7m tok:2M after:S005}") + "\n" + \
+            step("S012", tag="{rung:opus-medium est:7m tok:2M after:S011}") + "\n" + \
+            "- [ ] **S099** {rung:sonnet-medium est:5m tok:1M} Write the record. Verify: `true`\n"
+
+    def test_valid_gate(self):
+        r = plan_lint.lint(self.gated())
+        self.assertEqual(r["errors"], [])
+        self.assertNotIn("S010", [w["step"] for w in r["warnings"]])
+
+    def test_no_recommended_option_is_e8(self):
+        r = plan_lint.lint(self.gated(GATE.replace("SQLite (recommended)", "SQLite")))
+        self.assertIn(("E8", "S010"), ids(r, "errors"))
+        self.assertIn("recommended", " ".join(e["msg"] for e in r["errors"]))
+
+    def test_other_e8_cases(self):
+        for g in (GATE.replace(" / No / Ask later", ""),                        # one option
+                  GATE.replace("  - Q2:", "  - Q1:"),                           # duplicate id
+                  GATE.replace("| options: Yes", "options: Yes"),               # does not parse
+                  "- [ ] **S010** {gate} Stage gate without questions.\n"):
+            self.assertIn(("E8", "S010"), ids(plan_lint.lint(self.gated(g)), "errors"), g)
+
+    def test_affects_e9(self):
+        for bad in ("S404", "S005", "S010", "S099x"):
+            g = GATE.replace("affects: S012\n", f"affects: S012, {bad}\n")
+            self.assertIn(("E9", "S010"), ids(plan_lint.lint(self.gated(g)), "errors"), bad)
+        done = self.gated().replace("- [ ] **S012**", "- [x] **S012**")
+        self.assertIn(("E9", "S010"), ids(plan_lint.lint(done), "errors"))
+
+    def test_w10_affects_nothing_open(self):
+        g = GATE.replace("affects: S011, S012", "affects:").replace("affects: S012", "affects:")
+        r = plan_lint.lint(self.gated(g))
+        self.assertIn(("W10", "S010"), ids(r, "warnings"))
+
+    def test_w11_upfront_header(self):
+        head = HEAD.replace("# Loop tasks — t\n", "# Loop tasks — t\nQuestions: upfront\n")
+        self.assertIn(("W11", "S010"), ids(plan_lint.lint(self.gated(head=head)), "warnings"))
+        head = HEAD.replace("# Loop tasks — t\n", "# Loop tasks — t\nQuestions: gates\n")
+        self.assertNotIn(("W11", "S010"), ids(plan_lint.lint(self.gated(head=head)), "warnings"))
+
+    def test_done_gate_is_history(self):
+        r = plan_lint.lint(self.gated(GATE.replace("- [ ] **S010**", "- [x] **S010**").replace("SQLite (recommended)",
+                                                                                            "SQLite")))
+        self.assertEqual(r["errors"], [])
+
+    def test_cli_accepts_and_rejects(self):
+        with tempfile.TemporaryDirectory() as d:
+            ok, bad = Path(d) / "ok.md", Path(d) / "bad.md"
+            ok.write_text(self.gated(), encoding="utf-8")
+            bad.write_text(self.gated(GATE.replace("SQLite (recommended)", "SQLite")), encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(plan_lint.main(["check", str(ok)]), 0)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(plan_lint.main(["check", str(bad)]), 65)
+            self.assertIn("plan_lint: error E8 S010", out.getvalue())
+
+
 class ArchivedPrograms(unittest.TestCase):
     def test_archives_have_no_errors(self):
         files = sorted((REPO / "loop" / "archive").glob("*/TASKS.md"))
@@ -251,7 +319,7 @@ class Callers(unittest.TestCase):
         os.makedirs(os.path.join(self.loop, "engine"))
         for f in ("new_program.sh", "lib.sh"):
             shutil.copy(KIT / f, self.loop)
-        for f in ("common.py", "plan_lint.py", "__init__.py"):
+        for f in ("common.py", "plan_lint.py", "gates.py", "needs.py", "__init__.py"):
             shutil.copy(KIT / "engine" / f, os.path.join(self.loop, "engine"))
 
     def check(self, text):
@@ -286,6 +354,37 @@ class Callers(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("note: steps without a {rung:", out)
 
+
+
+class Needs(unittest.TestCase):
+    """OWNER-UX § 6d.2 (4.7 S006): `needs:` is listed per open step; an unknown kind is W12, never an error."""
+
+    def test_lists_needs_and_reports_cli_line(self):
+        text = prog(step("S001", tag="{rung:opus-medium est:7m tok:2M needs:bwrap}"),
+                    step("S002", tag="{rung:opus-medium est:7m tok:2M after:S001 needs:gh:repo,host:example.org}"),
+                    step("S003", tag="{rung:opus-medium est:7m tok:2M needs:bwrap}", mark="x"))
+        r = plan_lint.lint(text)
+        self.assertEqual(r["errors"], [])
+        self.assertEqual([(x["step"], x["needs"]) for x in r["needs"]],
+                         [("S001", ["bwrap"]), ("S002", ["gh:repo", "host:example.org"])])
+        self.assertIn("plan_lint: note S001: needs: bwrap", plan_lint.render(r))
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        p = os.path.join(tmp, "p.md")
+        Path(p).write_text(text, encoding="utf-8")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(plan_lint.main(["check", p]), 0)
+        self.assertIn("plan_lint: note S001: needs: bwrap", out.getvalue())
+
+    def test_unknown_kind_is_a_warning(self):
+        r = plan_lint.lint(prog(step("S001", tag="{rung:opus-medium est:7m tok:2M needs:bwrap,foo:bar}")))
+        self.assertEqual(r["errors"], [])
+        self.assertIn(("W12", "S001"), ids(r, "warnings"))
+        self.assertIn("foo:bar", [x for x in r["warnings"] if x["id"] == "W12"][0]["msg"])
+
+    def test_no_needs_key_without_needs(self):
+        self.assertNotIn("needs", plan_lint.lint(prog(step("S001"))))
 
 if __name__ == "__main__":
     unittest.main()

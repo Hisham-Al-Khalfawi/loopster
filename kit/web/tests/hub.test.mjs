@@ -206,5 +206,13 @@ test("problem badges on host cards and the drill-down problems, read only (FEATU
   assert.deepEqual(r.rows[0].held_up, ["S004", "S006"]);
   assert.ok(!("actions" in r.rows[0])); // no hub verbs for the problem actions in 4.2
   assert.deepEqual(H.problemLabels(snap), { S003: ["blocked"], S004: ["held up by S003"], S006: ["held up by S003"], S007: ["deferred"], S008: ["held up by S007"] });
+  // 4.7 S005 (OWNER-UX § 6d.1): a step set aside until the owner acts carries "owner action" in the hub tree too
+  const oa = { problems: { items: [{ id: "blocked:S010", kind: "blocked", label: "Blocked", severity: "red", step: "S010", since: 1,
+    reason: "owner:install bwrap", reason_source: "owner action", now: "", next_check: null, held_up: ["S011"], actions: [] }] } };
+  assert.deepEqual(H.problemLabels(oa), { S010: ["blocked", "owner action"], S011: ["held up by S010"] });
+  // 4.7 S006 (OWNER-UX § 6d.2): unmet `needs:` prerequisites carry "needs"
+  const nd = { problems: { items: [{ id: "blocked:S012", kind: "blocked", label: "Blocked", severity: "red", step: "S012", since: 1,
+    reason: "needs:bwrap: bwrap not found on PATH", reason_source: "needs", now: "", next_check: 5, held_up: [], actions: [] }] } };
+  assert.deepEqual(H.problemLabels(nd), { S012: ["blocked", "needs"] });
   assert.ok(!H.FULL_VERBS.includes("retry-now") && !H.FULL_VERBS.includes("resolve") && !H.FULL_VERBS.includes("skip"));
 });

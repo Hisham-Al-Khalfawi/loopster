@@ -136,6 +136,11 @@ REQUESTS = {
              "Set a pending step aside now, as if it had been blocked for `LOOP_BLOCK_AFTER`: its work is parked "
              "and the loop goes on with the steps that do not depend on it. Refused when skip-ahead is off "
              "(`LOOP_BLOCK_AFTER=0`) or the step is running."),
+    "gate-answer": ("--step <id>, --answer Q1=<n|text> (repeat), [--other Q1], [--amend]",
+                    "Answer the questions of a stage gate (also `gate answer <id> Q1=<n> …`). Each answer becomes a "
+                    "note under the steps the question affects. With no runner active an open gate whose questions "
+                    "all have answers is written at once (committed); otherwise the runner writes it. Answers "
+                    "for a gate the loop has not reached yet are kept until it does."),
 }
 
 POLICY = [

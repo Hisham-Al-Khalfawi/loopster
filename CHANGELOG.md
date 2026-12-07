@@ -2,6 +2,32 @@
 
 All notable changes to Loopster are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 4.7.0 — 2026-12-07
+
+The loop now asks for less of your time, and only when it has to. You choose whether Claude asks a new program's questions all at the start or stage by stage. A step that needs you to do something is set aside while the rest of the loop keeps going. Prerequisites are checked when the plan is written, and alerts reach you before a problem stops the loop. You can choose how much each step tests, and the loop learns from its own repeated mistakes. Every new setting keeps the earlier behaviour by default, except the loop guard and learned pitfalls, which are on.
+
+### Added
+
+- **Stage gates.** `LOOP_QUESTIONS` sets when Claude asks you a new program's planning questions: all at the start (`upfront`, the default), or the questions of each stage when the loop reaches that stage (`gates`). While a stage's questions are open, `LOOP_GATE_STRATEGY` decides what the loop does: wait, then take the recommended answers after `LOOP_GATE_TIMEOUT` (default 12 hours); wait as long as it takes; or keep running the steps that do not depend on the answers. Answer in the 🎛 Controls drawer's Questions panel, with `controls.py gate list|show|answer`, or by asking Claude for "loop questions". Open gates show in the step tree, the status table, the terminal dashboard and Problems. A program file can set these per program with `Questions:`, `Gate strategy:` and `Gate timeout:` lines.
+- **Steps that wait for you are set aside.** When a step needs something only you can do (sign in, install a tool, provide a key), the worker marks it as an owner action. The loop sets the step aside at once, keeps its work, runs the steps that do not depend on it, and tells you what to do. It checks again by itself and brings the step back when the problem is solved; you can also retry or resolve it from the drawer or the command line.
+- **Prerequisites at planning time.** A step can list what it needs with `needs:` in its tag: a command, a package, a GitHub sign-in, Docker or Podman, a Claude sign-in, a reachable host, an environment variable or a file. The plan checker reports unknown kinds, `loop-kit doctor --needs` checks them on this machine with a fix for your system, and the loop sets a step aside without starting a session when its prerequisites are missing.
+- **Owner alerts.** New notifications for a step waiting for you, a stuck step, a deferred step and a Claude sign-in that expires within 3 days. The sign-in check runs once a day and shows a red banner that recommends `claude setup-token`. The set-up wizard recommends one notification channel.
+- **Tests control.** `LOOP_TESTS` sets which tests workers run in each step: `full`, `smart` (the default: the fast suites plus the slow tests the step's changes touch), `changed`, `fast` or `off`. `LOOP_TESTS_AT_REVIEW` sets the level for review and release steps (default `full`). Reduced levels show in amber.
+- **Test level per step.** Set the level for one step, a topic or a whole program with `controls.py override set --tests`, the drawer's Overrides panel, Step details, the program editor or a `tests:` tag in the plan. The tree shows a badge, the status table shows each step's level, and Step details says where the level came from.
+- **Scheduled full test.** `LOOP_TESTS_FINAL` adds a "Full test" step that runs every test suite before a program's docs or release steps: never (the default), in every program, or only in the last program of a build. `LOOP_TESTS_FINAL_RUNG` picks its model and effort.
+- **Learned pitfalls.** When a command fails the same way in 3 attempts and something else worked instead, the loop writes the pair into the project's knowledge, so later workers read it first. A pitfall that turns out wrong is dropped. See them with `loop-kit pitfalls`. `LOOP_PITFALLS` turns this off; `LOOP_PITFALLS_PROPOSE` lets review steps propose pitfalls too.
+- **Loop guard.** A worker that repeats the same failing command, edits a file back and forth, or fails call after call gets one note telling it to stop and try another way. An attempt that keeps looping shows as "looping" in Problems, the step tree and Step details, with an alert. `LOOP_GUARD_STOP=on` ends a looping attempt early, so the step is retried on a stronger model instead of waiting for the safety limit. `LOOP_GUARD`, `LOOP_GUARD_REPEATS` and `LOOP_GUARD_NUDGES` tune it. The guard stores only counts and short signatures, never commands or output.
+
+### Changed
+
+- In the phases, topics and steps table, a running step's first attempt is teal, the fold triangles are twice as big, and each row's State word takes the colour of its dot or triangle.
+- New API route: `/api/gates` (read). New permission: `request.gate-answer`; `settings.overrides` now also covers test-level overrides.
+- A program with stage gates needs Loopster 4.7 or newer; older loops refuse it.
+
+### Fixed
+
+- With parallel steps, a step set aside for an owner action now keeps the check its worker wrote, so it comes back by itself once the problem is solved.
+
 ## 4.6.0 — 2026-12-07
 
 The web dashboard explains itself. Every control has an ⓘ tip that says what it does, when to use it and what to watch out for, and the documentation opens inside the dashboard. The tips, the command line and the settings reference all read their text from one place, so they never disagree. Nothing changes how your loops run.

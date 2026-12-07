@@ -332,10 +332,30 @@ class Policy(Base):
     def test_events_filter_and_default_set(self):
         self.assertEqual(notify.DEFAULTS["LOOP_NOTIFY_EVENTS"].split(),
                          ["program_done", "all_done", "stuck", "deferred", "owner_queue", "env_fault",
-                          "runner_stopped", "blocked", "waiting_blocked"])
+                          "runner_stopped", "blocked", "waiting_blocked", "gate_open", "gate_default",
+                          "owner_action", "signin_expiring", "looping"])
         n = self.notifier(settings=dict(notify.DEFAULTS, LOOP_NOTIFY="on"))
         self.assertEqual(n.emit("step_done", "p", "S001"), 0)
         self.assertEqual(n.emit("deferred", "p", "S002"), 1)
+        # 4.7 S002 (OWNER-UX § 6.5): stage gate events are on by default; gate_open is urgent
+        self.assertIn("gate_open", notify.URGENT)
+        self.assertEqual(n.emit("gate_open", "p", "S003"), 1)
+        self.assertEqual(n.emit("gate_default", "p", "S004"), 1)
+        # 4.7 S005 (OWNER-UX § 6d.1): a step set aside for an owner action is urgent and on by default
+        self.assertIn("owner_action", notify.URGENT)
+        self.assertEqual(notify.EVENT_NAMES["owner_action"], "owner action needed")
+        self.assertEqual(n.emit("owner_action", "p", "S005"), 1)
+        # 4.7 S007 (OWNER-UX § 6d.3): the sign-in expiry warning is urgent and on by default; stuck and deferred too
+        self.assertIn("signin_expiring", notify.URGENT)
+        self.assertEqual(notify.EVENT_NAMES["signin_expiring"], "sign-in expiring")
+        self.assertEqual(n.emit("signin_expiring", "p", None), 1)
+        self.assertTrue({"stuck", "deferred"} <= notify.URGENT)
+        # 4.7 S016 (FEATURES § 18.3): pitfall events exist, are not urgent and are off by default
+        for ev, name in (("pitfall_learned", "pitfall learned"), ("pitfall_dropped", "pitfall dropped")):
+            self.assertIn(ev, notify.EVENTS)
+            self.assertNotIn(ev, notify.URGENT)
+            self.assertEqual(notify.EVENT_NAMES[ev], name)
+            self.assertEqual(n.emit(ev, "p", "S006"), 0)
 
     def test_problem_events_4_2(self):
         # FEATURES § 14.5/14.10: four new events, blocked and waiting_blocked urgent and on by default

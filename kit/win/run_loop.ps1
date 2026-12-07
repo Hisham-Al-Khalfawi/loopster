@@ -15,7 +15,7 @@
 #
 # Usage: pwsh -NoProfile -File loop/run_loop.ps1   (normally started hidden by loop/start.ps1)
 # Tunables (env, as run_loop.sh): SOFT_LIMIT, ITERATION_TIMEOUT, MAX_ITERATIONS, STALL_LIMIT, PAUSE_SECONDS,
-# LIMIT_FALLBACK_WAIT, LIMIT_MAX_WAITS, FABLE_FALLBACK_WAIT, ENV_BACKOFF_MAX, LOOP_MIN_FREE_MB; Windows only:
+# LIMIT_FALLBACK_WAIT, LIMIT_MAX_WAITS, FABLE_FALLBACK_WAIT, ENV_BACKOFF_MAX, LOOP_MIN_FREE_MB, SIGNIN_CHECK; Windows only:
 # LOOP_PROMPT_STDIN=0 passes the prompt as an argument instead of stdin. Model ladder settings: loop/models.conf
 # (read as data, never run).
 #
@@ -74,6 +74,12 @@ $runnerDefaults = [ordered]@{
     LOOP_BLOCK_AFTER = '5m'
     # Step work view (kit 4.5, OWNER-UX 6f): each attempt's stream kept under loop/.state/activity/ (engine/activity.py).
     LOOP_ACTIVITY_MAX_MB = '20'; LOOP_ACTIVITY_KEEP_DAYS = '30'; LOOP_LIVE_PARTIAL = 'off'
+    # Stage gates (kit 4.7, OWNER-UX 6): what the loop does while a stage's questions are open, and for how long.
+    LOOP_GATE_STRATEGY = 'wait-then-default'; LOOP_GATE_TIMEOUT = '12h'
+    # Learned pitfalls (kit 4.7, FEATURES 18.1): the miner after each attempt; the proposer's review prompt line.
+    LOOP_PITFALLS = 'on'; LOOP_PITFALLS_PROPOSE = '0'
+    # In-session loop guard (kit 4.7, FEATURES 18.2): a worker hook beside the turn budget (LOOP_GUARD=0: none).
+    LOOP_GUARD = '1'; LOOP_GUARD_REPEATS = '3'; LOOP_GUARD_NUDGES = '1'; LOOP_GUARD_STOP = 'off'
 }
 # run_loop.sh takes the ladder keys from its own defaults (not the environment) before models.conf.
 $ladderKeys = 'LOOP_LADDER', 'LOOP_DEFAULT_RUNG', 'LOOP_FLOOR_RUNG', 'LOOP_ESCALATE', 'LOOP_FABLE_FALLBACK', 'LOOP_MODEL_SELECTION'
@@ -92,6 +98,7 @@ $workerDefaults = [ordered]@{
     LOOP_RUNG_TRIAL_PIN_RE = $(if ($null -ne $pin) { $pin } else { $script:TRIAL_PIN_RE_DEFAULT })
     LOOP_SANDBOX = (envv 'LOOP_SANDBOX' 'off'); LOOP_VERIFY = (envv 'LOOP_VERIFY' 'off')
     LOOP_BRIEF = (envv 'LOOP_BRIEF' '1'); LOOP_KNOWLEDGE = (envv 'LOOP_KNOWLEDGE' '1')
+    LOOP_TESTS = (envv 'LOOP_TESTS' 'smart'); LOOP_TESTS_AT_REVIEW = (envv 'LOOP_TESTS_AT_REVIEW' 'full')
 }
 $script:WORKER_KEYS = @($workerDefaults.Keys)
 $script:CONTROL_KEYS = @($script:RUNNER_KEYS + $script:WORKER_KEYS)
@@ -113,6 +120,8 @@ $script:KILL_REASON_FILE = [System.IO.Path]::Combine($script:STATE_DIR, 'kill-re
 # files (loop/.state/workers/w<n>...), its worktree, prompt tail, environment and log suffix; the serial path keeps
 # the 3.x files and adds nothing.
 $script:TURN_STATE = [System.IO.Path]::Combine($script:STATE_DIR, 'turn-budget')
+$script:GUARD_STATE = [System.IO.Path]::Combine($script:STATE_DIR, 'guard.json')   # loop guard (FEATURES 18.2)
+$script:GUARD_OFF_LOGGED = ''; $script:GUARD_SEEN = ''
 $script:WSFX = ''; $script:PAR_PROMPT = ''; $script:PAR_ENV = [ordered]@{}; $script:WORKDIR = ''
 $script:WORKERS_DIR = [System.IO.Path]::Combine($script:STATE_DIR, 'workers')
 $script:PAR_WIDS = [System.Collections.Generic.List[string]]::new(); $script:PAR_PROCS = @{}; $script:PAR_OUTS = @{}; $script:PAR_HOLD_UNTIL = 0L
@@ -366,6 +375,10 @@ function load_controls {
     if ($script:LOOP_TURN_BUDGET -cnotmatch '^[0-9]+$') { $script:LOOP_TURN_BUDGET = '50' }
     if ($script:LOOP_MAX_CONTINUES -cnotmatch '^[0-9]+$') { $script:LOOP_MAX_CONTINUES = '4' }
     if ($script:LOOP_RUNG_TRIAL -cnotin 'off', 'alternate', 'all') { $script:LOOP_RUNG_TRIAL = 'off' }
+    if ($script:LOOP_GUARD -cnotin '0', '1') { $script:LOOP_GUARD = '1' }
+    if ($script:LOOP_GUARD_REPEATS -cnotmatch '^[0-9]+$') { $script:LOOP_GUARD_REPEATS = '3' }
+    if ($script:LOOP_GUARD_NUDGES -cnotmatch '^[0-9]+$') { $script:LOOP_GUARD_NUDGES = '1' }
+    if ($script:LOOP_GUARD_STOP -cnotin 'on', 'off') { $script:LOOP_GUARD_STOP = 'off' }
     $script:TIMEOUT_SECS = to_seconds $script:ITERATION_TIMEOUT
     $script:SOFT_SECS = to_seconds $script:SOFT_LIMIT
 }
@@ -414,6 +427,22 @@ function worker_launch_prep {
     $script:WORKER_ARGS = [System.Collections.Generic.List[string]]::new()
     $script:WORKER_ENV = [ordered]@{}
     if (-not $Resume) { Remove-Item -LiteralPath $script:TURN_STATE -Force -ErrorAction SilentlyContinue }
+    # loop guard (kit 4.7, FEATURES 18.2; run_loop.sh worker_launch_prep): loop/loop_guard.ps1 on PostToolUse and
+    # PostToolUseFailure in the same settings file; LOOP_GUARD=0: nothing
+    $guard = $false; $guardcmd = ''
+    $ghook = [System.IO.Path]::Combine($script:LOOP_DIR, 'loop_guard.ps1')
+    if ("$($script:LOOP_GUARD)" -eq '1') {
+        if (-not $Resume) { Remove-Item -LiteralPath $script:GUARD_STATE -Force -ErrorAction SilentlyContinue }
+        $why = ''
+        if (-not (Get-Python).Count) { $why = 'needs python3' }
+        elseif (-not [System.IO.File]::Exists($ghook) -or -not [System.IO.File]::Exists([System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'guard.py'))) {
+            $why = 'the hook script or loop/engine/guard.py missing (re-run the installer)'   # same text in run_loop.sh (parity)
+        }
+        if ($why) {
+            if ($script:GUARD_OFF_LOGGED -cne $why) { loop_log "loop guard: $why; off" }
+            $script:GUARD_OFF_LOGGED = $why
+        } else { $guard = $true }
+    }
     if ($budget -gt 0 -and -not [System.IO.File]::Exists($hook)) {
         if (-not $script:WORKER_HOOK_MISSING_LOGGED) { loop_log "turn budget: $hook missing or not executable; running without the budget (re-run install.sh)" }
         $script:WORKER_HOOK_MISSING_LOGGED = $true; $budget = 0
@@ -424,21 +453,32 @@ function worker_launch_prep {
         else { lean_log_once 'lean worker needs python3 and loop/lean_settings.py; running without it' }
     }
     $hookcmd = ''
+    $q = { param($t) "'" + ($t -replace "'", "''") + "'" }
     if ($budget -gt 0) {
-        $q = { param($t) "'" + ($t -replace "'", "''") + "'" }
         $hookcmd = '& ' + (& $q (Get-Process -Id $PID).Path) + ' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + (& $q $hook)
     }
+    if ($guard) { $guardcmd = '& ' + (& $q (Get-Process -Id $PID).Path) + ' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + (& $q $ghook) }
     if ($lean) {
         $plist = ''
         if ($script:LOOP_WORKER_PLUGINS_DROP) { lean_plugin_list; $plist = $script:LEAN_PLUGIN_FILE }
-        $hookShell = if ($hookcmd) { 'powershell' } else { '' }
-        $r = Invoke-Py $leanPy @($settings, $script:REPO_ROOT, $hookcmd, "$($script:LOOP_WORKER_CLAUDEAI)", "$($script:LOOP_WORKER_HOOKS)",
+        $hookShell = if ($hookcmd -or $guardcmd) { 'powershell' } else { '' }
+        $la = @($settings, $script:REPO_ROOT, $hookcmd, "$($script:LOOP_WORKER_CLAUDEAI)", "$($script:LOOP_WORKER_HOOKS)",
             "$($script:LOOP_WORKER_PLUGINS_DROP)", $plist, $mcpfile, "$($script:LOOP_WORKER_MCP)", $hookShell)
+        if ($guardcmd) { $la += @($guardcmd) }
+        $r = Invoke-Py $leanPy $la
         foreach ($m in ($r.Out -split "`r?`n")) { if ($m) { lean_log_once $m } }
         if ($script:LOOP_WORKER_HOOKS -eq '0') { $script:WORKER_ARGS.Add('--setting-sources'); $script:WORKER_ARGS.Add('') }
         $script:WORKER_ARGS.Add('--settings'); $script:WORKER_ARGS.Add($settings)
         if ($script:LOOP_WORKER_CLAUDEAI -eq '0') { foreach ($x in '--strict-mcp-config', '--mcp-config', $mcpfile) { $script:WORKER_ARGS.Add($x) } }
         if ($script:LOOP_WORKER_MEMORY -eq '0') { $script:WORKER_ENV['CLAUDE_CODE_DISABLE_AUTO_MEMORY'] = '1' }
+    }
+    elseif ($guard) {
+        $ge = [ordered]@{ type = 'command'; command = $guardcmd; shell = 'powershell' }
+        $hs = @(); if ($budget -gt 0) { $hs += [ordered]@{ type = 'command'; command = $hookcmd; shell = 'powershell' } }
+        $hs += $ge
+        $obj = @{ hooks = [ordered]@{ PostToolUse = @(@{ matcher = '*'; hooks = $hs }); PostToolUseFailure = @(@{ matcher = '*'; hooks = @($ge) }) } }
+        [System.IO.File]::WriteAllText($settings, (($obj | ConvertTo-Json -Depth 8 -Compress) + "`n"), $script:Utf8NoBom)
+        $script:WORKER_ARGS.Add('--settings'); $script:WORKER_ARGS.Add($settings)
     }
     elseif ($budget -gt 0) {
         $obj = @{ hooks = @{ PostToolUse = @(@{ matcher = '*'; hooks = @([ordered]@{ type = 'command'; command = $hookcmd; shell = 'powershell' }) }) } }
@@ -451,9 +491,18 @@ function worker_launch_prep {
         $script:WORKER_ENV['LOOP_STEP_ID'] = "$($script:next_step)"
     }
     if ($budget -le 0 -and $script:SKIP_PROMPT) { $script:WORKER_ENV['LOOP_STEP_ID'] = "$($script:next_step)" }   # skip-ahead (14.3)
+    if ($guard) {
+        $script:WORKER_ENV['LOOP_GUARD_STATE'] = $script:GUARD_STATE
+        $script:WORKER_ENV['LOOP_GUARD_REPEATS'] = "$($script:LOOP_GUARD_REPEATS)"
+        $script:WORKER_ENV['LOOP_GUARD_NUDGES'] = "$($script:LOOP_GUARD_NUDGES)"
+        $script:WORKER_ENV['LOOP_GUARD_STOP'] = "$($script:LOOP_GUARD_STOP)"
+        $gpy = Get-Python   # one array (Get-Python returns it whole: @(Get-Python) would nest it)
+        $script:WORKER_ENV['LOOP_GUARD_PY'] = [string]::Join("`t", [string[]]@($gpy))
+        $script:WORKER_ENV['LOOP_STEP_ID'] = "$($script:next_step)"
+    }
     if ("$($script:LOOP_KNOWLEDGE)" -eq '0') { $script:WORKER_ENV['LOOP_KNOWLEDGE'] = '0' }   # knowledge files off (16.5); only when 0
     $script:WORKER_SKIP = $true; $script:WORKER_WRAP = @(); $script:SANDBOX_BIN = ''; $script:SANDBOX_LAUNCH_FAIL = ''
-    if ($script:LOOP_SANDBOX -ne 'off') { [void](sandbox_launch_prep $settings ($lean -or $budget -gt 0)) }
+    if ($script:LOOP_SANDBOX -ne 'off') { [void](sandbox_launch_prep $settings ($lean -or $budget -gt 0 -or $guard)) }
 }
 
 # ---- sandboxed workers (kit 4.0, FEATURES § 1), the run_loop.sh twins ----------------------------------
@@ -735,7 +784,7 @@ function run_worker {
 
         $t0 = [DateTime]::UtcNow
         $soft = $false; $capped = $false
-        $script:WATCH_NEXT_TOK = $script:start + (int_of $script:TOKEN_CAP_EVERY 30); $script:WATCH_BAD = ''
+        $script:WATCH_NEXT_TOK = $script:start + (int_of $script:TOKEN_CAP_EVERY 30); $script:WATCH_BAD = ''; $script:GUARD_SEEN = ''
         $watchOn = [System.IO.File]::Exists($script:KILL_FILE) -or $script:WATCH_REL -gt 0 -or $script:WATCH_TOK -gt 0
         while ($true) {
             $el = ([DateTime]::UtcNow - $t0).TotalSeconds
@@ -754,7 +803,8 @@ function run_worker {
                 $capped = $true
                 break
             }
-            # attempt watchdog (run_loop.sh attempt_watchdog): owner kill, relative cap, token cap
+            # attempt watchdog (run_loop.sh attempt_watchdog): owner kill, relative cap, token cap; loop guard lines
+            if ($script:GUARD_SEEN -cne 'ended') { guard_watch }
             if ($watchOn -or [System.IO.File]::Exists($script:KILL_FILE)) {
                 if (watch_check $Out $p.Id) { Stop-WorkerTree $p $job; break }
             }
@@ -913,6 +963,44 @@ function brief_prepare {
     $script:BRIEF_ENV = [ordered]@{ LOOP_BRIEF_FILE = $f; LOOP_BRIEF_TOPIC = $topic }
     $script:BRIEF_PROMPT = brief_paragraph $f
 }
+# Tests level (kit 4.7, OWNER-UX 6n; run_loop.sh tests_prepare). tests_resolve before every attempt (serial, and
+# each parallel dispatch, which writes tests=/tests_from= into the worker file): engine/testlevel.py resolves the
+# step's level (an owner override of the step, its topic or the program, 6n.1, else its {tests:...} tag, else LOOP_TESTS_AT_REVIEW for a review or release step, else LOOP_TESTS).
+# tests_apply puts it in the worker's environment (LOOP_TESTS_LEVEL) and one prompt line, carried on BRIEF_ENV and
+# BRIEF_PROMPT; the serial runner calls it after brief_prepare, a parallel worker after restoring the brief.
+function tests_resolve {
+    $script:TESTS_LEVEL = "$($script:LOOP_TESTS)"; if (-not $script:TESTS_LEVEL) { $script:TESTS_LEVEL = 'smart' }
+    $script:TESTS_FROM = 'LOOP_TESTS'
+    $tp = [System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'testlevel.py')
+    if (-not $script:next_step -or -not (Get-Python).Count -or -not [System.IO.File]::Exists($tp)) { return }
+    $ar = "$($script:LOOP_TESTS_AT_REVIEW)"; if (-not $ar) { $ar = 'full' }
+    $pa = @('level', '--tasks', $script:TASKS_FILE, '--step', $script:next_step, '--loop', $script:LOOP_DIR, '--setting', $script:TESTS_LEVEL, '--at-review', $ar)
+    if ($script:program) { $pa += @('--program', $script:program) }
+    $r = Invoke-Py $tp $pa
+    $o = "$($r.Out)".Trim()
+    if ($r.Code -eq 0 -and $o -match '^(\S+) (\S+)$') { $script:TESTS_LEVEL = $Matches[1]; $script:TESTS_FROM = $Matches[2] }
+}
+function tests_apply {
+    param([string]$Level, [string]$From)
+    $script:BRIEF_ENV['LOOP_TESTS_LEVEL'] = $Level
+    $script:BRIEF_PROMPT += "`n`nTests for this step: $Level (set by $From). loop/PROMPT.md " + [char]0xA7 + ' "Tests level" says what each level runs.'
+    # kit 4.7 (FEATURES 18.1 "The proposer"): LOOP_PITFALLS_PROPOSE=1 gives a review step one prompt line
+    $pf = [System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'pitfalls.py')
+    if ("$($script:LOOP_PITFALLS_PROPOSE)" -eq '1' -and "$($script:LOOP_PITFALLS)" -cne 'off' -and $script:next_step -and [System.IO.File]::Exists($pf) -and (Get-Python).Count) {
+        $r = Invoke-Py $pf @('prompt', '--tasks', $script:TASKS_FILE, '--step', "$($script:next_step)")
+        $o = "$($r.Out)".Trim()
+        if ($r.Code -eq 0 -and $o) { $script:BRIEF_PROMPT += "`n`n$o" }
+    }
+    # kit 4.7 (FEATURES 18.2 "The runner"): the retry of a step whose newest attempt was looping gets one line
+    $gp = [System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'guard.py')
+    $mf = [System.IO.Path]::Combine($script:LOOP_DIR, 'metrics.jsonl')
+    if ("$($script:LOOP_GUARD)" -eq '1' -and $script:next_step -and [System.IO.File]::Exists($gp) -and [System.IO.File]::Exists($mf) -and
+        (Select-String -LiteralPath $mf -SimpleMatch '"guard_looping":1' -Quiet) -and (Get-Python).Count) {
+        $r = Invoke-Py $gp @('prompt', '--state', $script:GUARD_STATE, '--metrics', $mf, '--program', "$($script:program)", '--step', "$($script:next_step)")
+        $o = "$($r.Out)".Trim()
+        if ($r.Code -eq 0 -and $o) { $script:BRIEF_PROMPT += "`n`n$o" }
+    }
+}
 function record_attempt {
     param([string]$Outcome, [string[]]$Extra = @(), [switch]$NoNotify)
     if (-not $script:HAVE_PY) { return }
@@ -931,9 +1019,68 @@ function record_attempt {
         if ($sp) { $f['model'] = $sp.model; $f['effort'] = $sp.effort; $f['agent'] = $sp.agent }
     }
     if ($script:FALLBACK_ATTEMPT) { $f['fallback'] = '1' }
+    if ($script:TESTS_LEVEL) { $f['tests'] = $script:TESTS_LEVEL; $f['tests_from'] = $script:TESTS_FROM }   # kit 4.7 (6n.1)
+    # loop guard (FEATURES 18.3): its four fields, only when it fired in this attempt (state written since start)
+    $grec = @(); $gs = $GUARD_STATE   # par_finish's own value when it calls (a parallel worker's file), else the script's
+    if ($gs -and [System.IO.File]::Exists($gs) -and (Select-String -LiteralPath $gs -SimpleMatch '"trigger":"' -Quiet)) {
+        $r = Invoke-Py ([System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'guard.py')) @('summary', '--state', $gs, '--since', "$($script:start)")
+        if ($r.Code -eq 0) { $grec = @("$($r.Out)" -split "`r?`n" | Where-Object { $_ -match '^guard_[a-z]+=' }) }
+    }
     $info = if ($script:info) { $script:info } else { '-' }
-    [void](metrics_record $info $f (@($script:SKIP_REC) + @($script:RET_REC) + @($script:BRIEF_REC) + @($Extra)))
+    [void](metrics_record $info $f (@($script:SKIP_REC) + @($script:RET_REC) + @($script:BRIEF_REC) + @($grec) + @($Extra)))
     if (-not $NoNotify) { notify_after_attempt $Outcome }
+    pitfalls_after_attempt
+}
+
+# pitfalls_after_attempt (kit 4.7, FEATURES 18.1 "The runner"; run_loop.sh pitfalls_after_attempt): after every
+# attempt that ends, once its metrics line is recorded (parallel: after the merge, on the main tree),
+# engine/pitfalls.py mines it (no model call) and prints the rows to relay (log, event, file, msg, tab-separated).
+# The runner logs, notifies and commits exactly the files named (facts.md, the owner queue). An error or a run over
+# 5 s: one `pitfalls: ...; skipped` line per program. LOOP_PITFALLS=off: never called.
+$script:PIT_ERR_PROG = $null; $script:PIT_DIRTY_PROG = $null
+function pitfalls_after_attempt {
+    if ("$($script:LOOP_PITFALLS)" -ceq 'off' -or -not $script:HAVE_PY) { return }
+    $pf = [System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'pitfalls.py')
+    if (-not [System.IO.File]::Exists($pf)) { return }
+    $prog = if ($script:program) { "$($script:program)" } else { '?' }
+    $st = if ($script:next_step) { "$($script:next_step)" } else { '?' }
+    $r = $null
+    try { $r = Invoke-Py $pf @('apply', '--runner', '--program', $prog, '--step', $st, '--queue', $script:LOOP_OWNER_QUEUE, '--repo', $script:REPO_ROOT) } catch { $r = $null }
+    if (-not $r -or $r.Code -ne 0) {
+        $e = if ($r) { @(("$($r.Err)" -split "`r?`n") | Where-Object { $_ } | Select-Object -First 1) -join '' } else { '' }
+        $e = $e -replace '^pitfalls\.py: ', ''
+        if (-not $e) { $e = if ($r) { "exit $($r.Code)" } else { 'could not start python' } }
+        if ($script:PIT_ERR_PROG -cne "$($script:program)") { loop_log "pitfalls: $e; skipped" }
+        $script:PIT_ERR_PROG = "$($script:program)"
+        return
+    }
+    $files = @(); $msg = ''
+    foreach ($l in ("$($r.Out)" -split "`r?`n")) {
+        if (-not $l) { continue }
+        $p = $l.Split("`t")
+        switch -CaseSensitive ($p[0]) {
+            'log' {
+                $t = $p[1]
+                if ($t.StartsWith('pitfalls: ') -and $t.EndsWith('; skipped')) {
+                    if ($script:PIT_ERR_PROG -ceq "$($script:program)") { continue }
+                    $script:PIT_ERR_PROG = "$($script:program)"
+                } elseif ($t.StartsWith('pitfalls: ')) {
+                    if ($script:PIT_DIRTY_PROG -ceq "$($script:program)") { continue }
+                    $script:PIT_DIRTY_PROG = "$($script:program)"
+                }
+                loop_log $t
+            }
+            'event' { notify_event $p[1] "$($script:next_step)" '' $(if ($p.Count -gt 2) { $p[2] } else { '' }) }
+            'file' { $files += $p[1] }
+            'msg' { $msg = $p[1] }
+        }
+    }
+    if ($files.Count -gt 0) {
+        runner_commit_begin $msg $files
+        if (loop_commit $msg $files) { runner_commit_end }
+        else { loop_log "pitfalls: could not commit $($files -join ' '); they stay in the working tree (the next start commits them)" }
+    }
+    if ($script:LOOP_NOTIFY -ceq 'on') { $script:NOTIFY_OQ_LINES = owner_queue_lines }
 }
 
 # Notifications (kit 4.1, FEATURES § 7.4; run_loop.sh notify_bg): with LOOP_NOTIFY=on an event goes to
@@ -958,6 +1105,36 @@ function notify_event {
     if ($Until) { $a += @('--until', $Until) }
     if ($Detail) { $a += @('--detail', $Detail) }
     notify_bg $a
+}
+# OWNER-UX 6d.3 (kit 4.7): once a day (engine/signin.py keeps its clock in loop/.state/signin.json and runs only
+# `claude auth status`, never a model), warn 3 days before the Claude Code sign-in expires: `sign-in expiring:` log
+# line, one committed owner-queue line and the signin_expiring event; the web banner reads the state file.
+# SIGNIN_CHECK=0 turns it off (the self-test's stand-in claude).
+function signin_daily {
+    if ("$env:SIGNIN_CHECK" -eq '0' -or -not $script:HAVE_PY) { return }
+    $sp = [System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'signin.py')
+    if (-not [System.IO.File]::Exists($sp)) { return }
+    $r = $null
+    try { $r = Invoke-Py $sp @('daily', '--loop', $script:LOOP_DIR, '--claude', $script:CLAUDE_BIN, '--program', "$($script:program)") } catch { return }
+    if (-not $r -or $r.Code -ne 0) { return }
+    $lines = @(("$($r.Out)" -split "`r?`n") | Where-Object { $_ })
+    if ($lines.Count -lt 2) { return }
+    $q = $lines[1]; $dot = " $([char]0xB7) "
+    $parts = $q -split [regex]::Escape($dot)
+    $what = if ($parts.Count -ge 2) { $parts[1].Trim() } else { 'Claude Code sign-in ends soon' }
+    loop_log "sign-in expiring: $what; run claude setup-token (unattended machines) or claude, then /login"
+    $qf = [System.IO.Path]::Combine($script:REPO_ROOT, $script:LOOP_OWNER_QUEUE)
+    $have = $false
+    if ([System.IO.File]::Exists($qf)) { $have = ([System.IO.File]::ReadAllText($qf)).Contains($q) }
+    if (-not $have) {
+        $msg = 'chore(loop): sign-in expiring'
+        runner_commit_begin $msg @($script:LOOP_OWNER_QUEUE)
+        if (owner_queue_add $q) {
+            if (loop_commit $msg @($script:LOOP_OWNER_QUEUE)) { runner_commit_end }
+            else { loop_log "could not commit the owner queue $($script:LOOP_OWNER_QUEUE); it stays in the working tree" }
+        } else { runner_commit_end; loop_log "could not write the owner queue $($script:LOOP_OWNER_QUEUE)" }
+    }
+    notify_event 'signin_expiring' '' '' $what
 }
 function notify_wait { # <event> <wait seconds> <until epoch>: usage waits of 30 minutes or more only (FEATURES § 7.2)
     param([string]$Ev, [long]$Secs, [long]$Until)
@@ -1306,6 +1483,7 @@ $script:BLOCK_REASON = ''; $script:RETRY_OWNER = ''; $script:BLOCK_BY = ''; $scr
 $script:BLOCK_WAIT_IDS = ''; $script:BLOCK_WAITING = $false; $script:BLOCK_RECHECK = 'all'; $script:UNPARK_NOTE = ''
 $script:SKIP_PROMPT = ''; $script:SKIP_REC = @(); $script:RET_REC = @()
 $script:BRIEF_PROMPT = ''; $script:BRIEF_ENV = [ordered]@{}; $script:BRIEF_REC = @(); $script:BRIEF_KEYS = ''; $script:BRIEF_OFF = ''
+$script:TESTS_LEVEL = ''; $script:TESTS_FROM = ''   # kit 4.7 (6n.1): read by record_attempt on paths that never resolve a level (StrictMode)
 # kit 4.2 (14.5, LOOP_PARALLEL > 1): the par step whose block clock runs during its dispatch hold (one at a time), the
 # steps dispatched into their kept worktree next (PAR_REUSE), the probe of the last recorded handoff (PAR_PROBE)
 $script:PAR_CLK = ''; $script:PAR_CLK_UNTIL = 0L; $script:PAR_CLK_T0 = 0L; $script:PAR_CLK_KIND = ''; $script:PAR_CLK_FAULT = ''; $script:PAR_CLK_REASON = ''
@@ -1423,6 +1601,61 @@ function held_up_of {
 # BLOCKED entry (and the owner-queue line on its first block), log and notify. $false = parking failed: the step is not
 # blocked, the runner keeps waiting as 4.1 (the clock stays at its limit, the next round tries again).
 # <worktree> (a par step at LOOP_PARALLEL > 1, 14.5): nothing is parked, its worktree and branch loop/<id> stay.
+# owner_fault <step>: kit 4.7 (OWNER-UX 6d.1): $true = the step's last ENV_FAULT entry says `Kind: owner` (an action only
+# the owner can take) and the block machinery is on (LOOP_BLOCK_AFTER > 0); OWNER_WHAT = what the owner must do.
+# Kind transient, no Kind line, Fault scope machine, or LOOP_BLOCK_AFTER=0: $false (the 4.2 back-off wait).
+function owner_fault {
+    param([string]$Step)
+    $script:OWNER_WHAT = ''
+    if (-not (block_on) -or -not [System.IO.File]::Exists((engine_path 'connectivity.py'))) { return $false }
+    $r = Invoke-Py (engine_path 'connectivity.py') @('kind', '--progress', $script:PROGRESS_FILE, '--step', $Step)
+    engine_err_log $r.Err
+    $o = out_first $r
+    if ($o.StartsWith('owner ')) { $script:OWNER_WHAT = $o.Substring(6); return $true }
+    return $false
+}
+# needs_gate <step>: kit 4.7 (OWNER-UX 6d.2): the step's `needs:` prerequisites, checked before any session.
+# $true = unmet and the step is now blocked at once (kind needs, reason needs:<what>, the needs check as its probe;
+# nothing parked: it never ran); $false = met, no needs, no needs.py, LOOP_BLOCK_AFTER=0 (one log line, it runs as
+# before) or the block failed. next_step and the caller's fault state are kept.
+$script:NEEDS_LOGGED = ''; $script:NEEDS_WAIVE = ''
+function needs_gate {
+    param([string]$Id)
+    if (-not $Id -or -not $script:HAVE_PY -or -not [System.IO.File]::Exists((engine_path 'needs.py'))) { return $false }
+    $line = @(Get-Content -LiteralPath $script:TASKS_FILE -Encoding utf8 -ErrorAction SilentlyContinue | Where-Object { $_.StartsWith("- [ ] **$Id**") } | Select-Object -First 1)
+    if (-not $line.Count -or $line[0] -notmatch 'needs:') { return $false }
+    if ($script:NEEDS_WAIVE -ceq $Id) { loop_log "needs: $Id $($script:EM) not checked this once (the owner marked it resolved)"; $script:NEEDS_WAIVE = ''; return $false }
+    if (blocked_entry_field $Id 'step') { return $false }
+    $r = Invoke-Py (engine_path 'needs.py') @('unmet', '--tasks', $script:TASKS_FILE, '--step', $Id, '--repo', $script:REPO_ROOT)
+    engine_err_log $r.Err
+    $o = out_first $r
+    if (-not $o.StartsWith('unmet ')) { return $false }
+    $what = $o.Substring(6)
+    if (-not (block_on)) {
+        if ($script:NEEDS_LOGGED -cne "${Id}:$what") { loop_log "needs: $Id $($script:EM) unmet: $what; runs anyway (LOOP_BLOCK_AFTER=0)" }
+        $script:NEEDS_LOGGED = "${Id}:$what"; return $false
+    }
+    $sv = @($script:next_step, $script:ENV_PROBE, $script:ENV_PROBE_STEP, $script:BLOCK_KIND, $script:BLOCK_FAULT, $script:BLOCK_REASON, $script:BLOCK_WAITED, $script:BLOCK_SCOPE)
+    $script:next_step = $Id; $script:BLOCK_KIND = 'needs'; $script:BLOCK_FAULT = "needs:$Id"; $script:BLOCK_REASON = "needs:$what"
+    $script:BLOCK_SCOPE = 'step'; $script:BLOCK_WAITED = 0L
+    $script:ENV_PROBE = "python3 -B loop/engine/needs.py check --tasks loop/TASKS.md --step $Id"; $script:ENV_PROBE_STEP = $Id
+    $script:BLOCK_NOPARK = $true; $script:BLOCK_BY = ''
+    $ok = block_step
+    $script:BLOCK_NOPARK = $false
+    $script:next_step = $sv[0]; $script:ENV_PROBE = $sv[1]; $script:ENV_PROBE_STEP = $sv[2]; $script:BLOCK_KIND = $sv[3]
+    $script:BLOCK_FAULT = $sv[4]; $script:BLOCK_REASON = $sv[5]; $script:BLOCK_WAITED = $sv[6]; $script:BLOCK_SCOPE = $sv[7]
+    return [bool]$ok
+}
+# owner_block [<worktree>]: block next_step at once (no wait, no clock) with kind owner_action and reason owner:<what>;
+# its re-check is the entry's probe ($Probe first: a parallel worker's `--- probe` handoff section), without one only
+# the owner's retry now or resolve (14.4). $false = parking failed.
+function owner_block {
+    param([string]$Wtk = '', [string]$Probe = '')
+    $script:BLOCK_KIND = 'owner_action'; $script:BLOCK_FAULT = "owner_action:$($script:next_step)"
+    $script:BLOCK_REASON = "owner:$($script:OWNER_WHAT)"; $script:BLOCK_SCOPE = 'step'; $script:BLOCK_WAITED = 0L
+    $script:ENV_PROBE = if ($Probe) { $Probe } else { env_probe_of $script:next_step }; $script:ENV_PROBE_STEP = $script:next_step
+    return (block_step $Wtk)
+}
 function block_step {
     param([string]$Wtk = '')
     $id = $script:next_step; $em = $script:EM; $md = $script:MD
@@ -1444,7 +1677,8 @@ function block_step {
         loop_log "park failed: $id $em $pout; not skipping ahead"; return $false
     }
     $probe = ''
-    if (($script:BLOCK_KIND -ceq 'worker' -or $script:BLOCK_KIND -ceq 'probe') -and $script:ENV_PROBE_STEP -ceq $id) { $probe = $script:ENV_PROBE }
+    if (($script:BLOCK_KIND -ceq 'worker' -or $script:BLOCK_KIND -ceq 'probe' -or $script:BLOCK_KIND -ceq 'owner_action' -or $script:BLOCK_KIND -ceq 'needs') -and $script:ENV_PROBE_STEP -ceq $id) { $probe = $script:ENV_PROBE }
+    $what = $script:BLOCK_REASON -replace '^owner:', '' -replace '^needs:', ''
     $held = held_up_of @($id)
     $ma = @('--step', $id, '--kind', $script:BLOCK_KIND, '--fault', $script:BLOCK_FAULT, '--reason', $script:BLOCK_REASON)
     if ($probe) { $ma += @('--probe', $probe) }
@@ -1465,18 +1699,28 @@ function block_step {
     [void]$sb.Append("`n### $id $em BLOCKED $em $(utc_of "$(now_s)")`n")
     $by = if ($script:BLOCK_BY) { $script:BLOCK_BY } else { 'owner' }
     if ($script:BLOCK_KIND -ceq 'owner') { [void]$sb.Append("- Did: owner set the step aside (skip, by $by): $($script:BLOCK_REASON)`n") }
+    elseif ($script:BLOCK_KIND -ceq 'owner_action') { [void]$sb.Append("- Did: runner set the step aside at once: the worker reported an action only the owner can take (Kind: owner): $what`n") }
+    elseif ($script:BLOCK_KIND -ceq 'needs') { [void]$sb.Append("- Did: runner set the step aside before starting it: its needs: prerequisites are missing: $what`n") }
     else { [void]$sb.Append("- Did: runner set the step aside after waiting $mins min (LOOP_BLOCK_AFTER=$($script:LOOP_BLOCK_AFTER)): $($script:BLOCK_KIND): $($script:BLOCK_REASON)`n") }
     if ($ref) { [void]$sb.Append("- Parked: $n files on branch $ref ($($files -replace ',', ', '))`n") }
     elseif ($Wtk) { [void]$sb.Append("- Parked: work kept in worktree $Wtk (branch loop/$id)`n") }
     else { [void]$sb.Append("- Parked: nothing to park`n") }
     [void]$sb.Append("- Held up: $heldTxt$(if ($held) { ' (they depend on it)' })")
     if ($nxt) { [void]$sb.Append("; next: $nxt (skip ahead)`n") } else { [void]$sb.Append("; nothing else is ready; the loop waits on it`n") }
-    [void]$sb.Append("- Handoff: the runner re-checks it after every finished step; when the check passes it runs next and its parked files come back first`n")
+    if ($script:BLOCK_KIND -ceq 'owner_action' -and -not $probe) { [void]$sb.Append("- Handoff: no probe: it runs again after the owner says retry now or mark resolved; its parked files come back first`n") }
+    else { [void]$sb.Append("- Handoff: the runner re-checks it after every finished step; when the check passes it runs next and its parked files come back first`n") }
     Add-LoopText $script:PROGRESS_FILE $sb.ToString()
     $oq = @('loop/PROGRESS.md')
     if ($first -ceq 'first') {
         $text = step_text $id
         $q = "- $today $md $(if ($text) { $text } else { $id }) $md $($script:program) $id blocked $md owner: fix $($script:BLOCK_KIND): $($script:BLOCK_REASON), then retry now or mark resolved (or defer it) $md meanwhile: steps that do not depend on it run; held up: $heldTxt"
+        if ($script:BLOCK_KIND -ceq 'owner_action') {   # kit 4.7 (OWNER-UX 6d.1): the action itself, and how the step returns
+            $lead = "- $today $md $(if ($text) { $text } else { $id }) $md $($script:program) $id owner action $md owner: $what"
+            if ($probe) { $q = "$lead (the loop runs it again by itself once ``$probe`` passes; or retry now, mark resolved or defer it) $md meanwhile: steps that do not depend on it run; held up: $heldTxt" }
+            else { $q = "$lead, then retry now or mark resolved (or defer it) $md meanwhile: steps that do not depend on it run; held up: $heldTxt" }
+        } elseif ($script:BLOCK_KIND -ceq 'needs') {   # kit 4.7 (OWNER-UX 6d.2): what is missing and the fix commands
+            $q = "- $today $md $(if ($text) { $text } else { $id }) $md $($script:program) $id needs $md owner: provide $what (the loop runs it by itself once ``$probe`` passes; or retry now, mark resolved or defer it) $md meanwhile: steps that do not depend on it run; held up: $heldTxt"
+        }
         if ($ref) { $q += "; its work is on branch $ref" }
         if ($Wtk) { $q += "; its work is in worktree $Wtk (branch loop/$id)" }
         if (-not (oq_has $q)) {
@@ -1486,8 +1730,11 @@ function block_step {
     if (loop_commit $msg $oq) { runner_commit_end }
     else { loop_log "could not commit the BLOCKED entry of $id; it stays in the working tree (the next start commits it)" }
     if ($script:BLOCK_KIND -ceq 'owner') { loop_log "blocked: $id $em owner: $($script:BLOCK_REASON); set aside by $by (skip); $parkedTxt" }
+    elseif ($script:BLOCK_KIND -ceq 'owner_action') { loop_log "blocked: $id $em owner action: $what; set aside at once (Kind: owner); $parkedTxt" }
+    elseif ($script:BLOCK_KIND -ceq 'needs') { loop_log "blocked: $id $em needs: $what; set aside before any session; $parkedTxt" }
     else { loop_log "blocked: $id $em $($script:BLOCK_KIND): $($script:BLOCK_REASON); waited $mins min (LOOP_BLOCK_AFTER=$($script:LOOP_BLOCK_AFTER)); $parkedTxt" }
-    notify_event 'blocked' $id '' "$id $($script:BLOCK_KIND); held up: $(count_ids $held)"
+    if ($script:BLOCK_KIND -ceq 'owner_action' -or $script:BLOCK_KIND -ceq 'needs') { notify_event 'owner_action' $id '' "$id owner action; held up: $(count_ids $held)" }
+    else { notify_event 'blocked' $id '' "$id $($script:BLOCK_KIND); held up: $(count_ids $held)" }
     # its files are parked (or it had none): the next step takes a fresh baseline (a worktree step never had one)
     if (-not $Wtk -and -not $script:BLOCK_NOPARK) { Remove-Item -LiteralPath $script:BASELINE_FILE -Force -ErrorAction SilentlyContinue; $script:FORCE_RUNG = ''; $script:RESUME_SID = '' }
     $script:env_waits = 0; $script:ENV_PROBE = ''; $script:ENV_PROBE_STEP = ''
@@ -1499,24 +1746,145 @@ function block_step {
 # caller waits on them (block_wait, 14.4); a blocked step is never attempted while it is blocked.
 function block_pick {
     $script:SKIP_PROMPT = ''; $script:SKIP_REC = @(); $script:BLOCK_WAIT_IDS = ''
-    if (-not [System.IO.File]::Exists($script:BLOCKED_FILE) -or -not (block_on)) { return }
-    $ids = out_text (blocked_py 'ids')
-    if (-not $ids) { $script:SKIP_LAST = ''; return }
-    $first = out_first (deps_py @('ready', '--tasks', $script:TASKS_FILE, '--blocked', $ids))
+    $ids = ''
+    if ([System.IO.File]::Exists($script:BLOCKED_FILE) -and (block_on)) { $ids = out_text (blocked_py 'ids') }
+    if (-not $ids -and -not $script:SG_HELD) { $script:SKIP_LAST = ''; return }
+    # kit 4.7 (OWNER-UX 6.4.3): open `continue` stage gates hold their steps the way blocked steps do
+    $a = @('ready', '--tasks', $script:TASKS_FILE)
+    if ($ids) { $a += @('--blocked', $ids) }
+    if ($script:SG_HELD) { $a += @('--held', $script:SG_HELD) }
+    $first = out_first (deps_py $a)
     if ($first) {
         if ($first -ceq $script:next_step) { return }
-        $held = held_up_of @($ids -split ',')
-        if ($script:SKIP_LAST -cne "${first}:$ids") {
-            loop_log "skip ahead: $first ($($ids -replace ',', ', ') blocked; held up: $(if ($held) { $held -replace ',', ', ' } else { 'none' }))"
-            notify_event 'skip_ahead' $first '' "$first; blocked: $ids; held up: $(count_ids $held)"
-            $script:SKIP_LAST = "${first}:$ids"
+        $why = ''
+        if ($ids) {
+            $held = held_up_of @($ids -split ',')
+            if ($script:SKIP_LAST -cne "${first}:$ids") {
+                loop_log "skip ahead: $first ($($ids -replace ',', ', ') blocked; held up: $(if ($held) { $held -replace ',', ', ' } else { 'none' }))"
+                notify_event 'skip_ahead' $first '' "$first; blocked: $ids; held up: $(count_ids $held)"
+                $script:SKIP_LAST = "${first}:$ids"
+            }
+            $why = "steps $($ids -replace ',', ', ') are set aside (blocked) and are not yours"
+        }
+        if ($script:SG_HELD) {
+            if ($script:SG_HELD_LAST -cne "${first}:$($script:SG_HELD):$($script:SG_STEPS)") {
+                loop_log "gate held: $($script:SG_STEPS -replace ',', ', ') wait for $($script:SG_HELD -replace ',', ', ') (continue); next: $first"
+                $script:SG_HELD_LAST = "${first}:$($script:SG_HELD):$($script:SG_STEPS)"
+            }
+            $w = "steps $($script:SG_STEPS -replace ',', ', ') wait for answers at stage gate $($script:SG_HELD -replace ',', ', ') and are not yours"
+            $why = if ($why) { "$why; $w" } else { $w }
         }
         $script:next_step = $first
-        $script:SKIP_PROMPT = "`n`nSkip-ahead: this session does step $first; steps $($ids -replace ',', ', ') are set aside (blocked) and are not yours."
+        $script:SKIP_PROMPT = "`n`nSkip-ahead: this session does step $first; $why."
         $script:SKIP_REC = @('skip_ahead=1', "blocked_by=$ids")
         return
     }
-    $script:BLOCK_WAIT_IDS = $ids; $script:SKIP_LAST = ''
+    if ($ids) { $script:BLOCK_WAIT_IDS = $ids }
+    $script:SKIP_LAST = ''
+}
+
+# ---- stage gates (kit 4.7, OWNER-UX 6) ---------------------------------------------------------------------
+# A gate step ({gate}) never starts a worker session. At each check point the runner asks loop/engine/gates.py
+# `check` what to do: apply answers (or the recommended ones at the default time), open a gate it reached, hold the
+# steps an open `continue` gate holds (SG_HELD, SG_STEPS: deps/schedule --held, the skip-ahead clause), or wait
+# (wait kind `gate`). A program without a gate step never calls Python here (sg_on fails on the file scan).
+$script:SG_HELD = ''; $script:SG_STEPS = ''; $script:SG_WAIT = ''; $script:SG_UNTIL = 0L; $script:SG_SIG = ''; $script:SG_HELD_LAST = ''
+$script:SG_NEXT_CHECK = 0L; $script:SG_GO = $true
+$script:SG_RE = '\{([^}]* )?gate( [^}]*)?\}'
+function sg_on {
+    if (-not [System.IO.File]::Exists($script:TASKS_FILE)) { return $false }
+    $hit = $false
+    foreach ($l in (tasks_lines)) { if ($l -cmatch '^- \[.\] \*\*S[0-9a-z]+\*\*' -and $l -cmatch $script:SG_RE) { $hit = $true; break } }
+    return ($hit -and $script:HAVE_PY -and [System.IO.File]::Exists((engine_path 'gates.py')) -and [System.IO.File]::Exists((engine_path 'deps.py')))
+}
+function sg_is_gate {
+    param([string]$Id)
+    if (-not $Id) { return $false }
+    $re = '^- \[.\] \*\*' + [regex]::Escape($Id) + '\*\*'
+    foreach ($l in (tasks_lines)) { if ($l -cmatch $re) { return ($l -cmatch $script:SG_RE) } }
+    return $false
+}
+function gates_py {
+    param([string]$Cmd, [string[]]$A = @())
+    $r = Invoke-Py (engine_path 'gates.py') (@($Cmd, '--tasks', $script:TASKS_FILE, '--state-dir', $script:STATE_DIR) + $A)
+    engine_err_log $r.Err
+    return $r
+}
+function sg_hm { param([string]$Epoch) $n = 0L; if (-not [long]::TryParse($Epoch, [ref]$n) -or $n -le 0) { return 'later' }; return [DateTimeOffset]::FromUnixTimeSeconds($n).UtcDateTime.ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture) }
+# stage_gate_check <serial|parallel> [<running ids>]: $true = go on (SG_HELD / SG_STEPS set while `continue` gates hold
+# steps); $false = wait at a gate (SG_WAIT, SG_UNTIL: the caller runs stage_gate_wait, no attempt starts).
+function stage_gate_check {
+    param([string]$Mode, [string]$Running = '')
+    $script:SG_HELD = ''; $script:SG_STEPS = ''; $script:SG_WAIT = ''; $script:SG_UNTIL = 0L
+    if (-not (sg_on)) { $script:SG_HELD_LAST = ''; return $true }
+    $bl = ''
+    if ([System.IO.File]::Exists($script:BLOCKED_FILE) -and (block_on)) { $bl = out_text (blocked_py 'ids') }
+    $oq = [System.IO.Path]::Combine($script:REPO_ROOT, $script:LOOP_OWNER_QUEUE)
+    for ($n = 0; $n -lt 8; $n++) {
+        $again = $false; $script:SG_HELD = ''; $script:SG_STEPS = ''; $script:SG_WAIT = ''; $script:SG_UNTIL = 0L
+        $a = @('--mode', $Mode, '--strategy', "$($script:LOOP_GATE_STRATEGY)", '--timeout', "$($script:LOOP_GATE_TIMEOUT)", '--queue', $oq)
+        if ($bl) { $a += @('--blocked', $bl) }
+        if ($Running) { $a += @('--running', $Running) }
+        $r = gates_py 'check' $a
+        foreach ($line in @("$($r.Out)" -split "`r?`n")) {
+            if (-not $line.Trim()) { continue }
+            $f = @($line.TrimEnd() -split "`t") + @('', '', '', '', '', '')
+            switch -CaseSensitive ($f[0]) {
+                'apply' { [void](stage_gate_apply $f[1] $f[2] $f[3] $f[4]); $again = $true }
+                'open' {   # open <id> <questions> <default_at|0> <strategy> <affects>
+                    $w = if ($f[4] -ceq 'continue' -or $f[4] -ceq 'wait') { $f[4] } else { "$($f[4]); default at $(sg_hm $f[3]) UTC" }
+                    $q = if ($f[2] -ceq '1') { 'question' } else { 'questions' }
+                    loop_log "gate open: $($f[1]) $($script:EM) $($f[2]) $q ($w); affects $($f[5] -replace ',', ', ')"
+                    notify_event 'gate_open' $f[1] $(if ($f[3] -cne '0') { $f[3] } else { '' }) "$($f[2]) $q"
+                    $msg = "chore(loop): gate $($f[1]) open"
+                    runner_commit_begin $msg @($script:LOOP_OWNER_QUEUE)
+                    if (-not (loop_commit $msg @($script:LOOP_OWNER_QUEUE))) { loop_log "gate $($f[1]): could not commit the owner-queue line; it stays in the working tree" }
+                    runner_commit_end
+                }
+                'idle' { loop_log "gate $($f[1]): nothing else to run; default at $(utc_of $f[2])" }
+                'held' { $script:SG_HELD = $f[1]; $script:SG_STEPS = $f[2] }
+                'wait' { $script:SG_WAIT = $f[1]; $script:SG_UNTIL = [long](int_of $f[2] 0) }
+            }
+        }
+        if (-not $again) { break }   # answers applied: check again (the next gate, the next step)
+    }
+    if (-not $script:SG_HELD) { $script:SG_HELD_LAST = '' }
+    return (-not $script:SG_WAIT)
+}
+# stage_gate_apply <id> <answered|default|amended> <answers text> <by | the timeout for a default>: write the answers
+# (gates.py apply), commit them as the runner, log the `gate answered:` / `gate default taken:` line.
+function stage_gate_apply {
+    param([string]$Id, [string]$How, [string]$Txt, [string]$By)
+    $paths = @('loop/TASKS.md', 'loop/PROGRESS.md'); $a = @('--step', $Id)
+    $msg = "chore(loop): gate $Id answered"
+    if ($How -ceq 'default') { $msg = "chore(loop): gate $Id default taken"; $a += '--default'; $paths += $script:LOOP_OWNER_QUEUE }
+    elseif ($How -ceq 'amended') { $msg = "chore(loop): gate $Id amended" }
+    $a += @('--queue', [System.IO.Path]::Combine($script:REPO_ROOT, $script:LOOP_OWNER_QUEUE), '--metrics', [System.IO.Path]::Combine($script:LOOP_DIR, 'metrics.jsonl'))
+    runner_commit_begin $msg $paths
+    $r = gates_py 'apply' $a
+    if ($r.Code -ne 0) { runner_commit_end; loop_log "gate ${Id}: applying the answers failed; tried again at the next check"; return $false }
+    if (loop_commit $msg $paths) { runner_commit_end }
+    else { loop_log "gate ${Id}: could not commit the answers; they stay in the working tree (the next start commits them)" }
+    if ($How -ceq 'default') {
+        loop_log "gate default taken: $Id $($script:EM) after $By; $Txt"
+        notify_event 'gate_default' $Id '' $Txt
+    } else { loop_log "gate answered: $Id $($script:EM) $Txt (by $By)" }
+    if ($script:SG_SIG) { $script:SG_SIG = ''; wait_state_clear }
+    $script:SG_HELD_LAST = ''
+    return $true
+}
+# stage_gate_wait: one wait round (at most 15 s; gate_wait: stop flag, default time, an answer recorded)
+function stage_gate_wait {
+    $r = "waiting for answers to stage gate $($script:SG_WAIT)"
+    if ($script:SG_SIG -cne "$($script:SG_WAIT):$($script:SG_UNTIL)") {
+        if ($script:SG_UNTIL -gt 0) { loop_log "stage gate $($script:SG_WAIT): $r, default at $(utc_of "$($script:SG_UNTIL)")" }
+        else { loop_log "stage gate $($script:SG_WAIT): $r" }
+        $script:SG_SIG = "$($script:SG_WAIT):$($script:SG_UNTIL)"
+    }
+    wait_state_set 'gate' "$($script:SG_UNTIL)" $r
+    $script:GATE_KIND = 'gate'; $script:GATE_UNTIL = $script:SG_UNTIL
+    gate_wait
+    $script:GATE_KIND = ''
 }
 # in_file_order <comma ids>: those ids in loop/TASKS.md order (ids not in the file are dropped)
 function in_file_order {
@@ -1575,6 +1943,15 @@ function block_recheck {
             if ($a -and (agents_cli @('check', '--agent', $a)).Code -eq 0) { $why = 'agent available' } else { $detail = "$(if ($a) { $a } else { 'agent' }) unavailable" }
         }
         elseif ($k -ceq 'owner') { if ($script:RETRY_OWNER -and $script:RETRY_OWNER -ceq $id) { $why = 'owner retry now' } else { $detail = 'set aside by the owner' } }
+        elseif ($k -ceq 'owner_action') {   # kit 4.7 (OWNER-UX 6d.1): the entry's probe; without one only the owner's retry now
+            if ($probe) { $prc = Invoke-Probe $probe; if ($prc -eq 0) { $why = 'probe passed' } else { $detail = "waits for the owner; probe $probe exited $prc" } }
+            elseif ($script:RETRY_OWNER -and $script:RETRY_OWNER -ceq $id) { $why = 'owner retry now' }
+            else { $detail = "waits for the owner: $((blocked_entry_field $id 'reason') -replace '^owner:', '')" }
+        }
+        elseif ($k -ceq 'needs') {   # kit 4.7 (OWNER-UX 6d.2): the needs check (no bash needed; retry now runs it too, resolve skips it once)
+            $nr = Invoke-Py (engine_path 'needs.py') @('check', '--tasks', $script:TASKS_FILE, '--step', $id, '--repo', $script:REPO_ROOT)
+            if ($nr.Code -eq 0) { $why = 'needs met' } else { $detail = "needs still missing: $((blocked_entry_field $id 'reason') -replace '^needs:', '')" }
+        }
         else { $why = 'the step gets another try' }
         if ($why) { block_unblock $id $why }
         else {
@@ -1590,6 +1967,20 @@ function block_wait_sig { return "$(file_sig $script:BLOCKED_FILE) $(file_sig $s
 # the earliest next_check, one log line per wait, notify + owner-queue line on the first wait of a stretch
 # (BLOCK_WAITING, reset when an attempt starts). Polls every 15 s: owner requests, scheduled controls, the stop flag;
 # ends early when blocked.json, loop/TASKS.md or the owner's files change. The caller then re-checks.
+# owner_waiting <comma ids>: kit 4.7 (OWNER-UX 6d.1): when nothing else can run and steps wait for an owner action, one
+# line per change of the list: `waiting for owner: <id> (<what>), ...` (the hold and the probes go on as 14.4)
+$script:OWNER_WAIT_LAST = ''
+function owner_waiting {
+    param([AllowEmptyString()][string]$Ids)
+    $parts = @()
+    foreach ($id in @($Ids -split ',' | Where-Object { $_ })) {
+        if ((blocked_entry_field $id 'kind') -cne 'owner_action') { continue }
+        $parts += "$id ($((blocked_entry_field $id 'reason') -replace '^owner:', ''))"
+    }
+    $txt = $parts -join ', '
+    if ($txt -and $txt -cne $script:OWNER_WAIT_LAST) { loop_log "waiting for owner: $txt" }
+    $script:OWNER_WAIT_LAST = $txt
+}
 function block_wait {
     param([string]$Ids)
     $d = @((out_text (blocked_py 'due')) -split '\s+')
@@ -1607,6 +1998,7 @@ function block_wait {
     $idsC = $Ids -replace ',', ', '; $idsS = $Ids -replace ',', ' '
     wait_state_set 'blocked' "$until" "waiting on blocked $idsC"
     loop_log "waiting on blocked: $idsC (held up: $n); next check in $([long][math]::Floor(($secs + 59) / 60)) min (until $(hhmm_utc $until))"
+    owner_waiting $Ids
     if (-not $script:BLOCK_WAITING) {
         $script:BLOCK_WAITING = $true
         notify_event 'waiting_blocked' ($Ids.Split(',')[0]) "$until" "$idsS; held up: $n"
@@ -2217,6 +2609,8 @@ function problem_actions {
         elseif ($act -ceq 'resolve') {
             # the owner's --reason after the words, as the no-runner path writes it (S023); "owner resolved" = none given
             $r = if (-not $why -or $why -ceq 'owner resolved') { 'owner resolved' } else { "owner resolved: $why" }
+            # kit 4.7 (OWNER-UX 6d.2): a needs block the owner resolved runs once without the needs check
+            if ($sid -and (blocked_entry_field $sid 'kind') -ceq 'needs') { $script:NEEDS_WAIVE = $sid }
             if ($sid -and (blocked_entry_field $sid 'step')) { block_unblock $sid $r }
             else { loop_log "owner resolve: $(if ($sid) { $sid } else { '?' }) is not blocked; nothing to do" }
         }
@@ -2504,6 +2898,8 @@ function owner_sig {
     $fs = @([System.IO.Path]::Combine($script:STATE_DIR, 'controls.json'), $script:HOLD_FILE, $script:MODELS_CONF,
         [System.IO.Path]::Combine($script:STATE_DIR, 'owner_stop_after_program'), $script:POLICY_FILE)
     if ($script:GATE_KIND -ceq 'guard') { $pu = plan_usage_file; if ($pu) { $fs += $pu } }
+    # a stage gate wait wakes when an answer is recorded (the gate's state file is replaced)
+    if ($script:GATE_KIND -ceq 'gate') { $fs += [System.IO.Path]::Combine($script:STATE_DIR, 'gates', "$(if ($script:SG_WAIT) { $script:SG_WAIT } else { 'none' }).json") }
     return (($fs | ForEach-Object { "$_ $(file_sig $_)" }) -join ' ')
 }
 # gate_wait: one wait round of at most 15 s (a slot wait: LOOP_SLOT_POLL, 5 s); ends early on the stop flag,
@@ -2552,6 +2948,26 @@ function watch_caps {
         elseif (-not $script:WATCH_NOEST_LOGGED) {
             loop_log "token cap: step $st has no token estimate or no live token count (python3); the cap is off for its attempt"; $script:WATCH_NOEST_LOGGED = $true
         }
+    }
+}
+# guard_watch (kit 4.7, FEATURES 18.2; run_loop.sh guard_watch): once per attempt, `loop guard: <id> looping (...)`
+# when the guard state turns looping and `loop guard: <id> ending the attempt (...)` when the hook ends the session;
+# both send the `looping` event. $script:GUARD_SEEN: '' | looping | ended.
+function guard_watch {
+    if ("$($script:LOOP_GUARD)" -ne '1' -or -not [System.IO.File]::Exists($script:GUARD_STATE)) { return }
+    try { $t = [System.IO.File]::ReadAllText($script:GUARD_STATE) } catch { return }
+    $kind = ''
+    if (-not $script:GUARD_SEEN -and $t.Contains('"looping":true')) { $kind = 'looping' }
+    if ($t.Contains('"stop":"ended"')) { $kind = 'ended' }
+    if (-not $kind) { return }
+    $gp = [System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'guard.py')
+    $st = if ($script:next_step) { $script:next_step } else { '?' }
+    $kinds = if ($kind -ceq 'ended' -and -not $script:GUARD_SEEN) { @('looping', 'ended') } else { @($kind) }
+    foreach ($k in $kinds) {
+        $gl = "$((Invoke-Py $gp @('line', $k, '--state', $script:GUARD_STATE, '--step', $st)).Out)".Trim()
+        if (-not $gl) { continue }
+        loop_log "$gl$($script:WSFX)"; $script:GUARD_SEEN = $k
+        if ($k -ceq $kind) { notify_event 'looping' "$($script:next_step)" '' ($gl -replace '^loop guard: ', '') }
     }
 }
 # watch_check <raw output file> <worker pid>: one watchdog round; the kill line when the attempt must end
@@ -2622,12 +3038,18 @@ function par_ready { # <slots>: the ready steps up to the first barrier, one id 
         $bl = "$((Invoke-Py (engine_path 'blocked.py') @('ids', '--state', $script:BLOCKED_FILE, '--program', $script:program)).Out)".Trim()
         if ($bl) { $a += "--blocked=$bl" }
     }
+    # kit 4.7 (OWNER-UX 6.4): open `continue` stage gates hold their steps (--held); a gate is never dispatched
+    if ($script:SG_HELD) { $a += "--held=$($script:SG_HELD)" }
+    $a[5] = "$([Math]::Max(8, $Slots))"
     $r = par_engine 'schedule' $a
     try { $o = $r.Out | ConvertFrom-Json -ErrorAction Stop } catch { return }
+    $k = 0
     foreach ($s in @(jget $o 'steps')) {
         if ($null -eq $s) { continue }
         if ((jget $s 'kind') -ceq 'barrier') { break }
-        [string](jget $s 'id')
+        if ((jget $s 'kind') -ceq 'gate') { continue }
+        if ($k -ge $Slots) { break }
+        [string](jget $s 'id'); $k++
     }
 }
 # par_returning: this program's ids in loop/.state/returning (unblocked, not yet dispatched again), file order
@@ -2685,9 +3107,13 @@ function par_clock {
     }
     $script:next_step = $sv
 }
-function par_wanted { # parallel mode applies now: LOOP_PARALLEL > 1, the engine is installed and a par step is ready
+function par_mode { # LOOP_PARALLEL > 1 and the engine is installed
     if ("$($script:LOOP_PARALLEL)" -cnotmatch '^[0-9]+$' -or (int_of $script:LOOP_PARALLEL 1) -le 1 -or -not $script:HAVE_PY) { return $false }
     foreach ($n in 'schedule.py', 'worktrees.py') { if (-not [System.IO.File]::Exists([System.IO.Path]::Combine($script:LOOP_DIR, 'engine', $n))) { return $false } }
+    return $true
+}
+function par_wanted { # parallel mode applies now: par_mode and a par step is ready
+    if (-not (par_mode)) { return $false }
     return (@(par_ready 1).Count -gt 0)
 }
 function par_current { # loop/.state/current names the oldest running step (3.x readers); none running: removed
@@ -2734,6 +3160,7 @@ function par_dispatch { # <step id>: start the step on the lowest free worker id
     [void][System.IO.Directory]::CreateDirectory($script:WORKERS_DIR); $f = par_wf $w; par_files_rm $f
     # kit 4.2 (15.2): the brief's stale check for this step; the worktree gets the stale report
     $wsfx0 = $script:WSFX; $script:WSFX = " $([char]0xB7) worker=$w"; brief_prepare; $script:WSFX = $wsfx0
+    tests_resolve   # kit 4.7 (6n): the worker process applies it from tests=/tests_from= below
     $bstale = [System.IO.Path]::Combine($script:STATE_DIR, 'brief-stale'); $wstale = [System.IO.Path]::Combine($wt, 'loop', '.state', 'brief-stale')
     if ([System.IO.File]::Exists($bstale)) { [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($wstale)); Copy-Item -LiteralPath $bstale -Destination $wstale -Force }
     else { Remove-Item -LiteralPath $wstale -Force -ErrorAction SilentlyContinue }
@@ -2742,7 +3169,8 @@ function par_dispatch { # <step id>: start the step on the lowest free worker id
     Write-LoopFile $f ("program=$($script:program)`nstep=$Id`nrung=$($script:RUNG)`nbase_rung=$($script:BASE_RUNG)`nattempt=$($script:ATTEMPT)`nresumed=0`nstarted=$($script:start)`n" +
         "est_secs=$($script:est_secs)`nest_tokens=$($script:est_tokens)`nest_source=$($script:est_src)`nboot_id=$(boot_id)`nplanned_rung=$($script:PLANNED_RUNG)`n" +
         "trial_arm=$($script:TRIAL_ARM)`nworker=$w`nworktree=$wt`nparallel=$($script:LOOP_PARALLEL)`niteration=$($script:iteration)`nbefore_sha=$before`nreturned=$ret`n" +
-        $(if ($script:BRIEF_REC.Count) { "$($script:BRIEF_REC[0])`n" }) + $(if ($script:BRIEF_ENV.Count) { "brief_file=$($script:BRIEF_ENV['LOOP_BRIEF_FILE'])`nbrief_topic=$($script:BRIEF_ENV['LOOP_BRIEF_TOPIC'])`n" }))
+        $(if ($script:BRIEF_REC.Count) { "$($script:BRIEF_REC[0])`n" }) + $(if ($script:BRIEF_ENV.Count) { "brief_file=$($script:BRIEF_ENV['LOOP_BRIEF_FILE'])`nbrief_topic=$($script:BRIEF_ENV['LOOP_BRIEF_TOPIC'])`n" }) +
+        "tests=$($script:TESTS_LEVEL)`ntests_from=$($script:TESTS_FROM)`n")
     # the host process gets the runner's settings as they are now (a bash subshell inherits them): the control keys,
     # the caps and the attempt watchdog's limits; it reads them as data
     watch_caps
@@ -2780,11 +3208,14 @@ function par_worker_host {
     $script:program = kv_text $c 'program'; $script:next_step = $id; $script:RUNG = kv_text $c 'rung'
     $script:start = int_of (kv_text $c 'started') (now_s); $script:est_secs = kv_text $c 'est_secs'; $script:est_tokens = kv_text $c 'est_tokens'
     $script:CURRENT_FILE = $f; $script:TURN_STATE = "$f.turn"; $script:KILL_REASON_FILE = "$f.kill"; $script:WSFX = " $([char]0xB7) worker=$W"
+    $script:GUARD_STATE = [System.IO.Path]::Combine($script:STATE_DIR, "guard-$W.json")
     $script:WORKDIR = $wt
     $script:PAR_ENV = [ordered]@{ LOOP_PARALLEL_WORKER = '1'; LOOP_STEP_ID = $id; LOOP_WORKTREE = $wt }
     $script:PAR_PROMPT = "`n`n## Parallel mode: this session`n`nYou are parallel worker $W. Your step is step $id (not the first unchecked step). Your working directory is the git worktree $wt on branch loop/$id. Follow the `"Parallel mode`" section above: commit your code there, never edit loop/TASKS.md or loop/PROGRESS.md, and finish with the handoff file loop/.state/handoff/$id.md."
     $bf = kv_text $c 'brief_file'   # kit 4.2 (15.2): the brief paragraph and environment the dispatch prepared
     if ($bf) { $script:BRIEF_ENV = [ordered]@{ LOOP_BRIEF_FILE = $bf; LOOP_BRIEF_TOPIC = (kv_text $c 'brief_topic') }; $script:BRIEF_PROMPT = brief_paragraph $bf }
+    $tl = kv_text $c 'tests'   # kit 4.7 (6n): the tests level the dispatch resolved
+    if ($tl) { tests_apply $tl (kv_text $c 'tests_from') }
     $script:HAVE_CONTROLS = $false; $script:LEAN_LOGGED = ''; $script:LEAN_PLUGIN_FILE = ''; $script:WORKER_HOOK_MISSING_LOGGED = $false; $script:JOB_WARNED = $false
     if ($IsWindows) { [void](Initialize-WorkerJob) }
     $i = $script:RUNG.IndexOf('-')
@@ -2937,8 +3368,10 @@ function par_finish { # <worker id>: its session ended; record the attempt, merg
     $out = kv_text $c 'out'; if (-not $out -and $script:PAR_OUTS.ContainsKey($W)) { $out = $script:PAR_OUTS[$W] }
     $rcl = @(Read-LoopLines "$f.rc"); $script:rc = [int](int_of $(if ($rcl.Count) { $rcl[0].Trim() } else { '' }) 1)
     $script:resume_used = 0; $script:elapsed = (now_s) - $script:start; $script:WSFX = " $md worker=$W"; $script:MERGE_SECS = ''; $script:PAR_PROBE = ''
+    $GUARD_STATE = [System.IO.Path]::Combine($script:STATE_DIR, "guard-$W.json")   # this worker's loop guard state (18.2), read by record_attempt (dynamic scope)
     $rt = kv_text $c 'returned'; $script:RET_REC = if ($rt) { @('returned=1', "blocked_secs=$rt", 'unparked=0') } else { @() }
     $bs = kv_text $c 'brief'; $script:BRIEF_REC = if ($bs) { @("brief=$bs") } else { @() }
+    $script:TESTS_LEVEL = kv_text $c 'tests'; $script:TESTS_FROM = kv_text $c 'tests_from'   # kit 4.7 (6n.1): metrics
     $txt = "$out.txt"; $script:info = "$out.info"
     $kl = @(Read-LoopLines "$f.kill"); $killReason = if ($kl.Count) { $kl[0] } else { '' }
     $extracted = $false
@@ -3001,6 +3434,12 @@ function par_finish { # <worker id>: its session ended; record the attempt, merg
             # kit 4.2 (14.5): a step-scope fault (connectivity.py scope, the connection check first) runs the step's
             # block clock during the dispatch hold (par_clock); its worktree stays (par_keep). One clock at a time.
             $hold = 60L; $script:BLOCK_SCOPE = 'machine'
+            if ((owner_fault $id) -and (owner_block "loop/.worktrees/$id" $script:PAR_PROBE)) {
+                # kit 4.7 (OWNER-UX 6d.1): an owner action sets the step aside at once, its worktree stays (par_keep),
+                # dispatch goes on with the steps that do not depend on it
+                if ($script:PAR_CLK -ceq $id) { $script:PAR_CLK = '' }
+                record_attempt 'env_fault' (@('env_kind=owner_action') + @($wx) + @('fault_scope=step', 'block_secs=0'))
+            } else {
             if (-not $script:PAR_CLK -or $script:PAR_CLK -ceq $id) {
                 $script:ENV_PROBE = if ($script:PAR_PROBE) { $script:PAR_PROBE } else { env_probe_of $id }; $script:ENV_PROBE_STEP = $id
                 if (block_wait_start 'worker' 'worker reported LOOP_ENV_FAULT, see the handoff') {
@@ -3017,6 +3456,7 @@ function par_finish { # <worker id>: its session ended; record the attempt, merg
             record_attempt 'env_fault' (@('env_kind=worker') + @($wx) + @($script:ENV_REC))
             $hu = (now_s) + $hold; if ($script:PAR_HOLD_UNTIL -lt $hu) { $script:PAR_HOLD_UNTIL = $hu }
             loop_log "environment fault (worker: worker reported LOOP_ENV_FAULT, see the handoff); no new dispatch for $(if ($hold -ge 60) { '1 min' } else { "$hold s" }), then retrying step $id.$($script:WSFX)"
+            }
         } elseif ($outcome -ceq 'waiting') {
             record_attempt 'waiting' $wx
             $waits++; attempt_put $script:program $id $cnt $a.Last $a.NoProg $waits $a.Conts
@@ -3082,7 +3522,11 @@ function par_run { # dispatch ready steps while slots are free; return when no w
             $pm = int_of $script:POL_MAX 0
             if ($pm -gt 0 -and $pm -lt $lp) { $free = $pm - $script:PAR_WIDS.Count }
             if ($free -gt 0 -and (pre_attempt_gate)) {
-                foreach ($id in @(par_order $free)) { if (-not (par_dispatch $id)) { break } }
+                # kit 4.7 (OWNER-UX 6.4): stage gates between dispatches (after a finished worker, else every 5 s)
+                if ($fin -or $now -ge $script:SG_NEXT_CHECK) {
+                    $script:SG_GO = stage_gate_check 'parallel' (par_running); $script:SG_NEXT_CHECK = $now + 5
+                }
+                if ($script:SG_GO) { foreach ($id in @(par_order $free)) { if (needs_gate $id) { continue }; if (-not (par_dispatch $id)) { break } } }   # 4.7 S006: unmet needs: blocked before any session
             }
         }
         if ($script:PAR_WIDS.Count -eq 0) {
@@ -3178,10 +3622,16 @@ try {
         }
         if ($script:GATE_SIG) { $script:GATE_SIG = ''; wait_state_clear }
         # Parallel steps (kit 4.1): only above LOOP_PARALLEL=1, only while a `par`/`after:` step is ready
-        $script:SKIP_PROMPT = ''; $script:SKIP_REC = @(); $script:RET_REC = @(); $script:BRIEF_PROMPT = ''; $script:BRIEF_ENV = [ordered]@{}; $script:BRIEF_REC = @()
+        $script:SKIP_PROMPT = ''; $script:SKIP_REC = @(); $script:RET_REC = @(); $script:BRIEF_PROMPT = ''; $script:BRIEF_ENV = [ordered]@{}; $script:BRIEF_REC = @(); $script:TESTS_LEVEL = ''; $script:TESTS_FROM = '' 
         # kit 4.2 (14.4): re-check blocked steps - all at runner start and after a finished step, else the due ones
         problem_actions   # kit 4.2 (14.7): the owner's retry-now, resolve and skip, handed over by apply_owner_requests
         block_recheck $script:BLOCK_RECHECK; $script:BLOCK_RECHECK = 'due'
+        signin_daily      # kit 4.7 (OWNER-UX 6d.3): at most once a day
+        # kit 4.7 (OWNER-UX 6.4): stage gates - apply answers and defaults, open a gate the loop reached, wait at one
+        $sgMode = if (par_mode) { 'parallel' } else { 'serial' }
+        if (-not (stage_gate_check $sgMode)) { slot_release; stage_gate_wait; continue }
+        if ($script:SG_SIG) { $script:SG_SIG = ''; wait_state_clear }
+        $script:SG_NEXT_CHECK = 0L
         if (par_wanted) { par_run; slot_release; $script:BLOCK_RECHECK = 'all'; if (stop_check) { exit 7 }; continue }
         $iteration++
 
@@ -3193,6 +3643,18 @@ try {
             block_wait $script:BLOCK_WAIT_IDS
             continue
         }
+        if (sg_is_gate $script:next_step) {   # kit 4.7: a stage gate never gets a worker session
+            slot_release; $iteration--
+            if ($script:SG_SIG -cne "stuck:$($script:next_step)") {
+                loop_log "stage gate $($script:next_step) is next but cannot be opened (needs Python and loop/engine/gates.py; see the lines above); waiting"
+                $script:SG_SIG = "stuck:$($script:next_step)"
+            }
+            wait_state_set 'gate' '0' "stage gate $($script:next_step) cannot be opened"
+            $script:GATE_KIND = 'gate'; $script:GATE_UNTIL = 0L; gate_wait; $script:GATE_KIND = ''
+            continue
+        }
+        # kit 4.7 (OWNER-UX 6d.2): unmet `needs:` prerequisites block the step before any session (skip ahead)
+        if (needs_gate $script:next_step) { slot_release; $iteration--; $script:BLOCK_RECHECK = 'due'; continue }
         $script:BLOCK_WAITING = $false
         choose_rung
         $script:resume_used = 0
@@ -3240,10 +3702,12 @@ try {
         write_resume_note; $script:KILL_NOTE_STEP = ''
         Remove-Item -LiteralPath $script:KILL_FILE, $script:KILL_REASON_FILE -Force -ErrorAction SilentlyContinue
         brief_prepare   # kit 4.2 (15.3): the stale check, prompt paragraph and environment of a program with a brief
+        tests_resolve; tests_apply $script:TESTS_LEVEL $script:TESTS_FROM   # kit 4.7 (6n): the step's tests level
         $script:start = now_s
         $cur = "program=$($script:program)`nstep=$($script:next_step)`nrung=$($script:RUNG)`nbase_rung=$($script:BASE_RUNG)`nattempt=$($script:ATTEMPT)`nresumed=$($script:resume_used)`nstarted=$($script:start)`nest_secs=$($script:est_secs)`nest_tokens=$($script:est_tokens)`nest_source=$($script:est_src)`nboot_id=$(boot_id)`nplanned_rung=$($script:PLANNED_RUNG)`ntrial_arm=$($script:TRIAL_ARM)`n"
         if ($script:RUNG.Contains(':')) { $cur += "agent=$($script:RUNG.Split(':')[0])`n" }
         if ($script:SKIP_PROMPT) { $cur += "skip_ahead=1`nblocked=$($script:SKIP_REC[1].Substring(11))`n" }
+        $cur += "tests=$($script:TESTS_LEVEL)`ntests_from=$($script:TESTS_FROM)`n"   # kit 4.7 (6n, 6n.1)
         Write-LoopFile $script:CURRENT_FILE $cur
         $ladderNote = ''
         if ($script:LOOP_MODEL_SELECTION -eq '1') { $ladderNote = " on $($script:RUNG), attempt $($script:ATTEMPT)$(if ($resume) { ', resumed' })" }
@@ -3427,6 +3891,13 @@ try {
             notify_after_attempt 'env_fault'
             $script:FORCE_RUNG = if ($script:FALLBACK_ATTEMPT) { '' } else { $script:RUNG }
             $iteration--
+            # kit 4.7 (OWNER-UX 6d.1): `Kind: owner` in the worker's entry sets the step aside at once (no back-off wait,
+            # no block clock): parked, its dependents held up, the next ready step runs. Parking failed: the 4.2 wait below.
+            if ($script:ENV_KIND -ceq 'worker' -and (owner_fault $script:next_step) -and (owner_block)) {
+                record_attempt 'env_fault' @('env_kind=owner_action', 'fault_scope=step', 'block_secs=0', "ended=$envEnded") -NoNotify
+                drop_raw $out
+                continue
+            }
             env_fault_wait $script:ENV_KIND $script:ENV_DETAIL
             block_env_rec
             record_attempt 'env_fault' (@("env_kind=$($script:ENV_KIND)") + @($script:ENV_REC) + @("ended=$envEnded")) -NoNotify

@@ -67,6 +67,8 @@ class TemplateContentTests(unittest.TestCase):
             steps = plan_lint.common.parse_tasks(filled)
             for s in steps:
                 tag = plan_lint._parse_tag(plan_lint._tag_text(s.line))[0]
+                if tag.get("gate"):          # a stage gate has no rung, no Verify: and starts no worker
+                    continue
                 self.assertTrue(tag["rung"] and tag["est"] and tag["tok"], (n, s.id))
                 self.assertIn("Verify:", s.line, (n, s.id))
             secs = {}
@@ -76,6 +78,14 @@ class TemplateContentTests(unittest.TestCase):
             for sec in names[:-1]:
                 self.assertIn("review", secs[sec][-1].line.lower(), (n, sec))
             self.assertIn("record", steps[-1].line.lower(), n)
+
+    def test_one_template_shows_a_stage_gate(self):
+        entry, text = templates.find("migration")
+        filled = templates.fill(text, entry, templates.samples(entry, text))
+        gs = plan_lint.gates.parse(plan_lint.common.parse_tasks(filled))
+        self.assertEqual([g["step"] for g in gs], ["S005"])
+        self.assertEqual([q["affects"] for q in gs[0]["questions"]], [["S006", "S007"], ["S007"]])
+        self.assertEqual(plan_lint.lint(filled + "\n")["errors"], [])
 
     def test_check_subcommand(self):
         rc, out, _ = run("check")

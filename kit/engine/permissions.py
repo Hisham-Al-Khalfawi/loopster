@@ -65,6 +65,8 @@ _TABLE = (
      PLATFORM),
     ("request.resolve", "Requests", "mark a blocked step resolved: it runs next without a check", CHANGE, PLATFORM),
     ("request.skip", "Requests", "set a step aside now (block it, park its work, skip ahead)", CHANGE, PLATFORM),
+    ("request.gate-answer", "Requests", "answer the questions of a stage gate (they become notes under the steps "
+     "they affect)", CHANGE, PLATFORM),
     ("queue.reorder", "Queue", "reorder queued programs", CHANGE, PLATFORM),
     ("queue.hold", "Queue", "hold a queued program", CHANGE, PLATFORM),
     ("queue.release", "Queue", "release a held program", CHANGE, PLATFORM),
@@ -75,7 +77,7 @@ _TABLE = (
     "@settings",
     ("settings.reset", "Settings", "reset every setting, or undo the last change", RUNS, PLATFORM),
     ("settings.presets", "Settings", "apply, save or delete a preset", RUNS, PLATFORM),
-    ("settings.overrides", "Settings", "set or clear a per-program rung override", CHANGE, PLATFORM),
+    ("settings.overrides", "Settings", "set or clear a per-program rung or tests-level override", CHANGE, PLATFORM),
     ("settings.save-defaults", "Settings", "save the current settings as the project's defaults", CHANGE, PLATFORM),
     ("policy.max-active-workers", "Machine policy", "change max_active_workers", CHANGE, MACHINE),
     ("policy.priority", "Machine policy", "change priority", CHANGE, MACHINE),
@@ -124,13 +126,14 @@ ACTION_PERM = {
     "queue-program": "queue.program", "save-defaults": "settings.save-defaults", "notify-test": "notify.test",
     "schedule-add": "schedule.add", "schedule-cancel": "schedule.cancel", "scheduler-start": "scheduler.start",
     "retry-now": "request.retry-now", "resolve": "request.resolve", "skip": "request.skip",
+    "gate-answer": "request.gate-answer",
 }
 # controls.REQUEST_ACTIONS (request files, whichever route writes them)
 REQUEST_PERM = {a: p for a, p in ACTION_PERM.items() if a in (
     "note", "append-step", "defer", "undefer", "undo-step", "queue-reorder", "queue-hold", "queue-release",
     "queue-remove", "queue-restore", "queue-program", "save-defaults")}
 REQUEST_PERM["queue-edit"] = "queue.edit"
-REQUEST_PERM.update({a: ACTION_PERM[a] for a in ("retry-now", "resolve", "skip")})
+REQUEST_PERM.update({a: ACTION_PERM[a] for a in ("retry-now", "resolve", "skip", "gate-answer")})
 # POST /api/control {op}: set and unset go by the key's controls group (settings_perm)
 CONTROL_OP_PERM = {"reset": "settings.reset", "undo": "settings.reset", "preset": "settings.presets",
                    "override": "settings.overrides"}

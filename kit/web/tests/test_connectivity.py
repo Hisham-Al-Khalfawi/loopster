@@ -231,6 +231,75 @@ class Scope(unittest.TestCase):
         self.assertEqual(cn.fault_scope(text, "S4"), ("step", ""))
 
 
+OWNER_FAULTS = """### S4 — ENV_FAULT — 2026-12-07 10:00 UTC
+- Did: the sandbox needs bubblewrap
+- Kind: owner — install bubblewrap: `sudo apt install bubblewrap`
+- Fault scope: step
+- Probe: `command -v bwrap`
+
+### S5 — ENV_FAULT — 2026-12-07 10:05 UTC
+- Did: the database is restarting
+- Kind: transient
+
+### S6 — ENV_FAULT — 2026-12-07 10:10 UTC
+- Kind: owner
+
+### S7 — ENV_FAULT — 2026-12-07 10:15 UTC
+- Kind: weather
+
+### S8 — ENV_FAULT — 2026-12-07 10:20 UTC
+- Kind: owner
+- Owner action: sign in again with `claude setup-token`
+
+### S9 — ENV_FAULT — 2026-12-07 10:25 UTC
+- Kind: owner — the disk is full
+- Fault scope: machine
+"""
+
+
+class FaultKind(unittest.TestCase):
+    """OWNER-UX § 6d.1 (4.7 S005): `- Kind: owner|transient` in a worker's ENV_FAULT entry."""
+
+    def test_owner_with_action_text(self):
+        self.assertEqual(cn.fault_kind(OWNER_FAULTS, "S4"),
+                         ("owner", "install bubblewrap: `sudo apt install bubblewrap`", ""))
+
+    def test_transient_missing_and_unknown(self):
+        self.assertEqual(cn.fault_kind(OWNER_FAULTS, "S5"), ("transient", "", ""))
+        self.assertEqual(cn.fault_kind(OWNER_FAULTS, "S3"), ("transient", "", ""))            # no entry: as 4.2
+        self.assertEqual(cn.fault_kind(PROGRESS, "S4"), ("transient", "", ""))         # no Kind line
+        self.assertEqual(cn.fault_kind(OWNER_FAULTS, "S7"),
+                         ("transient", "", 'fault kind: unknown value "weather" for S7; using transient'))
+
+    def test_owner_without_text_and_owner_action_line(self):
+        self.assertEqual(cn.fault_kind(OWNER_FAULTS, "S6"),
+                         ("owner", "see the ENV_FAULT entry of S6 in loop/PROGRESS.md", ""))
+        self.assertEqual(cn.fault_kind(OWNER_FAULTS, "S8"), ("owner", "sign in again with `claude setup-token`", ""))
+
+    def test_machine_scope_wins(self):
+        # a fault of the whole machine sets no step aside: the loop waits as 4.2 does
+        self.assertEqual(cn.fault_kind(OWNER_FAULTS, "S9"), ("transient", "", ""))
+
+    def test_last_entry_wins_and_crlf(self):
+        text = OWNER_FAULTS + "\n### S4 — ENV_FAULT — 2026-12-07 11:00 UTC\n- Kind: transient\n"
+        self.assertEqual(cn.fault_kind(text, "S4"), ("transient", "", ""))
+        self.assertEqual(cn.fault_kind(OWNER_FAULTS.replace("\n", "\r\n"), "S4")[0], "owner")
+
+    def test_kind_cli(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "PROGRESS.md"
+            p.write_text(OWNER_FAULTS, encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = cn.main(["kind", "--progress", str(p), "--step", "S4"])
+            self.assertEqual((code, out.getvalue()), (0, "owner install bubblewrap: `sudo apt install bubblewrap`\n"))
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = cn.main(["kind", "--progress", str(p), "--step", "S7"])
+            self.assertEqual((code, out.getvalue()), (0, "transient\n"))
+            self.assertIn("unknown value", err.getvalue())
+
+
 class Cli(unittest.TestCase):
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()

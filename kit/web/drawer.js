@@ -279,6 +279,57 @@
     }).join("\u0002");
   }
   function cutText(s, n) { s = String(s == null ? "" : s); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
+  // OWNER-UX § 6n (4.7 S008): the amber note when LOOP_TESTS or LOOP_TESTS_AT_REVIEW is fast or off (as status.py
+  // tests_reduced); VALS = the controls snapshot's values ({key: {value}} or {key: value}). null otherwise.
+  function testsReduced(vals) {
+    function v(k, d) { var x = vals && vals[k]; x = x && typeof x === "object" ? x.value : x; return String(x || d).trim().toLowerCase(); }
+    var lv = v("LOOP_TESTS", "smart"), ar = v("LOOP_TESTS_AT_REVIEW", "full"), red = { fast: 1, off: 1 };
+    if (red[lv]) return "tests reduced: " + lv + " (LOOP_TESTS; review and release steps: " + ar + ")";
+    if (red[ar]) return "tests reduced: " + ar + " at review and release steps (LOOP_TESTS_AT_REVIEW)";
+    return null;
+  }
+  // OWNER-UX § 6n.1 (4.7 S008c): the tests level per step. The server resolves it (engine/testlevel.py through
+  // status.annotate_tests: tests, tests_from, tests_default); these helpers only say it.
+  var TESTS_LEVELS = ["full", "smart", "changed", "fast", "off"];
+  var STEP_ID_RE = /^S[0-9a-z]{1,16}$/, TOPIC_ID_RE = /^T[0-9]{1,3}[a-z]?$/;
+  function testsAmber(level) { return level === "fast" || level === "off"; }
+  // The tree badge: null when the step has no level or runs the platform default; else {text, amber, title}.
+  function testsBadge(level, from, dflt) {
+    if (!level || TESTS_LEVELS.indexOf(level) < 0 || level === dflt) return null;
+    return { text: "tests " + level, amber: testsAmber(level),
+      title: "Tests level " + level + " (" + testsSource(from) + "); the project default for this step is " + (dflt || "smart") };
+  }
+  // A source string (override:<target>, tag, LOOP_TESTS_AT_REVIEW, LOOP_TESTS) in words.
+  function testsSource(from) {
+    var f = String(from || ""), t = f.indexOf("override:") === 0 ? f.slice(9) : null;
+    if (t !== null) return STEP_ID_RE.test(t) ? "override of step " + t : TOPIC_ID_RE.test(t) ? "override of topic " + t
+      : "override of the whole phase " + t;
+    if (f === "tag") return "the step's {tests:…} tag";
+    if (f === "LOOP_TESTS_AT_REVIEW") return "LOOP_TESTS_AT_REVIEW, the setting for review and release steps";
+    if (f === "LOOP_TESTS") return "LOOP_TESTS, the project setting";
+    return f || "unknown";
+  }
+  // The overrides of the controls snapshot (tests_overrides {program: {target: level}}) as sorted [slug, target, level].
+  function testsOverrideRows(ov) {
+    var rows = [];
+    Object.keys(ov || {}).sort().forEach(function (slug) {
+      var o = ov[slug];
+      if (!o || typeof o !== "object") return;
+      Object.keys(o).sort().forEach(function (t) { if (typeof o[t] === "string") rows.push([slug, t, o[t]]); });
+    });
+    return rows;
+  }
+  // A target the Tests field accepts: a step id, a topic id or the phase's own slug.
+  function testsTargetOk(target, slug) {
+    var t = String(target || "").trim();
+    return STEP_ID_RE.test(t) || TOPIC_ID_RE.test(t) || (!!slug && t === slug);
+  }
+  // The POST /api/control body: LEVEL set, or "" / null clears only the tests override of TARGET.
+  function testsRequest(slug, target, level) {
+    var t = String(target || "").trim();
+    if (!level) return { op: "override", verb: "clear", kind: "tests", program: slug, target: t };
+    return { op: "override", verb: "set", program: slug, target: t, tests: level };
+  }
   // The banner: null without a red or amber problem; else its colour, at most `max` (3) lines
   // `<label> · <step> <title, 60> · <age> · <now>`, the rest counted, and whether "Hide" collapsed it.
   function bannerView(items, opts) {
@@ -286,11 +337,17 @@
     if (!al.length) return null;
     var age = typeof o.age === "function" ? o.age : null, key = problemsKey(items);
     var lines = al.slice(0, max).map(function (p) {
-      var parts = [String(p.label || p.kind || "Problem")];
+      // OWNER-UX § 6d.3 (4.7 S007): an owner action or the sign-in expiry names what to do and the command to run
+      var act = typeof p.action === "string" && p.action ? p.action : "";
+      var parts = [act && p.kind === "blocked" ? "Owner action" : String(p.label || p.kind || "Problem")];
       if (p.step) parts.push(String(p.step) + (p.title ? " " + cutText(p.title, 60) : ""));
-      if (age && typeof p.since === "number" && p.since > 0) parts.push(age(p.since));
-      if (p.now) parts.push(String(p.now));
-      return { id: p.id, step: p.step || null, severity: p.severity, text: parts.join(" · ") };
+      if (act) parts.push(act);
+      else {
+        if (age && typeof p.since === "number" && p.since > 0) parts.push(age(p.since));
+        if (p.now) parts.push(String(p.now));
+      }
+      return { id: p.id, step: p.step || null, severity: p.severity, text: parts.join(" · "),
+        command: act && typeof p.command === "string" && p.command ? p.command : null };
     });
     return { severity: al.some(function (p) { return p.severity === "red"; }) ? "red" : "amber", lines: lines,
       more: al.length - lines.length, key: key, collapsed: !!o.hidden && o.hidden === key,
@@ -299,7 +356,8 @@
   var BADGE = { // kind → [text, class, rank]; rank: lower = more severe
     blocked: ["blocked", "pb-red", 0], stuck: ["stuck", "pb-red", 0], env_fault: ["env fault", "pb-red", 0],
     diagnosing: ["diagnosing", "pb-amber", 2], killed: ["killed", "pb-amber", 2], merge_conflict: ["conflict", "pb-amber", 2],
-    deferred: ["deferred", "pb-grey", 3], escalation: ["escalated", "pb-info", 4] };
+    deferred: ["deferred", "pb-grey", 3], escalation: ["escalated", "pb-info", 4], gate: ["questions", "pb-amber", 1],
+    looping: ["looping", "pb-amber", 2] }; // FEATURES § 18.3 (4.7 S018): the loop guard
   // {step id: {badges: [at most 2, most severe first], tip: every label}} for the steps list.
   // opts.skipAhead = {running id: [blocked ids]} (the running step picked past blocked ones).
   function stepBadges(items, opts) {
@@ -312,9 +370,20 @@
     }
     pbItems(items).forEach(function (p) {
       var b = BADGE[p.kind];
-      if (b) put(p.step, b[0], b[1], b[2], p.reason || "");
+      // a stage gate's badges carry the time left before the recommended answers are taken (OWNER-UX § 6.5)
+      var gl = p.kind === "gate" && p.detail ? gateLeft(p.detail.seconds_left) : "", gt = gl ? " · recommended answers taken in " + gl : "";
+      // 4.7 S005 (OWNER-UX § 6d.1): a step set aside until the owner acts shows the action, not just "blocked"
+      var oa = p.kind === "blocked" && p.detail && p.detail.block_kind === "owner_action";
+      // 4.7 S006 (OWNER-UX § 6d.2): a step whose `needs:` prerequisites are missing, found before any session
+      var nd = p.kind === "blocked" && p.detail && p.detail.block_kind === "needs";
+      if (oa) put(p.step, "owner action", "pb-red", 0, "waits for the owner: " + (p.detail.owner_action || p.reason || ""));
+      else if (nd) put(p.step, "needs", "pb-red", 0, "a prerequisite is missing: " + (p.detail.needs || p.reason || ""));
+      else if (b) put(p.step, b[0], b[1], b[2], (p.reason || "") + gt);
       if (p.kind === "blocked" && p.detail && p.detail.parked) {
         put(p.step, "parked", "pb-red-outline", 1, "work parked on " + (p.detail.parked.ref || "loop/parked/" + p.step));
+      }
+      if (p.kind === "gate" && p.step) { // OWNER-UX § 6.5: the steps an open stage gate holds
+        list_(p.held_up).forEach(function (h) { put(h, "held", "pb-amber", 2, "waits for the answers at stage gate " + p.step + gt); });
       }
       if ((p.kind === "blocked" || p.kind === "deferred") && p.step) {
         list_(p.held_up).forEach(function (h) {
@@ -324,7 +393,7 @@
       }
     });
     Object.keys(holders).forEach(function (h) {
-      if ((all[h] || []).some(function (b) { return b.text === "blocked"; })) return;
+      if ((all[h] || []).some(function (b) { return b.text === "blocked" || b.text === "owner action" || b.text === "needs"; })) return;
       put(h, "held up", "pb-amber", 2, "held up by " + holders[h].join(", "));
     });
     var sa = (opts && opts.skipAhead) || {};
@@ -340,13 +409,68 @@
     });
     return out;
   }
-  var PB_ACTIONS = [["retry-now", "Retry now"], ["resolve", "Mark resolved"], ["skip", "Set aside (skip)"], ["defer", "Defer"],
+  var PB_ACTIONS = [["answer", "Answer…"], ["retry-now", "Retry now"], ["resolve", "Mark resolved"], ["skip", "Set aside (skip)"], ["defer", "Defer"],
     ["undefer", "Un-defer"], ["note", "Add note"]];
   // The buttons of one problem card, in a fixed order, from its `actions` list (unknown verbs dropped).
   function problemActions(actions) {
     var have = list_(actions);
     return PB_ACTIONS.filter(function (a) { return have.indexOf(a[0]) >= 0; })
-      .map(function (a) { return { verb: a[0], label: a[1], perm: "request." + a[0] }; });
+      .map(function (a) { return { verb: a[0], label: a[1], perm: "request." + (a[0] === "answer" ? "gate-answer" : a[0]) }; });
+  }
+
+  // ---------- stage gates (OWNER-UX § 6.7): the Questions panel ----------
+  // "4 h 12 min" / "12 min" / "under a minute" for SECS seconds; "" for a non-number.
+  function gateLeft(secs) {
+    if (typeof secs !== "number" || !isFinite(secs)) return "";
+    secs = Math.max(0, Math.floor(secs));
+    if (secs < 60) return "under a minute";
+    if (secs < 3600) return Math.floor(secs / 60) + " min";
+    if (secs < 86400) return Math.floor(secs / 3600) + " h " + Math.floor(secs % 3600 / 60) + " min";
+    return Math.floor(secs / 86400) + " d " + Math.floor(secs % 86400 / 3600) + " h";
+  }
+  // One /api/gates gate → what the panel shows: the open and upcoming ones only (done and answered → null).
+  // Options: the recommended one first, each with its 1-based number in the steps file (n) for the answer.
+  // nowEpoch: the time left is recomputed from default_at so a re-render counts down.
+  function gateView(g, nowEpoch) {
+    if (!g || typeof g !== "object" || !g.step) return null;
+    var st = String(g.status || "");
+    if (st !== "open" && st !== "pending" && st !== "upcoming") return null;
+    var left = null;
+    if (st === "open" && typeof g.default_at === "number" && g.default_at > 0) {
+      left = typeof nowEpoch === "number" ? Math.max(0, g.default_at - nowEpoch) : (typeof g.seconds_left === "number" ? g.seconds_left : null);
+    }
+    var answers = g.answers && typeof g.answers === "object" ? g.answers : {};
+    var qs = list_(g.questions).filter(function (q) { return q && q.id; }).map(function (q) {
+      var opts = list_(q.options).map(function (o, i) { return { n: i + 1, text: String(o), recommended: i === q.recommended }; });
+      opts.sort(function (a, b) { return (b.recommended ? 1 : 0) - (a.recommended ? 1 : 0) || a.n - b.n; });
+      var a = answers[q.id];
+      return { id: String(q.id), text: String(q.text || ""), affects: list_(q.affects).map(String), options: opts,
+        answer: a && a.value !== undefined ? { value: String(a.value), by: String(a.by || a.source || "") } : null };
+    });
+    var open = qs.filter(function (q) { return !q.answer; }).length;
+    return { step: String(g.step), section: g.section ? String(g.section) : "", status: st, strategy: g.strategy || null,
+      left: left, leftText: left === null ? "" : gateLeft(left), questions: qs, unanswered: open,
+      holds: list_(g.holds).map(String) };
+  }
+  // The gate-answer request args from PICKS {Q1: {n: 2} | {other: "free text"}} for the question ids IDS
+  // (one question, or every question for "Answer all"); null when one of them has no usable pick.
+  function gateRequest(step, picks, ids) {
+    var answers = {}, other = [], p = picks || {};
+    var want = list_(ids);
+    if (!want.length) return null;
+    for (var i = 0; i < want.length; i++) {
+      var q = want[i], v = p[q];
+      if (!v) return null;
+      if (typeof v.other === "string") {
+        var t = v.other.replace(/\s+/g, " ").trim();
+        if (!t || t.length > 300) return null;
+        answers[q] = t; other.push(q);
+      } else if (typeof v.n === "number" && v.n >= 1) answers[q] = String(v.n);
+      else return null;
+    }
+    var out = { step: step, answers: answers };
+    if (other.length) out.other = other;
+    return out;
   }
   function heldList(ids, max) {
     var l = list_(ids).map(String), n = max || 8;
@@ -366,10 +490,10 @@
   // forms = the catalogue groups whose form a place shows; gated = the panels an old-kit project shows there
   // closed and disabled (CONTROLS § 1.7).
   var GATED = [["form-Time", "Time settings"], ["form-Models", "Models settings"], ["form-Budget", "Budget settings"],
-    ["form-Retries", "Retries settings"], ["form-Worker", "Worker settings"], ["overrides", "Rung overrides"],
+    ["form-Retries", "Retries settings"], ["form-Worker", "Worker settings"], ["overrides", "Overrides (rung and tests)"],
     ["tasks", "Tasks and queue"], ["requests", "Requests"], ["presets", "Presets"], ["history", "History"]];
   var LAYOUT = {
-    drawer: { panels: ["runner", "schedule", "tasks", "requests", "overrides"], forms: [] },
+    drawer: { panels: ["runner", "questions", "schedule", "tasks", "requests", "overrides"], forms: [] },
     notifications: { panels: ["alerts", "notify", "form-Notifications"], forms: ["Notifications"] },
     warnings: { panels: ["warn-level", "form-Warnings"], forms: ["Warnings"] },
     project: { panels: ["form-Time", "form-Models", "form-Budget", "form-Retries", "form-Worker", "presets", "history", "all"],
@@ -394,5 +518,8 @@
     schedText: schedText, schedSteps: schedSteps, schedPrograms: schedPrograms, schedRequest: schedRequest,
     schedSummary: schedSummary, schedRows: schedRows, W_MIN: W_MIN, W_MAX: W_MAX,
     problemsAlarming: problemsAlarming, problemsKey: problemsKey, problemsSig: problemsSig, bannerView: bannerView,
-    stepBadges: stepBadges, problemActions: problemActions, heldList: heldList, problemSource: problemSource };
+    stepBadges: stepBadges, problemActions: problemActions, heldList: heldList, problemSource: problemSource,
+    gateLeft: gateLeft, gateView: gateView, gateRequest: gateRequest, testsReduced: testsReduced,
+    TESTS_LEVELS: TESTS_LEVELS, testsAmber: testsAmber, testsBadge: testsBadge, testsSource: testsSource,
+    testsOverrideRows: testsOverrideRows, testsTargetOk: testsTargetOk, testsRequest: testsRequest };
 });

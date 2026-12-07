@@ -1,8 +1,8 @@
 /* Loopster web dashboard: step states and the parent roll-up (OWNER-UX § 6l, 4.5 S007). The JS twin of
-   kit/engine/stepstate.py: done (steady green, even after several attempts), run (first attempt, blinking dark
-   cyan), retry (2nd attempt or later, blinking yellow), halt (steady magenta: deferred, stuck, blocked, parked, a
-   failed attempt with nothing running, or the step the runner is held on), todo (hollow, muted; "held: waits for …"
-   when a blocked step holds it up). A parent takes halt > retry > run > done (only when all are done) > todo.
+   kit/engine/stepstate.py: done (steady green, even after several attempts), run (first attempt, blinking teal),
+   retry (2nd attempt or later, blinking yellow), halt (steady magenta: deferred, stuck, blocked, parked, a failed attempt
+   with nothing running, or the step the runner is held on), todo (hollow, muted; "held: waits for …" when a blocked
+   step holds it up). A parent takes halt > retry > run > done (only when all are done) > todo.
    Both are tested on kit/web/tests/stepstate_cases.json. Plus the shared blink clock (one 2 s cycle for every
    blinking mark). Plain script, pure helpers. Browser: window.LoopStepState. Node tests: module.exports. */
 (function (root, factory) {

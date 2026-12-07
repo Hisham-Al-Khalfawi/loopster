@@ -17,7 +17,7 @@
 set -u
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ST_SELF="$KIT/$(basename "${BASH_SOURCE[0]}")"
-SECTIONS="install runner escalation lean sandbox metrics watchdog autostart resume faults blocked skipahead brief stuck status markers status-data texts web controls kill upgrade policy web-server config verification parallel agents notify schedule tokens"
+SECTIONS="install runner escalation lean sandbox metrics watchdog autostart resume faults blocked skipahead owneraction needs signin pitfalls guard guardpit tests gates brief stuck status markers status-data texts web controls kill upgrade policy web-server config verification parallel agents notify schedule tokens"
 
 st_desc() {
   case "$1" in
@@ -33,6 +33,14 @@ st_desc() {
     faults) echo 'environment faults (3g)' ;;
     blocked) echo 'block clock, parking, skip ahead, return and waiting on blocked in run_loop.sh (4.2 S009-S010)' ;;
     skipahead) echo 'skip-ahead integration on a 6-step program: diamond, independent branch (4.2 S012)' ;;
+    owneraction) echo 'owner-action faults: Kind: owner sets a step aside at once, later steps run, the loop holds and probes, the step returns (4.7 S005)' ;;
+    needs) echo 'step prerequisites: an unmet needs: blocks the step before any session, later steps run, the needs check brings it back (4.7 S006)' ;;
+    tests) echo 'tests level: the runner passes each step its level (tag, review step, LOOP_TESTS) in one prompt line and LOOP_TESTS_LEVEL (4.7 S008); LOOP_TESTS_FINAL full test step from new_program (4.7 S008b)' ;;
+    signin) echo 'daily Claude Code sign-in expiry check: log line, committed owner-queue line, signin_expiring event, once a day (4.7 S007)' ;;
+    pitfalls) echo 'learned pitfalls in the runner: the miner after each attempt, pitfall learned: and its commit, LOOP_PITFALLS=off, a dirty facts.md (4.7 S016)' ;;
+    guard) echo 'in-session loop guard in the runner: both hooks in the worker settings (normal, lean), LOOP_GUARD=0 = 4.6, a looping worker: one redirect, log line, event, metrics fields, retry prompt line (4.7 S017)' ;;
+    guardpit) echo 'learned pitfalls and the loop guard end to end: a looping worker (one redirect, looping in loop-kit problems and the web), LOOP_GUARD_STOP=on ends it and escalates, three attempts learn a pitfall and a fourth drops it, a red-green cycle fires nothing, no transcript text stored (4.7 S019)' ;;
+    gates) echo 'stage gates in the bash runner: wait-then-default, wait, continue; new_program refuses gates on a loop older than 4.7 (4.7 S002)' ;;
     brief) echo 'program briefs: new_program --brief, stale check, prompt and environment, metrics, promotion, archive; knowledge pointers, LOOP_KNOWLEDGE (4.2 S030, S037)' ;;
     stuck) echo 'stuck steps, diagnose, defer (3h)' ;;
     status) echo 'start.sh --status and status.py facts (3i)' ;;
@@ -203,12 +211,16 @@ chmod +x "$T/bin/fake-claude"
 export LOOP_CLAUDE_BIN="$T/bin/fake-claude" FAKE_LOG="$T/fake.log" PAUSE_SECONDS=0
 # A loop worker running this self-test has the runner's worker keys in its environment: never inherit them.
 unset LOOP_TURN_BUDGET LOOP_MAX_CONTINUES LOOP_TURN_STATE LOOP_STEP_ID LOOP_WORKER_LEAN LOOP_WORKER_MCP LOOP_WORKER_CLAUDEAI LOOP_WORKER_MEMORY LOOP_WORKER_HOOKS LOOP_WORKER_PLUGINS_DROP
+# Nor the Claude Code session keys (a lean worker has CLAUDE_CODE_DISABLE_AUTO_MEMORY=1), as selftest.ps1 strips them.
+for _k in $(compgen -e | grep '^CLAUDE_CODE_'); do unset "$_k"; done; unset _k
 # --status reads the crontab: never the real one (3e and later use a stand-in).
 export LOOP_CRONTAB_BIN="$T/no-crontab"
 # Every 3.7 runner reads the machine policy (CONTROLS § 5): never the real ~/.claude/loop-kit/policy.json or slots.
 export LOOP_POLICY="$T/no-policy.json"
 # Kit 4.0 machine config (GENERALIZE § 2): never the real <kit home>/config.env.
 export LOOP_CONFIG="$T/no-config.env"
+# Kit 4.7 (OWNER-UX § 6d.3): no daily sign-in check against the stand-in claude (section signin turns it on).
+export SIGNIN_CHECK=0
 
 # Each repo pushes to a local bare remote, so a push WOULD succeed unless the runner blocks it.
 newrepo() { mkdir -p "$1" && git init -q --bare "$1.remote.git" && (cd "$1" && git init -q && git config user.email selftest@example.invalid \
@@ -617,7 +629,7 @@ printf '# Loop tasks — tb2\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S
 loop/new_program.sh tb2 "$T/tb2.md" --no-start >/dev/null 2>&1
 cp loop/models.conf "$T/models.conf.bak"
 : >"$FAKE_ARGS"; : >"$FAKE_ENV"; rm -f "$T/tb.n"
-LOOP_TURN_BUDGET=0 FAKE_CONF_LINE="LOOP_TURN_BUDGET=7" LOOP_CLAUDE_BIN="$T/bin/tb-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/tb.n" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+LOOP_GUARD=0 LOOP_TURN_BUDGET=0 FAKE_CONF_LINE="LOOP_TURN_BUDGET=7" LOOP_CLAUDE_BIN="$T/bin/tb-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/tb.n" loop/run_loop.sh >/dev/null 2>&1; rc=$?
 cp "$T/models.conf.bak" loop/models.conf
 check "turn budget: LOOP_TURN_BUDGET=0 keeps today's argv (no --settings) and env (rc=$rc)" bash -c "[ $rc -eq 0 ] && ! sed -n 1p '$FAKE_ARGS' | grep -q -- '--settings' && sed -n 1p '$FAKE_ARGS' | grep -q -- '--verbose --model sonnet --effort high\$' && sed -n 1p '$FAKE_ENV' | grep -q '^budget=0 state=unset step=unset'"
 check "turn budget: models.conf beats the environment and is re-read every iteration" bash -c "sed -n 2p '$FAKE_ARGS' | grep -q -- '--settings ' && sed -n 2p '$FAKE_ENV' | grep -q '^budget=7 .* step=S002 '"
@@ -625,7 +637,7 @@ chmod -x loop/turn_budget.sh
 printf '# Loop tasks — tb3\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-high} One. Verify: true\n- [ ] **S002** {rung:sonnet-high} Two. Verify: true\n' >"$T/tb3.md"
 loop/new_program.sh tb3 "$T/tb3.md" --no-start >/dev/null 2>&1
 : >"$FAKE_ARGS"; : >"$FAKE_ENV"; rm -f "$T/tb.n"; n0="$(wc -l <loop/loop.log)"
-LOOP_CLAUDE_BIN="$T/bin/tb-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/tb.n" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+LOOP_GUARD=0 LOOP_CLAUDE_BIN="$T/bin/tb-claude" JSON_CLAUDE="$T/bin/json-claude" FAKE_N="$T/tb.n" loop/run_loop.sh >/dev/null 2>&1; rc=$?
 chmod +x loop/turn_budget.sh
 check "turn budget: hook not executable → logged once, no --settings, no budget env (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tail -n +$((n0 + 1)) loop/loop.log | grep -c 'turn budget: .*turn_budget.sh missing or not executable; running without the budget')\" -eq 1 ] && [ \"\$(wc -l <'$FAKE_ARGS')\" -eq 2 ] && ! grep -q -- '--settings' '$FAKE_ARGS' && [ \"\$(grep -c '^budget=unset state=unset step=unset' '$FAKE_ENV')\" -eq 2 ]"
 
@@ -762,7 +774,7 @@ c_repo
 # 5a3. kit 3.1 lean worker keys except MCP (S002e): fixture HOME with a user hook, env, statusLine and
 # two enabled plugins; a project settings file. LEAN=0 changes nothing; each lean key adds its switch.
 lean_fixtures
-lean_run lean0 1 "$T/lean0.log" LOOP_WORKER_LEAN=0 LOOP_TURN_BUDGET=0 LOOP_WORKER_CLAUDEAI=0 LOOP_WORKER_MEMORY=0 LOOP_WORKER_HOOKS=0 LOOP_WORKER_PLUGINS_DROP=alpha LOOP_WORKER_MCP=alpha
+lean_run lean0 1 "$T/lean0.log" LOOP_GUARD=0 LOOP_WORKER_LEAN=0 LOOP_TURN_BUDGET=0 LOOP_WORKER_CLAUDEAI=0 LOOP_WORKER_MEMORY=0 LOOP_WORKER_HOOKS=0 LOOP_WORKER_PLUGINS_DROP=alpha LOOP_WORKER_MCP=alpha
 check "lean: LOOP_WORKER_LEAN=0 with the other keys set keeps today's argv and env (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -qx '<--dangerously-skip-permissions><--output-format><stream-json><--verbose><--model><sonnet><--effort><high>' '$FAKE_ARGS' && grep -qx 'memory=unset budget=0' '$FAKE_ENV' && [ ! -s '$FAKE_PLIST' ]"
 lean_run lean1 2 "$T/lean1.log" LOOP_WORKER_LEAN=1 LOOP_WORKER_CLAUDEAI=0 LOOP_WORKER_MEMORY=0 LOOP_WORKER_HOOKS=0 LOOP_WORKER_PLUGINS_DROP="alpha nosuch cc-plugin-extra"
 check "lean: CLAUDEAI=0 puts disableClaudeAiConnectors:true and syncClaudeAiSkills:false in the settings file (rc=$rc)" python3 -c "
@@ -770,17 +782,18 @@ import json; d=json.load(open('$FAKE_SET.1'))
 assert $rc==0 and d['disableClaudeAiConnectors'] is True and d['syncClaudeAiSkills'] is False, d"
 check "lean: MEMORY=0 exports CLAUDE_CODE_DISABLE_AUTO_MEMORY=1" grep -qx 'memory=1 budget=50' "$FAKE_ENV"
 check "lean: HOOKS=0 passes --setting-sources \"\" and --settings" bash -c "[ \"\$(grep -c -- '<--setting-sources><><--settings><$PWD/loop/.state/worker-settings.json>' '$FAKE_ARGS')\" -eq 2 ]"
-check "lean: HOOKS=0 settings are user < project merged without hooks or statusLine, plus the kit hook" python3 -c "
+check "lean: HOOKS=0 settings are user < project merged without hooks or statusLine, plus the kit hooks (turn budget, loop guard)" python3 -c "
 import json; d=json.load(open('$FAKE_SET.1')); s=json.dumps(d)
 assert 'user-hook.sh' not in s and 'proj-hook.sh' not in s and 'statusLine' not in d and 'disableAllHooks' not in d, d
 assert d['env']=={'FOO':'bar'} and d['permissions']['allow']==['Bash(ls)','Bash(git status)'], d
-h=d['hooks']['PostToolUse']; assert list(d['hooks'])==['PostToolUse'] and '$PWD/loop/turn_budget.sh' in h[0]['hooks'][0]['command'], d"
+h=d['hooks']['PostToolUse']; assert list(d['hooks'])==['PostToolUse','PostToolUseFailure'] and '$PWD/loop/turn_budget.sh' in h[0]['hooks'][0]['command'], d
+assert '$PWD/loop/loop_guard.sh' in h[0]['hooks'][1]['command'] and '$PWD/loop/loop_guard.sh' in d['hooks']['PostToolUseFailure'][0]['hooks'][0]['command'], d"
 check "lean: PLUGINS_DROP sets the named plugins false (settings and claude plugin list), keeps the others" python3 -c "
 import json; d=json.load(open('$FAKE_SET.1'))['enabledPlugins']
 assert d=={'alpha@mk':False,'beta@mk2':True,'cc-plugin-extra@builtin':False}, d"
 check "lean: an unknown plugin name is logged once; claude plugin list runs once per runner" bash -c "[ \"\$(grep -c 'lean worker: plugin nosuch not enabled; ignored' '$T/lean1.log')\" -eq 1 ] && [ \"\$(wc -l <'$FAKE_PLIST')\" -eq 1 ] && [ -s '$FAKE_SET.2' ]"
-lean_run lean2 1 "$T/lean2.log" LOOP_WORKER_LEAN=1 LOOP_WORKER_HOOKS=0 LOOP_TURN_BUDGET=0
-check "lean: HOOKS=0 with LOOP_TURN_BUDGET=0 adds disableAllHooks:true and no hooks; CLAUDEAI=1 adds nothing (rc=$rc)" python3 -c "
+lean_run lean2 1 "$T/lean2.log" LOOP_GUARD=0 LOOP_WORKER_LEAN=1 LOOP_WORKER_HOOKS=0 LOOP_TURN_BUDGET=0
+check "lean: HOOKS=0 with LOOP_TURN_BUDGET=0 and LOOP_GUARD=0 adds disableAllHooks:true and no hooks; CLAUDEAI=1 adds nothing (rc=$rc)" python3 -c "
 import json; d=json.load(open('$FAKE_SET.1'))
 assert $rc==0 and d['disableAllHooks'] is True and 'hooks' not in d and 'disableClaudeAiConnectors' not in d and 'syncClaudeAiSkills' not in d, d"
 lean_run lean3 1 "$T/lean3.log" LOOP_WORKER_LEAN=1
@@ -861,7 +874,7 @@ mkdir -p "$T/sbin"
 printf '#!/usr/bin/env bash\nc=%q\nn=$(( $(cat "$c" 2>/dev/null || echo 0) + 1 )); echo $n >"$c"\n[ "$n" -le "${FAKE_BWRAP_FAILS:-0}" ] && { echo "bwrap: setting up uid map: Permission denied" >&2; exit 1; }\nexit 0\n' "$T/sbin/bwrap.n" >"$T/sbin/bwrap"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$T/sbin/socat"; chmod +x "$T/sbin/bwrap" "$T/sbin/socat"
 sed -i.bak 's|^if \[ "\$1" = plugin \]|[ "$1" = --version ] \&\& { echo "2.1.400 (Claude Code)"; exit 0; }\nif [ "$1" = plugin ]|' "$T/bin/lean-claude" && rm -f "$T/bin/lean-claude.bak"
-lean_run sbx0 1 "$T/sbx0.log" LOOP_SANDBOX=off LOOP_TURN_BUDGET=0
+lean_run sbx0 1 "$T/sbx0.log" LOOP_SANDBOX=off LOOP_TURN_BUDGET=0 LOOP_GUARD=0
 check "sandbox off: worker argv byte-identical to 3.x, no sandbox line in the log (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -qx '<--dangerously-skip-permissions><--output-format><stream-json><--verbose><--model><sonnet><--effort><high>' '$FAKE_ARGS' && [ \"\$(wc -l <'$FAKE_ARGS')\" -eq 1 ] && ! grep -q 'sandbox' '$T/sbx0.log'"
 lean_run sbx3 1 "$T/sbx3.log" LOOP_SANDBOX=off LOOP_TURN_BUDGET=0 FAKE_SBX_FAILS=2 ENV_BACKOFF_MAX=1s
 check "sandbox start refused by Claude Code (S028a): environment fault of kind sandbox per refusal, then the step runs (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(grep -c 'environment fault (sandbox: sandbox required but unavailable: sandbox is enabled' '$T/sbx3.log')\" -eq 2 ] && [ \"\$(wc -l <'$FAKE_ARGS')\" -eq 3 ] && grep -q 'step done: S001 \\[sbx3\\]' '$T/sbx3.log'"
@@ -1457,7 +1470,7 @@ bk_run LOOP_BLOCK_AFTER=0 BK_PROBE="$T/bin/bk-probe"; rc=$?; tail -n +$((n0 + 1)
 f0=$fails; check "blocked off (0): the 4.1 order S001 S001 S002 S003, probe waits, no blocked/skip/connection lines (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\\n' ' ' <'$T/bk.order')\" = 'S001 S001 S002 S003 ' ] && [ \"\$(grep -c 'environment fault (probe' '$T/bkb.log')\" -eq 2 ] && ! grep -qE 'blocked:|skip ahead|unblocked|connection:|same fault' '$T/bkb.log' && [ ! -e loop/.state/blocked.json ] && [ ! -e loop/.state/connection.json ] && [ ! -e '$T/bk.order.skip' ]"; [ "$fails" = "$f0" ] || show "$T/bkb.log"
 # W: S001 and S002 only: S001 is blocked, nothing is ready, the loop waits on it (re-checks with back-off) until the
 # probe passes, then S001 (its parked file back) and S002 run
-bk_prog bkw 2; bk_conn_ok; n0="$(wc -l <loop/loop.log)"; g="test \$(date +%s) -ge $(( $(date +%s) + 14 ))"
+bk_prog bkw 2; bk_conn_ok; n0="$(wc -l <loop/loop.log)"; g="test \$(date +%s) -ge $(( $(date +%s) + 30 ))"
 bk_run LOOP_BLOCK_AFTER=5s BK_PROBE="$g" BK_GATE="$g"; rc=$?; tail -n +$((n0 + 1)) loop/loop.log >"$T/bkw.log"
 f0=$fails; check "waiting on blocked: order S001 S001 S002; wait, failed re-check, unblock and unpark lines (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\\n' ' ' <'$T/bk.order')\" = 'S001 S001 S002 ' ] && grep -qE 'waiting on blocked: S001 \\(held up: 1\\); next check in 1 min \\(until [0-9]{2}:[0-9]{2} UTC\\)\$' '$T/bkw.log' && grep -qE 'blocked check: S001 — still failing \\(probe test .* exited 1\\)\$' '$T/bkw.log' && grep -qE 'unblocked: S001 — probe passed; runs next\$' '$T/bkw.log' && grep -qE 'unpark: S001 — restored 1 files' '$T/bkw.log' && [ \"\$(cat '$T/bk.order.restored')\" = 'half work' ] && [ ! -e loop/.state/wait ]"; [ "$fails" = "$f0" ] || show "$T/bkw.log" "$T/bk.order"
 check "waiting on blocked: owner-queue line once, committed; the program waited (not archived) until S001 was done" bash -c "[ \"\$(grep -c 'the loop waits on blocked steps · bkw S001 · owner: fix them, then retry now or mark resolved, or defer them · meanwhile: nothing runs; held up: 1 steps' loop/OWNER_QUEUE.md)\" -eq 1 ] && git log --format=%s | grep -qx 'chore(loop): waiting on blocked S001' && [ \"\$(grep -n 'unblocked: S001\\|archived' '$T/bkw.log' | head -n 1 | grep -c unblocked)\" -eq 1 ] && [ -z \"\$(git status --short)\" ]"
@@ -1639,6 +1652,821 @@ f0=$fails; check "skip ahead: notify events blocked S001, skip_ahead S005 and S0
   grep -q -- 'emit --event unblocked --program sad --step S001 --detail S001; probe passed\$' '$SA_NOTIFY' &&
   ! grep -q -- '--event waiting_blocked' '$SA_NOTIFY'"; [ "$fails" = "$f0" ] || show "$SA_NOTIFY"
 f0=$fails; check "skip ahead: no foreign file moved: the owner's notes.txt and owner-draft.txt keep content and status, never parked" bash -c "[ \"\$(git status --short)\" = \"\$(cat '$T/sa.st0')\" ] && [ \"\$(cat notes.txt)\" = \"\$(printf 'notes v1\\nowner edit')\" ] && [ \"\$(cat owner-draft.txt)\" = 'owner draft' ] && grep -qx ' M notes.txt' '$T/sa.order.st5' && grep -qx '?? owner-draft.txt' '$T/sa.order.st5' && ! grep -qE 'notes.txt|owner-draft' '$T/sa.order.pd' && [ \"\$(git log --format=%s -- notes.txt | tr '\\n' ' ')\" = 'app ' ] && [ -z \"\$(git log --all --format=%h -- owner-draft.txt)\" ]"; [ "$fails" = "$f0" ] || { git status --short; cat "$T/sa.st0"; }
+cd "$T" || exit 1
+}
+
+# ==== section owneraction: owner-action faults (OWNER-UX § 6d.1, 4.7 S005)
+sec_owneraction() {
+section_env 5
+# S001 reports an ENV_FAULT with `Kind: owner` and a probe: the runner sets it aside at once (LOOP_BLOCK_AFTER=1h, so
+# no clock could have done it), parks its attempt file, holds S002 (after:S001) and runs S003 and S004 (skip ahead).
+# The probe passes only after S004 has run and one re-check has failed: the loop then has nothing ready, holds with
+# `waiting for owner:` and re-probes; the probe passes, S001 runs next with its parked file, then S002.
+newrepo "$T/oa/app"; "$KIT/install.sh" "$T/oa/app" >/dev/null 2>&1; cd "$T/oa/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+printf '# Loop tasks — oad\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high par} Needs the widget. Verify: true\n- [ ] **S002** {rung:opus-high after:S001} Uses it. Verify: true\n- [ ] **S003** {rung:opus-high par} Other. Verify: true\n- [ ] **S004** {rung:opus-high after:S003} Other end. Verify: true\n' >"$T/oad.md"
+loop/new_program.sh oad "$T/oad.md" --no-start >/dev/null 2>&1
+# the probe: fails until S004 has run, then fails once more (the re-check after S004), then passes
+printf '#!/bin/sh\n[ -f "%s" ] || exit 1\n[ -f "%s.seen" ] && exit 0\n: >"%s.seen"; exit 1\n' "$T/oa.flag" "$T/oa.flag" "$T/oa.flag" >"$T/oa-probe.sh"
+cat >"$T/bin/oa-claude" <<'EOF'
+#!/usr/bin/env bash
+step="${LOOP_STEP_ID:-$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')}"
+echo "$step" >>"$OA"
+files=""
+if [ "$step" = S001 ]; then
+  if [ ! -f "$OA.first" ]; then
+    : >"$OA.first"; echo "half work" >s1-work.txt
+    printf '\n### S001 — ENV_FAULT — now\n- Error: widget missing\n- Kind: owner — install the widget: sudo apt install widget\n- Fault scope: step\n- Probe: `sh %s`\n' "$OA_PROBE" >>loop/PROGRESS.md
+    git add loop/PROGRESS.md && git commit -qm "chore(loop): env fault S001" -- loop/PROGRESS.md; echo LOOP_ENV_FAULT; exit 0
+  fi
+  cat s1-work.txt >"$OA.restored" 2>&1; files="s1-work.txt"; git add $files
+fi
+[ "$step" = S003 ] && cp loop/.state/blocked.json "$OA.bj"
+[ "$step" = S004 ] && : >"$OA_FLAG"
+sed -i.bak "s/^- \[ \] \*\*$step\*\*/- [x] **$step**/" loop/TASKS.md && rm -f loop/TASKS.md.bak
+printf '\n### %s — DONE — now\n- Did: stand-in\n' "$step" >>loop/PROGRESS.md
+git add loop/TASKS.md loop/PROGRESS.md && git commit -qm "feat: $step [$step]" -- loop/TASKS.md loop/PROGRESS.md $files
+echo "STEP_DONE $step"
+EOF
+chmod +x "$T/bin/oa-claude"
+cat >"$T/oa_check.py" <<'EOF'
+import json, sys
+mode, path = sys.argv[1], sys.argv[2]
+if mode == "bj":  # blocked.json while S003 ran
+    b = json.load(open(path))["blocked"]
+    assert len(b) == 1, b
+    b = b[0]
+    assert (b["step"], b["kind"], b["reason"], b["waited"]) == ("S001", "owner_action", "owner:install the widget: sudo apt install widget", 0), b
+    assert b["probe"] == "sh " + sys.argv[3] and b["held_up"] == ["S002"] and b["parked"]["files"] == ["s1-work.txt"], b
+elif mode == "metrics":
+    att = [json.loads(l) for l in open(path) if l.strip()]
+    att = [r for r in att if r.get("step")]
+    s1 = [r for r in att if r["step"] == "S001"]
+    assert [r.get("outcome") for r in s1] == ["env_fault", "done"], s1
+    assert s1[0].get("env_kind") == "owner_action" and s1[0].get("fault_scope") == "step", s1[0]
+    assert str(s1[1].get("returned")) == "1" and str(s1[1].get("unparked")) == "1", s1[1]
+else:
+    sys.exit("unknown mode")
+EOF
+cp loop/engine/notify.py "$T/oa-notify.keep"; export OA_NOTIFY="$T/oa.notify"; : >"$OA_NOTIFY"
+printf 'import os, sys\nwith open(os.environ["OA_NOTIFY"], "a") as f:\n    f.write(" ".join(sys.argv[1:]) + "\\n")\n' >loop/engine/notify.py
+printf '{"at": %s, "result": {"ok": true, "kind": "connection", "checks": []}}\n' "$(date +%s)" >loop/.state/connection.json
+n0="$(wc -l <loop/loop.log)"
+env OA="$T/oa.order" OA_FLAG="$T/oa.flag" OA_PROBE="$T/oa-probe.sh" LOOP_CLAUDE_BIN="$T/bin/oa-claude" ENV_BACKOFF_MAX=1s \
+  LOOP_CONN_MAX_AGE=86400 LOOP_BLOCK_AFTER=1h LOOP_NOTIFY=on loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/oa.log"
+for i in $(seq 1 50); do grep -q -- '--event unblocked' "$OA_NOTIFY" && break; sleep 0.2; done
+cp "$T/oa-notify.keep" loop/engine/notify.py
+A="$(ls -d loop/archive/*-oad 2>/dev/null | head -n 1)"
+f0=$fails; check "owner action: order S001 S003 S004 S001 S002; the parked step ran next once its probe passed (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\\n' ' ' <'$T/oa.order')\" = 'S001 S003 S004 S001 S002 ' ] && [ \"\$(cat '$T/oa.order.restored')\" = 'half work' ]"; [ "$fails" = "$f0" ] || show "$T/oa.log" "$T/oa.order"
+f0=$fails; check "owner action: set aside at once (no back-off wait, no clock), skip ahead, waiting for owner, unblocked, unpark, in order" bash -c "
+  grep -qE 'blocked: S001 — owner action: install the widget: sudo apt install widget; set aside at once \\(Kind: owner\\); parked 1 files on loop/parked/S001\$' '$T/oa.log' &&
+  grep -qE 'skip ahead: S003 \\(S001 blocked; held up: S002\\)\$' '$T/oa.log' &&
+  grep -qE 'blocked check: S001 — still failing \\(waits for the owner; probe sh .* exited 1\\)\$' '$T/oa.log' &&
+  grep -qE 'waiting for owner: S001 \\(install the widget: sudo apt install widget\\)\$' '$T/oa.log' &&
+  grep -qE 'unblocked: S001 — probe passed; runs next\$' '$T/oa.log' &&
+  grep -qE 'unpark: S001 — restored 1 files from loop/parked/S001\$' '$T/oa.log' &&
+  ! grep -qE 'environment fault \\(worker|park failed|same fault' '$T/oa.log' &&
+  o=\"\$(grep -nE 'blocked: S001 —|skip ahead: S003|waiting for owner: S001|unblocked: S001|unpark: S001' '$T/oa.log' | sed -E 's/^[0-9]+:\\[[^]]*\\] (blocked: S001|skip ahead|waiting for owner|unblocked|unpark).*/\\1/' | tr '\\n' '|')\" &&
+  [ \"\$o\" = 'blocked: S001|skip ahead|waiting for owner|unblocked|unpark|' ]"; [ "$fails" = "$f0" ] || { grep -E 'blocked|skip ahead|owner|unpark|fault' "$T/oa.log" >"$T/oa.key"; show "$T/oa.key"; }
+f0=$fails; check "owner action: blocked.json while S003 ran: kind owner_action, reason owner:<what>, the entry's probe, held up S002, 1 parked file" python3 -B "$T/oa_check.py" bj "$T/oa.order.bj" "$T/oa-probe.sh"; [ "$fails" = "$f0" ] || show "$T/oa.order.bj"
+f0=$fails; check "owner action: BLOCKED entry says set aside at once; owner-queue line names the action and the probe; notify owner_action (not blocked)" bash -c "[ -n '$A' ] && p='$A/PROGRESS.md' && grep -qxF -- '- Did: runner set the step aside at once: the worker reported an action only the owner can take (Kind: owner): install the widget: sudo apt install widget' \$p && grep -qxF -- '- Held up: S002 (they depend on it); next: S003 (skip ahead)' \$p && [ \"\$(grep -c 'oad S001 owner action · owner: install the widget: sudo apt install widget (the loop runs it again by itself once \`sh ' loop/OWNER_QUEUE.md)\" -eq 1 ] && grep -q -- 'emit --event owner_action --program oad --step S001 --detail S001 owner action; held up: 1\$' '$OA_NOTIFY' && ! grep -q -- '--event blocked ' '$OA_NOTIFY'"; [ "$fails" = "$f0" ] || show "$A/PROGRESS.md" loop/OWNER_QUEUE.md "$OA_NOTIFY"
+f0=$fails; check "owner action: metrics: S001 env_fault env_kind=owner_action fault_scope=step, then its return done returned=1 unparked=1" python3 -B "$T/oa_check.py" metrics "$A/metrics.jsonl"; [ "$fails" = "$f0" ] || show "$A/metrics.jsonl"
+cd "$T" || exit 1
+# -- LOOP_PARALLEL=2 (review S009, 4.7 S009a): S001 and S003 (par) run on workers. S001's handoff is ENV_FAULT with
+# `- Kind: owner — …` and its probe in the `--- probe` section, half work left in its worktree: par_finish sets it
+# aside at once (kind owner_action, worktree kept, no clock), S002 (after:S001) is held, S003 runs on. S003 waits
+# for the block, snapshots blocked.json and the kept worktree, then makes the probe pass. After S003 the re-check
+# unblocks S001: it returns on its kept worktree (the half work is there) and finishes, then S002.
+cat >"$T/bin/op-claude" <<'EOF'
+#!/usr/bin/env bash
+step="${LOOP_STEP_ID:-$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')}"
+echo "$step" >>"$OP"
+if [ "${LOOP_PARALLEL_WORKER:-}" = 1 ]; then
+  echo "$step $PWD" >>"$OP.wt"; mkdir -p loop/.state/handoff
+  if [ "$step" = S001 ] && [ ! -f "$OP.first" ]; then
+    : >"$OP.first"; echo "half work" >s1-work.txt
+    printf 'status: ENV_FAULT\nmarker: LOOP_ENV_FAULT\n--- progress\n### S001 — ENV_FAULT — 2026-12-07 10:00 UTC\n- Did: nothing yet\n- Error: widget missing\n- Kind: owner — install the widget: sudo apt install widget\n- Fault scope: step\n--- probe\nsh %s\n' "$OP_PROBE" >loop/.state/handoff/S001.md
+    echo LOOP_ENV_FAULT; exit 0
+  fi
+  files="out-$step.txt"; echo "$step" >"out-$step.txt"
+  [ "$step" = S001 ] && { cat s1-work.txt >"$OP.restored" 2>&1; files="$files s1-work.txt"; }
+  if [ "$step" = S003 ]; then
+    for i in $(seq 1 150); do grep -q '"owner_action"' "$OP_MAIN/loop/.state/blocked.json" 2>/dev/null && break; sleep 0.2; done
+    cp "$OP_MAIN/loop/.state/blocked.json" "$OP.bj" 2>/dev/null; cat "$OP_MAIN/loop/.worktrees/S001/s1-work.txt" >"$OP.kept" 2>&1; : >"$OP_FLAG"
+  fi
+  git add $files && git commit -qm "feat: $step [$step]"
+  printf 'status: DONE\nmarker: STEP_DONE %s\n--- progress\n### %s — DONE — 2026-12-07 10:00 UTC\n- Did: stand-in\n- Verified: true\n- Commit: see git log\n- Handoff: none\n' "$step" "$step" >"loop/.state/handoff/$step.md"
+else
+  sed -i.bak "s/^- \[ \] \*\*$step\*\*/- [x] **$step**/" loop/TASKS.md && rm -f loop/TASKS.md.bak
+  printf '\n### %s — DONE — now\n- Did: stand-in\n' "$step" >>loop/PROGRESS.md
+  git add loop/TASKS.md loop/PROGRESS.md && git commit -qm "feat: $step [$step]" -- loop/TASKS.md loop/PROGRESS.md
+fi
+echo "STEP_DONE $step"
+EOF
+chmod +x "$T/bin/op-claude"
+cat >"$T/op_check.py" <<'EOF'
+import json, sys
+mode, path = sys.argv[1], sys.argv[2]
+if mode == "bj":  # blocked.json while S003 ran
+    b = json.load(open(path))["blocked"]
+    assert len(b) == 1, b
+    b = b[0]
+    assert (b["step"], b["kind"], b["reason"], b["waited"]) == ("S001", "owner_action", "owner:install the widget: sudo apt install widget", 0), b
+    assert b["probe"] == "sh " + sys.argv[3] and b["held_up"] == ["S002"], b
+    assert b["parked"] == {"worktree": "loop/.worktrees/S001"}, b
+elif mode == "metrics":
+    att = [json.loads(l) for l in open(path) if l.strip()]
+    s1 = [r for r in att if r.get("step") == "S001"]
+    assert [r.get("outcome") for r in s1] == ["env_fault", "done"], s1
+    assert s1[0].get("env_kind") == "owner_action" and s1[0].get("fault_scope") == "step", s1[0]
+    assert s1[0].get("worker") in ("w1", "w2") and s1[0].get("worktree") is True, s1[0]
+    assert str(s1[1].get("returned")) == "1" and s1[1].get("worker") in ("w1", "w2") and s1[1].get("merge") == "ff", s1[1]
+else:
+    sys.exit("unknown mode")
+EOF
+newrepo "$T/op/app"; "$KIT/install.sh" "$T/op/app" >/dev/null 2>&1; cd "$T/op/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+printf '# Loop tasks — opp\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high par} Needs the widget. Verify: true\n- [ ] **S002** {rung:opus-high after:S001} Uses it. Verify: true\n- [ ] **S003** {rung:opus-high par} Other. Verify: true\n' >"$T/opp.md"
+loop/new_program.sh opp "$T/opp.md" --no-start >/dev/null 2>&1
+printf '#!/bin/sh\n[ -f "%s" ]\n' "$T/op.flag" >"$T/op-probe.sh"
+cp loop/engine/notify.py "$T/op-notify.keep"; export OP_NOTIFY="$T/op.notify"; : >"$OP_NOTIFY"
+printf 'import os, sys\nwith open(os.environ["OP_NOTIFY"], "a") as f:\n    f.write(" ".join(sys.argv[1:]) + "\\n")\n' >loop/engine/notify.py
+printf '{"at": %s, "result": {"ok": true, "kind": "connection", "checks": []}}\n' "$(date +%s)" >loop/.state/connection.json
+n0="$(wc -l <loop/loop.log)"
+env OP="$T/op.order" OP_MAIN="$T/op/app" OP_FLAG="$T/op.flag" OP_PROBE="$T/op-probe.sh" LOOP_CLAUDE_BIN="$T/bin/op-claude" LOOP_PARALLEL=2 \
+  ENV_BACKOFF_MAX=1s LOOP_CONN_MAX_AGE=86400 LOOP_BLOCK_AFTER=1h LOOP_NOTIFY=on timeout 180 loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/op.log"
+for i in $(seq 1 50); do grep -q -- '--event unblocked' "$OP_NOTIFY" && break; sleep 0.2; done
+cp "$T/op-notify.keep" loop/engine/notify.py
+A="$(ls -d loop/archive/*-opp 2>/dev/null | head -n 1)"
+f0=$fails; check "owner action, parallel: S001 and S003 on workers, S001 returns on its kept worktree with its half work, then S002 (rc=$rc)" bash -c "[ $rc -eq 0 ] &&
+  [ \"\$(head -n 2 '$T/op.order' | sort | paste -sd' ' -)\" = 'S001 S003' ] && [ \"\$(tail -n +3 '$T/op.order' | paste -sd' ' -)\" = 'S001 S002' ] &&
+  [ \"\$(grep -c '^S001 $T/op/app/loop/.worktrees/S001\$' '$T/op.order.wt')\" -eq 2 ] && [ \"\$(cat '$T/op.order.restored')\" = 'half work' ] && [ \"\$(cat '$T/op.order.kept')\" = 'half work' ]"; [ "$fails" = "$f0" ] || show "$T/op.log" "$T/op.order" "$T/op.order.wt"
+f0=$fails; check "owner action, parallel: set aside at once with the worktree kept (no clock, no dispatch hold), unblocked by the probe, dispatched again, in order" bash -c "
+  grep -qE 'blocked: S001 — owner action: install the widget: sudo apt install widget; set aside at once \\(Kind: owner\\); work kept in worktree loop/.worktrees/S001\$' '$T/op.log' &&
+  grep -qE 'unblocked: S001 — probe passed; runs next\$' '$T/op.log' &&
+  ! grep -qE 'environment fault \\(worker|park failed|no new dispatch' '$T/op.log' &&
+  o=\"\$(grep -nE 'blocked: S001 —|step done: S003|unblocked: S001|dispatch: S001|dispatch: S002' '$T/op.log' | sed -E 's/^[0-9]+:\\[[^]]*\\] (blocked: S001|step done: S003|unblocked|dispatch: S00[12]).*/\\1/' | tr '\\n' '|')\" &&
+  case \"\$o\" in 'dispatch: S001|blocked: S001|step done: S003|unblocked|dispatch: S001|dispatch: S002|') ;; *) echo \"order: \$o\"; exit 1 ;; esac"; [ "$fails" = "$f0" ] || { grep -E 'blocked|dispatch|owner|fault|step done' "$T/op.log" >"$T/op.key"; show "$T/op.key"; }
+f0=$fails; check "owner action, parallel: blocked.json while S003 ran: kind owner_action, the handoff's probe, held up S002, the worktree kept" python3 -B "$T/op_check.py" bj "$T/op.order.bj" "$T/op-probe.sh"; [ "$fails" = "$f0" ] || show "$T/op.order.bj"
+f0=$fails; check "owner action, parallel: BLOCKED entry and owner-queue line; notify owner_action (not blocked); metrics env_fault owner_action then done returned=1; clean end" bash -c "[ -n '$A' ] && p='$A/PROGRESS.md' &&
+  grep -qxF -- '- Did: runner set the step aside at once: the worker reported an action only the owner can take (Kind: owner): install the widget: sudo apt install widget' \$p &&
+  grep -qxF -- '- Parked: work kept in worktree loop/.worktrees/S001 (branch loop/S001)' \$p &&
+  [ \"\$(grep -c 'opp S001 owner action · owner: install the widget: sudo apt install widget' loop/OWNER_QUEUE.md)\" -eq 1 ] &&
+  grep -q -- 'emit --event owner_action --program opp --step S001 ' '$OP_NOTIFY' && ! grep -q -- '--event blocked ' '$OP_NOTIFY' &&
+  python3 -B '$T/op_check.py' metrics \"$A/metrics.jsonl\" && grep -q '^- \\[x\\] \\*\\*S002\\*\\*' \"$A/TASKS.md\" &&
+  [ -z \"\$(ls -A loop/.worktrees 2>/dev/null)\" ] && [ -z \"\$(git branch --list 'loop/*')\" ] && [ -z \"\$(git status --short)\" ]"; [ "$fails" = "$f0" ] || { show "$A/PROGRESS.md" loop/OWNER_QUEUE.md "$OP_NOTIFY" "$A/metrics.jsonl"; git status --short; git branch --list 'loop/*'; }
+cd "$T" || exit 1
+}
+
+# ==== section needs: step prerequisites (OWNER-UX § 6d.2, 4.7 S006)
+sec_needs() {
+section_env 5
+# S001 needs file:widget.txt, which is missing: the runner blocks it before any session (kind needs, nothing parked),
+# holds S002 (after:S001) and runs S003 (skip ahead), which provides the file. The re-check after S003 runs the
+# needs check (the block's probe): it passes, S001 runs, then S002. S001 gets exactly one session.
+newrepo "$T/nd/app"; "$KIT/install.sh" "$T/nd/app" >/dev/null 2>&1; cd "$T/nd/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+printf '# Loop tasks — ndp\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high par needs:file:widget.txt} Needs the widget. Verify: true\n- [ ] **S002** {rung:opus-high after:S001} Uses it. Verify: true\n- [ ] **S003** {rung:opus-high par} Provides it. Verify: true\n' >"$T/ndp.md"
+loop/new_program.sh ndp "$T/ndp.md" --no-start >"$T/nd.np" 2>&1
+cat >"$T/bin/nd-claude" <<'EOF'
+#!/usr/bin/env bash
+step="${LOOP_STEP_ID:-$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')}"
+echo "$step" >>"$ND"
+files=""
+[ "$step" = S003 ] && { cp loop/.state/blocked.json "$ND.bj"; echo widget >widget.txt; files=widget.txt; git add widget.txt; }
+sed -i.bak "s/^- \[ \] \*\*$step\*\*/- [x] **$step**/" loop/TASKS.md && rm -f loop/TASKS.md.bak
+printf '\n### %s — DONE — now\n- Did: stand-in\n' "$step" >>loop/PROGRESS.md
+git add loop/TASKS.md loop/PROGRESS.md && git commit -qm "feat: $step [$step]" -- loop/TASKS.md loop/PROGRESS.md $files
+echo "STEP_DONE $step"
+EOF
+chmod +x "$T/bin/nd-claude"
+cp loop/engine/notify.py "$T/nd-notify.keep"; export ND_NOTIFY="$T/nd.notify"; : >"$ND_NOTIFY"
+printf 'import os, sys\nwith open(os.environ["ND_NOTIFY"], "a") as f:\n    f.write(" ".join(sys.argv[1:]) + "\\n")\n' >loop/engine/notify.py
+printf '{"at": %s, "result": {"ok": true, "kind": "connection", "checks": []}}\n' "$(date +%s)" >loop/.state/connection.json
+n0="$(wc -l <loop/loop.log)"
+env ND="$T/nd.order" LOOP_CLAUDE_BIN="$T/bin/nd-claude" ENV_BACKOFF_MAX=1s LOOP_CONN_MAX_AGE=86400 LOOP_BLOCK_AFTER=1h \
+  LOOP_NOTIFY=on loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/nd.log"
+cp "$T/nd-notify.keep" loop/engine/notify.py
+A="$(ls -d loop/archive/*-ndp 2>/dev/null | head -n 1)"
+f0=$fails; check "needs: plan checker lists the step's needs at install" grep -q 'plan_lint: note S001: needs: file:widget.txt' "$T/nd.np"; [ "$fails" = "$f0" ] || show "$T/nd.np"
+f0=$fails; check "needs: order S003 S001 S002 (no session for S001 while unmet; rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\\n' ' ' <'$T/nd.order')\" = 'S003 S001 S002 ' ]"; [ "$fails" = "$f0" ] || show "$T/nd.log" "$T/nd.order"
+f0=$fails; check "needs: blocked before any session, skip ahead, unblocked by the needs check, in order" bash -c "
+  grep -qE 'blocked: S001 — needs: file:widget.txt: widget.txt is missing — fix: provide widget.txt; set aside before any session; nothing to park\$' '$T/nd.log' &&
+  grep -qE 'skip ahead: S003 \\(S001 blocked; held up: S002\\)\$' '$T/nd.log' &&
+  grep -qE 'unblocked: S001 — needs met; runs next\$' '$T/nd.log' &&
+  o=\"\$(grep -nE 'blocked: S001 —|skip ahead: S003|unblocked: S001' '$T/nd.log' | sed -E 's/^[0-9]+:\\[[^]]*\\] (blocked: S001|skip ahead|unblocked).*/\\1/' | tr '\\n' '|')\" &&
+  [ \"\$o\" = 'blocked: S001|skip ahead|unblocked|' ]"; [ "$fails" = "$f0" ] || { grep -E 'blocked|skip ahead|needs|fault' "$T/nd.log" >"$T/nd.key"; show "$T/nd.key"; }
+f0=$fails; check "needs: blocked.json while S003 ran: kind needs, the needs check as probe, held up S002, nothing parked" python3 -B -c "
+import json, sys
+b = json.load(open(sys.argv[1]))['blocked']
+assert len(b) == 1 and b[0]['step'] == 'S001' and b[0]['kind'] == 'needs', b
+assert b[0]['reason'].startswith('needs:file:widget.txt: widget.txt is missing'), b
+assert b[0]['probe'] == 'python3 -B loop/engine/needs.py check --tasks loop/TASKS.md --step S001', b
+assert b[0]['held_up'] == ['S002'] and not b[0].get('parked'), b
+" "$T/nd.order.bj"; [ "$fails" = "$f0" ] || show "$T/nd.order.bj"
+f0=$fails; check "needs: BLOCKED entry, owner-queue line with the fix, notify owner_action" bash -c "[ -n '$A' ] && p='$A/PROGRESS.md' && grep -qxF -- '- Did: runner set the step aside before starting it: its needs: prerequisites are missing: file:widget.txt: widget.txt is missing — fix: provide widget.txt' \$p && [ \"\$(grep -c 'ndp S001 needs · owner: provide file:widget.txt: widget.txt is missing — fix: provide widget.txt (the loop runs it by itself once ' loop/OWNER_QUEUE.md)\" -eq 1 ] && grep -q -- 'emit --event owner_action --program ndp --step S001 ' '$ND_NOTIFY'"; [ "$fails" = "$f0" ] || show "$A/PROGRESS.md" loop/OWNER_QUEUE.md "$ND_NOTIFY"
+cd "$T" || exit 1
+}
+
+# ==== section tests: the tests level of each step (OWNER-UX § 6n, 4.7 S008)
+sec_tests() {
+section_env 5
+# Four steps, one per level, LOOP_TESTS=fast: S001 (no tag) fast from LOOP_TESTS, S002 {tests:off} and S003
+# {tests:smart} from the tag but `changed` from an owner override (S008a, § 6n.1: `controls.py override set --tests`
+# wins over the tag), S004 (a review step) full from LOOP_TESTS_AT_REVIEW. The stand-in claude records the prompt's
+# "Tests for this step:" line, LOOP_TESTS_LEVEL and the current file's tests= line; the metrics lines carry
+# tests= and tests_from=.
+newrepo "$T/tl/app"; "$KIT/install.sh" "$T/tl/app" >/dev/null 2>&1; cd "$T/tl/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+printf '# Loop tasks — tlp\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high} Plain. Verify: true\n- [ ] **S002** {rung:opus-high tests:off} Label. Verify: true\n- [ ] **S003** {rung:opus-high tests:smart} Code. Verify: true\n- [ ] **S004** {rung:opus-high} T1 review: read the diff. May insert follow-up steps. Verify: true\n' >"$T/tlp.md"
+loop/new_program.sh tlp "$T/tlp.md" --no-start >"$T/tl.np" 2>&1
+python3 -B loop/controls.py --loop-dir loop override set --program tlp --target S003 --tests changed >"$T/tl.ov" 2>&1
+cat >"$T/bin/tl-claude" <<'EOF'
+#!/usr/bin/env bash
+step="$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')"
+line="$(printf '%s\n' "$*" | grep -o 'Tests for this step: [a-z]* (set by [A-Z_a-z0-9:]*)' | head -n 1)"
+echo "$step|$line|${LOOP_TESTS_LEVEL:-}|$(printf '%s\n' "$*" | grep -c '^Tests for this step: ')|$(grep '^tests=' loop/.state/current)" >>"$TL"
+sed -i.bak "s/^- \[ \] \*\*$step\*\*/- [x] **$step**/" loop/TASKS.md && rm -f loop/TASKS.md.bak
+printf '\n### %s — DONE — now\n- Did: stand-in\n' "$step" >>loop/PROGRESS.md
+git add loop/TASKS.md loop/PROGRESS.md && git commit -qm "feat: $step [$step]" -- loop/TASKS.md loop/PROGRESS.md
+echo "STEP_DONE $step"
+EOF
+chmod +x "$T/bin/tl-claude"
+env TL="$T/tl.out" LOOP_CLAUDE_BIN="$T/bin/tl-claude" LOOP_TESTS=fast loop/run_loop.sh >/dev/null 2>&1; rc=$?
+printf 'S001|Tests for this step: fast (set by LOOP_TESTS)|fast|1|tests=fast\nS002|Tests for this step: off (set by tag)|off|1|tests=off\nS003|Tests for this step: changed (set by override:S003)|changed|1|tests=changed\nS004|Tests for this step: full (set by LOOP_TESTS_AT_REVIEW)|full|1|tests=full\n' >"$T/tl.want"
+f0=$fails; check "tests: the plan checker accepts {tests:off} and {tests:smart}" bash -c "! grep -q 'plan_lint: error' '$T/tl.np'"; [ "$fails" = "$f0" ] || show "$T/tl.np"
+f0=$fails; check "tests: each step's prompt line, LOOP_TESTS_LEVEL and current file: fast from LOOP_TESTS, off from the tag, changed from an override over the tag, full at review (rc=$rc)" bash -c "[ $rc -eq 0 ] && cmp -s '$T/tl.out' '$T/tl.want'"; [ "$fails" = "$f0" ] || show "$T/tl.out" "$T/tl.np" "$T/tl.ov"
+f0=$fails; check "tests: the metrics lines record the level and its source (tests, tests_from)" python3 -B -c "
+import json,glob; r={x.get('step'): x for f in glob.glob('loop/archive/*-tlp/metrics.jsonl')+glob.glob('loop/metrics.jsonl') for x in map(json.loads, filter(str.strip, open(f)))}
+assert (r['S003']['tests'], r['S003']['tests_from']) == ('changed', 'override:S003'), r.get('S003')
+assert (r['S001']['tests'], r['S001']['tests_from']) == ('fast', 'LOOP_TESTS'), r.get('S001')"; [ "$fails" = "$f0" ] || show loop/archive/*-tlp/metrics.jsonl
+# Scheduled full test (4.7 S008b, OWNER-UX § 6n.1 item 5): LOOP_TESTS_FINAL=program puts S002ft before the release
+# topic of the installed program; build inserts one into a program queued while the queue is empty and none into
+# the next; a program that already has one gets no second.
+printf '# Loop tasks — ftp\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high} One. Verify: true\n- [ ] **S002** {rung:opus-high} Two. Verify: true\n\n## T2 — Release\n\n- [ ] **S003** {rung:opus-high} Ship. Verify: true\n' >"$T/ftp.md"
+printf '# Loop tasks — ftq\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high} One. Verify: true\n' >"$T/ftq.md"
+env LOOP_TESTS_FINAL=program LOOP_TESTS_FINAL_RUNG=opus-xhigh loop/new_program.sh ftp "$T/ftp.md" --no-start >"$T/ft.np" 2>&1
+env LOOP_TESTS_FINAL=build loop/new_program.sh ftq "$T/ftq.md" --no-start >>"$T/ft.np" 2>&1
+env LOOP_TESTS_FINAL=build loop/new_program.sh ftr "$T/ftq.md" --no-start >>"$T/ft.np" 2>&1
+{ cat "$T/ftq.md"; printf -- '- [ ] **S001ft** {rung:opus-high} Full test. Verify: true\n'; } >"$T/fts.md"
+env LOOP_TESTS_FINAL=program loop/new_program.sh fts "$T/fts.md" --no-start >>"$T/ft.np" 2>&1
+f0=$fails; check "tests: LOOP_TESTS_FINAL=program puts S002ft on its rung before the release topic" python3 -B -c "
+import re; t=open('loop/TASKS.md', encoding='utf-8').read()
+ids=re.findall(r'(?m)^(?:- \\[ \\] \\*\\*(S[0-9a-z]+)\\*\\*|## (T2) )', t)
+assert [a or b for a, b in ids] == ['S001', 'S002', 'S002ft', 'T2', 'S003'], ids
+assert '**S002ft** {rung:opus-xhigh ' in t and t.count('ft**') == 1"; [ "$fails" = "$f0" ] || show loop/TASKS.md "$T/ft.np"
+f0=$fails; check "tests: LOOP_TESTS_FINAL=build: one full test in the program queued while the queue is empty, none in the next, no second in a program that has one" python3 -B -c "
+import glob; q=lambda s: open(glob.glob('loop/queue/*-'+s+'.md')[0], encoding='utf-8').read()
+assert q('ftq').count('**S001ft**') == 1 and 'ft**' not in q('ftr') and q('fts').count('ft**') == 1"; [ "$fails" = "$f0" ] || { show "$T/ft.np"; ls loop/queue; }
+cd "$T" || exit 1
+}
+
+# ==== section signin: daily Claude Code sign-in expiry check in the bash runner (OWNER-UX § 6d.3, 4.7 S007)
+sec_signin() {
+section_env 5
+# A stand-in claude whose `auth status` prints an expiry warning (2 days): the runner logs `sign-in expiring:`,
+# commits one owner-queue line, sends signin_expiring and writes loop/.state/signin.json; a second program run the
+# same day does not check again (one auth status call in all).
+newrepo "$T/si/app"; "$KIT/install.sh" "$T/si/app" >/dev/null 2>&1; cd "$T/si/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+cat >"$T/bin/si-claude" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1 $2" = "auth status" ]; then echo auth >>"$SI.auth"; echo "Logged in. Warning: your sign-in expires in 2 days"; exit 0; fi
+step="$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')"
+sed -i.bak "s/^- \[ \] \*\*$step\*\*/- [x] **$step**/" loop/TASKS.md && rm -f loop/TASKS.md.bak
+printf '\n### %s — DONE — now\n- Did: stand-in\n' "$step" >>loop/PROGRESS.md
+git add loop/TASKS.md loop/PROGRESS.md && git commit -qm "feat: $step [$step]" -- loop/TASKS.md loop/PROGRESS.md
+echo "STEP_DONE $step"
+EOF
+chmod +x "$T/bin/si-claude"
+cp loop/engine/notify.py "$T/si-notify.keep"; export SI_NOTIFY="$T/si.notify"; : >"$SI_NOTIFY"
+printf 'import os, sys\nwith open(os.environ["SI_NOTIFY"], "a") as f:\n    f.write(" ".join(sys.argv[1:]) + "\\n")\n' >loop/engine/notify.py
+for prog in sia sib; do
+  printf '# Loop tasks — %s\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high} One. Verify: true\n' "$prog" >"$T/$prog.md"
+  loop/new_program.sh "$prog" "$T/$prog.md" --no-start >/dev/null 2>&1
+  env SI="$T/si" SIGNIN_CHECK=1 LOOP_CLAUDE_BIN="$T/bin/si-claude" LOOP_NOTIFY=on loop/run_loop.sh >/dev/null 2>&1
+done
+cp "$T/si-notify.keep" loop/engine/notify.py
+f0=$fails; check "signin: log line names the expiry and claude setup-token, once" bash -c "[ \"\$(grep -c 'sign-in expiring: Claude Code sign-in expires .* (in 2 days); run claude setup-token' loop/loop.log)\" -eq 1 ]"; [ "$fails" = "$f0" ] || show loop/loop.log
+f0=$fails; check "signin: one committed owner-queue line, tree clean" bash -c "[ \"\$(grep -c '· Claude Code sign-in expires .* · sia sign-in · owner: run .claude setup-token.' loop/OWNER_QUEUE.md)\" -eq 1 ] && git log --format=%s | grep -qx 'chore(loop): sign-in expiring' && [ -z \"\$(git status --short)\" ]"; [ "$fails" = "$f0" ] || { git status --short; show loop/OWNER_QUEUE.md; }
+f0=$fails; check "signin: signin_expiring event sent once; state file; claude auth status ran once in two runs" bash -c "[ \"\$(grep -c -- '--event signin_expiring' '$SI_NOTIFY')\" -eq 1 ] && grep -q '\"status\": \"expiring\"' loop/.state/signin.json && [ \"\$(wc -l <'$T/si.auth')\" -eq 1 ]"; [ "$fails" = "$f0" ] || show "$SI_NOTIFY" "$T/si.auth" loop/loop.log
+cd "$T" || exit 1
+}
+
+# ==== section pitfalls: learned pitfalls in the bash runner — the miner after each attempt, `pitfall learned:` and its commit, LOOP_PITFALLS=off, a dirty facts.md (4.7 S016)
+sec_pitfalls() {
+section_env 5
+# Three earlier attempts (metrics lines + transcripts in a stand-in Claude config folder) failed on `pytest: command
+# not found` and passed with `python3 -m pytest`. After the stand-in worker's attempt, the runner's miner learns the
+# pitfall: log line, notify event, facts.md entry and owner-queue line in one runner commit, tree clean.
+cat >"$T/bin/pit-claude" <<'EOF'
+#!/usr/bin/env bash
+step="$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')"
+sed -i.bak "s/^- \[ \] \*\*$step\*\*/- [x] **$step**/" loop/TASKS.md && rm -f loop/TASKS.md.bak
+printf '\n### %s — DONE — now\n- Did: stand-in\n' "$step" >>loop/PROGRESS.md
+git add loop/TASKS.md loop/PROGRESS.md && git commit -qm "feat: $step [$step]" -- loop/TASKS.md loop/PROGRESS.md
+echo "STEP_DONE $step"
+EOF
+chmod +x "$T/bin/pit-claude"
+cat >"$T/pit-seed.py" <<'EOF'
+import datetime, json, os, sys, time
+repo, cfg = sys.argv[1], sys.argv[2]
+os.makedirs(os.path.join(cfg, "projects", "p"), exist_ok=True)
+iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+t = int(time.time()) - 3600
+for n, step in enumerate(("S101", "S102", "S103"), 1):
+    sid, start, rows = f"pit-{n}", t, []
+    rows.append({"type": "user", "timestamp": iso(t), "message": {"role": "user", "content": "go"}})
+    for i, (cmd, err) in enumerate([("pytest -q tests/", "Exit code 127\n/bin/bash: line 1: pytest: command not found"),
+                                    ("python3 -m pytest -q tests/", None)]):
+        t += 2
+        rows.append({"type": "assistant", "timestamp": iso(t), "message": {"id": f"m{n}{i}", "role": "assistant",
+                     "content": [{"type": "tool_use", "id": f"t{n}{i}", "name": "Bash", "input": {"command": cmd}}]}})
+        res = {"type": "tool_result", "tool_use_id": f"t{n}{i}", "content": err or "ok"}
+        if err:
+            res["is_error"] = True
+        rows.append({"type": "user", "timestamp": iso(t + 1), "message": {"role": "user", "content": [res]}})
+    with open(os.path.join(cfg, "projects", "p", sid + ".jsonl"), "w") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in rows))
+    with open(os.path.join(repo, "loop", "metrics.jsonl"), "a") as f:
+        f.write(json.dumps({"program": "pit-old", "step": step, "attempt": 1, "started": start, "ended": t + 5,
+                            "outcome": "done", "session_id": sid}) + "\n")
+    t += 60
+EOF
+pit_repo() { # <name>: a repository with knowledge files, the seeded attempts and one program `pit`
+  newrepo "$T/pit/$1"; "$KIT/install.sh" "$T/pit/$1" >/dev/null 2>&1; cd "$T/pit/$1" || exit 1
+  sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak
+  python3 -B loop/engine/knowledge.py skeleton --repo . >/dev/null
+  git add loop/RULES.md loop/knowledge && git commit -qm "rules, knowledge" -- loop/RULES.md loop/knowledge
+  python3 -B "$T/pit-seed.py" . "$T/pit/$1.cfg"
+  printf '# Loop tasks — pit\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high} One. Verify: true\n' >"$T/pit.md"
+  loop/new_program.sh pit "$T/pit.md" --no-start >/dev/null 2>&1
+  : >"$T/pit/$1.notify"
+}
+pit_run() { # <name> [VAR=value…]: one runner run with the stand-in claude and a recording notify.py, then the real one back
+  local n="$1"; shift
+  cp loop/engine/notify.py "$T/pit-notify.keep"
+  printf 'import os, sys\nwith open(os.environ["PIT_NOTIFY"], "a") as f:\n    f.write(" ".join(sys.argv[1:]) + "\\n")\n' >loop/engine/notify.py
+  env CLAUDE_CONFIG_DIR="$T/pit/$n.cfg" PIT_NOTIFY="$T/pit/$n.notify" LOOP_CLAUDE_BIN="$T/bin/pit-claude" LOOP_NOTIFY=on "$@" \
+    loop/run_loop.sh >/dev/null 2>&1
+  cp "$T/pit-notify.keep" loop/engine/notify.py
+}
+pit_repo on; pit_run on
+f0=$fails; check "pitfalls: log line \`pitfall learned: <anchor> — <title> (3 confirmations: …)\`" bash -c "grep -Eq 'pitfall learned: k-pit-[0-9a-f]{8} — .pytest. not found → .python3 -m pytest. \(3 confirmations: pit-old S101/1, pit-old S102/1, pit-old S103/1\)' loop/loop.log"; [ "$fails" = "$f0" ] || show loop/loop.log
+f0=$fails; check "pitfalls: one runner commit of facts.md and the owner queue, tree clean" bash -c "c=\$(git log --format='%H %s' | grep -E '^[0-9a-f]+ chore\(loop\): pitfall learned k-pit-[0-9a-f]{8} \[S001\]\$' | cut -d' ' -f1) && [ -n \"\$c\" ] && [ \"\$(git diff-tree --no-commit-id --name-only -r \$c | LC_ALL=C sort | tr '\n' ' ')\" = 'loop/OWNER_QUEUE.md loop/knowledge/facts.md ' ] && grep -q '{#k-pitfalls}' loop/knowledge/facts.md && grep -q '^- Do instead: .python3 -m pytest.\.' loop/knowledge/facts.md && grep -q '· pitfall learned: .pytest. not found → .python3 -m pytest. · pit S001 · owner: keep it, or drop it with loop-kit pitfalls drop k-pit-' loop/OWNER_QUEUE.md && [ -z \"\$(git status --short)\" ] && ! python3 -B loop/engine/knowledge.py check 2>&1 | grep -qi 'pit'"; [ "$fails" = "$f0" ] || { git status --short; git log -3 --format=%s; show loop/OWNER_QUEUE.md loop/knowledge/facts.md; }
+f0=$fails; check "pitfalls: pitfall_learned event sent; the owner-queue line is not sent again as owner_queue" bash -c "[ \"\$(grep -c -- '--event pitfall_learned' '$T/pit/on.notify')\" -eq 1 ] && ! grep -q -- '--event owner_queue' '$T/pit/on.notify'"; [ "$fails" = "$f0" ] || show "$T/pit/on.notify"
+cd "$T" || exit 1
+# LOOP_PITFALLS=off: the runner never calls the miner (no log line, no state file, no commit)
+pit_repo off; pit_run off LOOP_PITFALLS=off
+f0=$fails; check "pitfalls: LOOP_PITFALLS=off gives no call: no pitfall line, no state file, facts.md unchanged" bash -c "! grep -q 'pitfall' loop/loop.log && [ ! -e loop/.state/pitfalls.json ] && ! grep -q 'k-pitfalls' loop/knowledge/facts.md && grep -q 'step done: S001' loop/loop.log"; [ "$fails" = "$f0" ] || show loop/loop.log
+cd "$T" || exit 1
+# a facts.md with someone else's uncommitted change is left alone; the pitfall waits in the miner's state
+pit_repo dirty; printf '\nsomeone else\n' >>loop/knowledge/facts.md; cp loop/knowledge/facts.md "$T/pit-dirty.keep"
+pit_run dirty
+f0=$fails; check "pitfalls: a dirty facts.md is not touched or committed; one log line says so" bash -c "cmp -s loop/knowledge/facts.md '$T/pit-dirty.keep' && [ \"\$(grep -c 'pitfalls: facts.md has uncommitted changes; not written' loop/loop.log)\" -eq 1 ] && ! grep -q 'pitfall learned' loop/loop.log && ! git log --format=%s | grep -q 'pitfall' && [ \"\$(git status --short)\" = ' M loop/knowledge/facts.md' ]"; [ "$fails" = "$f0" ] || { git status --short; show loop/loop.log; }
+git checkout -q -- loop/knowledge/facts.md
+loop/new_program.sh pit2 "$T/pit.md" --no-start >/dev/null 2>&1
+pit_run dirty
+f0=$fails; check "pitfalls: once facts.md is clean, the next attempt writes and commits the pitfall" bash -c "grep -q 'pitfall learned: k-pit-' loop/loop.log && git log --format=%s | grep -q 'chore(loop): pitfall learned k-pit-.* \[S001\]' && [ -z \"\$(git status --short)\" ]"; [ "$fails" = "$f0" ] || { git status --short; show loop/loop.log; }
+cd "$T" || exit 1
+}
+
+# ==== section guard: the in-session loop guard in the bash runner — both hooks in the worker settings (normal and lean), LOOP_GUARD=0 = the 4.6 argv, settings and env, a looping worker: one redirect, log line, event, metrics fields, the retry's prompt line (4.7 S017)
+sec_guard() {
+section_env 5
+# FEATURES § 18.2 (4.7 S017). The stand-in worker records its argv, environment, settings file and prompt; with
+# GD_LOOP=1 its first attempt feeds the registered guard hook (read from the settings file) four identical failed
+# Bash calls, outlives two watchdog polls and ends without progress; every other attempt does the step.
+cat >"$T/bin/guard-claude" <<'EOF'
+#!/usr/bin/env bash
+n=$(( $(cat "$GD/n" 2>/dev/null || echo 0) + 1 )); echo $n >"$GD/n"
+prev=""; for a in "$@"; do [ "$prev" = --settings ] && cp "$a" "$GD/set.$n"; [ "$prev" = -p ] && printf '%s\n' "$a" >"$GD/prompt.$n"; prev="$a"; done
+printf '<%s>' "$@" >"$GD/args.$n"; echo >>"$GD/args.$n"
+env | grep -E '^LOOP_(GUARD_|STEP_ID=)' | LC_ALL=C sort >"$GD/env.$n"
+step="$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')"
+if [ "${GD_LOOP:-0}" = 1 ] && [ "$n" = 1 ]; then
+  hook="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["hooks"]["PostToolUseFailure"][0]["hooks"][0]["command"])' "$GD/set.$n")"
+  in='{"hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"pytest -q tests"},"error":"Exit code 127\n/bin/bash: line 1: pytest: command not found"}'
+  for i in 1 2 3 4; do printf '%s' "$in" | eval "$hook" >>"$GD/hook.out"; done
+  sleep 5
+  echo "no progress"; exit 0
+fi
+sed -i.bak "s/^- \[ \] \*\*$step\*\*/- [x] **$step**/" loop/TASKS.md && rm -f loop/TASKS.md.bak
+printf '\n### %s — DONE — now\n- Did: stand-in\n' "$step" >>loop/PROGRESS.md
+git add loop/TASKS.md loop/PROGRESS.md && git commit -qm "feat: $step [$step]" -- loop/TASKS.md loop/PROGRESS.md
+echo "STEP_DONE $step"
+EOF
+chmod +x "$T/bin/guard-claude"
+gd_run() { # <name> [VAR=value…]: a fresh repository, one program of one step, one runner run with a recording notify.py
+  local n="$1"; shift
+  export GD="$T/gd/$n"; mkdir -p "$GD"; newrepo "$T/gd/$n.repo"; "$KIT/install.sh" "$T/gd/$n.repo" >/dev/null 2>&1
+  cd "$T/gd/$n.repo" || exit 1
+  sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+  printf '# Loop tasks — gd\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-high} One. Verify: true\n' >"$T/gd.md"
+  loop/new_program.sh gd "$T/gd.md" --no-start >/dev/null 2>&1
+  printf 'import os, sys\nwith open(os.environ["GD"] + "/notify", "a") as f:\n    f.write(" ".join(sys.argv[1:]) + "\\n")\n' >loop/engine/notify.py
+  env LOOP_CLAUDE_BIN="$T/bin/guard-claude" LOOP_NOTIFY=on "$@" loop/run_loop.sh >/dev/null 2>&1
+  git checkout -q -- loop/engine/notify.py 2>/dev/null || true
+}
+gd_metrics() { python3 -c "import json,sys; rows=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; rows=[r for r in rows if r.get('step')=='S001' and not r.get('kind')]; sys.exit(0 if ($1) else 1)" "$(ls loop/archive/*-gd/metrics.jsonl 2>/dev/null | head -1)"; }
+# 1. A looping first attempt (defaults: 3 repeats, 1 nudge, stop off), then a retry that does the step.
+gd_run loop GD_LOOP=1
+f0=$fails; check "guard: the worker settings hold the turn-budget and guard hooks on PostToolUse and the guard hook on PostToolUseFailure" python3 -c "
+import json; d=json.load(open('$GD/set.1'))['hooks']; L='$PWD/loop/'
+assert sorted(d)==['PostToolUse','PostToolUseFailure'], d
+assert [h['command'] for h in d['PostToolUse'][0]['hooks']]==['\"'+L+'turn_budget.sh\"','\"'+L+'loop_guard.sh\"'], d
+assert [h['command'] for h in d['PostToolUseFailure'][0]['hooks']]==['\"'+L+'loop_guard.sh\"'], d"; [ "$fails" = "$f0" ] || show "$GD/set.1"
+f0=$fails; check "guard: the worker gets LOOP_GUARD_STATE=<loop>/.state/guard.json, LOOP_GUARD_REPEATS=3, LOOP_GUARD_NUDGES=1, LOOP_GUARD_STOP=off, LOOP_STEP_ID" bash -c "printf 'LOOP_GUARD_NUDGES=1\nLOOP_GUARD_REPEATS=3\nLOOP_GUARD_STATE=$PWD/loop/.state/guard.json\nLOOP_GUARD_STOP=off\nLOOP_STEP_ID=S001\n' | cmp -s - '$GD/env.1'"; [ "$fails" = "$f0" ] || show "$GD/env.1"
+f0=$fails; check "guard: four identical failures get exactly one redirect note (additionalContext on PostToolUseFailure)" bash -c "[ \"\$(grep -c 'LOOP GUARD: you are repeating yourself: the command .pytest -q tests. failed the same way (3 times)' '$GD/hook.out')\" -eq 1 ] && [ \"\$(grep -c 'hookEventName.: .PostToolUseFailure' '$GD/hook.out')\" -eq 1 ]"; [ "$fails" = "$f0" ] || show "$GD/hook.out"
+f0=$fails; check "guard: log line \`loop guard: S001 looping (repeat: pytest, 4 times; 1 redirect)\` once; the looping event sent" bash -c "[ \"\$(grep -c 'loop guard: S001 looping (repeat: pytest, 4 times; 1 redirect)\$' loop/loop.log)\" -eq 1 ] && [ \"\$(grep -c -- '--event looping' '$GD/notify')\" -eq 1 ] && ! grep -q 'pytest -q tests' '$GD/notify'"; [ "$fails" = "$f0" ] || { show loop/loop.log "$GD/notify"; }
+f0=$fails; check "guard: attempt 1's metrics line has guard_nudges 1, guard_trigger repeat, guard_looping 1; the retry's has no guard field" gd_metrics "len(rows)==2 and rows[0].get('guard_nudges')==1 and rows[0].get('guard_trigger')=='repeat' and rows[0].get('guard_looping')==1 and 'guard_stop' not in rows[0] and not [k for k in rows[1] if k.startswith('guard_')]"; [ "$fails" = "$f0" ] || cat loop/archive/*-gd/metrics.jsonl
+f0=$fails; check "guard: the retry's prompt says the previous attempt was looping (loop guard: repeat on pytest); the first prompt does not" bash -c "grep -qF 'The previous attempt of this step was looping (loop guard: repeat on pytest): do not repeat it; read its PROGRESS entry and take a different approach.' '$GD/prompt.2' && ! grep -q 'previous attempt of this step was looping' '$GD/prompt.1' && grep -q 'step done: S001' loop/loop.log"; [ "$fails" = "$f0" ] || tail -n 5 "$GD/prompt.2"
+f0=$fails; check "guard: the state holds no command text or error text" bash -c "! grep -q 'pytest -q\|command not found' loop/.state/guard.json 2>/dev/null"
+cd "$T" || exit 1
+# 2. Lean workers get both hooks in the one settings file.
+gd_run lean LOOP_WORKER_LEAN=1
+f0=$fails; check "guard: a lean worker's settings file holds both hooks (turn budget + guard on PostToolUse, guard on PostToolUseFailure)" python3 -c "
+import json; d=json.load(open('$GD/set.1'))['hooks']
+assert sorted(d)==['PostToolUse','PostToolUseFailure'] and len(d['PostToolUse'][0]['hooks'])==2 and 'loop_guard.sh' in d['PostToolUseFailure'][0]['hooks'][0]['command'], d"; [ "$fails" = "$f0" ] || show "$GD/set.1"
+cd "$T" || exit 1
+# 3. LOOP_GUARD=0 = the 4.6 worker: the turn-budget settings file byte for byte, no guard variable, no log line, no field;
+# with LOOP_TURN_BUDGET=0 too, no --settings at all.
+gd_run off0 LOOP_GUARD=0 GD_LOOP=1
+f0=$fails; check "guard: LOOP_GUARD=0 writes the 4.6 settings file (the turn-budget hook only), no LOOP_GUARD_* variable, no guard line or field" bash -c "printf '{\"hooks\":{\"PostToolUse\":[{\"matcher\":\"*\",\"hooks\":[{\"type\":\"command\",\"command\":\"\\\\\"%s/loop/turn_budget.sh\\\\\"\"}]}]}}\n' '$PWD' | cmp -s - '$GD/set.1' && ! grep -q '^LOOP_GUARD' '$GD/env.1' && ! grep -q 'loop guard' loop/loop.log && ! grep -q guard_ loop/archive/*-gd/metrics.jsonl && [ ! -e loop/.state/guard.json ]"; [ "$fails" = "$f0" ] || show "$GD/set.1" "$GD/env.1"
+cd "$T" || exit 1
+gd_run off1 LOOP_GUARD=0 LOOP_TURN_BUDGET=0
+f0=$fails; check "guard: LOOP_GUARD=0 with LOOP_TURN_BUDGET=0 keeps the 4.6 argv (no --settings) and env (no LOOP_STEP_ID)" bash -c "! grep -q -- '<--settings>' '$GD/args.1' && grep -q -- '<--verbose><--model><sonnet><--effort><high>\$' '$GD/args.1' && [ ! -s '$GD/env.1' ]"; [ "$fails" = "$f0" ] || show "$GD/args.1" "$GD/env.1"
+cd "$T" || exit 1
+}
+
+# ==== section guardpit: learned pitfalls and the loop guard end to end — a looping worker (one redirect, looping in loop-kit problems and the web), LOOP_GUARD_STOP=on ends it and escalates, three attempts learn a pitfall and a fourth drops it, a red-green cycle fires nothing, no transcript text stored (4.7 S019)
+sec_guardpit() {
+section_env 5
+# FEATURES § 18.3 "End to end" (4.7 S019). One Python stand-in worker (the twin of selftest.ps1 'guardpit') feeds the
+# registered guard hook (parsed from its settings file) recorded tool calls and writes Claude Code transcripts into a
+# stand-in config folder; a marker string is planted in every command, error, tool output and message it writes.
+# GX_MODE=loop: attempt 1 fails `pytest` four times, then reads `loop-kit problems --json` and the web's
+# /api/problems (loop_web.py on a free port) while the attempt is live, and ends without progress.
+# GX_MODE=stop (LOOP_GUARD_STOP=on): attempt 1 fails until the hook answers {"continue": false}, then ends.
+# GX_MODE=pit: each attempt replays a red-green cycle through the hook and writes a transcript: S001-S003 fail on
+# `pytest: command not found` and pass with `python3 -m pytest`, S004 runs `pytest` fine (the contradiction).
+cat >"$T/gx_claude.py" <<'EOF'
+import datetime, json, os, re, subprocess, sys, time, urllib.request
+gx, mode, MARK = os.environ["GX"], os.environ.get("GX_MODE", ""), os.environ["GX_MARK"]
+if os.environ.get("GX_STDIN") == "1":
+    sys.stdin.read()
+p = lambda name: os.path.join(gx, name)
+n = (int(open(p("n")).read()) if os.path.exists(p("n")) else 0) + 1
+open(p("n"), "w").write(str(n))
+a = sys.argv[1:]
+open(p("args.%d" % n), "w", encoding="utf-8").write(json.dumps(a))
+hooks = json.load(open(a[a.index("--settings") + 1], encoding="utf-8")).get("hooks", {}) if "--settings" in a else {}
+tp, pp = os.path.join("loop", "TASKS.md"), os.path.join("loop", "PROGRESS.md")
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]*)\*\*", open(tp, encoding="utf-8").read())
+step = m.group(1) if m else "-"
+sid = "gx-%s-%d" % (mode, n)
+FAIL = "pytest -q tests/ --rootdir=" + MARK
+ERR = "Exit code 127\n/bin/bash: line 1: pytest: command not found\n" + MARK
+
+def hook(ev, tool, inp, **kw):
+    cmd = next((h.get("command", "") for e in hooks.get(ev, []) for h in e.get("hooks", [])
+                if "loop_guard" in h.get("command", "")), "")
+    if not cmd:
+        return ""
+    data = json.dumps(dict(kw, hook_event_name=ev, session_id=sid, cwd=os.getcwd(), tool_name=tool, tool_input=inp))
+    ps = re.fullmatch(r"& '((?:[^']|'')*)' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '((?:[^']|'')*)'", cmd)
+    if ps:
+        exe, script = (g.replace("''", "'") for g in ps.groups())
+        argv, sh = [exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], False
+    else:
+        argv, sh = cmd, True
+    out = subprocess.run(argv, shell=sh, input=data, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+    with open(p("hook.out"), "a", encoding="utf-8", newline="\n") as f:
+        f.write("%d %s %s\n" % (n, ev, out.replace("\n", " ")))
+    return out
+
+def fail():
+    return hook("PostToolUseFailure", "Bash", {"command": FAIL}, error=ERR, is_interrupt=False, tool_use_id="t")
+
+def wait_log(text, secs=30):
+    end = time.time() + secs
+    while time.time() < end:
+        if os.path.exists("loop/loop.log") and text in open("loop/loop.log", encoding="utf-8").read():
+            return True
+        time.sleep(0.2)
+    return False
+
+def web_problems():
+    state = p("webstate.%d" % n)
+    os.makedirs(state, exist_ok=True)
+    srv = subprocess.Popen([sys.executable, "-B", os.path.join(os.environ["GX_KIT"], "web", "loop_web.py"), "--port", "0",
+                            "--root", os.getcwd(), "--pid-file", os.path.join(state, "pid")],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, LOOP_WEB_STATE=state))
+    try:
+        end, port = time.time() + 30, 0
+        while not port and time.time() < end and srv.poll() is None:
+            try:
+                port = int(open(os.path.join(state, "pid")).read().split()[1])
+            except (OSError, IndexError, ValueError):
+                time.sleep(0.1)
+        get = lambda path: urllib.request.urlopen("http://127.0.0.1:%d%s" % (port, path), timeout=20).read().decode("utf-8")
+        root = os.path.realpath(os.getcwd())
+        pid = [x["id"] for x in json.loads(get("/api/platforms")) if os.path.realpath(x["root"]) == root][0]
+        return get("/api/problems?p=%s" % pid)
+    except Exception as e:  # noqa: BLE001 — the check reports it
+        return json.dumps({"error": str(e)})
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(10)
+        except subprocess.TimeoutExpired:
+            srv.kill()
+
+def transcript(calls):
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    if not cfg:
+        return
+    os.makedirs(os.path.join(cfg, "projects", "p"), exist_ok=True)
+    iso = lambda: datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    rows = [{"type": "user", "timestamp": iso(), "message": {"role": "user", "content": "do it " + MARK}},
+            {"type": "assistant", "timestamp": iso(), "message": {"id": "m0", "role": "assistant",
+                                                                  "content": [{"type": "text", "text": "thinking " + MARK}]}}]
+    for i, (cmd, err) in enumerate(calls):
+        rows.append({"type": "assistant", "timestamp": iso(), "message": {"id": "m%d" % (i + 1), "role": "assistant",
+                     "content": [{"type": "tool_use", "id": "t%d" % i, "name": "Bash", "input": {"command": cmd}}]}})
+        res = {"type": "tool_result", "tool_use_id": "t%d" % i, "content": err or ("1 passed " + MARK)}
+        if err:
+            res["is_error"] = True
+        rows.append({"type": "user", "timestamp": iso(), "message": {"role": "user", "content": [res]}})
+        time.sleep(0.05)
+    with open(os.path.join(cfg, "projects", "p", sid + ".jsonl"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in rows))
+
+def result(text):
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": text,
+                      "session_id": sid, "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+    sys.stdout.flush()
+
+if mode == "loop" and n == 1:
+    for i in range(4):
+        fail()
+    wait_log("loop guard: %s looping" % step)
+    r = subprocess.run([sys.executable, "-B", os.path.join(os.environ["GX_KIT"], "engine", "loopkit.py"), "problems", "--json"],
+                       capture_output=True, text=True, encoding="utf-8")
+    open(p("problems.json"), "w", encoding="utf-8").write(r.stdout)
+    open(p("web.json"), "w", encoding="utf-8").write(web_problems())
+    result("no progress")
+    sys.exit(0)
+if mode == "stop" and n == 1:
+    for i in range(1, 13):
+        if '"continue": false' in fail():
+            open(p("ended_at"), "w").write(str(i))
+            break
+    wait_log("loop guard: %s ending the attempt" % step)
+    result("stopped")
+    sys.exit(0)
+if mode == "pit":
+    if n == 1:   # a red-green cycle: run, fail, change, run, fail, change, run, fail, change, run, pass
+        f = os.path.join(os.getcwd(), "src", "calc.py")
+        for i in range(3):
+            hook("PostToolUseFailure", "Bash", {"command": "python3 -m pytest -q tests/test_calc.py"},
+                 error="Exit code 1\nFAILED tests/test_calc.py::test_add - assert 3 == 4\n" + MARK, is_interrupt=False)
+            hook("PostToolUse", "Edit", {"file_path": f, "old_string": "x = %d # %s" % (i, MARK), "new_string": "x = %d # %s" % (i + 1, MARK)},
+                 tool_response={"filePath": f})
+        hook("PostToolUse", "Bash", {"command": "python3 -m pytest -q tests/test_calc.py"},
+             tool_response={"stdout": "1 passed " + MARK, "stderr": "", "interrupted": False})
+    if step == "S004":
+        transcript([("pytest -q tests/", None)])
+    else:
+        transcript([("pytest -q tests/", ERR), ("python3 -m pytest -q tests/", None)])
+
+def git(*args):
+    subprocess.run(["git"] + list(args), stdout=subprocess.DEVNULL, check=True)
+s = open(tp, encoding="utf-8", newline="").read()
+open(tp, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % step, "- [x] **%s**" % step, s, count=1))
+with open(pp, "a", encoding="utf-8", newline="\n") as f:
+    f.write("\n### %s — DONE — now\n- Did: stand-in\n" % step)
+git("add", tp, pp)
+git("commit", "-qm", "feat: %s [%s]" % (step, step), "--", tp, pp)
+result("STEP_DONE " + step)
+EOF
+printf '#!/usr/bin/env bash\nexec python3 %q "$@"\n' "$T/gx_claude.py" >"$T/bin/gx-claude"; chmod +x "$T/bin/gx-claude"
+export GX_MARK="PLANTED-MARK-5f2c9e" GX_KIT="$KIT"
+gx_run() { # <name> <steps> [VAR=value…]: a fresh repository with knowledge files, one program of <steps> steps, one runner run
+  local n="$1" k="$2" i; shift 2
+  export GX="$T/gx/$n"; mkdir -p "$GX"; newrepo "$T/gx/$n.repo"; "$KIT/install.sh" "$T/gx/$n.repo" >/dev/null 2>&1
+  cd "$T/gx/$n.repo" || exit 1
+  sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak
+  python3 -B loop/engine/knowledge.py skeleton --repo . >/dev/null
+  git add loop/RULES.md loop/knowledge && git commit -qm "rules, knowledge" -- loop/RULES.md loop/knowledge
+  { printf '# Loop tasks — gx\n\n## Context loading\n- none\n\n## T1\n\n'
+    for i in $(seq 1 "$k"); do printf -- '- [ ] **S00%s** {rung:sonnet-high} Step %s. Verify: true\n' "$i" "$i"; done; } >"$T/gx.md"
+  loop/new_program.sh gx "$T/gx.md" --no-start >/dev/null 2>&1
+  printf 'import os, sys\nwith open(os.environ["GX"] + "/notify", "a") as f:\n    f.write(" ".join(sys.argv[1:]) + "\\n")\n' >loop/engine/notify.py
+  env CLAUDE_CONFIG_DIR="$GX/cfg" LOOP_CLAUDE_BIN="$T/bin/gx-claude" LOOP_NOTIFY=on GX_MODE="$n" "$@" loop/run_loop.sh >/dev/null 2>&1
+  git checkout -q -- loop/engine/notify.py 2>/dev/null || true
+}
+gx_py() { # <python condition over prob (loop-kit problems), web (/api/problems), rows (S001 metrics lines), hook (hook.out lines)>
+  python3 -c "
+import glob, json, os, sys
+gx = os.environ['GX']; rd = lambda n: open(os.path.join(gx, n), encoding='utf-8').read() if os.path.exists(os.path.join(gx, n)) else ''
+ld = lambda s: json.loads(s) if s.strip() else {}
+prob, web = ld(rd('problems.json')), ld(rd('web.json'))
+ids = lambda d: [x.get('id') for x in d.get('problems', [])]
+one = lambda d, i: [x for x in d.get('problems', []) if x.get('id') == i]
+rows = [json.loads(l) for f in glob.glob('loop/archive/*-gx/metrics.jsonl') for l in open(f) if l.strip()]
+rows = [r for r in rows if r.get('step') == 'S001' and not r.get('kind')]
+hook = rd('hook.out').splitlines()
+sys.exit(0 if ($1) else 1)"; }
+# 1. A looping attempt (defaults: 3 repeats, 1 nudge, stop off): one redirect; looping in loop-kit problems and the web.
+gx_run loop 1
+f0=$fails; check "guardpit: four identical failed runs get exactly one redirect note and no stop note" gx_py "len(hook)==4 and sum('LOOP GUARD: you are repeating yourself' in h for h in hook)==1 and not [h for h in hook if 'LOOP GUARD STOP' in h or 'continue' in h]"; [ "$fails" = "$f0" ] || show "$GX/hook.out"
+f0=$fails; check "guardpit: the live attempt shows as looping in \`loop-kit problems --json\` (looping:S001, amber)" gx_py "[x.get('severity') for x in one(prob, 'looping:S001')]==['amber']"; [ "$fails" = "$f0" ] || show "$GX/problems.json"
+f0=$fails; check "guardpit: and in the web (/api/problems of loop_web.py on a free port)" gx_py "len(one(web, 'looping:S001'))==1"; [ "$fails" = "$f0" ] || show "$GX/web.json"
+f0=$fails; check "guardpit: one looping log line; the retry does the step" bash -c "[ \"\$(grep -c 'loop guard: S001 looping (repeat: pytest, 4 times; 1 redirect)\$' loop/loop.log)\" -eq 1 ] && grep -q 'step done: S001' loop/loop.log"; [ "$fails" = "$f0" ] || show loop/loop.log
+gx_loop="$PWD"; cd "$T" || exit 1
+# 2. LOOP_GUARD_STOP=on: the stop note at the 4th failure, the end at the 5th; the runner escalates the retry.
+gx_run stop 1 LOOP_GUARD_STOP=on
+f0=$fails; check "guardpit: with LOOP_GUARD_STOP=on the hook ends the session at the 5th of 12 planned calls (redirect, stop note, continue:false)" gx_py "rd('ended_at')=='5' and len(hook)==5 and 'LOOP GUARD: you are repeating' in hook[2] and 'LOOP GUARD STOP' in hook[3] and '\"continue\": false' in hook[4] and 'loop guard: repeat' in hook[4]"; [ "$fails" = "$f0" ] || show "$GX/hook.out"
+esc="$(sed -n 's/.*step S001 not finished on sonnet-high; next attempt escalates to \([a-z0-9-]*\)\.$/\1/p' loop/loop.log | head -n 1)"
+f0=$fails; check "guardpit: the runner logs the end, escalates (sonnet-high → ${esc:-?}) and the retry runs on the stronger rung" bash -c "grep -q 'loop guard: S001 ending the attempt (repeat)' loop/loop.log && [ -n '$esc' ] && [ '$esc' != sonnet-high ] && grep -qF '\"--model\", \"${esc%-*}\", \"--effort\", \"${esc##*-}\"' '$GX/args.2' && grep -q 'step done: S001' loop/loop.log"; [ "$fails" = "$f0" ] || { show loop/loop.log; cat "$GX/args.2"; }
+f0=$fails; check "guardpit: attempt 1's metrics line: guard_stop ended, guard_looping 1, not done" gx_py "len(rows)==2 and rows[0].get('guard_stop')=='ended' and rows[0].get('guard_looping')==1 and rows[0].get('outcome')!='done'"; [ "$fails" = "$f0" ] || cat loop/archive/*-gx/metrics.jsonl
+gx_stop="$PWD"; cd "$T" || exit 1
+# 3. Pitfalls: S001-S003 learn `pytest` not found → `python3 -m pytest`, S004 (pytest runs) drops it; a red-green cycle fires nothing.
+gx_run pit 4
+f0=$fails; check "guardpit: a red-green cycle (fail, edit, fail, edit, fail, edit, pass) gets no hook output and no guard line or field" bash -c "[ \"\$(grep -c '^1 ' '$GX/hook.out')\" -eq 7 ] && ! grep -qv '^1 Post[A-Za-z]* *\$' '$GX/hook.out' && ! grep -q 'loop guard' loop/loop.log && ! grep -q guard_ loop/archive/*-gx/metrics.jsonl"; [ "$fails" = "$f0" ] || show "$GX/hook.out"
+f0=$fails; check "guardpit: three attempts learn one pitfall (3 confirmations: gx S001/1, S002/1, S003/1), committed in facts.md" bash -c "[ \"\$(grep -c 'pitfall learned: ' loop/loop.log)\" -eq 1 ] && grep -Eq 'pitfall learned: k-pit-[0-9a-f]{8} — .pytest. not found → .python3 -m pytest. \(3 confirmations: gx S001/1, gx S002/1, gx S003/1\)' loop/loop.log && c=\$(git log --format=%H --grep='pitfall learned k-pit-' | head -n 1) && [ -n \"\$c\" ] && [ \"\$(git show \$c:loop/knowledge/facts.md | grep -c '^Learned:')\" -eq 1 ]"; [ "$fails" = "$f0" ] || { show loop/loop.log; git log --format=%s | head -n 12; }
+f0=$fails; check "guardpit: the fourth attempt contradicts it: \`pitfall dropped: … (contradicted by gx S004/1)\`, facts.md without it, committed, tree clean" bash -c "a=\$(sed -n 's/.*pitfall learned: \(k-pit-[0-9a-f]*\) .*/\1/p' loop/loop.log) && [ -n \"\$a\" ] && grep -q \"pitfall dropped: \$a — .*(contradicted by gx S004/1)\" loop/loop.log && ! grep -q \"\$a\\|^Learned:\" loop/knowledge/facts.md && git log --format=%s | grep -q \"pitfall dropped \$a\" && ! python3 -B loop/engine/knowledge.py check 2>&1 | grep -qi pit && [ -z \"\$(git status --short)\" ]"; [ "$fails" = "$f0" ] || { show loop/loop.log loop/knowledge/facts.md; git log --format=%s | head -n 12; git status --short; }
+gx_pit="$PWD"; cd "$T" || exit 1
+# 4. Privacy: the marker planted in commands, errors, outputs, edits and messages is stored nowhere: not in the
+# loops (state, metrics, log, knowledge, owner queue, archives), their git history, the notifications or the views.
+f0=$fails; check "guardpit: the planted marker appears in no loop file, commit, notification, problems or web answer" bash -c "grep -q '$GX_MARK' '$T/gx/pit/cfg/projects/p/gx-pit-1.jsonl' && ! grep -rqF '$GX_MARK' '$gx_loop/loop' '$gx_stop/loop' '$gx_pit/loop' '$T/gx/loop/problems.json' '$T/gx/loop/web.json' '$T/gx/loop/notify' '$T/gx/stop/notify' && for r in '$gx_loop' '$gx_stop' '$gx_pit'; do ! git -C \"\$r\" log -p --all | grep -qF '$GX_MARK' || exit 1; done"; [ "$fails" = "$f0" ] || grep -rlF "$GX_MARK" "$gx_loop/loop" "$gx_stop/loop" "$gx_pit/loop" "$T/gx/loop" "$T/gx/stop" 2>/dev/null | head
+cd "$T" || exit 1
+}
+
+# ==== section gates: stage gates in the bash runner — wait-then-default, wait, continue; new_program refuses gates on a loop older than 4.7 (4.7 S002)
+sec_gates() {
+section_env 5
+# OWNER-UX § 6.4 (4.7 S002): stage gates in the bash runner with a stand-in claude, one repository per strategy.
+# Each program: S001, the gate S002 (Q1 affects S003), S003, S004 (independent), S005 (barrier). No worker session
+# ever runs S002. wait-then-default: a helper moves the default time to the past once the runner waits (wait kind
+# gate); wait: a helper answers with gates.py answer; continue: S004 runs as a skip-ahead step and answers the gate.
+# Also: new_program refuses gate steps on a loop older than 4.7.
+cat >"$T/bin/gt-claude" <<'EOF'
+#!/usr/bin/env bash
+step="${LOOP_STEP_ID:-$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')}"
+echo "$step" >>"$GT"
+case "$*" in *"Skip-ahead: this session does step $step; steps S003, S005 wait for answers at stage gate S002 and are not yours."*) echo "$step" >>"$GT.skip" ;; esac
+if [ "$step" = S004 ] && [ -n "${GT_ANSWER:-}" ]; then
+  python3 -B loop/engine/gates.py answer --tasks loop/TASKS.md --step S002 Q1=2 --source chat >>"$GT.ans" 2>&1
+fi
+[ "$step" = S003 ] && grep -A3 '^- \[ \] \*\*S003\*\*' loop/TASKS.md >"$GT.s3"
+sed -i.bak "s/^- \[ \] \*\*$step\*\*/- [x] **$step**/" loop/TASKS.md && rm -f loop/TASKS.md.bak
+printf '\n### %s — DONE — now\n- Did: stand-in\n' "$step" >>loop/PROGRESS.md
+git add loop/TASKS.md loop/PROGRESS.md && git commit -qm "feat: $step [$step]" -- loop/TASKS.md loop/PROGRESS.md
+echo "STEP_DONE $step"
+EOF
+chmod +x "$T/bin/gt-claude"
+cat >"$T/gt-help.py" <<'EOF'
+import json, os, subprocess, sys, time
+mode, out = sys.argv[1], sys.argv[2]
+st, wf = "loop/.state/gates/S002.json", "loop/.state/wait"
+end = time.time() + 60
+while time.time() < end:
+    try:
+        w = open(wf).read()
+    except OSError:
+        w = ""
+    if os.path.exists(st) and "kind=gate" in w:
+        break
+    time.sleep(0.2)
+open(out, "w").write(w)
+if mode == "default":
+    d = json.load(open(st)); d["default_at"] = int(time.time()) - 1
+    with open(st + ".tmp", "w") as f:
+        json.dump(d, f)
+    os.replace(st + ".tmp", st)
+elif mode == "answer":
+    subprocess.run([sys.executable, "-B", "loop/engine/gates.py", "answer", "--tasks", "loop/TASKS.md", "--step", "S002",
+                    "Q1=2", "--source", "cli"], check=False)
+EOF
+gt_prog() { # <strategy>: the steps file
+  printf '# Loop tasks — gt\n\nGate strategy: %s\nGate timeout: 1h\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high} First. Verify: true\n- [ ] **S002** {gate} Stage gate for T1.\n  - Q1: Which database? | options: SQLite (recommended) / PostgreSQL | affects: S003\n- [ ] **S003** {rung:opus-high after:S001} Store. Verify: true\n- [ ] **S004** {rung:opus-high after:S001} Independent. Verify: true\n- [ ] **S005** {rung:opus-high} Record. Verify: true\n' "$1"
+}
+gt_repo() { # <dir> <strategy>: a repository with the gate program installed (kit 4.7 stamped)
+  newrepo "$1"; "$KIT/install.sh" "$1" >/dev/null 2>&1; cd "$1" || exit 1
+  sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak
+  echo 4.7.0 >loop/KIT_VERSION; git commit -qm rules -- loop/RULES.md loop/KIT_VERSION
+  gt_prog "$2" >"$T/gt-$2.md"; loop/new_program.sh gt "$T/gt-$2.md" --no-start >"$T/gt-$2.np" 2>&1
+}
+# -- new_program refuses gates on an older loop
+gt_repo "$T/gt/old" wait; echo 4.6.0 >loop/KIT_VERSION
+loop/new_program.sh gt2 "$T/gt-wait.md" --no-start >"$T/gt-old.out" 2>&1; rc=$?
+check "gates: new_program refuses gate steps on a loop older than 4.7 (exit 65), accepts them on 4.7" bash -c "[ $rc -eq 65 ] && grep -q 'need loop kit 4.7 or newer; this loop has 4.6.0' '$T/gt-old.out' && grep -q '^<!-- program: gt -->' loop/TASKS.md && ! grep -q 'without a {rung' '$T/gt-wait.np'" || show "$T/gt-old.out" "$T/gt-wait.np"
+git checkout -q -- loop/KIT_VERSION; cd "$T" || exit 1
+# -- wait-then-default
+gt_repo "$T/gt/wtd" wait-then-default
+cp loop/engine/notify.py "$T/gt-notify.keep"; export GT_NOTIFY="$T/gt.notify"; : >"$GT_NOTIFY"
+printf 'import os, sys\nwith open(os.environ["GT_NOTIFY"], "a") as f:\n    f.write(" ".join(sys.argv[1:]) + "\\n")\n' >loop/engine/notify.py
+n0="$(wc -l <loop/loop.log)"
+python3 -B "$T/gt-help.py" default "$T/gt-wtd.wait" & hp=$!
+env GT="$T/gt-wtd.order" LOOP_CLAUDE_BIN="$T/bin/gt-claude" LOOP_NOTIFY=on loop/run_loop.sh >/dev/null 2>&1; rc=$?
+wait "$hp"; tail -n +$((n0 + 1)) loop/loop.log >"$T/gt-wtd.log"
+for i in $(seq 1 50); do grep -q -- '--event gate_default' "$GT_NOTIFY" && break; sleep 0.2; done
+cp "$T/gt-notify.keep" loop/engine/notify.py
+A="$(ls -d loop/archive/*-gt 2>/dev/null | head -n 1)"
+f0=$fails; check "gates: wait-then-default: no session for S002, order S001 S003 S004 S005; the runner waited with kind=gate (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\\n' ' ' <'$T/gt-wtd.order')\" = 'S001 S003 S004 S005 ' ] && grep -qx 'kind=gate' '$T/gt-wtd.wait' && grep -qx 'reason=waiting for answers to stage gate S002' '$T/gt-wtd.wait'"; [ "$fails" = "$f0" ] || show "$T/gt-wtd.log" "$T/gt-wtd.order" "$T/gt-wtd.wait"
+f0=$fails; check "gates: wait-then-default: log gate open / gate default taken, commits, note under S003, owner-queue lines, metrics kind=gate" bash -c "
+  grep -qE 'gate open: S002 — 1 question \\(wait-then-default; default at [0-9]{2}:[0-9]{2} UTC\\); affects S003\$' '$T/gt-wtd.log' &&
+  grep -qE 'gate default taken: S002 — after 1h; Q1=SQLite\$' '$T/gt-wtd.log' &&
+  git log --format=%s | grep -qx 'chore(loop): gate S002 open' && git log --format=%s | grep -qx 'chore(loop): gate S002 default taken' &&
+  grep -qxF '  - Note from owner (gate S002, default taken after 1h): Which database? = SQLite' '$T/gt-wtd.order.s3' &&
+  grep -qF 'stage gate S002 (T1): 1 question · gt S002' loop/OWNER_QUEUE.md && grep -qF 'Which database? = SQLite (default after 1h) · gt S002' loop/OWNER_QUEUE.md &&
+  grep -q '^### S002 — DONE — ' '$A/PROGRESS.md' && grep -q '\"kind\": \"gate\"' '$A/metrics.jsonl' && ! grep -q '\"step\": \"S002\", \"rung\"' '$A/metrics.jsonl' && [ -z \"\$(git status --short)\" ]"; [ "$fails" = "$f0" ] || { show "$T/gt-wtd.log" loop/OWNER_QUEUE.md "$T/gt-wtd.order.s3"; git status --short; }
+f0=$fails; check "gates: wait-then-default: notify events gate_open and gate_default" bash -c "grep -q -- 'emit --event gate_open --program gt --step S002 --until [0-9]* --detail 1 question\$' '$GT_NOTIFY' && grep -q -- 'emit --event gate_default --program gt --step S002 --detail Q1=SQLite\$' '$GT_NOTIFY'"; [ "$fails" = "$f0" ] || show "$GT_NOTIFY"
+cd "$T" || exit 1
+# -- wait
+gt_repo "$T/gt/wait" wait
+n0="$(wc -l <loop/loop.log)"
+python3 -B "$T/gt-help.py" answer "$T/gt-wait.wait" & hp=$!
+env GT="$T/gt-wait.order" LOOP_CLAUDE_BIN="$T/bin/gt-claude" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+wait "$hp"; tail -n +$((n0 + 1)) loop/loop.log >"$T/gt-wait.log"
+f0=$fails; check "gates: wait: held with kind=gate and no default time until answered; gate answered line, commit, note; order S001 S003 S004 S005 (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\\n' ' ' <'$T/gt-wait.order')\" = 'S001 S003 S004 S005 ' ] && grep -qx 'kind=gate' '$T/gt-wait.wait' && grep -qx 'until=0' '$T/gt-wait.wait' &&
+  grep -qE 'gate open: S002 — 1 question \\(wait\\); affects S003\$' '$T/gt-wait.log' && grep -qE 'gate answered: S002 — Q1=PostgreSQL \\(by cli\\)\$' '$T/gt-wait.log' &&
+  git log --format=%s | grep -qx 'chore(loop): gate S002 answered' && grep -qxF '  - Note from owner (gate S002): Which database? = PostgreSQL' '$T/gt-wait.order.s3' && [ -z \"\$(git status --short)\" ]"; [ "$fails" = "$f0" ] || show "$T/gt-wait.log" "$T/gt-wait.wait"
+cd "$T" || exit 1
+# -- continue
+gt_repo "$T/gt/cont" continue
+n0="$(wc -l <loop/loop.log)"
+env GT="$T/gt-cont.order" GT_ANSWER=1 LOOP_CLAUDE_BIN="$T/bin/gt-claude" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/gt-cont.log"
+f0=$fails; check "gates: continue: S004 runs as skip-ahead with the gate clause while S003, S005 are held; the answer is applied, then S003, S005 (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\\n' ' ' <'$T/gt-cont.order')\" = 'S001 S004 S003 S005 ' ] && [ \"\$(tr '\\n' ' ' <'$T/gt-cont.order.skip')\" = 'S004 ' ] &&
+  grep -qE 'gate open: S002 — 1 question \\(continue\\); affects S003\$' '$T/gt-cont.log' && grep -qE 'gate held: S003, S005 wait for S002 \\(continue\\); next: S004\$' '$T/gt-cont.log' &&
+  grep -qE 'gate answered: S002 — Q1=PostgreSQL \\(by chat\\)\$' '$T/gt-cont.log' && ! grep -q 'nothing else to run' '$T/gt-cont.log' &&
+  grep -qxF '  - Note from owner (gate S002): Which database? = PostgreSQL' '$T/gt-cont.order.s3' && grep -qF 'meanwhile: steps that do not need the answers run; held: S003, S005' loop/OWNER_QUEUE.md && [ -z \"\$(git status --short)\" ]"; [ "$fails" = "$f0" ] || show "$T/gt-cont.log" "$T/gt-cont.order"
+cd "$T" || exit 1
+# -- continue at LOOP_PARALLEL=2 (review S009, 4.7 S009a): S001 and S003 (par) run on workers while the gate S002
+# is open; S004 (par, its only affected step) is held. The gate never gets a worker. Once both have finished and
+# the runner waits (kind gate), a helper answers with `controls.py gate answer`; then S004 runs, with the note.
+cat >"$T/bin/gp-claude" <<'EOF'
+#!/usr/bin/env bash
+step="${LOOP_STEP_ID:-$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')}"
+echo "$step" >>"$GP"
+[ "$step" = S004 ] && grep -A3 '^- \[ \] \*\*S004\*\*' loop/TASKS.md >"$GP.s4"
+if [ "${LOOP_PARALLEL_WORKER:-}" = 1 ]; then
+  echo "$step $PWD" >>"$GP.wt"; sleep 2
+  echo "$step" >"out-$step.txt"; git add "out-$step.txt" && git commit -qm "feat: $step [$step]"
+  mkdir -p loop/.state/handoff
+  printf 'status: DONE\nmarker: STEP_DONE %s\n--- progress\n### %s — DONE — 2026-12-07 10:00 UTC\n- Did: stand-in\n- Verified: true\n- Commit: see git log\n- Handoff: none\n' "$step" "$step" >"loop/.state/handoff/$step.md"
+else
+  sed -i.bak "s/^- \[ \] \*\*$step\*\*/- [x] **$step**/" loop/TASKS.md && rm -f loop/TASKS.md.bak
+  printf '\n### %s — DONE — now\n- Did: stand-in\n' "$step" >>loop/PROGRESS.md
+  git add loop/TASKS.md loop/PROGRESS.md && git commit -qm "feat: $step [$step]" -- loop/TASKS.md loop/PROGRESS.md
+fi
+echo "STEP_DONE $step"
+EOF
+chmod +x "$T/bin/gp-claude"
+cat >"$T/gp-help.py" <<'EOF'
+import os, subprocess, sys, time
+order, out = sys.argv[1], sys.argv[2]
+end = time.time() + 90
+while time.time() < end:
+    try:
+        w, o = open("loop/.state/wait").read(), open(order).read().split()
+    except OSError:
+        w, o = "", []
+    if "kind=gate" in w and "S001" in o and "S003" in o:
+        break
+    time.sleep(0.2)
+open(out, "w").write(" ".join(o) + "\n" + w)
+subprocess.run([sys.executable, "-B", "loop/controls.py", "gate", "answer", "S002", "Q1=2"], stdout=open(out + ".ans", "w"),
+               stderr=subprocess.STDOUT, check=False)
+EOF
+newrepo "$T/gt/par"; "$KIT/install.sh" "$T/gt/par" >/dev/null 2>&1; cd "$T/gt/par" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak
+echo 4.7.0 >loop/KIT_VERSION; git commit -qm rules -- loop/RULES.md loop/KIT_VERSION
+printf '# Loop tasks — gp\n\nGate strategy: continue\nGate timeout: 1h\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high par} One. Verify: true\n- [ ] **S002** {gate} Stage gate for T1.\n  - Q1: Which database? | options: SQLite (recommended) / PostgreSQL | affects: S004\n- [ ] **S003** {rung:opus-high par} Independent. Verify: true\n- [ ] **S004** {rung:opus-high par} Store. Verify: true\n' >"$T/gt-par.md"
+loop/new_program.sh gp "$T/gt-par.md" --no-start >"$T/gt-par.np" 2>&1
+n0="$(wc -l <loop/loop.log)"
+python3 -B "$T/gp-help.py" "$T/gt-par.order" "$T/gt-par.snap" & hp=$!
+env GP="$T/gt-par.order" LOOP_PARALLEL=2 LOOP_CLAUDE_BIN="$T/bin/gp-claude" timeout 180 loop/run_loop.sh >/dev/null 2>&1; rc=$?
+wait "$hp"; tail -n +$((n0 + 1)) loop/loop.log >"$T/gt-par.log"
+A="$(ls -d loop/archive/*-gp 2>/dev/null | head -n 1)"
+f0=$fails; check "gates: parallel continue: S001 and S003 on workers while the gate is open, S004 held until the answer, then run; the gate never dispatched (rc=$rc)" bash -c "[ $rc -eq 0 ] &&
+  [ \"\$(head -n 1 '$T/gt-par.snap' | tr ' ' '\\n' | sort | paste -sd' ' -)\" = 'S001 S003' ] && grep -qx 'kind=gate' '$T/gt-par.snap' &&
+  [ \"\$(tr '\\n' ' ' <'$T/gt-par.order' | cut -d' ' -f3-)\" = 'S004 ' ] &&
+  grep -q '^S001 $T/gt/par/loop/.worktrees/S001\$' '$T/gt-par.order.wt' && grep -q '^S003 $T/gt/par/loop/.worktrees/S003\$' '$T/gt-par.order.wt' &&
+  grep -qE 'dispatch: S001 → w[12] ' '$T/gt-par.log' && grep -qE 'dispatch: S003 → w[12] ' '$T/gt-par.log' && ! grep -qE 'dispatch: S002' '$T/gt-par.log'"; [ "$fails" = "$f0" ] || show "$T/gt-par.log" "$T/gt-par.order" "$T/gt-par.snap"
+f0=$fails; check "gates: parallel continue: gate open, answered by controls.py gate answer, the note under S004, S004 dispatched after the answer; clean tree" bash -c "
+  grep -qE 'gate open: S002 — 1 question \\(continue\\); affects S004\$' '$T/gt-par.log' && grep -qE 'gate answered: S002 — Q1=PostgreSQL \\(by cli\\)\$' '$T/gt-par.log' &&
+  o=\"\$(grep -nE 'gate open: S002|dispatch: S00[13]|gate answered: S002|dispatch: S004' '$T/gt-par.log' | sed -E 's/^[0-9]+:\\[[^]]*\\] (gate open|gate answered|dispatch: S00[0-9]).*/\\1/' | tr '\\n' '|')\" &&
+  case \"\$o\" in 'gate open|dispatch: S001|dispatch: S003|gate answered|dispatch: S004|'|'gate open|dispatch: S003|dispatch: S001|gate answered|dispatch: S004|') ;; *) echo \"order: \$o\"; exit 1 ;; esac &&
+  grep -q 'gate-answer S002' '$T/gt-par.snap.ans' && git log --format=%s | grep -qx 'chore(loop): gate S002 answered' &&
+  grep -qxF '  - Note from owner (gate S002): Which database? = PostgreSQL' '$T/gt-par.order.s4' &&
+  grep -q '^- \\[x\\] \\*\\*S004\\*\\*' '$A/TASKS.md' && [ -z \"\$(git status --short)\" ]"; [ "$fails" = "$f0" ] || show "$T/gt-par.log" "$T/gt-par.snap.ans" "$T/gt-par.order.s4"
 cd "$T" || exit 1
 }
 

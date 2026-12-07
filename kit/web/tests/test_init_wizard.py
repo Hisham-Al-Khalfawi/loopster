@@ -56,7 +56,8 @@ class InitWizardTest(unittest.TestCase):
         r = self.run_wiz(str(self.repo))
         self.assertEqual(r.returncode, 2, r.stderr)
         for flag in ("--yes", "--install", "--sandbox", "--verify", "--notify", "--autostart", "--tz",
-                     "--plan-review", "--parallel", "--interactive"):
+                     "--plan-review", "--parallel", "--questions", "--gate-strategy", "--gate-timeout",
+                     "--tests-final", "--interactive"):
             self.assertIn(flag, r.stderr)
         self.assertFalse((self.repo / ".git").exists())
         self.assertFalse(self.home.exists())
@@ -72,8 +73,12 @@ class InitWizardTest(unittest.TestCase):
                          ("commands", "on", "desktop", "2"))
         self.assertNotIn("LOOP_SANDBOX", c)          # off = the kit default: nothing to write
         self.assertNotIn("LOOP_PLAN_REVIEW", c)
+        self.assertNotIn("LOOP_QUESTIONS", c)        # upfront = the kit default
+        self.assertNotIn("LOOP_GATE_STRATEGY", c)
+        self.assertNotIn("LOOP_TESTS_FINAL", c)      # off = the kit default
         self.assertIn("watchdog.sh", self.cron_store.read_text(encoding="utf-8"))
         self.assertIn("loop-kit notify setup desktop", r.stdout)
+        self.assertNotIn("Recommended: turn on one notification channel", r.stdout)
         self.assertEqual(git(self.repo, "status", "--short"), "")
         head = git(self.repo, "rev-parse", "HEAD")
         cron = self.cron_store.read_text(encoding="utf-8")
@@ -98,9 +103,45 @@ class InitWizardTest(unittest.TestCase):
         c = self.conf()
         self.assertEqual((c["LOOP_VERIFY"], c["LOOP_PLAN_REVIEW"], c["LOOP_PARALLEL"]), ("full", "on", "3"))
         self.assertNotIn("LOOP_NOTIFY", c)
+        # OWNER-UX § 6d.3 (4.7 S007): notifications stay off, but init recommends one channel (ntfy needs no account)
+        self.assertIn("recommended ntfy", r.stdout)
+        self.assertIn("Recommended: turn on one notification channel", r.stdout)
+        self.assertIn("--notify ntfy", r.stdout)
         self.assertEqual((self.home / "config.env").read_text(encoding="utf-8"),
                          "# mine\nLOOP_WEB_PORT=8799\nLOOP_TZ=Europe/Berlin\n")
         self.assertFalse(self.cron_store.exists())
+
+    def test_stage_gate_settings(self):
+        # 9 planning questions: gates, then the strategy and (wait-then-default only) the timeout
+        r = self.run_wiz("--yes", "--tz", "UTC", "--questions", "gates", "--gate-strategy", "wait-then-default",
+                         "--gate-timeout", "6h", str(self.repo))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        c = self.conf()
+        self.assertEqual(c.get("LOOP_QUESTIONS"), "gates")
+        self.assertEqual(c.get("LOOP_GATE_TIMEOUT"), "6h")
+        self.assertNotIn("LOOP_GATE_STRATEGY", c)    # wait-then-default = the kit default
+        r = self.run_wiz("--yes", "--gate-strategy", "continue", str(self.repo))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.conf().get("LOOP_QUESTIONS"), self.conf().get("LOOP_GATE_STRATEGY")),
+                         ("gates", "continue"))
+        # scripted: back to upfront; the strategy question is then not asked
+        answers = "\n\n\n\n\n\n\nupfront\n"
+        r = self.run_wiz("--interactive", "--repo", str(self.repo), stdin=answers)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.conf().get("LOOP_QUESTIONS", "upfront"), "upfront")
+        self.assertNotIn("When a stage's questions are open", r.stdout)
+        r = self.run_wiz("--yes", "--gate-timeout", "30s", str(self.repo))
+        self.assertEqual(r.returncode, 2)
+
+    def test_tests_final(self):
+        # 10 scheduled full test (OWNER-UX § 6n.1 item 5, 4.7 S008b): off is the default and writes nothing
+        r = self.run_wiz("--yes", "--tz", "UTC", "--tests-final", "build", str(self.repo))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.conf().get("LOOP_TESTS_FINAL"), "build")
+        r = self.run_wiz("--yes", "--tests-final", "off", str(self.repo))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.conf().get("LOOP_TESTS_FINAL", "off"), "off")
+        self.assertEqual(self.run_wiz("--yes", "--tests-final", "always", str(self.repo)).returncode, 2)
 
     def test_no_install_writes_machine_key_only(self):
         git(self.repo, "init", "-q")

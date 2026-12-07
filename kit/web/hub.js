@@ -306,7 +306,9 @@
     function put(id, l) { if (!id) return; var a = out[id] || (out[id] = []); if (a.indexOf(l) < 0) a.push(l); }
     pbItems(snap).forEach(function (x) {
       var k = str(x.kind), id = str(x.step);
-      if (k === "blocked" || k === "deferred" || k === "diagnosing" || k === "stuck") put(id, k);
+      if (k === "blocked" || k === "deferred" || k === "diagnosing" || k === "stuck" || k === "looping") put(id, k);
+      if (k === "blocked" && str(x.reason_source) === "owner action") put(id, "owner action"); // 4.7 S005, OWNER-UX § 6d.1
+      if (k === "blocked" && str(x.reason_source) === "needs") put(id, "needs"); // 4.7 S006, OWNER-UX § 6d.2
       if (k === "blocked" || k === "deferred") {
         (Array.isArray(x.held_up) ? x.held_up : []).forEach(function (h) {
           h = str(h); var a = holders[h] || (holders[h] = []); if (a.indexOf(id) < 0) a.push(id);

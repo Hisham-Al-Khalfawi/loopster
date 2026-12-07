@@ -39,7 +39,10 @@ import common  # noqa: E402
 VERSION = 1
 ID_RE = re.compile(r"^S[0-9a-z]+\Z")
 KIND_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")
-KINDS = ("worker", "probe", "sandbox", "agent", "owner")     # a later step-scope wait kind is allowed too
+# owner_action (OWNER-UX § 6d.1, 4.7 S005): the worker's ENV_FAULT entry said `Kind: owner`; blocked at once, no clock
+# needs (OWNER-UX § 6d.2, 4.7 S006): the step's `needs:` prerequisites are unmet before any session (engine/needs.py);
+# blocked at once, its probe is the needs check
+KINDS = ("worker", "probe", "sandbox", "agent", "owner", "owner_action", "needs")   # a later step-scope wait kind is allowed too
 SCOPES = ("step", "machine")
 REASON_MAX = 200
 FIRST_BACKOFF = 60
@@ -147,13 +150,13 @@ def ids(state):
 
 def same_fault(state, step, kind, fault):
     """The blocked step (not STEP) whose fault is this one (§ 14.2 rule 4), else None. Every sandbox fault is the
-    same fault; an owner block or an empty fault key matches nothing."""
+    same fault; an owner block, an owner-action block, a needs block or an empty fault key matches nothing."""
     for e in state["blocked"]:
         if e.get("step") == step:
             continue
         if kind == "sandbox" and e.get("kind") == "sandbox":
             return e["step"]
-        if kind != "owner" and fault and e.get("kind") == kind and e.get("fault") == fault:
+        if kind not in ("owner", "owner_action", "needs") and fault and e.get("kind") == kind and e.get("fault") == fault:
             return e["step"]
     return None
 

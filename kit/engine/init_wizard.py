@@ -2,7 +2,9 @@
 """`loop-kit init`: set up a repository for the loop (FEATURES § 8.3).
 
 Asks, in order: the repository (offers `git init`), installing the loop, sandbox mode, runner verification,
-notifications, autostart at boot, the time zone for displayed times, the plan review step and parallel workers.
+notifications, autostart at boot, the time zone for displayed times, the plan review step, parallel workers,
+when Claude asks the planning questions (all up front, or at stage gates with a strategy and a timeout) and the
+scheduled full test step of new programs (LOOP_TESTS_FINAL).
 Every question has a flag; `--yes` takes the recommended answer for each question no flag answers, so scripts
 need no terminal. Without a terminal and without `--yes` (or `--interactive`, which reads the answers line by
 line from stdin) it exits 2 and lists the flags. Re-running shows the current values as the defaults.
@@ -32,8 +34,11 @@ SANDBOX = ("off", "repo", "strict", "process", "container")
 VERIFY = ("off", "commands", "full")
 NOTIFY = ("none", "ntfy", "telegram", "email", "desktop", "webhook")
 ONOFF = ("off", "on")
+QUESTIONS = ("upfront", "gates")
+GATE_STRATEGY = ("wait-then-default", "wait", "continue")
+TESTS_FINAL = ("off", "program", "build")
 PLATFORM_KEYS = ("LOOP_SANDBOX", "LOOP_VERIFY", "LOOP_NOTIFY", "LOOP_NOTIFY_CHANNELS", "LOOP_PLAN_REVIEW",
-                 "LOOP_PARALLEL")
+                 "LOOP_PARALLEL", "LOOP_QUESTIONS", "LOOP_GATE_STRATEGY", "LOOP_GATE_TIMEOUT", "LOOP_TESTS_FINAL")
 
 FLAGS = """flags (each answers one question; --yes takes the recommended answer for the rest):
   --repo <path>                 1 repository (a git repository; --git-init/--no-git-init when it is not one)
@@ -44,7 +49,13 @@ FLAGS = """flags (each answers one question; --yes takes the recommended answer 
   --autostart / --no-autostart  6 start the runner at boot
   --tz local|<zone>|<offset>    7 time zone for displayed times (machine-wide)
   --plan-review off|on          8 plan review step for new programs
-  --parallel 1-8                8 parallel workers"""
+  --parallel 1-8                8 parallel workers
+  --questions upfront|gates     9 when Claude asks a new program's planning questions (gates: at each stage)
+  --gate-strategy wait-then-default|wait|continue   9 what the loop does while a stage's questions are open
+  --gate-timeout <duration>     9 how long it waits before it takes the recommended answers (e.g. 12h)
+                                (wait-then-default; continue once nothing else can run)
+  --tests-final off|program|build   10 a "Full test" step at the end of new programs (build: only the last
+                                queued one)"""
 
 
 class Abort(Exception):
@@ -141,6 +152,19 @@ def parallel(v):
     if not 1 <= n <= 8:
         raise ValueError("a whole number from 1 to 8")
     return str(n)
+
+
+def gate_timeout(v):
+    """A duration as LOOP_GATE_TIMEOUT takes it (`12h`, `30m`, `1d`; 1 minute to 30 days)."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import gates
+    v = str(v).strip()
+    try:
+        gates.duration(v)
+    except ValueError:
+        raise ValueError("a duration from 1m to 30d, such as 12h, 30m or 1d") from None
+    return v
 
 
 def tz(v):
@@ -282,10 +306,16 @@ def parse_args(argv):
     ap.add_argument("--tz")
     ap.add_argument("--plan-review", choices=ONOFF)
     ap.add_argument("--parallel")
+    ap.add_argument("--questions", choices=QUESTIONS)
+    ap.add_argument("--gate-strategy", dest="gate_strategy", choices=GATE_STRATEGY)
+    ap.add_argument("--gate-timeout", dest="gate_timeout")
+    ap.add_argument("--tests-final", dest="tests_final", choices=TESTS_FINAL)
     return ap.parse_args(argv)
 
 
 def wizard(args, a):
+    if args.gate_timeout is not None:       # checked even when question 9 does not ask for it
+        a.question(9, "Take the recommended answers after", "12h", gate_timeout, args.gate_timeout)
     # 1 repository
     given = args.repo or args.path
     top = git_top(os.getcwd())
@@ -316,10 +346,10 @@ def wizard(args, a):
         install(repo)
         a.say(f"   installed: {loop}")
     else:
-        a.say("   The loop is not installed: questions 3, 4, 5, 6 and 8 are skipped (they set the loop).")
+        a.say("   The loop is not installed: questions 3, 4, 5, 6, 8 and 9 are skipped (they set the loop).")
         loop = None
 
-    changes, autostart = {}, None
+    changes, autostart, notify_off = {}, None, False
     vals = platform_values(loop) if loop else None
     if loop and vals is None:
         a.say("   This loop's kit has no controls.py: run `loop-kit update`, then init again for its settings.")
@@ -339,8 +369,12 @@ def wizard(args, a):
         # 5 notifications
         chans = (vals.get("LOOP_NOTIFY_CHANNELS", ("", ""))[0] or "").split()
         cur_notify = chans[0] if vals.get("LOOP_NOTIFY", ("off", ""))[0] == "on" and chans else "none"
+        # OWNER-UX § 6d.3 (4.7 S007): recommend one channel (the default stays none: earlier behaviour)
         notify = a.question(5, "Notification channel", cur_notify, choice(NOTIFY), args.notify,
-                            hint="none, " + ", ".join(NOTIFY[1:]))
+                            hint="none, " + ", ".join(NOTIFY[1:])
+                            + ("; recommended ntfy: no account needed, owner actions, stuck steps and an expiring"
+                               " sign-in reach your phone" if cur_notify == "none" else ""))
+        notify_off = notify == "none"
         # 6 autostart
         was_on = autostart_on(loop)
         autostart = a.question(6, "Start the runner at boot", yn(was_on), yesno, args.autostart)
@@ -359,6 +393,30 @@ def wizard(args, a):
                                               choice(ONOFF), args.plan_review)
         want["LOOP_PARALLEL"] = a.question(8, "Parallel workers", cur("LOOP_PARALLEL", "1"), parallel,
                                            args.parallel, hint="1 to 8")
+        # 9 planning questions: all up front, or at stage gates (a loop older than 4.7 has no such keys)
+        if "LOOP_QUESTIONS" in vals:
+            want["LOOP_QUESTIONS"] = mode = a.question(
+                9, "When Claude asks a new program's planning questions", cur("LOOP_QUESTIONS", "upfront"),
+                choice(QUESTIONS), args.questions,
+                hint="upfront: all before it starts; gates: each stage's questions when the loop reaches it")
+            if mode == "gates":
+                want["LOOP_GATE_STRATEGY"] = strategy = a.question(
+                    9, "When a stage's questions are open, the loop should", cur("LOOP_GATE_STRATEGY",
+                                                                              "wait-then-default"),
+                    choice(GATE_STRATEGY), args.gate_strategy,
+                    hint="wait-then-default: wait, then take the recommended answers; wait: as long as it takes; "
+                         "continue: run the steps that do not need the answers")
+                if strategy != "wait":       # continue takes the defaults too, once nothing else can run
+                    want["LOOP_GATE_TIMEOUT"] = a.question(
+                        9, "Take the recommended answers after", cur("LOOP_GATE_TIMEOUT", "12h"), gate_timeout,
+                        args.gate_timeout, hint="1m to 30d, such as 12h")
+        # 10 scheduled full test (OWNER-UX § 6n.1 item 5, 4.7 S008b; a loop older than 4.7 has no such key)
+        if "LOOP_TESTS_FINAL" in vals:
+            want["LOOP_TESTS_FINAL"] = a.question(
+                10, "A \"Full test\" step that runs every test suite at the end of new programs",
+                cur("LOOP_TESTS_FINAL", "off"), choice(TESTS_FINAL), args.tests_final,
+                hint="off; program: in every program; build: only in a program queued while no other waits. Pairs "
+                     "with LOOP_TESTS=changed: changed tests per step, a full test at the end")
         changes = {k: v for k, v in want.items() if vals.get(k, (None,))[0] != v}
 
     # --- write ---
@@ -381,6 +439,10 @@ def wizard(args, a):
     a.say("Next:")
     if vals and changes.get("LOOP_NOTIFY") == "on":
         a.say(f"  loop-kit notify setup {changes['LOOP_NOTIFY_CHANNELS']}   (enter the channel's secrets)")
+    if notify_off:
+        a.say("  Recommended: turn on one notification channel, so owner actions, stuck or deferred steps and an")
+        a.say(f"  expiring Claude Code sign-in reach you: loop-kit init --notify ntfy --repo {repo}"
+              "   (ntfy needs no account)")
     a.say(f"  loop-kit new --template feature --repo {repo}   (write a program from a template)")
     a.say("  or, in Claude Code in that repository, ask for the work: the loop-program skill splits it into steps")
     a.say("  and hands them to the loop.")

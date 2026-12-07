@@ -57,7 +57,10 @@ class Step:
 
 
 def parse_tag(text):
-    """The first `{…}` of TEXT as {rung, est, tok, par, after}; None without a tag. Unknown words are ignored."""
+    """The first `{…}` of TEXT as {rung, est, tok, par, after}; None without a tag. Unknown words are ignored.
+    The bare word `gate` (a stage gate step, OWNER-UX § 6.2) adds "gate": True; other tags have no "gate" key.
+    `needs:a,b` (prerequisites outside the plan, OWNER-UX § 6d.2; engine/needs.py) adds "needs": ["a", "b"].
+    `tests:<level>` (the step's tests level, OWNER-UX § 6n; engine/testlevel.py) adds "tests": "<level>"."""
     m = TAG_RE.search(text)
     if not m:
         return None
@@ -69,6 +72,8 @@ def parse_tag(text):
         key, sep, val = w.partition(":")
         if w == "par":
             tag["par"] = True
+        elif w == "gate":
+            tag["gate"] = True
         elif sep and key == "after":
             ids = [x for x in val.split(",") if x]
             # `after:S1 S2` – following bare step ids belong to the same list
@@ -76,6 +81,10 @@ def parse_tag(text):
                 i += 1
                 ids += [x for x in words[i].split(",") if x]
             tag["after"] = ids
+        elif sep and key == "needs":
+            tag["needs"] = [x for x in val.split(",") if x]
+        elif sep and key == "tests":
+            tag["tests"] = val
         elif sep and key in ("rung", "est", "tok"):
             tag[key] = val
         i += 1
@@ -352,7 +361,7 @@ DRAFT_TAG_RE = re.compile(r"^ (\{[^}]*\})(.*)$")
 DRAFT_FV_RE = re.compile(r"^(.*?) Files: (.*?) Verify: (.*)$")
 DRAFT_V_RE = re.compile(r"^(.*?) Verify: (.*)$")
 DRAFT_STEP_ID_RE = re.compile(r"^S[0-9a-z]{1,16}\Z")
-DRAFT_STEP_KEYS = ("id", "mark", "text", "rung", "est", "tok", "est_auto", "tok_auto", "par", "after", "files",
+DRAFT_STEP_KEYS = ("id", "mark", "text", "rung", "est", "tok", "tests", "est_auto", "tok_auto", "par", "after", "files",
                    "verify", "tag_raw", "notes")
 
 
@@ -372,7 +381,7 @@ def draft_clean(value, limit, what, multiline=True):
 
 def _tag_words(step):
     words = []
-    for k in ("rung", "est", "tok"):
+    for k in ("rung", "est", "tok", "tests"):    # tests: OWNER-UX § 6n.1 (4.7 S008c), the program editor's field
         if step.get(k):
             words.append(f"{k}:{step[k]}")
     if step.get("after"):
@@ -436,13 +445,13 @@ def draft_parse_step(line):
     m = DRAFT_STEP_LINE_RE.match(line)
     if not m:
         return None
-    st = {"id": m.group(2), "mark": m.group(1), "text": "", "rung": "", "est": "", "tok": "", "est_auto": False,
+    st = {"id": m.group(2), "mark": m.group(1), "text": "", "rung": "", "est": "", "tok": "", "tests": "", "est_auto": False,
           "tok_auto": False, "par": False, "after": [], "files": "", "verify": "", "tag_raw": "", "notes": []}
     rest = m.group(3)
     tm = DRAFT_TAG_RE.match(rest)
     if tm:
         tag = parse_tag(tm.group(1)) or {}
-        st.update({k: tag.get(k) or "" for k in ("rung", "est", "tok")})
+        st.update({k: tag.get(k) or "" for k in ("rung", "est", "tok", "tests")})
         st["par"], st["after"] = bool(tag.get("par")), list(tag.get("after") or [])
         if "{" + " ".join(_tag_words(st)) + "}" != tm.group(1):
             st["tag_raw"] = tm.group(1)     # unknown words or another order: kept as written
@@ -452,7 +461,7 @@ def draft_parse_step(line):
     st["text"], st["files"], st["verify"] = _split_body(rest)
     if draft_step_line(st) != line:     # anything the fields cannot say exactly stays in the text
         st.update(text=m.group(3)[1:] if m.group(3).startswith(" ") else m.group(3), files="", verify="",
-                  rung="", est="", tok="", par=False, after=[], tag_raw="")
+                  rung="", est="", tok="", tests="", par=False, after=[], tag_raw="")
         if draft_step_line(st) != line:
             st["text"] = m.group(3)
     return st
@@ -549,6 +558,7 @@ def draft_check(draft):
                 c[k] = _draft_str(st, k, DRAFT_STEP_TEXT_MAX, f"{k} of {sid}")
             for k in ("rung", "est", "tok"):
                 c[k] = _draft_str(st, k, 100, f"{k} of {sid}", rx=re.compile(r"^[A-Za-z0-9._:/@+-]+\Z"))
+            c["tests"] = _draft_str(st, "tests", 20, f"tests of {sid}", rx=re.compile(r"^[a-z]+\Z"))
             for k in ("est_auto", "tok_auto", "par"):
                 c[k] = st.get(k) is True
             after = st.get("after") or []

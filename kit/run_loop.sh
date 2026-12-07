@@ -64,7 +64,8 @@
 # Tunables (env): SOFT_LIMIT (15m), ITERATION_TIMEOUT (60m safety cap), MAX_ITERATIONS (0 = no cap; >0: exit 3 after that many), STALL_LIMIT (3: no-progress attempts before a step is stuck), PAUSE_SECONDS (2),
 #                 LIMIT_FALLBACK_WAIT (30m), LIMIT_MAX_WAITS (0 = no cap; >0: exit 6 after that many waits in a row), FABLE_FALLBACK_WAIT (5h; Fable skip
 #                 when its reset time cannot be read), ENV_BACKOFF_MAX (30m: longest single environment-fault wait),
-#                 LOOP_MIN_FREE_MB (2048: less free disk on the repo's filesystem is an environment fault);
+#                 LOOP_MIN_FREE_MB (2048: less free disk on the repo's filesystem is an environment fault),
+#                 SIGNIN_CHECK (1; 0 = no daily Claude Code sign-in expiry check, the self-test's stand-in claude);
 #                 model ladder settings in loop/models.conf (see models.conf.template)
 #
 # WARNING: workers run with --dangerously-skip-permissions: every tool call (shell, file
@@ -137,6 +138,16 @@ LOOP_ACTIVITY_MAX_MB="${LOOP_ACTIVITY_MAX_MB:-20}"
 LOOP_ACTIVITY_KEEP_DAYS="${LOOP_ACTIVITY_KEEP_DAYS:-30}"
 # OWNER-UX § 6f.2 (4.5 S009e): on = Claude Code workers stream partial messages (text word by word, Live screen)
 LOOP_LIVE_PARTIAL="${LOOP_LIVE_PARTIAL:-off}"
+# Stage gates (kit 4.7, OWNER-UX § 6): what the loop does while a stage's questions are open, and for how long.
+LOOP_GATE_STRATEGY="${LOOP_GATE_STRATEGY:-wait-then-default}"
+LOOP_PITFALLS="${LOOP_PITFALLS:-on}"
+LOOP_PITFALLS_PROPOSE="${LOOP_PITFALLS_PROPOSE:-0}"
+# In-session loop guard (kit 4.7, FEATURES § 18.2): a worker hook beside the turn budget (LOOP_GUARD=0: none).
+LOOP_GUARD="${LOOP_GUARD:-1}"
+LOOP_GUARD_REPEATS="${LOOP_GUARD_REPEATS:-3}"
+LOOP_GUARD_NUDGES="${LOOP_GUARD_NUDGES:-1}"
+LOOP_GUARD_STOP="${LOOP_GUARD_STOP:-off}"
+LOOP_GATE_TIMEOUT="${LOOP_GATE_TIMEOUT:-12h}"
 
 # Model ladder defaults; loop/models.conf (per platform) overrides them.
 LOOP_LADDER="haiku-low sonnet-medium sonnet-high sonnet-xhigh opus-medium opus-high opus-xhigh fable-high"
@@ -147,7 +158,7 @@ LOOP_FABLE_FALLBACK="opus-xhigh"
 LOOP_MODEL_SELECTION=1
 # Worker keys (kit 3.1): the environment gives the default, loop/models.conf overrides it, and
 # load_controls re-reads them on every iteration. Capture the environment before models.conf.
-WORKER_KEYS="LOOP_WORKER_LEAN LOOP_WORKER_MCP LOOP_WORKER_CLAUDEAI LOOP_WORKER_MEMORY LOOP_WORKER_HOOKS LOOP_WORKER_PLUGINS_DROP LOOP_TURN_BUDGET LOOP_MAX_CONTINUES LOOP_RUNG_TRIAL LOOP_RUNG_TRIAL_FLOOR LOOP_RUNG_TRIAL_PIN_RE LOOP_SANDBOX LOOP_VERIFY LOOP_BRIEF LOOP_KNOWLEDGE"
+WORKER_KEYS="LOOP_WORKER_LEAN LOOP_WORKER_MCP LOOP_WORKER_CLAUDEAI LOOP_WORKER_MEMORY LOOP_WORKER_HOOKS LOOP_WORKER_PLUGINS_DROP LOOP_TURN_BUDGET LOOP_MAX_CONTINUES LOOP_RUNG_TRIAL LOOP_RUNG_TRIAL_FLOOR LOOP_RUNG_TRIAL_PIN_RE LOOP_SANDBOX LOOP_VERIFY LOOP_BRIEF LOOP_KNOWLEDGE LOOP_TESTS LOOP_TESTS_AT_REVIEW"
 # Rung trial (kit 3.1): steps whose text (after the id and tag, before " Verify:") matches this ERE are
 # never shifted. Documented in kit/models.conf.template.
 TRIAL_PIN_RE_DEFAULT='(^|[^a-z])(recon|plan|design|expand|review|audit|verif|record|release|migrat|secur|secret|credential|auth|permission|crypt|diagnos)'
@@ -165,11 +176,13 @@ LOOP_RUNG_TRIAL_PIN_RE=${LOOP_RUNG_TRIAL_PIN_RE-$TRIAL_PIN_RE_DEFAULT}
 LOOP_SANDBOX=${LOOP_SANDBOX:-off}
 LOOP_VERIFY=${LOOP_VERIFY:-off}
 LOOP_BRIEF=${LOOP_BRIEF:-1}
-LOOP_KNOWLEDGE=${LOOP_KNOWLEDGE:-1}"
+LOOP_KNOWLEDGE=${LOOP_KNOWLEDGE:-1}
+LOOP_TESTS=${LOOP_TESTS:-smart}
+LOOP_TESTS_AT_REVIEW=${LOOP_TESTS_AT_REVIEW:-full}"
 # Controls (kit 3.7): every key below is re-read before every attempt by load_controls, from
 # `controls.py env` (kit default < environment < models.conf < overlay), else (no python3) from CONTROL_BASE
 # (kit default < environment) and models.conf. Only these names are ever assigned from that output.
-RUNNER_KEYS="SOFT_LIMIT ITERATION_TIMEOUT PAUSE_SECONDS STALL_LIMIT MAX_ITERATIONS LIMIT_FALLBACK_WAIT LIMIT_MAX_WAITS FABLE_FALLBACK_WAIT ENV_BACKOFF_MAX LOOP_MIN_FREE_MB LOOP_LADDER LOOP_DEFAULT_RUNG LOOP_FLOOR_RUNG LOOP_ESCALATE LOOP_FABLE_FALLBACK LOOP_MODEL_SELECTION LOOP_RUN_WINDOWS LOOP_RUN_TZ LOOP_DIAGNOSE LOOP_PROGRAM_TOKEN_BUDGET LOOP_PROGRAM_COST_BUDGET LOOP_DAY_TOKEN_CAP LOOP_DAY_COST_CAP LOOP_GUARD_WEEKLY LOOP_GUARD_5H LOOP_GUARD_MAX_AGE LOOP_RELATIVE_CAP LOOP_RELATIVE_CAP_FLOOR LOOP_STEP_TOKEN_CAP LOOP_PARALLEL LOOP_WORKTREE_KEEP LOOP_LIMIT_FALLBACK LOOP_LIMIT_FALLBACK_MAX_RUNG LOOP_AGENT_PRICES LOOP_NOTIFY LOOP_BLOCK_AFTER LOOP_ACTIVITY_MAX_MB LOOP_ACTIVITY_KEEP_DAYS LOOP_LIVE_PARTIAL"
+RUNNER_KEYS="SOFT_LIMIT ITERATION_TIMEOUT PAUSE_SECONDS STALL_LIMIT MAX_ITERATIONS LIMIT_FALLBACK_WAIT LIMIT_MAX_WAITS FABLE_FALLBACK_WAIT ENV_BACKOFF_MAX LOOP_MIN_FREE_MB LOOP_LADDER LOOP_DEFAULT_RUNG LOOP_FLOOR_RUNG LOOP_ESCALATE LOOP_FABLE_FALLBACK LOOP_MODEL_SELECTION LOOP_RUN_WINDOWS LOOP_RUN_TZ LOOP_DIAGNOSE LOOP_PROGRAM_TOKEN_BUDGET LOOP_PROGRAM_COST_BUDGET LOOP_DAY_TOKEN_CAP LOOP_DAY_COST_CAP LOOP_GUARD_WEEKLY LOOP_GUARD_5H LOOP_GUARD_MAX_AGE LOOP_RELATIVE_CAP LOOP_RELATIVE_CAP_FLOOR LOOP_STEP_TOKEN_CAP LOOP_PARALLEL LOOP_WORKTREE_KEEP LOOP_LIMIT_FALLBACK LOOP_LIMIT_FALLBACK_MAX_RUNG LOOP_AGENT_PRICES LOOP_NOTIFY LOOP_BLOCK_AFTER LOOP_ACTIVITY_MAX_MB LOOP_ACTIVITY_KEEP_DAYS LOOP_LIVE_PARTIAL LOOP_GATE_STRATEGY LOOP_GATE_TIMEOUT LOOP_PITFALLS LOOP_PITFALLS_PROPOSE LOOP_GUARD LOOP_GUARD_REPEATS LOOP_GUARD_NUDGES LOOP_GUARD_STOP"
 CONTROL_KEYS="$RUNNER_KEYS $WORKER_KEYS"
 CONTROL_BASE="$WORKER_ENV_DEFAULTS"
 for k in $RUNNER_KEYS; do CONTROL_BASE+=$'\n'"$k=${!k//$'\n'/ }"; done
@@ -667,6 +680,10 @@ load_controls() {
   case "$LOOP_TURN_BUDGET" in ''|*[!0-9]*) LOOP_TURN_BUDGET=50 ;; esac
   case "$LOOP_MAX_CONTINUES" in ''|*[!0-9]*) LOOP_MAX_CONTINUES=4 ;; esac
   case "$LOOP_RUNG_TRIAL" in off|alternate|all) ;; *) LOOP_RUNG_TRIAL=off ;; esac
+  case "$LOOP_GUARD" in 0|1) ;; *) LOOP_GUARD=1 ;; esac
+  case "$LOOP_GUARD_REPEATS" in ''|*[!0-9]*) LOOP_GUARD_REPEATS=3 ;; esac
+  case "$LOOP_GUARD_NUDGES" in ''|*[!0-9]*) LOOP_GUARD_NUDGES=1 ;; esac
+  case "$LOOP_GUARD_STOP" in on|off) ;; *) LOOP_GUARD_STOP=off ;; esac
   TIMEOUT_SECS="$(to_seconds "$ITERATION_TIMEOUT")"
   SOFT_SECS="$(to_seconds "$SOFT_LIMIT")"
   return 0
@@ -701,6 +718,8 @@ problem_actions() {
       resolve)
         # the owner's --reason after the words, as the no-runner path writes it (S023); "owner resolved" = none given
         case "$why" in ""|"owner resolved") why="owner resolved" ;; *) why="owner resolved: $why" ;; esac
+        # kit 4.7 (OWNER-UX § 6d.2): a needs block the owner resolved runs once without the needs check
+        [ -n "$sid" ] && [ "$(blocked_entry_field "$sid" kind)" = needs ] && NEEDS_WAIVE="$sid"
         if [ -n "$sid" ] && [ -n "$(blocked_entry_field "$sid" step)" ]; then block_unblock "$sid" "$why"
         else loop_log "owner resolve: ${sid:-?} is not blocked; nothing to do"; fi ;;
       skip) owner_skip "$sid" "$who" "$why" ;;
@@ -787,12 +806,12 @@ lean_plugin_list() {
   return 0
 }
 
-# lean_settings <settings file> <hook command or ''> <plugin list file or ''> <MCP config file>: writes the
+# lean_settings <settings file> <hook command or ''> <plugin list file or ''> <MCP config file> [<guard hook>]: writes the
 # lean worker's settings file and, with LOOP_WORKER_CLAUDEAI=0, the strict MCP config holding only the
 # LOOP_WORKER_MCP servers (docs/lean-workers.md § Launch recipe); prints one message per line for lean_log_once.
 # The writer is loop/lean_settings.py, shared with run_loop.ps1.
 lean_settings() {
-  python3 "$LOOP_DIR/lean_settings.py" "$1" "$REPO_ROOT" "$2" "$LOOP_WORKER_CLAUDEAI" "$LOOP_WORKER_HOOKS" "$LOOP_WORKER_PLUGINS_DROP" "$3" "$4" "$LOOP_WORKER_MCP"
+  python3 "$LOOP_DIR/lean_settings.py" "$1" "$REPO_ROOT" "$2" "$LOOP_WORKER_CLAUDEAI" "$LOOP_WORKER_HOOKS" "$LOOP_WORKER_PLUGINS_DROP" "$3" "$4" "$LOOP_WORKER_MCP" ${5:+"" "$5"}
 }
 
 # worker_launch_prep [resume session id]: builds WORKER_ARGS (extra claude flags) and WORKER_ENV
@@ -800,12 +819,23 @@ lean_settings() {
 # § Launch recipe). A fresh attempt starts without the turn-budget state; a resumed session keeps it
 # (told only once). LOOP_TURN_BUDGET=0 and lean mode off: nothing added, today's command line.
 # LOOP_WORKER_LEAN=1 (python3 needed for the JSON merge): one settings file with the lean switches.
-WORKER_HOOK_MISSING_LOGGED=0
+# Loop guard (kit 4.7, FEATURES § 18.2): with LOOP_GUARD=1, python3 and loop/loop_guard.sh, the guard hook goes into
+# the same settings file on PostToolUse and PostToolUseFailure, and the worker gets LOOP_GUARD_STATE and its
+# settings; a fresh attempt starts without the guard state, a resumed session keeps it. LOOP_GUARD=0: nothing.
+WORKER_HOOK_MISSING_LOGGED=0; GUARD_OFF_LOGGED=""
+guard_off_once() { [ "$GUARD_OFF_LOGGED" = "$1" ] || loop_log "loop guard: $1; off"; GUARD_OFF_LOGGED="$1"; }
 worker_launch_prep() {
   local resume="${1:-}" settings="$STATE_DIR/worker-settings.json" hook="$LOOP_DIR/turn_budget.sh" budget="$LOOP_TURN_BUDGET"
-  local lean=0 hookcmd="" msg plist mcpfile="$STATE_DIR/worker-mcp.json"
+  local lean=0 hookcmd="" msg plist mcpfile="$STATE_DIR/worker-mcp.json" guard=0 guardcmd="" tb gd
   WORKER_ARGS=(); WORKER_ENV=()
   [ -n "$resume" ] || rm -f "$TURN_STATE"
+  if [ "$LOOP_GUARD" = 1 ]; then
+    [ -n "$resume" ] || rm -f "$GUARD_STATE"
+    if ! command -v python3 >/dev/null 2>&1; then guard_off_once "needs python3"
+    elif [ ! -x "$LOOP_DIR/loop_guard.sh" ] || [ ! -f "$LOOP_DIR/engine/guard.py" ]; then
+      guard_off_once "the hook script or loop/engine/guard.py missing (re-run the installer)"   # same text in run_loop.ps1
+    else guard=1; guardcmd="\"$LOOP_DIR/loop_guard.sh\""; fi
+  fi
   if [ "$budget" -gt 0 ] && [ ! -x "$hook" ]; then
     [ "$WORKER_HOOK_MISSING_LOGGED" = 1 ] || loop_log "turn budget: $hook missing or not executable; running without the budget (re-run install.sh)"
     WORKER_HOOK_MISSING_LOGGED=1; budget=0
@@ -817,11 +847,17 @@ worker_launch_prep() {
   [ "$budget" -gt 0 ] && hookcmd="\"$hook\""
   if [ "$lean" = 1 ]; then
     plist=""; [ -n "$LOOP_WORKER_PLUGINS_DROP" ] && lean_plugin_list && plist="$LEAN_PLUGIN_FILE"
-    while IFS= read -r msg; do [ -n "$msg" ] && lean_log_once "$msg"; done < <(lean_settings "$settings" "$hookcmd" "$plist" "$mcpfile")
+    while IFS= read -r msg; do [ -n "$msg" ] && lean_log_once "$msg"; done < <(lean_settings "$settings" "$hookcmd" "$plist" "$mcpfile" "$guardcmd")
     [ "$LOOP_WORKER_HOOKS" = 0 ] && WORKER_ARGS+=(--setting-sources "")
     WORKER_ARGS+=(--settings "$settings")
     [ "$LOOP_WORKER_CLAUDEAI" = 0 ] && WORKER_ARGS+=(--strict-mcp-config --mcp-config "$mcpfile")
     [ "$LOOP_WORKER_MEMORY" = 0 ] && WORKER_ENV+=("CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+  elif [ "$guard" = 1 ]; then
+    tb=""; gd="{\"type\":\"command\",\"command\":$(json_str "$guardcmd")}"
+    [ "$budget" -gt 0 ] && tb="{\"type\":\"command\",\"command\":$(json_str "$hookcmd")},"
+    printf '{"hooks":{"PostToolUse":[{"matcher":"*","hooks":[%s%s]}],"PostToolUseFailure":[{"matcher":"*","hooks":[%s]}]}}\n' \
+      "$tb" "$gd" "$gd" >"$settings"
+    WORKER_ARGS=(--settings "$settings")
   elif [ "$budget" -gt 0 ]; then
     printf '{"hooks":{"PostToolUse":[{"matcher":"*","hooks":[{"type":"command","command":%s}]}]}}\n' \
       "$(json_str "$hookcmd")" >"$settings"
@@ -829,8 +865,13 @@ worker_launch_prep() {
   fi
   [ "$budget" -gt 0 ] && WORKER_ENV+=("LOOP_TURN_BUDGET=$budget" "LOOP_TURN_STATE=$TURN_STATE" "LOOP_STEP_ID=${next_step:-}")
   [ "$budget" -le 0 ] && [ -n "$SKIP_PROMPT" ] && WORKER_ENV+=("LOOP_STEP_ID=${next_step:-}")   # skip-ahead (§ 14.3)
+  if [ "$guard" = 1 ]; then
+    WORKER_ENV+=("LOOP_GUARD_STATE=$GUARD_STATE" "LOOP_GUARD_REPEATS=$LOOP_GUARD_REPEATS" "LOOP_GUARD_NUDGES=$LOOP_GUARD_NUDGES" "LOOP_GUARD_STOP=$LOOP_GUARD_STOP")
+    [ "$budget" -le 0 ] && [ -z "$SKIP_PROMPT" ] && WORKER_ENV+=("LOOP_STEP_ID=${next_step:-}")
+  fi
   [ "${LOOP_KNOWLEDGE:-1}" = 0 ] && WORKER_ENV+=("LOOP_KNOWLEDGE=0")   # knowledge files off (§ 16.5); only when 0
   WORKER_SKIP=(--dangerously-skip-permissions); WORKER_WRAP=(); SANDBOX_LAUNCH_FAIL=""; SANDBOX_BIN=""
+  [ "$guard" = 1 ] && budget=1   # the settings file exists (only the flag below reads it)
   [ "$LOOP_SANDBOX" = off ] || sandbox_launch_prep "$settings" "$lean$budget"
 }
 
@@ -1055,7 +1096,7 @@ claude_wait() {
 KILL_FILE="$STATE_DIR/owner_kill"; KILL_REASON_FILE="$STATE_DIR/kill-reason"
 # Parallel steps (kit 4.1, FEATURES §§ 5.6–5.7): a parallel worker's subshell points these at its own files
 # (loop/.state/workers/w<n>…) and sets the log suffix; the serial path keeps the 3.x files and adds nothing.
-CUR_FILE="$STATE_DIR/current"; TURN_STATE="$STATE_DIR/turn-budget"; WSFX=""; PAR_PROMPT=""; PAR_ENV=(); SKIP_PROMPT=""; SKIP_REC=()
+CUR_FILE="$STATE_DIR/current"; TURN_STATE="$STATE_DIR/turn-budget"; GUARD_STATE="$STATE_DIR/guard.json"; WSFX=""; PAR_PROMPT=""; PAR_ENV=(); SKIP_PROMPT=""; SKIP_REC=()
 BRIEF_PROMPT=""; BRIEF_ENV=(); BRIEF_REC=(); BRIEF_KEYS=""; BRIEF_OFF=""
 WORKERS_DIR="$STATE_DIR/workers"; PAR_WIDS=""; PAR_HOLD_UNTIL=0; PAR_HOLD_LINE=""
 # kit 4.2 (§ 14.5, LOOP_PARALLEL > 1): the par step whose block clock runs during its dispatch hold (one at a time),
@@ -1087,9 +1128,10 @@ watch_caps() {
   return 0
 }
 attempt_watchdog() { # <worker pid> <raw output file>
-  local pid="$1" out="$2" now why="" line="" next_tok=$(( start + TOKEN_CAP_EVERY )) tok mode
+  local pid="$1" out="$2" now why="" line="" next_tok=$(( start + TOKEN_CAP_EVERY )) tok mode g_seen=""
   while sleep 2 && proc_alive "$pid"; do
     now=$(date +%s)
+    [ "$g_seen" = ended ] || guard_watch
     if [ -f "$KILL_FILE" ] && [ "$(kv program "$KILL_FILE")" = "$program" ] && [ "$(kv step "$KILL_FILE")" = "$next_step" ] \
       && [ "$(kv started "$KILL_FILE")" = "$start" ]; then
       mode="$(kv mode "$KILL_FILE")"
@@ -1115,6 +1157,24 @@ attempt_watchdog() { # <worker pid> <raw output file>
     fi
   done
   return 0
+}
+# guard_watch (in attempt_watchdog, kit 4.7 FEATURES § 18.2): once per attempt, `loop guard: <id> looping (…)` when the
+# guard state turns looping and `loop guard: <id> ending the attempt (…)` when the hook ends the session; both
+# send the `looping` event. g_seen is the caller's local (looping|ended).
+guard_watch() {
+  [ "$LOOP_GUARD" = 1 ] && [ -f "$GUARD_STATE" ] || return 0
+  local kind="" gl
+  if [ -z "$g_seen" ] && grep -q '"looping":true' "$GUARD_STATE" 2>/dev/null; then kind=looping; fi
+  grep -q '"stop":"ended"' "$GUARD_STATE" 2>/dev/null && kind=ended
+  [ -n "$kind" ] || return 0
+  if [ "$kind" = ended ] && [ -z "$g_seen" ]; then
+    gl="$(python3 -B "$LOOP_DIR/engine/guard.py" line looping --state "$GUARD_STATE" --step "${next_step:-?}" 2>/dev/null </dev/null)"
+    [ -n "$gl" ] && loop_log "$gl$WSFX"
+  fi
+  gl="$(python3 -B "$LOOP_DIR/engine/guard.py" line "$kind" --state "$GUARD_STATE" --step "${next_step:-?}" 2>/dev/null </dev/null)"
+  [ -n "$gl" ] || return 0
+  loop_log "$gl$WSFX"; g_seen="$kind"
+  notify_event looping "${next_step:-}" "" "${gl#loop guard: }"
 }
 kill_reason_text() { # <kill-reason> -> the resume note's reason
   case "$1" in
@@ -1171,23 +1231,101 @@ brief_prepare() {
   BRIEF_PROMPT="$(printf '\n\nBrief mode: this program has a brief (%s). In procedure step 2, run `python3 -B loop/engine/brief.py topic <step id>` instead of reading loop/RULES.md and the TASKS header in full; in step 7 its output replaces the Context loading reads.\n' "$f")"
 }
 
+# Tests level (kit 4.7, OWNER-UX § 6n). tests_prepare runs right after brief_prepare before every attempt (serial,
+# and each parallel dispatch): engine/testlevel.py resolves the step's level (an owner override of the step, its
+# topic or the program from loop/.state/controls.json (§ 6n.1), else its {tests:…} tag, else LOOP_TESTS_AT_REVIEW for a review or release step, else LOOP_TESTS); the worker gets it in its environment
+# (LOOP_TESTS_LEVEL) and as one prompt line, carried on BRIEF_ENV and BRIEF_PROMPT. Without python3: LOOP_TESTS.
+tests_prepare() {
+  local out=""
+  TESTS_LEVEL="${LOOP_TESTS:-smart}"; TESTS_FROM=LOOP_TESTS
+  if [ "$HAVE_PY" = 1 ] && [ -f "$LOOP_DIR/engine/testlevel.py" ] && [ -n "${next_step:-}" ]; then
+    out="$(python3 -B "$LOOP_DIR/engine/testlevel.py" level --tasks "$TASKS_FILE" --step "$next_step" \
+      --loop "$LOOP_DIR" ${program:+--program "$program"} --setting "${LOOP_TESTS:-smart}" --at-review "${LOOP_TESTS_AT_REVIEW:-full}" 2>/dev/null 6>&- 9>&-)"
+    case "$out" in *" "*) TESTS_LEVEL="${out%% *}"; TESTS_FROM="${out#* }" ;; esac
+  fi
+  BRIEF_ENV+=("LOOP_TESTS_LEVEL=$TESTS_LEVEL")
+  BRIEF_PROMPT="$BRIEF_PROMPT$(printf '\n\nTests for this step: %s (set by %s). loop/PROMPT.md § "Tests level" says what each level runs.\n' "$TESTS_LEVEL" "$TESTS_FROM")"
+  # kit 4.7 (FEATURES § 18.1 "The proposer"): LOOP_PITFALLS_PROPOSE=1 gives a review step one prompt line
+  if [ "${LOOP_PITFALLS_PROPOSE:-0}" = 1 ] && [ "${LOOP_PITFALLS:-on}" != off ] && [ "$HAVE_PY" = 1 ] \
+     && [ -f "$LOOP_DIR/engine/pitfalls.py" ] && [ -n "${next_step:-}" ]; then
+    out="$(python3 -B "$LOOP_DIR/engine/pitfalls.py" prompt --tasks "$TASKS_FILE" --step "$next_step" 2>/dev/null </dev/null 6>&- 9>&-)"
+    [ -z "$out" ] || BRIEF_PROMPT="$BRIEF_PROMPT$(printf '\n\n%s\n' "$out")"
+  fi
+  # kit 4.7 (FEATURES § 18.2 "The runner"): the retry of a step whose newest attempt was looping gets one line
+  if [ "$LOOP_GUARD" = 1 ] && [ "$HAVE_PY" = 1 ] && [ -f "$LOOP_DIR/engine/guard.py" ] && [ -n "${next_step:-}" ] \
+     && grep -q '"guard_looping":1' "$LOOP_DIR/metrics.jsonl" 2>/dev/null; then
+    out="$(python3 -B "$LOOP_DIR/engine/guard.py" prompt --state "$GUARD_STATE" --metrics "$LOOP_DIR/metrics.jsonl" \
+      --program "${program:-}" --step "$next_step" 2>/dev/null </dev/null 6>&- 9>&-)"
+    [ -z "$out" ] || BRIEF_PROMPT="$BRIEF_PROMPT$(printf '\n\n%s\n' "$out")"
+  fi
+}
+
 # record_attempt <outcome> [extra k=v …]: one line in loop/metrics.jsonl (python3 only).
 record_attempt() {
   [ "$HAVE_PY" = 1 ] || return 0
   local outcome="$1" k_cont LOOP_SANDBOX_REC=""; shift
   [ "${LOOP_SANDBOX:-off}" = off ] || LOOP_SANDBOX_REC="sandbox=$LOOP_SANDBOX"
-  local r_model="${RUNG%%-*}" r_effort="${RUNG#*-}"; local -a a_rec=()
+  local r_model="${RUNG%%-*}" r_effort="${RUNG#*-}"; local -a a_rec=() g_rec=()
   case "$RUNG" in *:*) rung_split "$RUNG"; r_model="$R_MODEL"; r_effort="$R_EFFORT"; a_rec+=("agent=$R_AGENT") ;; esac
   [ "${FALLBACK_ATTEMPT:-0}" = 1 ] && a_rec+=("fallback=1")
   # continues = the step's continue count before this attempt (loop/.state/attempts, 5th value)
   read -r _ _ _ _ k_cont <<<"$(attempt_get "$program" "${next_step:-?}")"
+  # loop guard (FEATURES § 18.3): its four fields, only when it fired in this attempt (state written since start)
+  if [ -n "${GUARD_STATE:-}" ] && [ -f "$GUARD_STATE" ] && grep -q '"trigger":"' "$GUARD_STATE" 2>/dev/null; then
+    mapfile -t g_rec < <(python3 -B "$LOOP_DIR/engine/guard.py" summary --state "$GUARD_STATE" --since "${start:-0}" 2>/dev/null </dev/null)
+  fi
   python3 "$LOOP_DIR/loop_metrics.py" record "$LOOP_DIR" "${info:--}" \
     "program=$program" "step=${next_step:-?}" "rung=$RUNG" "base_rung=$BASE_RUNG" "model=$r_model" "effort=$r_effort" \
     "attempt=$ATTEMPT" "resumed=${resume_used:-0}" "rc=$rc" "started=$start" "ended=$(date +%s)" "secs=$elapsed" \
     "est_secs=${est_secs:-}" "est_tokens=${est_tokens:-}" "est_source=${est_src:-}" "outcome=$outcome" "continues=${k_cont:-0}" \
     "tag_rung=$BASE_RUNG" "trial_arm=${TRIAL_ARM:-off}" ${LOOP_SANDBOX_REC:+"$LOOP_SANDBOX_REC"} ${a_rec[@]+"${a_rec[@]}"} \
-    ${SKIP_REC[@]+"${SKIP_REC[@]}"} ${RET_REC[@]+"${RET_REC[@]}"} ${BRIEF_REC[@]+"${BRIEF_REC[@]}"} "$@" 2>/dev/null || true
+    ${SKIP_REC[@]+"${SKIP_REC[@]}"} ${RET_REC[@]+"${RET_REC[@]}"} ${BRIEF_REC[@]+"${BRIEF_REC[@]}"} \
+    ${TESTS_LEVEL:+"tests=$TESTS_LEVEL"} ${TESTS_FROM:+"tests_from=$TESTS_FROM"} ${g_rec[@]+"${g_rec[@]}"} "$@" 2>/dev/null || true
   [ "${REC_NOTIFY:-1}" = 0 ] || notify_after_attempt "$outcome"
+  pitfalls_after_attempt
+}
+
+# pitfalls_after_attempt (4.7 S016, FEATURES § 18.1 "The runner"): after every attempt that ends, once its metrics
+# line is recorded (parallel: after the merge, on the main tree), engine/pitfalls.py mines it (no model call) and
+# prints the rows to relay: `log<TAB>line`, `event<TAB>name<TAB>detail`, `file<TAB>path`, `msg<TAB>message`. The
+# runner logs, notifies and commits exactly the files it names (facts.md, the owner queue). The miner leaves a
+# facts.md with someone else's uncommitted change alone. An error or a run over 5 s: one `pitfalls: …; skipped`
+# line per program. LOOP_PITFALLS=off: never called.
+PIT_ERR_PROG=""; PIT_DIRTY_PROG=""
+pitfalls_after_attempt() {
+  [ "${LOOP_PITFALLS:-on}" = off ] && return 0
+  [ "$HAVE_PY" = 1 ] && [ -f "$LOOP_DIR/engine/pitfalls.py" ] || return 0
+  local out err rc=0 kind a b msg="" ; local -a files=()
+  err="$STATE_DIR/pitfalls.err"
+  out="$(cd "$REPO_ROOT" && if [ -n "$TIMEOUT_BIN" ]; then "$TIMEOUT_BIN" 60 python3 -B "$LOOP_DIR/engine/pitfalls.py" apply \
+      --runner --program "${program:-?}" --step "${next_step:-?}" --queue "$LOOP_OWNER_QUEUE" --repo "$REPO_ROOT"
+    else python3 -B "$LOOP_DIR/engine/pitfalls.py" apply --runner --program "${program:-?}" --step "${next_step:-?}" \
+      --queue "$LOOP_OWNER_QUEUE" --repo "$REPO_ROOT"; fi 2>"$err" </dev/null 6>&- 9>&-)" || rc=$?
+  if [ "$rc" != 0 ]; then
+    a="$(head -n 1 "$err" 2>/dev/null)"; a="${a#pitfalls.py: }"; [ "$rc" = 124 ] && a="no answer in 60 s"
+    [ "$PIT_ERR_PROG" = "${program:-}" ] || loop_log "pitfalls: ${a:-exit $rc}; skipped"
+    PIT_ERR_PROG="${program:-}"; rm -f "$err"; return 0
+  fi
+  rm -f "$err"
+  while IFS=$'\t' read -r kind a b; do
+    case "$kind" in
+      log) case "$a" in
+             "pitfalls: "*"; skipped") [ "$PIT_ERR_PROG" = "${program:-}" ] && continue; PIT_ERR_PROG="${program:-}" ;;
+             "pitfalls: "*) [ "$PIT_DIRTY_PROG" = "${program:-}" ] && continue; PIT_DIRTY_PROG="${program:-}" ;;
+           esac
+           loop_log "$a" ;;
+      event) notify_event "$a" "${next_step:-}" "" "$b" ;;
+      file) files+=("$a") ;;
+      msg) msg="$a" ;;
+    esac
+  done <<<"$out"
+  if [ "${#files[@]}" -gt 0 ]; then
+    runner_commit_begin "$msg" "${files[@]}"
+    if loop_commit "$msg" "${files[@]}"; then runner_commit_end
+    else loop_log "pitfalls: could not commit ${files[*]}; they stay in the working tree (the next start commits them)"; fi
+  fi
+  [ "${LOOP_NOTIFY:-off}" = on ] && NOTIFY_OQ_LINES="$(owner_queue_lines)"
+  return 0
 }
 
 # Notifications (kit 4.1, FEATURES § 7.4): with LOOP_NOTIFY=on an event goes to loop/engine/notify.py in a
@@ -1206,6 +1344,27 @@ notify_event() { # <event> [<step>] [<until epoch>] [<detail line>]
 notify_wait() { # <event> <wait seconds> <until epoch>: usage waits of 30 minutes or more only (FEATURES § 7.2)
   [ "$1" = usage_wait ] && [ "${2:-0}" -lt 1800 ] && return 0
   notify_event "$1" "${next_step:-}" "$3"
+}
+# OWNER-UX § 6d.3 (kit 4.7): once a day (engine/signin.py keeps its clock in loop/.state/signin.json and runs only
+# `claude auth status`, never a model), warn 3 days before the Claude Code sign-in expires: `sign-in expiring:` log
+# line, one committed owner-queue line and the signin_expiring event; the web banner reads the state file.
+signin_daily() {
+  [ "${SIGNIN_CHECK:-1}" = 1 ] && [ "$HAVE_PY" = 1 ] && [ -f "$LOOP_DIR/engine/signin.py" ] || return 0
+  local out what q
+  if [ -n "$TIMEOUT_BIN" ]; then out="$("$TIMEOUT_BIN" 60 python3 -B "$LOOP_DIR/engine/signin.py" daily --loop "$LOOP_DIR" --claude "$CLAUDE_BIN" --program "${program:-}" </dev/null 2>/dev/null)"
+  else out="$(python3 -B "$LOOP_DIR/engine/signin.py" daily --loop "$LOOP_DIR" --claude "$CLAUDE_BIN" --program "${program:-}" </dev/null 2>/dev/null)"; fi
+  [ -n "$out" ] || return 0
+  what="$(printf '%s\n' "$out" | sed -n '2s/^- [0-9-]* · \([^·]*\) · .*/\1/p' | sed 's/ $//')"
+  q="$(printf '%s\n' "$out" | sed -n 2p)"
+  loop_log "sign-in expiring: ${what:-Claude Code sign-in ends soon}; run claude setup-token (unattended machines) or claude, then /login"
+  if [ -n "$q" ] && ! grep -qF "$q" "$REPO_ROOT/$LOOP_OWNER_QUEUE" 2>/dev/null; then
+    runner_commit_begin "chore(loop): sign-in expiring" "$LOOP_OWNER_QUEUE"
+    if owner_queue_add "$q"; then
+      if loop_commit "chore(loop): sign-in expiring" "$LOOP_OWNER_QUEUE"; then runner_commit_end
+      else loop_log "could not commit the owner queue $LOOP_OWNER_QUEUE; it stays in the working tree"; fi
+    else runner_commit_end; loop_log "could not write the owner queue $LOOP_OWNER_QUEUE"; fi
+  fi
+  notify_event signin_expiring "" "" "$what"
 }
 owner_queue_lines() { local n; n="$(grep -c '' "$REPO_ROOT/$LOOP_OWNER_QUEUE" 2>/dev/null)" || n=0; echo "${n:-0}"; }
 # notify_after_attempt <outcome>: the attempt's own event (step done, merge conflict, verify failed), a line
@@ -1510,7 +1669,9 @@ pre_attempt_gate() {
 owner_sig() {
   local f pu=""
   [ "$GATE_KIND" = guard ] && pu="$(plan_usage_file)"
-  for f in "$STATE_DIR/controls.json" "$HOLD_FILE" "$LOOP_DIR/models.conf" "$STATE_DIR/owner_stop_after_program" "$POLICY_FILE" ${pu:+"$pu"}; do
+  local sg=()   # a stage gate wait wakes when an answer is recorded (atomic replace: a new inode) or a request lands
+  [ "$GATE_KIND" = gate ] && sg=("$STATE_DIR/gates/${SG_WAIT:-none}.json" "$STATE_DIR/gates" "$STATE_DIR/requests")
+  for f in "$STATE_DIR/controls.json" "$HOLD_FILE" "$LOOP_DIR/models.conf" "$STATE_DIR/owner_stop_after_program" "$POLICY_FILE" ${pu:+"$pu"} ${sg[@]+"${sg[@]}"}; do
     [ -e "$f" ] || { printf '%s - ' "$f"; continue; }
     stat -c '%n %i %Y %s ' "$f" 2>/dev/null || stat -f '%N %i %m %z ' "$f" 2>/dev/null
   done
@@ -1707,6 +1868,56 @@ held_up_of() {
   done
   printf '%s' "$all"
 }
+# owner_fault <step>: kit 4.7 (OWNER-UX § 6d.1): 0 = the step's last ENV_FAULT entry says `Kind: owner` (an action
+# only the owner can take) and the block machinery is on (LOOP_BLOCK_AFTER > 0); OWNER_WHAT = what the owner must do.
+# Kind transient, no Kind line, Fault scope machine, or LOOP_BLOCK_AFTER=0: 1 (the 4.2 back-off wait).
+owner_fault() {
+  local r
+  OWNER_WHAT=""
+  block_on && [ -f "$LOOP_DIR/engine/connectivity.py" ] || return 1
+  r="$(python3 -B "$LOOP_DIR/engine/connectivity.py" kind --progress "$PROGRESS_FILE" --step "$1" 2>>"$BLOCK_ERR" 6>&- 9>&-)"
+  engine_err_log
+  case "$r" in owner\ *) OWNER_WHAT="${r#owner }"; return 0 ;; esac
+  return 1
+}
+# needs_gate <step>: kit 4.7 (OWNER-UX § 6d.2): the step's `needs:` prerequisites, checked before any session.
+# 0 = unmet and the step is now blocked at once (kind needs, reason needs:<what>, the needs check as its probe;
+# nothing parked: it never ran); 1 = met, no needs, no needs.py, LOOP_BLOCK_AFTER=0 (one log line, it runs as
+# before) or the block failed. next_step and the fault state of the caller are kept.
+NEEDS_LOGGED=""; NEEDS_WAIVE=""
+needs_gate() {
+  local id="$1" r rel keep="${next_step:-}" rc
+  [ -n "$id" ] && [ "$HAVE_PY" = 1 ] && [ -f "$LOOP_DIR/engine/needs.py" ] || return 1
+  grep -m1 -- "^- \[ \] \*\*$id\*\*" "$TASKS_FILE" 2>/dev/null | grep -q 'needs:' || return 1
+  if [ "$NEEDS_WAIVE" = "$id" ]; then loop_log "needs: $id — not checked this once (the owner marked it resolved)"; NEEDS_WAIVE=""; return 1; fi
+  [ -n "$(blocked_entry_field "$id" step 2>/dev/null)" ] && return 1
+  r="$(cd "$REPO_ROOT" && python3 -B "$LOOP_DIR/engine/needs.py" unmet --tasks "$TASKS_FILE" --step "$id" \
+    --repo "$REPO_ROOT" </dev/null 2>>"$BLOCK_ERR" 6>&- 9>&-)"
+  engine_err_log
+  case "$r" in unmet\ *) r="${r#unmet }" ;; *) return 1 ;; esac
+  if ! block_on; then
+    [ "$NEEDS_LOGGED" = "$id:$r" ] || loop_log "needs: $id — unmet: $r; runs anyway (LOOP_BLOCK_AFTER=0)"
+    NEEDS_LOGGED="$id:$r"; return 1
+  fi
+  rel="${LOOP_DIR#"$REPO_ROOT"/}"; [ "$rel" = "$LOOP_DIR" ] && rel=loop
+  local sv=("$ENV_PROBE" "$ENV_PROBE_STEP" "$BLOCK_KIND" "$BLOCK_FAULT" "$BLOCK_REASON" "$BLOCK_WAITED" "${BLOCK_SCOPE:-}")
+  next_step="$id"; BLOCK_KIND=needs; BLOCK_FAULT="needs:$id"; BLOCK_REASON="needs:$r"; BLOCK_SCOPE=step; BLOCK_WAITED=0
+  ENV_PROBE="python3 -B $rel/engine/needs.py check --tasks $rel/TASKS.md --step $id"; ENV_PROBE_STEP="$id"
+  BLOCK_NOPARK=1; BLOCK_BY=""
+  block_step; rc=$?
+  BLOCK_NOPARK=0; next_step="$keep"
+  ENV_PROBE="${sv[0]}"; ENV_PROBE_STEP="${sv[1]}"; BLOCK_KIND="${sv[2]}"; BLOCK_FAULT="${sv[3]}"; BLOCK_REASON="${sv[4]}"
+  BLOCK_WAITED="${sv[5]}"; BLOCK_SCOPE="${sv[6]}"
+  return "$rc"
+}
+# owner_block [<worktree>]: block next_step at once (no wait, no clock) with kind owner_action and reason owner:<what>;
+# its re-check is the entry's probe (OWNER_PROBE first: a parallel worker's `--- probe` handoff section), without one
+# only the owner's retry now or resolve (§ 14.4). 1 = parking failed.
+owner_block() {
+  BLOCK_KIND=owner_action; BLOCK_FAULT="owner_action:$next_step"; BLOCK_REASON="owner:$OWNER_WHAT"; BLOCK_SCOPE=step
+  BLOCK_WAITED=0; ENV_PROBE="${OWNER_PROBE:-$(env_probe_of "$next_step")}"; ENV_PROBE_STEP="$next_step"
+  block_step "$@"
+}
 # block_step [<worktree>]: § 14.3 for next_step (no worker alive): park its own files, mark it blocked, commit the
 # BLOCKED entry (and the owner-queue line on its first block), log and notify. 1 = parking failed: the step is not
 # blocked, the runner keeps waiting as 4.1 (the clock stays at its limit, the next round tries again).
@@ -1726,7 +1937,7 @@ block_step() {
        [ -n "$pout" ] || pout="failed: parking.py exited $prc"
        loop_log "park failed: $id — ${pout#failed: }; not skipping ahead"; return 1 ;;
   esac
-  [ "$BLOCK_KIND" = worker ] || [ "$BLOCK_KIND" = probe ] && [ "$ENV_PROBE_STEP" = "$id" ] && probe="$ENV_PROBE"
+  case "$BLOCK_KIND" in worker|probe|owner_action|needs) [ "$ENV_PROBE_STEP" = "$id" ] && probe="$ENV_PROBE" ;; esac
   held="$(held_up_of "$id")"
   first="$(blocked_py mark --step "$id" --kind "$BLOCK_KIND" --fault "$BLOCK_FAULT" --reason "$BLOCK_REASON" \
     ${probe:+--probe "$probe"} ${BLOCK_BY:+--by "$BLOCK_BY"} --held-up "$held" --backoff-max "$(to_seconds "$ENV_BACKOFF_MAX")" \
@@ -1741,18 +1952,30 @@ block_step() {
   {
     printf '\n### %s — BLOCKED — %s\n' "$id" "$(date -u '+%Y-%m-%d %H:%M UTC')"
     if [ "$BLOCK_KIND" = owner ]; then printf -- '- Did: owner set the step aside (skip, by %s): %s\n' "${BLOCK_BY:-owner}" "$BLOCK_REASON"
+    elif [ "$BLOCK_KIND" = owner_action ]; then
+      printf -- '- Did: runner set the step aside at once: the worker reported an action only the owner can take (Kind: owner): %s\n' "${BLOCK_REASON#owner:}"
+    elif [ "$BLOCK_KIND" = needs ]; then
+      printf -- '- Did: runner set the step aside before starting it: its needs: prerequisites are missing: %s\n' "${BLOCK_REASON#needs:}"
     else printf -- '- Did: runner set the step aside after waiting %s min (LOOP_BLOCK_AFTER=%s): %s: %s\n' "$mins" "$LOOP_BLOCK_AFTER" "$BLOCK_KIND" "$BLOCK_REASON"; fi
     if [ -n "$ref" ]; then printf -- '- Parked: %s files on branch %s (%s)\n' "$n" "$ref" "$ftxt"
     elif [ -n "$wtk" ]; then printf -- '- Parked: work kept in worktree %s (branch loop/%s)\n' "$wtk" "$id"
     else printf -- '- Parked: nothing to park\n'; fi
     printf -- '- Held up: %s' "${htxt:-none}"; [ -n "$held" ] && printf ' (they depend on it)'
     if [ -n "$nxt" ]; then printf '; next: %s (skip ahead)\n' "$nxt"; else printf '; nothing else is ready; the loop waits on it\n'; fi
-    printf -- '- Handoff: the runner re-checks it after every finished step; when the check passes it runs next and its parked files come back first\n'
+    if [ "$BLOCK_KIND" = owner_action ] && [ -z "$probe" ]; then
+      printf -- '- Handoff: no probe: it runs again after the owner says retry now or mark resolved; its parked files come back first\n'
+    else printf -- '- Handoff: the runner re-checks it after every finished step; when the check passes it runs next and its parked files come back first\n'; fi
   } >>"$PROGRESS_FILE"
   oq=("loop/PROGRESS.md")
   if [ "$first" = first ]; then
     text="$(step_text "$id")"
     q="- $today · ${text:-$id} · $program $id blocked · owner: fix $BLOCK_KIND: $BLOCK_REASON, then retry now or mark resolved (or defer it) · meanwhile: steps that do not depend on it run; held up: ${htxt:-none}"
+    if [ "$BLOCK_KIND" = owner_action ]; then   # kit 4.7 (OWNER-UX § 6d.1): the action itself, and how the step returns
+      if [ -n "$probe" ]; then q="- $today · ${text:-$id} · $program $id owner action · owner: ${BLOCK_REASON#owner:} (the loop runs it again by itself once \`$probe\` passes; or retry now, mark resolved or defer it) · meanwhile: steps that do not depend on it run; held up: ${htxt:-none}"
+      else q="- $today · ${text:-$id} · $program $id owner action · owner: ${BLOCK_REASON#owner:}, then retry now or mark resolved (or defer it) · meanwhile: steps that do not depend on it run; held up: ${htxt:-none}"; fi
+    elif [ "$BLOCK_KIND" = needs ]; then   # kit 4.7 (OWNER-UX § 6d.2): what is missing and the fix commands
+      q="- $today · ${text:-$id} · $program $id needs · owner: provide ${BLOCK_REASON#needs:} (the loop runs it by itself once \`$probe\` passes; or retry now, mark resolved or defer it) · meanwhile: steps that do not depend on it run; held up: ${htxt:-none}"
+    fi
     [ -n "$ref" ] && q="$q; its work is on branch $ref"
     [ -n "$wtk" ] && q="$q; its work is in worktree $wtk (branch loop/$id)"
     if ! grep -qxF -- "$q" "$REPO_ROOT/$LOOP_OWNER_QUEUE" 2>/dev/null; then
@@ -1762,8 +1985,12 @@ block_step() {
   if loop_commit "chore(loop): blocked $id" "${oq[@]}"; then runner_commit_end
   else loop_log "could not commit the BLOCKED entry of $id; it stays in the working tree (the next start commits it)"; fi
   if [ "$BLOCK_KIND" = owner ]; then loop_log "blocked: $id — owner: $BLOCK_REASON; set aside by ${BLOCK_BY:-owner} (skip); $parked_txt"
+  elif [ "$BLOCK_KIND" = owner_action ]; then loop_log "blocked: $id — owner action: ${BLOCK_REASON#owner:}; set aside at once (Kind: owner); $parked_txt"
+  elif [ "$BLOCK_KIND" = needs ]; then loop_log "blocked: $id — needs: ${BLOCK_REASON#needs:}; set aside before any session; $parked_txt"
   else loop_log "blocked: $id — $BLOCK_KIND: $BLOCK_REASON; waited $mins min (LOOP_BLOCK_AFTER=$LOOP_BLOCK_AFTER); $parked_txt"; fi
-  notify_event blocked "$id" "" "$id $BLOCK_KIND; held up: $(printf '%s' "$held" | tr ',' '\n' | grep -c .)"
+  if [ "$BLOCK_KIND" = owner_action ] || [ "$BLOCK_KIND" = needs ]; then
+    notify_event owner_action "$id" "" "$id owner action; held up: $(printf '%s' "$held" | tr ',' '\n' | grep -c .)"
+  else notify_event blocked "$id" "" "$id $BLOCK_KIND; held up: $(printf '%s' "$held" | tr ',' '\n' | grep -c .)"; fi
   # its files are parked (or it had none): the next step takes a fresh baseline (a worktree step never had one)
   [ -n "$wtk" ] || [ "${BLOCK_NOPARK:-0}" = 1 ] || { rm -f "$BASELINE_FILE"; FORCE_RUNG=""; RESUME_SID=""; }
   env_waits=0; ENV_PROBE=""; ENV_PROBE_STEP=""; BLOCK_NOW=0; SAME_FAULT_SIG=""
@@ -1773,26 +2000,129 @@ block_step() {
 # deps.py ready --blocked <ids>, logged `skip ahead:` once per choice. None ready: BLOCK_WAIT_IDS = the blocked
 # ids and the caller waits on them (block_wait, § 14.4); a blocked step is never attempted while it is blocked.
 block_pick() {
-  local ids first held
+  local ids="" first held why=""
   SKIP_PROMPT=""; SKIP_REC=(); BLOCK_WAIT_IDS=""
-  [ -f "$BLOCKED_FILE" ] && block_on || return 0
-  ids="$(blocked_py ids)"; engine_err_log
-  [ -n "$ids" ] || { SKIP_LAST=""; return 0; }
-  first="$(deps_py ready --tasks "$TASKS_FILE" --blocked "$ids" | head -n 1)"; engine_err_log
+  if [ -f "$BLOCKED_FILE" ] && block_on; then ids="$(blocked_py ids)"; engine_err_log; fi
+  [ -n "$ids" ] || [ -n "$SG_HELD" ] || { SKIP_LAST=""; return 0; }
+  # kit 4.7 (OWNER-UX § 6.4.3): open `continue` stage gates hold their steps the way blocked steps do
+  first="$(deps_py ready --tasks "$TASKS_FILE" ${ids:+--blocked "$ids"} ${SG_HELD:+--held "$SG_HELD"} | head -n 1)"; engine_err_log
   if [ -n "$first" ]; then
     [ "$first" = "$next_step" ] && return 0
-    held="$(held_up_of ${ids//,/ })"
-    if [ "$SKIP_LAST" != "$first:$ids" ]; then
-      loop_log "skip ahead: $first (${ids//,/, } blocked; held up: $([ -n "$held" ] && echo "${held//,/, }" || echo none))"
-      notify_event skip_ahead "$first" "" "$first; blocked: $ids; held up: $(printf '%s' "$held" | tr ',' '\n' | grep -c .)"
-      SKIP_LAST="$first:$ids"
+    if [ -n "$ids" ]; then
+      held="$(held_up_of ${ids//,/ })"
+      if [ "$SKIP_LAST" != "$first:$ids" ]; then
+        loop_log "skip ahead: $first (${ids//,/, } blocked; held up: $([ -n "$held" ] && echo "${held//,/, }" || echo none))"
+        notify_event skip_ahead "$first" "" "$first; blocked: $ids; held up: $(printf '%s' "$held" | tr ',' '\n' | grep -c .)"
+        SKIP_LAST="$first:$ids"
+      fi
+      why="steps ${ids//,/, } are set aside (blocked) and are not yours"
+    fi
+    if [ -n "$SG_HELD" ]; then
+      if [ "$SG_HELD_LAST" != "$first:$SG_HELD:$SG_STEPS" ]; then
+        loop_log "gate held: ${SG_STEPS//,/, } wait for ${SG_HELD//,/, } (continue); next: $first"
+        SG_HELD_LAST="$first:$SG_HELD:$SG_STEPS"
+      fi
+      why="${why:+$why; }steps ${SG_STEPS//,/, } wait for answers at stage gate ${SG_HELD//,/, } and are not yours"
     fi
     next_step="$first"
-    SKIP_PROMPT="$(printf '\n\nSkip-ahead: this session does step %s; steps %s are set aside (blocked) and are not yours.\n' "$first" "${ids//,/, }")"
+    SKIP_PROMPT="$(printf '\n\nSkip-ahead: this session does step %s; %s.\n' "$first" "$why")"
     SKIP_REC=("skip_ahead=1" "blocked_by=$ids")
     return 0
   fi
-  BLOCK_WAIT_IDS="$ids"; SKIP_LAST=""
+  [ -n "$ids" ] && BLOCK_WAIT_IDS="$ids"
+  SKIP_LAST=""
+  return 0
+}
+
+# ---- stage gates (kit 4.7, OWNER-UX § 6) -----------------------------------------------------
+# A gate step ({gate}) never starts a worker session. At each check point the runner asks loop/engine/gates.py
+# `check` what to do: apply answers (or the recommended ones at the default time), open a gate it reached, hold the
+# steps an open `continue` gate holds (SG_HELD, SG_STEPS: deps/schedule --held, the skip-ahead clause), or wait
+# (wait kind `gate`). A program without a gate step never calls python here (sg_on fails on the grep).
+SG_HELD=""; SG_STEPS=""; SG_WAIT=""; SG_UNTIL=0; SG_SIG=""; SG_HELD_LAST=""; SG_NEXT_CHECK=0; SG_GO=1
+sg_on() {
+  [ -f "$TASKS_FILE" ] && grep -qE '^- \[.\] \*\*S[0-9a-z]+\*\*.*\{([^}]* )?gate( [^}]*)?\}' "$TASKS_FILE" || return 1
+  [ "$HAVE_PY" = 1 ] && [ -f "$LOOP_DIR/engine/gates.py" ] && [ -f "$LOOP_DIR/engine/deps.py" ]
+}
+sg_is_gate() { [ -n "$1" ] && grep -E "^- \[.\] \*\*$1\*\*" "$TASKS_FILE" | head -n 1 | grep -qE '\{([^}]* )?gate( [^}]*)?\}'; }
+gates_py() { python3 -B "$LOOP_DIR/engine/gates.py" "$1" --tasks "$TASKS_FILE" --state-dir "$STATE_DIR" "${@:2}" 2>>"$BLOCK_ERR" 6>&- 9>&- </dev/null; }
+# stage_gate_check <serial|parallel> [<running ids>]: 0 = go on (SG_HELD / SG_STEPS set while `continue` gates
+# hold steps); 1 = wait at a gate (SG_WAIT, SG_UNTIL: the caller runs stage_gate_wait, no attempt starts).
+stage_gate_check() {
+  local mode="$1" running="${2:-}" bl="" out act id a b c d w q n=0 again line lines=()
+  SG_HELD=""; SG_STEPS=""; SG_WAIT=""; SG_UNTIL=0
+  sg_on || { SG_HELD_LAST=""; return 0; }
+  if [ -f "$BLOCKED_FILE" ] && block_on; then bl="$(blocked_py ids)"; fi
+  while [ "$n" -lt 8 ]; do
+    n=$((n + 1)); again=0; SG_HELD=""; SG_STEPS=""; SG_WAIT=""; SG_UNTIL=0
+    out="$(gates_py check --mode "$mode" --strategy "$LOOP_GATE_STRATEGY" --timeout "$LOOP_GATE_TIMEOUT" \
+      --queue "$REPO_ROOT/$LOOP_OWNER_QUEUE" ${bl:+--blocked "$bl"} ${running:+--running "$running"})"
+    engine_err_log
+    mapfile -t lines <<<"$out"
+    for line in "${lines[@]}"; do
+      IFS=$'\t' read -r act id a b c d <<<"$line"
+      case "$act" in
+        apply) stage_gate_apply "$id" "$a" "$b" "$c"; again=1 ;;
+        open)   # open <id> <questions> <default_at|0> <strategy> <affects>
+          case "$c" in
+            continue|wait) w="$c" ;;
+            *) w="$c; default at $(until_hm "$b") UTC" ;;
+          esac
+          q="questions"; [ "$a" = 1 ] && q="question"
+          loop_log "gate open: $id — $a $q ($w); affects ${d//,/, }"
+          notify_event gate_open "$id" "${b#0}" "$a $q"
+          runner_commit_begin "chore(loop): gate $id open" "$LOOP_OWNER_QUEUE"
+          if loop_commit "chore(loop): gate $id open" "$LOOP_OWNER_QUEUE"; then runner_commit_end
+          else runner_commit_end; loop_log "gate $id: could not commit the owner-queue line; it stays in the working tree"; fi ;;
+        idle) loop_log "gate $id: nothing else to run; default at $(utc_of "$a")" ;;
+        held) SG_HELD="$id"; SG_STEPS="$a" ;;
+        wait) SG_WAIT="$id"; SG_UNTIL="${a:-0}" ;;
+      esac
+    done
+    [ "$again" = 1 ] || break   # answers applied: check again (the next gate, the next step)
+  done
+  [ -n "$SG_HELD" ] || SG_HELD_LAST=""
+  [ -z "$SG_WAIT" ]
+}
+# stage_gate_apply <id> <answered|default|amended> <answers text> <by | the timeout for a default>: write the answers (gates.py apply), commit
+# them as the runner, log the `gate answered:` / `gate default taken:` line.
+stage_gate_apply() {
+  local id="$1" how="$2" txt="$3" by="$4" msg dflt="" q=""
+  case "$how" in
+    default) msg="chore(loop): gate $id default taken"; dflt="--default"; q="$LOOP_OWNER_QUEUE" ;;
+    amended) msg="chore(loop): gate $id amended" ;;
+    *) msg="chore(loop): gate $id answered" ;;
+  esac
+  runner_commit_begin "$msg" "loop/TASKS.md" "loop/PROGRESS.md" ${q:+"$q"}
+  if ! gates_py apply --step "$id" $dflt --queue "$REPO_ROOT/$LOOP_OWNER_QUEUE" --metrics "$LOOP_DIR/metrics.jsonl" >/dev/null; then
+    engine_err_log; runner_commit_end
+    loop_log "gate $id: applying the answers failed; tried again at the next check"
+    return 1
+  fi
+  if loop_commit "$msg" "loop/TASKS.md" "loop/PROGRESS.md" ${q:+"$q"}; then runner_commit_end
+  else loop_log "gate $id: could not commit the answers; they stay in the working tree (the next start commits them)"; fi
+  if [ "$how" = default ]; then
+    loop_log "gate default taken: $id — after $by; $txt"
+    notify_event gate_default "$id" "" "$txt"
+  else
+    loop_log "gate answered: $id — $txt (by $by)"
+  fi
+  [ "$SG_SIG" = "" ] || { SG_SIG=""; wait_state_clear; }
+  SG_HELD_LAST=""
+  return 0
+}
+# stage_gate_wait: one wait round (at most 15 s; gate_wait: stop flag, signal, default time, an answer recorded)
+stage_gate_wait() {
+  local r="waiting for answers to stage gate $SG_WAIT"
+  if [ "$SG_SIG" != "$SG_WAIT:$SG_UNTIL" ]; then
+    if [ "${SG_UNTIL:-0}" -gt 0 ]; then loop_log "stage gate $SG_WAIT: $r, default at $(utc_of "$SG_UNTIL")"
+    else loop_log "stage gate $SG_WAIT: $r"; fi
+    SG_SIG="$SG_WAIT:$SG_UNTIL"
+  fi
+  wait_state_set gate "${SG_UNTIL:-0}" "$r"
+  GATE_KIND=gate; GATE_UNTIL="${SG_UNTIL:-0}"
+  gate_wait
+  GATE_KIND=""
   return 0
 }
 # in_file_order <comma ids>: those ids in loop/TASKS.md order, space-separated (ids not in the file are dropped)
@@ -1856,6 +2186,15 @@ block_recheck() {
         if [ -n "$a" ] && python3 -B "$LOOP_DIR/engine/agents/cli.py" check --agent "$a" </dev/null >/dev/null 2>&1 6>&- 9>&-; then why="agent available"
         else detail="${a:-agent} unavailable"; fi ;;
       owner) if [ -n "$RETRY_OWNER" ] && [ "$RETRY_OWNER" = "$id" ]; then why="owner retry now"; else detail="set aside by the owner"; fi ;;
+      owner_action)   # kit 4.7 (OWNER-UX § 6d.1): the entry's probe; without one only the owner's retry now
+        if [ -n "$probe" ]; then
+          (cd "$REPO_ROOT" && ${TIMEOUT_BIN:+"$TIMEOUT_BIN" 60} bash -c "$probe") </dev/null >/dev/null 2>&1 6>&- 9>&-; prc=$?
+          if [ "$prc" -eq 0 ]; then why="probe passed"; else detail="waits for the owner; probe $probe exited $prc"; fi
+        elif [ -n "$RETRY_OWNER" ] && [ "$RETRY_OWNER" = "$id" ]; then why="owner retry now"
+        else detail="waits for the owner: $(blocked_entry_field "$id" reason | sed 's/^owner://')"; fi ;;
+      needs)   # kit 4.7 (OWNER-UX § 6d.2): the needs check is its probe (retry now runs it too; resolve skips it once)
+        if [ -n "$probe" ] && (cd "$REPO_ROOT" && ${TIMEOUT_BIN:+"$TIMEOUT_BIN" 60} bash -c "$probe") </dev/null >/dev/null 2>&1 6>&- 9>&-; then why="needs met"
+        else detail="needs still missing: $(blocked_entry_field "$id" reason | sed 's/^needs://')"; fi ;;
       *) why="the step gets another try" ;;
     esac
     if [ -n "$why" ]; then block_unblock "$id" "$why"
@@ -1892,6 +2231,7 @@ block_wait() {
   held="$(held_up_of ${ids//,/ })"; n="$(printf '%s' "$held" | tr ',' '\n' | grep -c .)"
   wait_state_set blocked "$until" "waiting on blocked ${ids//,/, }"
   loop_log "waiting on blocked: ${ids//,/, } (held up: $n); next check in $(( (secs + 59) / 60 )) min (until $(until_hm "$until") UTC)"
+  owner_waiting "$ids"
   if [ "$BLOCK_WAITING" = 0 ]; then
     BLOCK_WAITING=1
     notify_event waiting_blocked "${ids%%,*}" "$until" "${ids//,/ }; held up: $n"
@@ -1913,6 +2253,19 @@ block_wait() {
     sleep "$nap"
   done
   wait_state_clear
+  return 0
+}
+# owner_waiting <comma ids>: kit 4.7 (OWNER-UX § 6d.1): when nothing else can run and steps wait for an owner action,
+# one line per change of the list: `waiting for owner: <id> (<what>), …` (the hold and the probes go on as § 14.4)
+OWNER_WAIT_LAST=""
+owner_waiting() {
+  local id r txt=""
+  for id in ${1//,/ }; do
+    [ "$(blocked_entry_field "$id" kind)" = owner_action ] || continue
+    r="$(blocked_entry_field "$id" reason)"; txt="${txt:+$txt, }$id (${r#owner:})"
+  done
+  [ -n "$txt" ] && [ "$txt" != "$OWNER_WAIT_LAST" ] && loop_log "waiting for owner: $txt"
+  OWNER_WAIT_LAST="$txt"
   return 0
 }
 # block_unpark: at the start of every attempt (after baseline_ensure, before write_resume_note), the step's parked
@@ -2258,7 +2611,9 @@ par_running() { # [<worker to leave out>]: the running steps, comma-separated
 par_ready() { # <slots>: the ready steps up to the first barrier, one id per line (none: a barrier or nothing is next)
   local bl=""   # kit 4.2 (§ 14.5): blocked steps and the steps they hold up are never ready (no log call here: stdout = ids)
   block_on && [ -f "$BLOCKED_FILE" ] && bl="$(blocked_py ids)"
-  par_engine schedule ready --tasks "$TASKS_FILE" --running "$(par_running)" ${bl:+--blocked "$bl"} --slots "$1" --json 2>/dev/null | python3 -c '
+  # kit 4.7 (OWNER-UX § 6.4): open `continue` stage gates hold their steps (--held); a gate is never dispatched
+  par_engine schedule ready --tasks "$TASKS_FILE" --running "$(par_running)" ${bl:+--blocked "$bl"} ${SG_HELD:+--held "$SG_HELD"} \
+    --slots "$(( $1 < 8 ? 8 : $1 ))" --json 2>/dev/null | python3 -c '
 import json, sys
 try:
     o = json.load(sys.stdin)
@@ -2267,7 +2622,8 @@ except ValueError:
 for s in o.get("steps") or []:
     if s.get("kind") == "barrier":
         break
-    print(s["id"])'
+    if s.get("kind") != "gate":
+        print(s["id"])' | head -n "$1"
 }
 # par_keep: the steps whose worktree stays through recovery and is reused at dispatch (§ 14.3, § 14.5): blocked ones,
 # the one whose block clock runs, the ones released from it and the returning ones (unblocked, not yet dispatched).
@@ -2320,10 +2676,12 @@ par_clock() {
   next_step="$sv"
   return 0
 }
-par_wanted() { # parallel mode applies now: LOOP_PARALLEL > 1, the engine is installed and a par step is ready
+par_mode() { # LOOP_PARALLEL > 1 and the engine is installed
   case "$LOOP_PARALLEL" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$LOOP_PARALLEL" -gt 1 ] && [ "$HAVE_PY" = 1 ] && [ -f "$LOOP_DIR/engine/schedule.py" ] && [ -f "$LOOP_DIR/engine/worktrees.py" ] \
-    && [ -n "$(par_ready 1)" ]
+  [ "$LOOP_PARALLEL" -gt 1 ] && [ "$HAVE_PY" = 1 ] && [ -f "$LOOP_DIR/engine/schedule.py" ] && [ -f "$LOOP_DIR/engine/worktrees.py" ]
+}
+par_wanted() { # parallel mode applies now: par_mode and a par step is ready
+  par_mode && [ -n "$(par_ready 1)" ]
 }
 par_current() { # loop/.state/current names the oldest running step (3.x readers); none running: removed
   local w best="" bs=0 s
@@ -2358,6 +2716,7 @@ par_dispatch() { # <step id>: start the step on the lowest free worker id, in it
   raw="$(mktemp "${TMPDIR:-/tmp}/claude-loop-iter.XXXXXX")"
   mkdir -p "$WORKERS_DIR"; par_files_rm "$WORKERS_DIR/$w"
   local wsfx0="$WSFX"; WSFX=" · worker=$w"; brief_prepare; WSFX="$wsfx0"   # kit 4.2 (§ 15.2): the worktree gets the stale report
+  tests_prepare   # kit 4.7 (OWNER-UX § 6n): the step's tests level, in the prompt and the environment
   if [ -f "$STATE_DIR/brief-stale" ]; then mkdir -p "$wt/loop/.state" && cp -f "$STATE_DIR/brief-stale" "$wt/loop/.state/brief-stale"
   else rm -f "$wt/loop/.state/brief-stale"; fi
   start=$(date +%s)
@@ -2365,10 +2724,12 @@ par_dispatch() { # <step id>: start the step on the lowest free worker id, in it
     "$program" "$next_step" "$RUNG" "$BASE_RUNG" "$ATTEMPT" "$start" "$est_secs" "$est_tokens" "$est_src" "$(boot_id)" "$PLANNED_RUNG" \
     "$TRIAL_ARM" "$w" "$wt" "$LOOP_PARALLEL" "$iteration" "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" "$ret" >"$WORKERS_DIR/$w"
   [ "${#BRIEF_REC[@]}" -gt 0 ] && echo "${BRIEF_REC[0]}" >>"$WORKERS_DIR/$w"
+  printf 'tests=%s\ntests_from=%s\n' "$TESTS_LEVEL" "$TESTS_FROM" >>"$WORKERS_DIR/$w"
   loop_log "dispatch: $next_step → $w ($RUNG)"
   loop_log "--- iteration $iteration [$program]: step $next_step ($(unchecked_in "$TASKS_FILE") unchecked) on $RUNG, attempt $ATTEMPT --- · worker=$w"
   ( cd "$wt" || exit 1
     CUR_FILE="$WORKERS_DIR/$w"; TURN_STATE="$WORKERS_DIR/$w.turn"; KILL_REASON_FILE="$WORKERS_DIR/$w.kill"; WSFX=" · worker=$w"
+    GUARD_STATE="$STATE_DIR/guard-$w.json"
     PAR_ENV=("LOOP_PARALLEL_WORKER=1" "LOOP_STEP_ID=$next_step" "LOOP_WORKTREE=$wt")
     PAR_PROMPT="$(printf '\n\n## Parallel mode: this session\n\nYou are parallel worker %s. Your step is step %s (not the first unchecked step). Your working directory is the git worktree %s on branch loop/%s. Follow the "Parallel mode" section above: commit your code there, never edit loop/TASKS.md or loop/PROGRESS.md, and finish with the handoff file loop/.state/handoff/%s.md.\n' \
       "$w" "$next_step" "$wt" "$next_step" "$next_step")"
@@ -2512,8 +2873,10 @@ par_finish() { # <worker id>: its session ended; record the attempt, merge and a
   wt="$(kv worktree "$f")"; it="$(kv iteration "$f")"; par="$(kv parallel "$f")"; out="$(kv out "$f")"
   rc="$(cat "$f.rc" 2>/dev/null)"; case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
   resume_used=0; elapsed=$(( $(date +%s) - start )); WSFX=" · worker=$w"; MERGE_SECS=""; PAR_PROBE=""
+  local GUARD_STATE="$STATE_DIR/guard-$w.json"   # the worker's loop guard state (FEATURES § 18.2), read by record_attempt
   RET_REC=(); [ -n "$(kv returned "$f")" ] && RET_REC=("returned=1" "blocked_secs=$(kv returned "$f")" "unparked=0")
   BRIEF_REC=(); [ -n "$(kv brief "$f")" ] && BRIEF_REC=("brief=$(kv brief "$f")")
+  TESTS_LEVEL="$(kv tests "$f")"; TESTS_FROM="$(kv tests_from "$f")"   # kit 4.7 (§ 6n.1): the metrics fields
   txt="$out.txt"; info="$out.info"
   kill_reason="$(head -n 1 "$f.kill" 2>/dev/null)"
   python3 "$LOOP_DIR/loop_metrics.py" extract "$out" "$txt" "$info" 2>/dev/null || { cp "$out" "$txt" 2>/dev/null; : >"$info"; }
@@ -2567,6 +2930,12 @@ par_finish() { # <worker id>: its session ended; record the attempt, merge and a
         # kit 4.2 (§ 14.5): a step-scope fault (connectivity.py scope, the connection check first) runs the step's
         # block clock during the dispatch hold (par_clock); its worktree stays (par_keep). One clock at a time.
         hold=60; BLOCK_SCOPE=machine
+        if owner_fault "$next_step" && OWNER_PROBE="$PAR_PROBE" owner_block "loop/.worktrees/$next_step"; then
+          # kit 4.7 (OWNER-UX § 6d.1): an owner action sets the step aside at once, its worktree stays (par_keep),
+          # dispatch goes on with the steps that do not depend on it
+          [ "$PAR_CLK" = "$next_step" ] && PAR_CLK=""
+          record_attempt env_fault "env_kind=owner_action" "worker=$w" "parallel=$par" "worktree=1" "fault_scope=step" "block_secs=0"
+        else
         if [ -z "$PAR_CLK" ] || [ "$PAR_CLK" = "$next_step" ]; then
           ENV_PROBE="${PAR_PROBE:-$(env_probe_of "$next_step")}"; ENV_PROBE_STEP="$next_step"
           if block_wait_start worker "worker reported LOOP_ENV_FAULT, see the handoff"; then
@@ -2582,7 +2951,8 @@ par_finish() { # <worker id>: its session ended; record the attempt, merge and a
         block_env_rec
         record_attempt env_fault "env_kind=worker" "worker=$w" "parallel=$par" "worktree=1" ${ENV_REC[@]+"${ENV_REC[@]}"}
         [ "$PAR_HOLD_UNTIL" -lt $(( $(date +%s) + hold )) ] && PAR_HOLD_UNTIL=$(( $(date +%s) + hold ))
-        loop_log "environment fault (worker: worker reported LOOP_ENV_FAULT, see the handoff); no new dispatch for $([ "$hold" -ge 60 ] && echo "1 min" || echo "$hold s"), then retrying step $next_step.$WSFX" ;;
+        loop_log "environment fault (worker: worker reported LOOP_ENV_FAULT, see the handoff); no new dispatch for $([ "$hold" -ge 60 ] && echo "1 min" || echo "$hold s"), then retrying step $next_step.$WSFX"
+        fi ;;
       waiting:*)
         record_attempt waiting "worker=$w" "parallel=$par" "worktree=1"
         waits=$((waits + 1)); attempt_put "$program" "$next_step" "$cnt" "$last" "$noprog" "$waits" "$conts"
@@ -2638,7 +3008,16 @@ par_run() { # dispatch ready steps while slots are free; return when no worker r
       free=$(( ${LOOP_PARALLEL:-1} - $(par_count) ))
       if [ "${POL_MAX:-0}" -gt 0 ] && [ "$POL_MAX" -lt "${LOOP_PARALLEL:-1}" ]; then free=$(( POL_MAX - $(par_count) )); fi
       if [ "$free" -gt 0 ] && pre_attempt_gate; then
-        for id in $(par_order "$free"); do par_dispatch "$id" || break; done
+        # kit 4.7 (OWNER-UX § 6.4): stage gates between dispatches (after a finished worker, else every 5 s)
+        if [ "$fin" = 1 ] || [ "$now" -ge "$SG_NEXT_CHECK" ]; then
+          SG_GO=0; stage_gate_check parallel "$(par_running)" && SG_GO=1; SG_NEXT_CHECK=$((now + 5))
+        fi
+        if [ "$SG_GO" = 1 ]; then
+          for id in $(par_order "$free"); do
+            needs_gate "$id" && continue   # kit 4.7 (OWNER-UX § 6d.2): unmet needs: blocked before any session
+            par_dispatch "$id" || break
+          done
+        fi
       fi
     fi
     if [ -z "$PAR_WIDS" ]; then
@@ -2712,10 +3091,16 @@ while :; do
   fi
   if [ -n "$GATE_SIG" ]; then GATE_SIG=""; wait_state_clear; fi
   # Parallel steps (kit 4.1): only above LOOP_PARALLEL=1, only while a `par`/`after:` step is ready
-  SKIP_PROMPT=""; SKIP_REC=(); RET_REC=(); BRIEF_PROMPT=""; BRIEF_ENV=(); BRIEF_REC=()
+  SKIP_PROMPT=""; SKIP_REC=(); RET_REC=(); BRIEF_PROMPT=""; BRIEF_ENV=(); BRIEF_REC=(); TESTS_LEVEL=""; TESTS_FROM=""
   # kit 4.2 (§ 14.4): re-check blocked steps — all at runner start and after a finished step, else the due ones
   problem_actions   # kit 4.2 (§ 14.7): the owner's retry-now, resolve and skip, handed over by apply_owner_requests
   block_recheck "$BLOCK_RECHECK"; BLOCK_RECHECK=due
+  signin_daily      # kit 4.7 (OWNER-UX § 6d.3): at most once a day
+  # kit 4.7 (OWNER-UX § 6.4): stage gates — apply answers and defaults, open a gate the loop reached, wait at one
+  sg_mode=serial; par_mode && sg_mode=parallel
+  if ! stage_gate_check "$sg_mode"; then slot_release; stage_gate_wait; continue; fi
+  if [ -n "$SG_SIG" ]; then SG_SIG=""; wait_state_clear; fi
+  SG_NEXT_CHECK=0
   if par_wanted; then par_run; slot_release; BLOCK_RECHECK=all; stop_check; continue; fi
   iteration=$((iteration + 1))
 
@@ -2727,6 +3112,18 @@ while :; do
     block_wait "$BLOCK_WAIT_IDS"
     continue
   fi
+  if sg_is_gate "$next_step"; then   # kit 4.7: a stage gate never gets a worker session
+    slot_release; iteration=$((iteration - 1))
+    if [ "$SG_SIG" != "stuck:$next_step" ]; then
+      loop_log "stage gate $next_step is next but cannot be opened (needs python3 and loop/engine/gates.py; see the lines above); waiting"
+      SG_SIG="stuck:$next_step"
+    fi
+    wait_state_set gate 0 "stage gate $next_step cannot be opened"
+    GATE_KIND=gate; GATE_UNTIL=0; gate_wait; GATE_KIND=""
+    continue
+  fi
+  # kit 4.7 (OWNER-UX § 6d.2): unmet `needs:` prerequisites block the step before any session (skip ahead)
+  if needs_gate "$next_step"; then slot_release; iteration=$((iteration - 1)); BLOCK_RECHECK=due; continue; fi
   BLOCK_WAITING=0
   choose_rung
   resume_used=0
@@ -2771,9 +3168,11 @@ while :; do
   write_resume_note; KILL_NOTE_STEP=""
   rm -f "$KILL_FILE" "$KILL_REASON_FILE"   # an owner kill left for an earlier attempt never hits this one
   brief_prepare   # kit 4.2 (§ 15.3): the stale check, prompt paragraph and environment of a program with a brief
+  tests_prepare   # kit 4.7 (OWNER-UX § 6n): the step's tests level, in the prompt and the environment
   start=$(date +%s)
   printf 'program=%s\nstep=%s\nrung=%s\nbase_rung=%s\nattempt=%s\nresumed=%s\nstarted=%s\nest_secs=%s\nest_tokens=%s\nest_source=%s\nboot_id=%s\nplanned_rung=%s\ntrial_arm=%s\n' \
     "$program" "$next_step" "$RUNG" "$BASE_RUNG" "$ATTEMPT" "$resume_used" "$start" "$est_secs" "$est_tokens" "$est_src" "$(boot_id)" "$PLANNED_RUNG" "$TRIAL_ARM" >"$STATE_DIR/current"
+  printf 'tests=%s\ntests_from=%s\n' "$TESTS_LEVEL" "$TESTS_FROM" >>"$STATE_DIR/current"   # kit 4.7 (§ 6n, § 6n.1)
   case "$RUNG" in *:*) echo "agent=${RUNG%%:*}" >>"$STATE_DIR/current" ;; esac
   [ -n "$SKIP_PROMPT" ] && printf 'skip_ahead=1\nblocked=%s\n' "${SKIP_REC[1]#blocked_by=}" >>"$STATE_DIR/current"
   ladder_note=""; [ "$LOOP_MODEL_SELECTION" = "1" ] && ladder_note=" on $RUNG, attempt $ATTEMPT${resume:+, resumed}"
@@ -2969,6 +3368,13 @@ while :; do
     notify_after_attempt env_fault
     FORCE_RUNG="$RUNG"; [ "$FALLBACK_ATTEMPT" = 1 ] && FORCE_RUNG=""
     iteration=$((iteration - 1))
+    # kit 4.7 (OWNER-UX § 6d.1): `Kind: owner` in the worker's entry sets the step aside at once (no back-off wait,
+    # no block clock): parked, its dependents held up, the next ready step runs. Parking failed: the 4.2 wait below.
+    if [ "$ENV_KIND" = worker ] && owner_fault "$next_step" && owner_block; then
+      REC_NOTIFY=0 record_attempt "env_fault" "env_kind=owner_action" "fault_scope=step" "block_secs=0" "ended=$env_ended"
+      rm -f "$out" "$txt" "$info"
+      continue
+    fi
     env_fault_wait "$ENV_KIND" "$ENV_DETAIL"
     block_env_rec
     REC_NOTIFY=0 record_attempt "env_fault" "env_kind=$ENV_KIND" ${ENV_REC[@]+"${ENV_REC[@]}"} "ended=$env_ended"

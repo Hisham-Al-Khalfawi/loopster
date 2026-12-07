@@ -5,7 +5,11 @@ One line per check, `ok`, `warn` or `FAIL`, and for every `warn`/`FAIL` a `fix:`
 Exit 0 when there is no `FAIL`, 1 otherwise. `--json` prints the same as a list of
 {check, status, detail, fix}.
 
-Usage: doctor.py [--json] [--repo <path> …] [--os linux|macos|windows]
+Usage: doctor.py [--json] [--repo <path> …] [--os linux|macos|windows] [--needs <a,b,…>]
+
+--needs runs only the checks of those step prerequisites (the `needs:` tag word, OWNER-UX § 6d.2; engine/needs.py):
+one line `need <item>` each, with the per-OS install or fix command; the `loop-program` skill runs it before handing
+a program off. Relative `file:` items are read from the first --repo (else the current folder).
 
 Platforms checked: each `--repo`, the current folder's git top level, and the loop folders under
 LOOP_WEB_ROOTS. The signed-in check never calls a model: it asks `claude auth status` only when
@@ -32,6 +36,7 @@ for _p in (str(HERE), str(HERE.parent)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 import common  # noqa: E402
+import signin  # noqa: E402
 
 OK, WARN, FAIL = "ok", "warn", "FAIL"
 MIN_GIT = (2, 25)
@@ -100,6 +105,7 @@ class Env:
         self.environ = dict(os.environ if environ is None else environ)
         self.which = shutil.which
         self.run = _run
+        self.now = time.time
         self.bind = _bind
         self.kit_server = _kit_server
         self.disk_free_mb = _disk_free_mb
@@ -251,6 +257,7 @@ class Doctor:
         rc, helptext = e.run([claude, "--help"])
         if rc == 0 and re.search(r"^\s+auth\b", helptext, re.M):
             rc, out = e.run([claude, "auth", "status"])
+            self.auth_text = out
             low = out.lower()
             if rc == 0 and "not logged in" not in low and "not signed in" not in low:
                 return True, "claude auth status"
@@ -284,8 +291,15 @@ class Doctor:
                      "claude update")
         else:
             self.add("claude code", OK, f"Claude Code {vstr(v)}")
+        self.auth_text = ""
         ok, how = self.signed_in(claude)
-        if ok:
+        # OWNER-UX § 6d.3 (4.7 S007): warn 3 days before the sign-in expires (when `claude auth status` says when)
+        exp = signin.assess(signin.parse_expiry(self.auth_text, int(e.now())), int(e.now())) if ok else None
+        if exp and exp["status"] in ("expiring", "expired"):
+            self.add("claude sign-in", WARN, exp["detail"], signin.FIX)
+        elif exp and exp["status"] == "ok":
+            self.add("claude sign-in", OK, f"signed in ({how}); {exp['detail'][len('Claude Code sign-in '):]}")
+        elif ok:
             self.add("claude sign-in", OK, f"signed in ({how})")
         else:
             self.add("claude sign-in", FAIL, f"not signed in ({how})", "run `claude`, then /login")
@@ -633,7 +647,16 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--repo", action="append", default=[], help="a platform to check (repeatable)")
     ap.add_argument("--os", choices=("linux", "macos", "windows"), help=argparse.SUPPRESS)
+    ap.add_argument("--needs", help="check only these step prerequisites (comma-separated `needs:` items)")
     a = ap.parse_args(argv)
+    if a.needs is not None:
+        import needs
+        m = needs.Machine(os_name=a.os, repo=(a.repo or ["."])[0])
+        results = [{"check": "need " + r["need"], "status": {True: OK, False: FAIL, None: WARN}[r["ok"]],
+                    "detail": r["detail"], "fix": r["fix"] if r["ok"] is not True else None}
+                   for r in needs.check(needs.parse(a.needs), m)]
+        print(json.dumps(results, indent=1) if a.json else render(results))
+        return exit_code(results)
     env = Env(os_name=a.os)
     env.platforms = discover(env, a.repo)
     results = Doctor(env).run_all()

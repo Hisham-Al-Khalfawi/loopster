@@ -21,7 +21,7 @@
 }
 :root[data-theme="light"] { color-scheme: light; }
 /* View menu, part 2 (OWNER-UX § 5; view.js sets the attributes before the first paint). */
-:root { --st-done: #2da44e; --st-run: #008b8b; --st-retry: #e3b300; --st-halt: #c13067; } /* § 6l; view.js overrides */
+:root { --st-done: #2da44e; --st-run: #008080; --st-retry: #e3b300; --st-halt: #c13067; } /* § 6l; view.js overrides */
 :root[data-palette="cb"] { /* colour-blind safe: Okabe–Ito */
   --chart-1: #0072b2; --chart-2: #e69f00; --chart-3: #009e73; --chart-4: #d55e00;
   --chart-5: #56b4e9; --chart-6: #cc79a7; --chart-7: #f0e442; --chart-8: #1a1d21;
@@ -395,9 +395,12 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 .tog {
   font: inherit; width: 18px; background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0;
 }
-/* § 6l: the expand/collapse triangle of a phase, topic or parent step, 1.5x larger (at least 14 px) in a 24 px area */
-.tree .tog { font-size: max(14px, 1.5em); line-height: 1; width: 24px; height: 24px; vertical-align: middle;
-  display: inline-flex; align-items: center; justify-content: center; }
+/* § 6l: the expand/collapse triangle of a phase, topic or parent step: twice the 4.5 size (3em, at
+   least 28 px) in a 32 px click area; the glyph overflows the area's height so the row grows little. The fallback
+   step-pick "·" keeps the old size. */
+.tree .tog { font-size: max(28px, 3em); line-height: 1; width: 32px; height: 32px; vertical-align: middle;
+  display: inline-flex; align-items: center; justify-content: center; overflow: visible; }
+.tree .tog.step-pick { font-size: max(14px, 1.5em); width: 24px; height: 24px; }
 .tree .tog.sd-done { color: var(--st-done); } .tree .tog.sd-run { color: var(--st-run); }
 .tree .tog.sd-retry { color: var(--st-retry); } .tree .tog.sd-halt { color: var(--st-halt); }
 .tree .tog.sd-todo { color: var(--muted); }
@@ -629,6 +632,7 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 .badge.src-policy { color: var(--run); border-color: var(--run); }
 .ctl-state { margin: 4px 0 8px; }
 .ctl-err { margin: 4px 0; color: var(--bad); }
+.ctl-amber { margin: 4px 0; color: var(--warn); }   /* OWNER-UX § 6n: "tests reduced" */
 .ctl-table tr.ctl-group th { text-align: left; background: var(--surface); padding-top: 8px; }
 .ctl-table td.ctl-val { overflow-wrap: anywhere; max-width: 28em; }
 /* Runner panel and dialogs (S023, CONTROLS § 10.2 item 1, § 10.4) */
@@ -684,6 +688,11 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 .ctl-formbar { position: sticky; bottom: 0; background: var(--bg); padding: 6px 0; align-items: center; }
 .ctl-rung { margin-left: 6px; }
 .ctl-ovr { margin-left: 6px; }
+/* OWNER-UX § 6n.1 (4.7 S008c): a step's tests level when it differs from the project default; amber for fast/off */
+.tests-badge { margin-left: 6px; font-size: .8em; }
+.tests-badge.tests-amber { color: var(--warn); border-color: var(--warn); }
+.st-tests-pick { margin: 6px 0; }
+.tests-ovr-form input { width: 12em; }
 .ctl-dialog select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 2px 6px; }
 /* Tasks, queue and requests panels (S026) */
 .ctl-q-form { margin: 6px 0; }
@@ -1013,6 +1022,7 @@ a.chip { text-decoration: none; }
   margin: 0 0 var(--gap); background: var(--surface); }
 .pb-banner[hidden] { display: none; }
 .pb-banner.pb-red { border-color: var(--bad); }
+.pb-cmd { font-family: var(--mono, monospace); padding: 0 4px; border-radius: 3px; background: var(--chip, rgba(127,127,127,.15)); user-select: all; overflow-wrap: anywhere; }
 .pb-line { display: flex; align-items: center; gap: 8px; min-height: 28px; }
 .pb-line .pb-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pb-line.pb-foot { justify-content: flex-end; }
@@ -1188,7 +1198,7 @@ a.chip { text-decoration: none; }
 .card-dlg-panel .step-text { max-height: none; }
 .card-dlg .log { max-height: none; }
 .step-open { font: inherit; color: inherit; text-align: left; padding: 0; }
-.state-open { font: inherit; padding: 0; text-decoration: none; }
+.state-open { font: inherit; padding: 0; text-decoration: none; color: inherit; } /* § 6l: the word takes its cell's state colour */
 .state-open:hover, .step-open:hover { text-decoration: underline; }
 .log-step { margin-left: auto; }
 .logs-badge { margin-left: 4px; display: inline-block; min-width: 16px; padding: 0 4px; border-radius: 8px; font-size: 11px; text-align: center; background: var(--bad); color: var(--bg); }
@@ -1455,3 +1465,13 @@ html.docs-on body { overflow: hidden; }
   .docs-page { padding: 12px; }
   .docs-title { display: none; }
 }
+
+/* Questions panel: stage gates (OWNER-UX § 6.7, 4.7 S003) */
+.gate-card { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; margin: 8px 0; }
+.gate-card.gate-open { border-left: 3px solid var(--warn); }
+.gate-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.gate-q { border: 0; margin: 8px 0 0; padding: 0; }
+.gate-q legend { font-weight: 600; padding: 0; }
+.gate-opt { display: block; margin: 2px 0; }
+.gate-rec-mark { margin-left: 6px; }
+.gate-other { margin-left: 6px; width: min(260px, 60%); }

@@ -7,6 +7,7 @@ routes only: "/", "/hub", "/hub.js", "/charts.js", "/explain.js", "/cardlog.js",
 "/api/series", "/api/series/projects", "/api/timeline" (CHARTS § 5: chart series, ETag / 304),
 "/api/undo-plan?p=<id>&step=<id>" (FEATURES § 4.5: the undo dry run),
 "/api/problems?p=<id>", "/api/deps?p=<id>[&program=<key>]" (FEATURES § 14.8: the problems model, the dependency graph),
+"/api/gates?p=<id>" (OWNER-UX § 6.7: the stage gates of the active program, their questions and answers),
 "/api/warnings[?p=<id>]" (OWNER-UX § 6k.2: warnings of every project, the account and the machine),
 "/api/brief?p=<id>[&program=<key>]" (FEATURES § 15.5: a program's brief, read only, masked),
 "/api/hub/hosts", "/api/hub/platform?h=<host>&p=<id>" (FEATURES § 10: only with --hub; GET only, read over SSH by
@@ -226,8 +227,10 @@ OLD_ACTIONS = ("stop", "resume", "autostart")
 REQUEST_ACTIONS = ("note", "append-step", "defer", "undefer", "queue-reorder", "queue-hold", "queue-release",
                    "queue-remove", "queue-restore", "queue-program", "save-defaults", "undo-step")
 PROBLEM_ACTIONS = ("retry-now", "resolve", "skip")  # FEATURES § 14.8: request actions on blocked steps (kit 4.2)
-REQUEST_ACTIONS += PROBLEM_ACTIONS
+REQUEST_ACTIONS += PROBLEM_ACTIONS + ("gate-answer",)  # OWNER-UX § 6.7: stage gate answers (kit 4.7)
 PROBLEMS_UNSUPPORTED = "kit older than 4.2"
+GATES_UNSUPPORTED = "kit older than 4.7"
+GATE_QID_RE = re.compile(r"^Q[0-9]{1,2}\Z")
 SCHEDULE_ACTIONS = ("schedule-add", "schedule-cancel", "scheduler-start")
 FULL_ACTIONS = OLD_ACTIONS + ("stop-after-program", "pause", "release", "kill", "upgrade") + REQUEST_ACTIONS + (
     "request-cancel", "notify-test") + SCHEDULE_ACTIONS
@@ -278,6 +281,7 @@ CTL_PRESET_RE = re.compile(r"^[A-Za-z0-9 _-]{1,40}\Z")
 CTL_ENTRY_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,199}\Z")
 CTL_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}\Z")
 CTL_RUNG_RE = re.compile(r"^[a-z]+-(low|medium|high|xhigh)\Z")
+TESTS_LEVELS = ("full", "smart", "changed", "fast", "off")   # engine/testlevel.LEVELS (OWNER-UX § 6n.1)
 CTL_REQ_ID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}\.[0-9]{6}-[0-9a-f]{6}\Z")
 CTL_UNTIL_RE = re.compile(r"^[0-9][0-9T:.+Z-]{0,39}\Z")
 CTL_HOURS_RE = re.compile(r"^[0-9]{1,3}(\.[0-9]{1,2})?\Z")
@@ -314,6 +318,7 @@ STEP_FIELDS = ("id", "state", "rung", "est_secs", "est_tokens", "secs", "tokens"
                "final_rung", "ended", "name", "started", "finished",
                "parent",   # OWNER-UX § 6h: the step's parent id (display nesting, engine/nesting.py), else null
                "run_started", "spans",   # OWNER-UX § 6i: the running attempt's start; [start, end] per attempt
+               "tests", "tests_from", "tests_default",   # OWNER-UX § 6n.1: effective tests level, source, default
                # reading and working time (FEATURES § 17.5): the step sums, then what the cells' tooltips and the
                # topic sums need (§ 17.4); a step's rw_source is transcript | partial | none
                "read_secs", "work_secs", "read_tokens", "work_tokens", "rw_source",
@@ -508,6 +513,52 @@ def kit_gate(loop):
     return ver, full and os.path.isfile(os.path.join(loop, "controls.py"))
 
 
+def tests_capable(loop):
+    """OWNER-UX § 6n.1 (4.7 S008c): does this platform's controls.py know tests overrides (`override … --tests`,
+    a bare `--rung` on clear)? Feature test on its engine (a kit version gate would refuse an unreleased kit)."""
+    try:
+        with open(os.path.join(loop, "engine", "testlevel.py"), encoding="utf-8", errors="replace") as f:
+            return "def load_overrides" in f.read()
+    except OSError:
+        return False
+
+
+def override_args(data, tests_ok):
+    """controls.py argv of POST /api/control {op: override} (CONTROLS § 7.3, OWNER-UX § 6n.1): verb set with
+    `rung` and/or `tests`; verb clear with `kind` rung (the default, as before 4.7) or tests, for one `target`
+    or `all`. A tests target may be the program slug itself (the whole phase). TESTS_OK: tests_capable."""
+    verb, kind = data.get("verb"), data.get("kind")
+    if verb not in ("set", "clear"):
+        raise field_error("bad verb", "verb")
+    if kind not in (None, "rung", "tests"):
+        raise field_error("bad kind", "kind")
+    tests = data.get("tests") if verb == "set" else None
+    if (kind == "tests" or tests is not None) and not tests_ok:
+        raise Conflict("this platform's kit has no tests overrides (needs kit 4.7)")
+    # a bare --rung / --tests on clear: that kind only (a 4.7 controls.py clears both without one)
+    flag = ["--" + (kind or "rung")] if verb == "clear" and tests_ok else []
+    if verb == "clear" and data.get("all") is True:
+        return ["override", "clear", "--all"] + flag
+    program = ctl_match(data.get("program"), CTL_SLUG_RE, "program")
+    target = data.get("target")
+    if not (isinstance(target, str) and (CTL_STEP_RE.match(target) or CTL_PHASE_RE.match(target)
+                                         or (target == program and (kind == "tests" or tests is not None)))):
+        raise field_error("bad target", "target")
+    args = ["override", verb, "--program=" + program, "--target=" + target]
+    if verb == "clear":
+        return args + flag
+    rung = data.get("rung")
+    if rung is None and tests is None:
+        raise field_error("set needs rung or tests", "rung")
+    if rung is not None:
+        args.append("--rung=" + ctl_match(rung, CTL_RUNG_RE, "rung"))
+    if tests is not None:
+        if tests not in TESTS_LEVELS:
+            raise field_error("bad tests level", "tests")
+        args.append("--tests=" + tests)
+    return args
+
+
 def needs_kit(ver):
     return "needs kit 3.7 (installed: %s)" % (ver or "unknown")
 
@@ -603,6 +654,7 @@ class Platform:
         files = [os.path.join(L, n) for n in ("TASKS.md", "PROGRESS.md", "metrics.jsonl", "models.conf", "queue",
                                               "archive", os.path.join(".state", "current"),
                                               os.path.join(".state", "workers"),
+                                              os.path.join(".state", "controls.json"),   # § 6n.1 tests overrides
                                               os.path.join(".state", "attempts"), os.path.join(".lock.d", "pid"))]
         files += [model.owner_queue_path(L), os.path.join(g, "HEAD"), os.path.join(g, "packed-refs"),
                   os.path.join(g, "loop-stop")]
@@ -782,6 +834,23 @@ class Platform:
             return _engine("problems").build(self.loop)
         except Exception:  # noqa: BLE001 — a damaged state file never fails the page
             raise ChildFailed(500, "the problems of this loop could not be read")
+
+    def gates(self):
+        """GET /api/gates (OWNER-UX § 6.7): every stage gate of the active program with its state, questions,
+        answers and time left (the kit's engine/gates.py, read only; no token: the questions are plan text)."""
+        if not os.path.isfile(os.path.join(self.loop, "engine", "gates.py")):
+            return {"version": 1, "unsupported": GATES_UNSUPPORTED, "gates": []}
+        try:
+            with open(os.path.join(self.loop, "TASKS.md"), encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            return {"version": 1, "generated": int(time.time()), "gates": []}
+        try:
+            gs = _engine("gates").summary(text, os.path.join(self.loop, ".state"))
+        except Exception:  # noqa: BLE001 — a damaged state file never fails the page
+            raise ChildFailed(500, "the stage gates of this loop could not be read")
+        return {"version": 1, "generated": int(time.time()), "program": _engine("common").program_slug(text) or None,
+                "gates": gs}
 
     def deps_model(self, prog):
         """(graph, display state per id, [problems] per id, facts) of a tree program (its key came from the tree)."""
@@ -1255,7 +1324,13 @@ class Platform:
             deps = self.step_deps(prog, step_id)
         except NotFound:
             deps = None
+        try:   # FEATURES § 18.3: the learned pitfalls the step's topic carries (read only; [] without knowledge)
+            pits = _engine("knowledge").learned_list(self.root, prog.get("slug"), step_id,
+                                                     "\n".join(model._read_lines(self.tasks_path(prog["key"]))))
+        except Exception:   # noqa: BLE001 — a broken facts.md never breaks the step details
+            pits = []
         return {"program": program_key, "step": step_id, "row": row, "text": "\n".join(lines), "deps": deps,
+                "pitfalls": pits,
                 "progress": model.program_progress(self.loop, prog).get(skey, []),
                 "attempts": model.step_attempts(self.loop, prog, step_id,
                                                 rw=self.readwork(self.records(self.tree_version()))),
@@ -1302,7 +1377,8 @@ class Watch:
         active = self.plat.runner_active(locks)
         # the problems' own inputs (FEATURES § 14.8): a new, changed or ended problem broadcasts a snapshot
         st = os.path.join(self.plat.loop, ".state")
-        files = self.plat.watched_files() + [D.PLAN_FILE, os.path.join(st, "wait"), os.path.join(st, "blocked.json")]
+        files = self.plat.watched_files() + [D.PLAN_FILE, os.path.join(st, "wait"), os.path.join(st, "blocked.json"),
+                                                         os.path.join(st, "guard.json")]   # § 18.3: live looping
         return (tuple(_stat_key(f) for f in files), active), _stat_key(self.log_path())
 
     def start(self, snap):
@@ -2993,19 +3069,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise field_error("bad verb", "verb")
             args = ["preset", verb, "--", ctl_match(data.get("name"), CTL_PRESET_RE, "name")]
         else:
-            verb = data.get("verb")
-            if verb == "clear" and data.get("all") is True:
-                args = ["override", "clear", "--all"]
-            elif verb in ("set", "clear"):
-                target = data.get("target")
-                if not (isinstance(target, str) and (CTL_STEP_RE.match(target) or CTL_PHASE_RE.match(target))):
-                    raise field_error("bad target", "target")
-                args = ["override", verb, "--program=" + ctl_match(data.get("program"), CTL_SLUG_RE, "program"),
-                        "--target=" + target]
-                if verb == "set":
-                    args.append("--rung=" + ctl_match(data.get("rung"), CTL_RUNG_RE, "rung"))
-            else:
-                raise field_error("bad verb", "verb")
+            args = override_args(data, tests_capable(plat.loop))
         out = self.run_controls(plat, *args)
         last = None
         try:
@@ -3268,6 +3332,32 @@ class Handler(BaseHTTPRequestHandler):
                 cli.append("--step=" + ctl_match(args.get("step"), CTL_STEP_RE, "step"))
             if action != "retry-now" and args.get("reason") not in (None, ""):
                 cli.append("--reason=" + ctl_text(args.get("reason"), "reason", 200))
+        elif action == "gate-answer":  # OWNER-UX § 6.7: the platform's controls.py checks the answers
+            if not os.path.isfile(os.path.join(plat.loop, "engine", "gates.py")):
+                raise Conflict("stage gates need kit 4.7 on this platform")
+            cli.append("--step=" + ctl_match(args.get("step"), CTL_STEP_RE, "step"))
+            answers = args.get("answers")
+            if not isinstance(answers, dict) or not answers or len(answers) > 20:
+                raise field_error("answers must be an object {Q1: option number or text}", "answers")
+            other = args.get("other") or []
+            if not isinstance(other, list) or len(other) > 20:
+                raise field_error("other must be a list of question ids", "other")
+            for qid, val in answers.items():
+                if not (isinstance(qid, str) and GATE_QID_RE.match(qid)):
+                    raise field_error("bad question id", "answers")
+                if isinstance(val, bool) or not isinstance(val, (str, int)):
+                    raise field_error("an answer is an option number or text", "answers")
+                cli.append("--answer=%s=%s" % (qid, ctl_text(str(val), "answers", 300)))
+            for qid in other:
+                if not (isinstance(qid, str) and GATE_QID_RE.match(qid)):
+                    raise field_error("bad question id", "other")
+                cli.append("--other=" + qid)
+            amend = args.get("amend", False)
+            if not isinstance(amend, bool):
+                raise field_error("amend must be true or false", "amend")
+            if amend:
+                cli.append("--amend")
+            cli.append("--via=web")
         elif action == "undo-step":  # FEATURES § 4.5: the platform's controls.py checks refusals 1–8
             cli.append("--step=" + ctl_match(args.get("step"), CTL_STEP_RE, "step"))
             if args.get("reason") not in (None, ""):
@@ -3806,6 +3896,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_problems(self, q):
         self.send_json(self.platform(q).problems())
+
+    def api_gates(self, q):
+        self.send_json(self.platform(q).gates())
 
     def api_warnings(self, q):
         """GET /api/warnings[?p=<id>] (OWNER-UX § 6k.2): every monitored project's warnings, a P2 row per
@@ -4466,7 +4559,7 @@ def old_kit_view(plat):
 
 ROUTES = {"/api/notify": Handler.api_notify, "/api/platforms": Handler.api_platforms, "/api/config": Handler.api_config, "/api/snapshot": Handler.api_snapshot,
           "/api/tree": Handler.api_tree, "/api/log": Handler.api_log, "/api/step": Handler.api_step,
-          "/api/problems": Handler.api_problems, "/api/warnings": Handler.api_warnings, "/api/deps": Handler.api_deps, "/api/brief": Handler.api_brief,
+          "/api/problems": Handler.api_problems, "/api/gates": Handler.api_gates, "/api/warnings": Handler.api_warnings, "/api/deps": Handler.api_deps, "/api/brief": Handler.api_brief,
           "/events": Handler.events, "/api/controls": Handler.api_controls, "/api/policy": Handler.api_policy,
           "/api/series": Handler.api_series, "/api/series/projects": Handler.api_series_projects,
           "/api/timeline": Handler.api_timeline, "/api/undo-plan": Handler.api_undo_plan,
@@ -4517,7 +4610,7 @@ ROUTE_PERMS = {
     "GET /api/timeline": "none", "GET /api/notify": "none", "GET /api/controls": "none", "GET /api/policy": "none",
     "GET /api/schedule": "none", "GET /api/undo-plan": "none", "GET /events": "none", "GET /api/drafts": "none",
     "GET /api/draft": "none", "GET /api/draft/base": "none", "GET /api/templates": "none",
-    "GET /api/template": "none", "GET /api/permissions": "none", "GET /api/problems": "none", "GET /api/warnings": "none", "GET /api/deps": "none", "GET /api/brief": "none",
+    "GET /api/template": "none", "GET /api/permissions": "none", "GET /api/problems": "none", "GET /api/gates": "none", "GET /api/warnings": "none", "GET /api/deps": "none", "GET /api/brief": "none",
     "GET /api/hub/hosts": "none", "GET /api/hub/platform": "none",  # accounts/sessions parts: sessions.view
     "GET /api/accounts": "sessions.view", "GET /api/sessions": "sessions.view",
     "GET /api/sessions/events": "sessions.view", "GET /api/cloud": "sessions.view",

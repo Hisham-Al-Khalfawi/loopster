@@ -83,7 +83,7 @@ class LoopKitCli(unittest.TestCase):
     # --- help and errors ---------------------------------------------------------------------------
     def test_help_lists_every_subcommand(self):
         want = ["doctor", "init", "new", "templates", "demo", "web", "hub", "accounts", "sessions", "cloud", "chat", "token", "start", "stop", "status", "steps",
-                "problems", "deps", "brief", "knowledge", "dashboard", "controls", "schedule", "scheduler", "notify", "sandbox", "update", "uninstall", "version"]
+                "problems", "gate", "deps", "brief", "knowledge", "pitfalls", "dashboard", "controls", "schedule", "scheduler", "notify", "sandbox", "update", "uninstall", "version"]
         self.assertEqual([s.name for s in loopkit.SUBCOMMANDS], want)
         for shell in ("bash", "pwsh"):
             out = self.lk("--help", shell=shell).stdout

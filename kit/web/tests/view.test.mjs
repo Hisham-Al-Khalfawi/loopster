@@ -65,7 +65,7 @@ test("defaults of every setting (OWNER-UX § 5, § 6l)", () => {
   const d = V.defaults();
   assert.deepEqual([d.text, d.density, d.clock, d.motion, d.explain, d.palette],
     ["m", "comfortable", "24", "full", "short", "default"]);
-  assert.deepEqual(d.status, { done: "#2da44e", run: "#008b8b", retry: "#e3b300", halt: "#c13067" });
+  assert.deepEqual(d.status, { done: "#2da44e", run: "#008080", retry: "#e3b300", halt: "#c13067" });
 });
 
 test("bad values fall back one by one, the rest is kept", () => {
@@ -74,7 +74,7 @@ test("bad values fall back one by one, the rest is kept", () => {
   assert.equal(v.text, "m");
   assert.equal(v.clock, "24"); // a number is not a stored value
   assert.equal(v.palette, "cb");
-  assert.deepEqual(v.status, { done: "#abcdef", run: "#008b8b", retry: "#e3b300", halt: "#c13067" });
+  assert.deepEqual(v.status, { done: "#abcdef", run: "#008080", retry: "#e3b300", halt: "#c13067" });
   assert.equal(V.sanitize({ status: "x" }).status.done, "#2da44e");
 });
 
@@ -85,11 +85,11 @@ test("status colours: partial patch, CSS variables, reset of the group only", ()
   const st = Object.fromEntries(Object.entries(V.cssVars(m)).filter(([k]) => k.startsWith("--st-")));
   assert.deepEqual(st, { "--st-done": "#2da44e", "--st-run": "#112233", "--st-retry": "#e3b300", "--st-halt": "#c13067" });
   const r = V.resetView(m, "status");
-  assert.equal(r.status.run, "#008b8b");
+  assert.equal(r.status.run, "#008080");
   assert.equal(r.clock, "12"); // the rest stays
   const all = V.resetView(m);
   assert.equal(all.clock, "24");
-  assert.equal(all.status.run, "#008b8b");
+  assert.equal(all.status.run, "#008080");
 });
 
 test("status colours win on a badge that also has an .st-* class (app.css order, 4.3 S007)", async () => {

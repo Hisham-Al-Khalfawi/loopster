@@ -7,13 +7,19 @@ steps plus that barrier; a step marked serial (loop/.state/serial/<id>) is a bar
 without its own `par`/`after:` takes `<id>`'s kind and `after:` list, and `<id>` also depends on `<id>dx`
 (no `<id>` in the file: the dx step is a barrier). An old `  - Dependents: <ids>|none` line under `<id>` adds the
 edge "<named later step> depends on <id>". Unknown or later ids are ignored (plan_lint E6 reports them).
+A stage gate (`{gate}`, OWNER-UX § 6.2; kind `gate`) depends on the nearest earlier barrier like a `par` step and
+is never a barrier itself; every step its questions affect (`affects:`) also depends on the gate.
 
 For skip-ahead a deferred dependency is undone: a step with a deferred or blocked dependency is never ready.
 schedule.py takes its dependency sets from `direct()` and keeps its own parallel rules (deferred = resolved).
 
     python3 -B loop/engine/deps.py graph      --tasks <file> [--blocked S1,S2] [--running S3] [--serial-dir DIR] [--json]
     python3 -B loop/engine/deps.py dependents --tasks <file> --step <id> [--json]
-    python3 -B loop/engine/deps.py ready      --tasks <file> [--blocked S1,S2] [--running S3] [--json]
+    python3 -B loop/engine/deps.py ready      --tasks <file> [--blocked S1,S2] [--held S4] [--running S3] [--json]
+
+`--held` (open `continue` stage gates, gates.py held) has the readiness effect of `--blocked`: the gate and every
+step that depends on it are not ready. It is a separate flag so blocked.py, the block clock and parking never
+see gates.
 
 Exit codes as every engine module (common.py): 0 ok, 2 usage error, 4 internal error."""
 import argparse
@@ -23,6 +29,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common  # noqa: E402
+import gates  # noqa: E402
 
 ID_RE = re.compile(r"^S[0-9a-z]+\Z")
 IDS_RE = re.compile(r"S[0-9]+[a-z0-9]*")
@@ -37,6 +44,8 @@ def _steps(text_or_steps):
 
 def _own_kind(step, serial):
     tag = step.tag or {}
+    if tag.get("gate"):
+        return "gate"
     if step.id in serial:
         return "barrier"
     if tag.get("after"):
@@ -83,8 +92,14 @@ def _analyse(steps, serial):
             since_barrier.append(s.id)
         direct[s.id], reduced[s.id] = d, set(r)
         earlier.append(s.id)
-    # `<id>` waits for its earlier `<id>dx`; an old Dependents line adds "named later step depends on <id>".
+    # `<id>` waits for its earlier `<id>dx`; an old Dependents line adds "named later step depends on <id>";
+    # a stage gate's affected later steps depend on the gate.
     for s in steps:
+        if kinds[s.id] == "gate":
+            for t in gates.affects_of(s):
+                if t in pos and pos[t] > pos[s.id] and kinds[t] != "gate":
+                    direct[t].add(s.id)
+                    reduced[t].add(s.id)
         base = _dx_base(s.id)
         if base in pos and pos[base] > pos[s.id]:
             direct[base].add(s.id)
@@ -179,10 +194,12 @@ class Graph:
     def _done(self, sid):
         return all(self._mark[d] == "x" for d in self._closure[sid])
 
-    def ready(self, blocked=(), running=()):
+    def ready(self, blocked=(), running=(), held=()):
         """Skip-ahead candidates (§ 14.3), file order: open, not blocked, not running, not held up by a blocked
-        step, every dependency done ([x]; deferred, blocked or open = not done)."""
-        blocked, running = self._known(blocked), self._known(running)
+        step, every dependency done ([x]; deferred, blocked or open = not done). HELD (open `continue` stage
+        gates, OWNER-UX § 6.4) works as BLOCKED for readiness: the gate and its dependents are left out."""
+        held_gates = self._known(held)
+        blocked, running = self._known(blocked) | held_gates, self._known(running)
         held = set()
         for b in blocked:
             held |= self._down[b]
@@ -270,8 +287,9 @@ def cmd_dependents(a):
 def cmd_ready(a):
     g = _graph(a)
     blocked, running = _ids(a.blocked, "--blocked"), _ids(a.running, "--running")
-    ids = g.ready(blocked=blocked, running=running)
-    common.emit({"ready": ids, "blocked": blocked, "running": running}, a.json, "\n".join(ids))
+    held = _ids(a.held, "--held")
+    ids = g.ready(blocked=blocked, running=running, held=held)
+    common.emit({"ready": ids, "blocked": blocked, "held": held, "running": running}, a.json, "\n".join(ids))
     return common.OK
 
 
@@ -497,6 +515,8 @@ def main(argv=None):
         else:
             r.add_argument("--blocked", default="", help="comma-separated ids of the blocked steps")
             r.add_argument("--running", default="", help="comma-separated ids of the running steps")
+            if name == "ready":
+                r.add_argument("--held", default="", help="comma-separated ids of the open `continue` stage gates")
     v = sub.add_parser("view", help="`loop-kit deps`: the program's steps with their states, or one step's trees")
     v.add_argument("--repo", default=None)
     v.add_argument("--loop-dir", default=None)

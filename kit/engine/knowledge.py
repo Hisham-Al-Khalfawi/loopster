@@ -29,6 +29,15 @@ FILES = ("map.md", "facts.md", "contracts.md")
 ANCHOR_TAIL_RE = re.compile(r"\s*\{#([^}]*)\}\s*$")
 ANCHOR_ID_RE = re.compile(r"^k-([a-z0-9]+(?:-[a-z0-9]+)*)\Z")
 SOURCES_PREFIX = "Sources:"
+# § 18.1: learned pitfalls live in one area of facts.md, written only by pitfalls.py through learned_put/remove
+PITFALL_AREA = "k-pitfalls"
+PITFALL_HEADING = "## Learned pitfalls {#k-pitfalls}"
+PITFALL_LEAD = ("Learned by the loop from failed attempts (`loop-kit pitfalls list`); written and removed by the loop; "
+                "drop one with `loop-kit pitfalls drop <anchor>`.")
+PITFALL_ENTRY_MAX = 150
+LEARNED_PREFIX = "Learned:"
+LEARNED_RE = re.compile(r"^Learned: \d{4}-\d{2}-\d{2} · confirmations \d+ · evidence [a-z0-9][a-z0-9-]* S[0-9][0-9a-z]*/\d+"
+                        r"(?:(?:, |; [a-z0-9][a-z0-9-]* )S[0-9][0-9a-z]*/\d+)*(?: \+\d+ more)?$")
 SOURCE_RE = re.compile(r'`([^`]+)`(?: (whole|outline|section "[^"]*"|block [A-Za-z0-9_.-]+))? @([0-9a-f]{12})')
 LINK_RE = re.compile(r"\]\(((?:map|facts|contracts)\.md)?#(k-[^)\s]*)\)")
 POINTER_RE = re.compile(r"^\s*- knowledge: ((?:map|facts|contracts)\.md)#(k-[a-z0-9-]+)(?:\s+—.*)?\s*$")
@@ -195,6 +204,7 @@ class Entry:
     def __init__(self, file, anchor, heading, start):
         self.file, self.anchor, self.heading, self.start, self.end = file, anchor, heading, start, start + 1
         self.sources, self.sources_line, self.sources_error = [], None, None
+        self.area, self.learned_line = None, None
 
 
 class Area(Entry):
@@ -279,6 +289,9 @@ def parse_file(name, text):
         e = Entry(name, anchor, lines[i], i)
         e.end = next((j for j, l2, _ in heads[n + 1:] if l2 <= 3), len(lines))
         first = next((k for k in range(i + 1, e.end) if lines[k].strip()), None)
+        e.area = area.anchor if area is not None else None
+        if first is not None and lines[first].startswith(LEARNED_PREFIX):
+            e.learned_line = first
         if first is not None and lines[first].startswith(SOURCES_PREFIX):
             e.sources_line = first
             try:
@@ -332,7 +345,7 @@ def entry_state(root, e):
 def stale_rows(root, entries):
     rows = []
     for e in entries:
-        if not e.anchor or e.sources_error or not e.sources:
+        if not e.anchor or e.sources_error or not e.sources or e.area == PITFALL_AREA:
             continue
         ch, mi = entry_state(root, e)
         if ch or mi:
@@ -368,7 +381,7 @@ def stamp(root, k, anchors=(), all_entries=False):
     """Renew the fingerprints of the named entries (or all); writes the files and returns the anchors stamped.
     KeyError(anchor) for an unknown anchor; ValueError for an entry without parseable sources or with a missing one."""
     if all_entries:
-        sel = [e for e in k.entries]
+        sel = [e for e in k.entries if e.area != PITFALL_AREA]
     else:
         sel = []
         for a in anchors:
@@ -378,6 +391,9 @@ def stamp(root, k, anchors=(), all_entries=False):
             sel += [e for e in got if e not in sel]
     new_lines = {}
     for e in sel:
+        if e.area == PITFALL_AREA:
+            raise ValueError(f"{e.file}#{e.anchor} is a learned pitfall: the loop writes it, it is never stamped "
+                             f"(drop it with loop-kit pitfalls drop {e.anchor})")
         if e.sources_line is None or e.sources_error or not e.sources:
             raise ValueError(f"{e.file}#{e.anchor}: no parseable Sources: line")
         srcs = []
@@ -443,6 +459,19 @@ def check(root, k):
                 seen[x.anchor] = f"{n} line {x.start + 1}"
         for e in f.entries:
             name = f"{n}#{e.anchor or 'line ' + str(e.start + 1)}"
+            if e.area == PITFALL_AREA:
+                if e.learned_line is None:
+                    r.errors.append(f"{name}: no Learned: line (the first line after the heading of a learned pitfall)")
+                elif not LEARNED_RE.match(f.lines[e.learned_line]):
+                    r.errors.append(f"{name}: Learned: line does not parse (Learned: <YYYY-MM-DD> · confirmations <n> "
+                                    f"· evidence <program> <step>/<n>, …)")
+                tok = len(f.section_text(e)) // 4
+                if tok > PITFALL_ENTRY_MAX:
+                    r.errors.append(f"{name} is about {tok} tokens (a learned pitfall has at most {PITFALL_ENTRY_MAX})")
+                continue
+            if e.learned_line is not None:
+                r.errors.append(f"{name}: Learned: only inside {PITFALL_AREA} (learned pitfalls); other entries carry "
+                                f"Sources:")
             if e.sources_line is None:
                 r.errors.append(f"{name}: no Sources: line (the first line after the heading)")
             elif e.sources_error:
@@ -523,9 +552,124 @@ def inline_block(root, texts):
                 out += [f"knowledge: {file}#{anchor} not found: search the code for this part", ""]
             else:
                 out += [f"<!-- {file}#{anchor} -->", sec, ""]
+    if k and ("facts.md", PITFALL_AREA) not in done:      # § 18.1: every topic carries the learned pitfalls
+        sec = section(k, PITFALL_AREA, "facts.md")
+        if sec is not None:
+            out += [f"<!-- facts.md#{PITFALL_AREA} -->", sec, ""]
     if len(out) == 2:
         return ""
     return "\n".join(out).rstrip("\n") + "\n"
+
+
+# ---------------------------------------------------------------------------------------------- learned pitfalls
+
+def _facts_lines(root):
+    p = knowledge_dir(root) / "facts.md"
+    return p, p.read_bytes().decode("utf-8", "replace").replace("\r\n", "\n").split("\n")
+
+
+def _write_lines(p, lines):
+    p.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8", newline="\n")
+
+
+def learned_put(root, anchor, title, body):
+    """Write (or replace) the learned pitfall ANCHOR in the k-pitfalls area of facts.md (§ 18.1), creating the area
+    at the end of the file; nothing else in the file changes. BODY: the lines after the heading (Learned: first).
+    OSError when facts.md is missing."""
+    p, lines = _facts_lines(root)
+    block = [f"### {title} {{#{anchor}}}", ""] + list(body)
+    f = parse_file("facts.md", "\n".join(lines))
+    area = next((a for a in f.areas if a.anchor == PITFALL_AREA), None)
+    old = next((e for e in (area.entries if area else []) if e.anchor == anchor), None)
+    if old is not None:
+        lines[old.start:old.end] = block + [""]
+    elif area is not None:
+        pos = area.end
+        while pos > area.start + 1 and not lines[pos - 1].strip():
+            pos -= 1
+        lines[pos:pos] = [""] + block + ([""] if pos < len(lines) and lines[pos].strip() else [])
+    else:
+        while lines and not lines[-1].strip():
+            lines.pop()
+        lines += ["", PITFALL_HEADING, "", PITFALL_LEAD, ""] + block
+    _write_lines(p, lines)
+
+
+def learned_remove(root, anchor):
+    """Remove the learned pitfall ANCHOR (and the area when it was the last one); False when it is not there."""
+    p, lines = _facts_lines(root)
+    f = parse_file("facts.md", "\n".join(lines))
+    area = next((a for a in f.areas if a.anchor == PITFALL_AREA), None)
+    old = next((e for e in (area.entries if area else []) if e.anchor == anchor), None)
+    if old is None:
+        return False
+    if len(area.entries) == 1:
+        start = area.start
+        while area.end >= len(lines) and start > 0 and not lines[start - 1].strip():
+            start -= 1
+        del lines[start:area.end]
+    else:
+        del lines[old.start:old.end]
+    _write_lines(p, lines)
+    return True
+
+
+LEARNED_LINE_RE = re.compile(r"^Learned: (\d{4}-\d{2}-\d{2}) · confirmations (\d+) · evidence (.+)$")
+_TASK_STEP_RE = re.compile(r"^- \[.\] \*\*(S[0-9][0-9a-z]*)\*\*")
+
+
+def _topic_steps(tasks_text, step):
+    """The step ids under the same `## ` heading of TASKS_TEXT as STEP (its brief topic); empty when not found."""
+    groups, cur = [], []
+    for line in (tasks_text or "").split("\n"):
+        if line.startswith("## "):
+            cur = []
+            groups.append(cur)
+            continue
+        m = _TASK_STEP_RE.match(line)
+        if m:
+            cur.append(m.group(1))
+    return next((set(g) for g in groups if step in g), set())
+
+
+def _evidence_ids(text):
+    """"prog S001/1, S002/1; prog2 S003/2 +4 more" → [(prog, step id)]."""
+    out, prog = [], None
+    for part in re.split(r"[,;]\s*", text.strip()):
+        bits = part.strip().split(" ")
+        if not bits[0] or bits[0].startswith("+"):
+            continue
+        if len(bits) == 2:
+            prog, sid = bits
+        elif prog:
+            sid = bits[0]
+        else:
+            continue
+        out.append((prog, sid.split("/")[0]))
+    return out
+
+
+def learned_list(root, program=None, step=None, tasks_text=None):
+    """The written learned pitfalls (§ 18.3, the web's step details), read only: [{anchor, title, confirmations,
+    learned, in_topic}], those whose evidence lies in STEP's topic (same `## ` section of the program PROGRAM's
+    TASKS_TEXT) first; [] without knowledge files or pitfalls."""
+    k = load(root)
+    f = k.files.get("facts.md") if k else None
+    area = next((a for a in f.areas if a.anchor == PITFALL_AREA), None) if f else None
+    if area is None:
+        return []
+    topic = _topic_steps(tasks_text, step) if tasks_text and step else set()
+    rows = []
+    for e in area.entries:
+        if not e.anchor:
+            continue
+        m = LEARNED_LINE_RE.match(f.lines[e.learned_line]) if e.learned_line is not None else None
+        ev = _evidence_ids(m.group(3)) if m else []
+        rows.append({"anchor": e.anchor, "title": ANCHOR_TAIL_RE.sub("", e.heading.lstrip("#")).strip(),
+                     "confirmations": int(m.group(2)) if m else None, "learned": m.group(1) if m else None,
+                     "in_topic": any(p == program and sid in topic for p, sid in ev)})
+    rows.sort(key=lambda r: not r["in_topic"])
+    return rows
 
 
 def pointed_entries(k, texts):

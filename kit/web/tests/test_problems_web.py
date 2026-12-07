@@ -171,6 +171,36 @@ class ProblemsWebTest(base.ControlsApiBase):
         self.assertEqual(d["deps"]["kind"], "barrier")
         self.assertEqual(d["deps"]["depends_on"], [{"id": "S001", "state": "ready"}])
 
+    def test_step_pitfalls_and_guard_fields(self):   # FEATURES § 18.3 (4.7 S018)
+        d = self.get_json("/api/step?p=%s&program=active:demo&step=S004" % self.pid_new)[1]
+        self.assertEqual(d["pitfalls"], [])                       # no knowledge files
+        kdir = self.new / "loop" / "knowledge"
+        kdir.mkdir(exist_ok=True)
+        facts = kdir / "facts.md"
+        metrics = self.new / "loop" / "metrics.jsonl"
+        old_m = metrics.read_text(encoding="utf-8") if metrics.exists() else None
+        try:
+            facts.write_text("# Facts\n\n## Learned pitfalls {#k-pitfalls}\n\nlead\n\n"
+                             "### `pytest` not found → `python3 -m pytest` {#k-pit-0a1b2c3d}\n\n"
+                             "Learned: 2026-12-07 · confirmations 3 · evidence demo S004/1, S005/1, S002/2\n\n"
+                             "- When: x.\n", encoding="utf-8")
+            with open(metrics, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"program": "demo", "step": "S004", "attempt": 1, "rung": "sonnet-high",
+                                    "outcome": "incomplete", "guard_nudges": 1, "guard_trigger": "repeat",
+                                    "guard_looping": 1, "guard_stop": "note"}) + "\n")
+            d = self.get_json("/api/step?p=%s&program=active:demo&step=S004" % self.pid_new)[1]
+            self.assertEqual(d["pitfalls"], [{"anchor": "k-pit-0a1b2c3d", "title": "`pytest` not found → `python3 -m pytest`",
+                                              "confirmations": 3, "learned": "2026-12-07", "in_topic": True}])
+            a = [x for x in d["attempts"] if x.get("guard_trigger")]
+            self.assertEqual([(x["guard_nudges"], x["guard_trigger"], x["guard_looping"], x["guard_stop"]) for x in a],
+                             [(1, "repeat", 1, "note")])
+        finally:
+            shutil.rmtree(kdir, True)
+            if old_m is None:
+                metrics.unlink()
+            else:
+                metrics.write_text(old_m, encoding="utf-8")
+
     # ---- the change check ----------------------------------------------------------------------------------
     def test_new_problem_broadcasts_a_snapshot(self):
         plat = self.httpd.registry.get(self.pid_new)
@@ -289,6 +319,19 @@ class LogEventTypesTest(unittest.TestCase):
             self.assertEqual(ev["type"], typ, text)
             if typ != "connection":
                 self.assertEqual(ev["step"], "S012" if text.startswith(("skip", "same")) else "S010", text)
+
+    def test_guard_and_pitfall_types(self):   # FEATURES § 18.3 (4.7 S018)
+        for text, typ, step in [
+                ("loop guard: S010 looping (repeat: pytest, 4 times; 1 redirect)", "looping", "S010"),
+                ("loop guard: S010 ending the attempt (repeat)", "looping", "S010"),
+                ("pitfall learned: k-pit-0a1b2c3d — `pytest` not found → `python3 -m pytest` (3 confirmations: a)",
+                 "pitfall_learned", None),
+                ("pitfall dropped: k-pit-0a1b2c3d — `pytest` not found → `python3 -m pytest` (contradicted)",
+                 "pitfall_dropped", None),
+                ("pitfalls: facts.md has uncommitted changes; skipped", "other", None),
+                ("loop guard: settings file missing; off", "other", None)]:
+            ev = model.parse_log_line("[2026-12-06 10:00:00 UTC] " + text, "demo")
+            self.assertEqual((ev["type"], ev.get("step")), (typ, step), text)
 
     def test_blocked_wait(self):
         lines = ["[2026-12-06 10:00:00 UTC] waiting on blocked: S010 (held up: 2); next check in 5 min (until 10:05 UTC)",

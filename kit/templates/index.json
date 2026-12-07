@@ -113,7 +113,7 @@
       "title": "Migration",
       "description": "Move from one system, format or API to another in reversible steps.",
       "file": "migration.md",
-      "steps": 6,
+      "steps": 8,
       "placeholders": [
         {
           "name": "TITLE",

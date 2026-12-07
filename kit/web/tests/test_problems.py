@@ -151,6 +151,55 @@ class Blocked(Base):
         self.assertIsNone(p["next_check"])
         self.assertEqual(p["now"], "waits on it: nothing else is ready")
 
+    def test_owner_action_block(self):
+        # OWNER-UX § 6d.1 (4.7 S005): the worker said Kind: owner; the step is set aside at once with the action
+        self.blocked_json([block_row("S002", kind="owner_action", reason="owner:install bubblewrap",
+                                     probe="command -v bwrap", waited=0)])
+        d = self.build()
+        p = self.one(d, "blocked:S002")
+        self.assertEqual(p["reason"], "owner:install bubblewrap")
+        self.assertEqual(p["reason_source"], "owner action")
+        self.assertEqual(p["detail"]["owner_action"], "install bubblewrap")
+        self.assertEqual(p["next_check"], T0_EPOCH + 900)               # its probe is re-run between steps
+        self.assertEqual(pr.step_labels(d)["S002"], ["blocked", "owner action", "parked"])
+        self.blocked_json([block_row("S002", kind="owner_action", reason="owner:sign in", probe="", parked=None)])
+        p = self.one(self.build(), "blocked:S002")
+        self.assertIsNone(p["next_check"])                              # no probe: only retry now or resolve
+        self.assertEqual(p["detail"]["owner_action"], "sign in")
+
+    def test_owner_alert_fields_and_signin(self):
+        # OWNER-UX § 6d.3 (4.7 S007): the red banner names the action and the command to run (no `detail` needed)
+        self.blocked_json([block_row("S002", kind="owner_action", reason="owner:install bubblewrap",
+                                     probe="command -v bwrap", waited=0)])
+        p = self.one(self.build(), "blocked:S002")
+        self.assertEqual(p["action"], "install bubblewrap")
+        self.assertEqual(p["command"], "loop-kit controls request retry-now --step S002")
+        self.assertIn("action", pr.public({"problems": [p]})[0])
+        # the sign-in expires within 3 days: a red problem without a step, from the runner's daily check
+        self.write(".state/signin.json", json.dumps({"checked": NOW - 3600, "status": "expiring",
+                                                     "expires": NOW + 2 * 86400 + 60}))
+        d = self.build()
+        s = self.one(d, "signin:-")
+        self.assertEqual((s["severity"], s["label"], s["step"]), ("red", "Sign-in expiring", None))
+        self.assertEqual(s["command"], "claude setup-token")
+        self.assertIn("expires", s["action"])
+        self.assertEqual(s["actions"], [])
+        self.assertIn("Sign-in expiring", pr.render(d, now=NOW))
+        # renewed: gone
+        self.write(".state/signin.json", json.dumps({"checked": NOW, "status": "ok", "expires": NOW + 300 * 86400}))
+        self.assertNotIn("signin:-", self.kinds(self.build()))
+
+    def test_needs_block(self):
+        # OWNER-UX § 6d.2 (4.7 S006): unmet `needs:` found before any session; its probe is the needs check
+        self.blocked_json([block_row("S002", kind="needs", reason="needs:bwrap: bwrap not found on PATH",
+                                     probe="python3 -B loop/engine/needs.py check --tasks loop/TASKS.md --step S002", waited=0)])
+        d = self.build()
+        p = self.one(d, "blocked:S002")
+        self.assertEqual(p["reason_source"], "needs")
+        self.assertEqual(p["detail"]["needs"], "bwrap: bwrap not found on PATH")
+        self.assertEqual(p["next_check"], T0_EPOCH + 900)
+        self.assertEqual(pr.step_labels(d)["S002"], ["blocked", "needs", "parked"])
+
     def test_closed_step_not_blocked(self):
         self.blocked_json([block_row("S002")])
         self.write("TASKS.md", tasks({"S002": "x"}))
@@ -425,3 +474,84 @@ class Speed(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Looping(Base):
+    """FEATURES § 18.3 (4.7 S018): kind `looping`, live from the guard state, ended from the metrics field."""
+
+    def guard(self, step, name="guard.json", **kw):
+        st = {"v": 1, "step": step, "trigger": "repeat", "what": "pytest", "n": 4, "nudges": 1, "looping": True,
+              "stop": None}
+        st.update(kw)
+        self.write(".state/" + name, json.dumps(st))
+
+    def metric(self, step, attempt=1, **kw):
+        r = {"program": PROG, "step": step, "attempt": attempt, "ended": T0_EPOCH + 100, "outcome": "incomplete"}
+        r.update(kw)
+        p = self.loop / "metrics.jsonl"
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(r) + "\n")
+
+    def test_live_serial_stop_off_and_on(self):
+        self.write(".state/current", "step=S002\n")
+        self.guard("S002")
+        self.log(10, "--- iteration 4 [loop-kit-demo]: step S002 (4 unchecked) ---")
+        self.log(20, "loop guard: S002 looping (repeat: pytest, 4 times; 1 redirect)")
+        d = self.build()
+        p = self.one(d, "looping:S002")
+        self.assertEqual((p["label"], p["severity"], p["actions"], p["reason_source"]),
+                         ("Looping", "amber", ["note", "defer"], "guard"))
+        self.assertEqual(p["reason"], "repeat: pytest, 4 times after 1 redirect")
+        self.assertEqual(p["now"], "the worker goes on (LOOP_GUARD_STOP is off)")
+        self.assertEqual(p["since"], T0_EPOCH + 20)
+        self.assertEqual(p["held_up"], [])
+        self.assertEqual(pr.step_labels(d)["S002"], ["looping"])
+        p = self.one(self.build(env={"LOOP_TZ": "UTC", "LOOP_GUARD_STOP": "on"}), "looping:S002")
+        self.assertEqual(p["now"], "ends the attempt; the next attempt runs one rung stronger")
+
+    def test_live_not_looping_or_other_step_or_stale_file(self):
+        self.write(".state/current", "step=S002\n")
+        self.guard("S002", looping=False)
+        self.assertEqual(self.build()["problems"], [])
+        self.guard("S004")                                       # a leftover state of another step
+        self.assertEqual(self.build()["problems"], [])
+
+    def test_live_parallel_worker(self):
+        self.write(".state/workers/w2", "step=S004\n")
+        self.guard("S004", name="guard-w2.json", trigger="flip", what="kit/a.py", n=3, nudges=0)
+        p = self.one(self.build(), "looping:S004")
+        self.assertEqual(p["reason"], "flip: kit/a.py, 3 times after 0 redirects")
+
+    def test_ended_from_metrics_until_a_later_attempt_ends(self):
+        self.write(".state/attempts", f"{PROG} S002 1 sonnet-high 0 0 0\n")
+        self.log(10, "--- iteration 4 [loop-kit-demo]: step S002 (4 unchecked) ---")
+        self.log(20, "loop guard: S002 looping (errors: 6 failed calls in a row, 6 times; 1 redirect)")
+        self.log(30, "iteration 4 finished in 100s.")
+        self.metric("S002", guard_nudges=1, guard_trigger="errors", guard_looping=1)
+        p = self.one(self.build(), "looping:S002")
+        self.assertEqual((p["reason_source"], p["since"]), ("metrics", T0_EPOCH + 20))
+        self.assertEqual(p["reason"], "errors: 6 failed calls in a row, 6 times after 1 redirect")
+        self.assertEqual(p["now"], "retries it (attempt 2 of 3) and tells the worker it looped")
+        self.log(40, "--- iteration 5 [loop-kit-demo]: step S002 (4 unchecked) ---")
+        self.assertIn("looping:S002", self.kinds(self.build()))       # the retry runs: still shown
+        self.log(50, "iteration 5 finished in 100s.")
+        self.metric("S002", attempt=2)
+        self.assertEqual(self.build()["problems"], [])
+
+    def test_ended_without_log_line_and_done_step(self):
+        self.metric("S004", guard_nudges=0, guard_trigger="repeat", guard_looping=1, guard_stop="ended")
+        p = self.one(self.build(), "looping:S004")
+        self.assertEqual((p["reason"], p["since"]), ("repeat after 0 redirects", T0_EPOCH + 100))
+        self.metric("S001", guard_trigger="repeat", guard_looping=1)     # S001 is ticked
+        self.assertEqual(self.kinds(self.build()), ["looping:S004"])
+        self.metric("S004", attempt=2, guard_trigger="repeat", guard_nudges=1)    # fired, not looping
+        self.assertEqual(self.build()["problems"], [])
+
+    def test_ending_line_keeps_the_looping_since(self):
+        self.write(".state/current", "step=S002\n")
+        self.guard("S002", stop="ended")
+        self.log(10, "--- iteration 4 [loop-kit-demo]: step S002 (4 unchecked) ---")
+        self.log(20, "loop guard: S002 looping (repeat: pytest, 4 times; 1 redirect)")
+        self.log(30, "loop guard: S002 ending the attempt (repeat)")
+        p = self.one(self.build(), "looping:S002")
+        self.assertEqual((p["since"], p["now"]), (T0_EPOCH + 20, "ends the attempt; the next attempt runs one rung stronger"))

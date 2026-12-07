@@ -19,18 +19,28 @@ See `loop/RULES.md` (shared by every program in this repo): build/test commands 
 `- [ ] **S000** [refs] {rung:opus-medium est:7m tok:2.2M} What to do. Files: starting points. Verify: commands that must pass.`
 
 ---
-## T1 — Prepare, migrate, switch over
+## T1 — Prepare and migrate
 
 Context: `{{AREA}}`; {{FROM}}; {{TO}}.
 
 - [ ] **S001** {rung:opus-high est:10m tok:2.6M} Inventory every use of {{FROM}} in `{{AREA}}` and write the migration plan to `{{PLAN_FILE}}`: order of moves, compatibility layer, backup and rollback for each data change, the switch-over and the removal of {{FROM}}. Files: `{{PLAN_FILE}}`. Verify: `test -s {{PLAN_FILE}}` and the plan has a rollback line per data change.
 - [ ] **S002** {rung:opus-medium est:7m tok:2.2M after:S001} Add {{TO}} beside {{FROM}} (both work; nothing switched yet) with tests for the new path. Files: `{{AREA}}`. Verify: `{{TEST_CMD}}` passes.
 - [ ] **S003** {rung:opus-medium est:7m tok:2.2M} Expand the plan's moves into steps inserted after this one (`loop/RULES.md` § Planning, expansion and follow-up steps), one move or one data change per step, each with its rollback in the step text and `{{TEST_CMD}}` in its Verify clause. Files: `loop/TASKS.md`. Verify: `grep -c '^- \[ \] \*\*S003' loop/TASKS.md` shows the new steps.
-- [ ] **S004** {rung:opus-high est:10m tok:2.6M} Switch over to {{TO}} and remove {{FROM}} and the compatibility layer; the rollback is the commit before this one. Files: `{{AREA}}`. Verify: `{{TEST_CMD}}` passes and `grep -rn` finds no use of {{FROM}} left.
-- [ ] **S005** {rung:opus-high est:10m tok:2.6M} Review of the migration (first step S001): no data lost, every rollback still described, no old path left. May insert follow-up steps. Files: the program's diff. Verify: `{{TEST_CMD}}` passes.
+- [ ] **S004** {rung:opus-high est:10m tok:2.6M} Review of the moves (first step S001): no data lost, every rollback still described, both paths still work. May insert follow-up steps. Files: the program's diff. Verify: `{{TEST_CMD}}` passes.
 
-## T2 — Record
+## T2 — Switch over
+
+Context: `{{PLAN_FILE}}`; `{{AREA}}`.
+
+<!-- A stage gate (kit 4.7): with `LOOP_QUESTIONS=gates` the planner asks these questions here, when the loop reaches the switch-over, instead of before the program starts. The loop takes the answers from the web Questions panel, `loop-kit gate answer`, or "loop questions" in Claude Code; they become notes under the affected steps. With `upfront` (the default), ask them before the program starts and delete the gate step. -->
+- [ ] **S005** {gate} Stage gate for T2 — Switch over.
+  - Q1: What happens to the old path after the switch-over? | options: Remove it and the compatibility layer (recommended) / Keep it for one more release as a fallback | affects: S006, S007
+  - Q2: Keep the backups taken during the moves? | options: Keep them (recommended) / Delete them after the review | affects: S007
+- [ ] **S006** {rung:opus-high est:10m tok:2.6M after:S004} Switch over to {{TO}} and remove {{FROM}} and the compatibility layer (or keep them, as the stage gate's note says); the rollback is the commit before this one. Files: `{{AREA}}`. Verify: `{{TEST_CMD}}` passes and `grep -rn` finds no use of {{FROM}} left (unless it is kept).
+- [ ] **S007** {rung:opus-high est:10m tok:2.6M} Review of the migration (first step S001): no data lost, every rollback still described, no old path left unless kept, the backups as the stage gate's note says. May insert follow-up steps. Files: the program's diff. Verify: `{{TEST_CMD}}` passes.
+
+## T3 — Record
 
 Context: `{{PLAN_FILE}}`; `loop/PROGRESS.md`.
 
-- [ ] **S006** {rung:sonnet-medium est:6m tok:500k} Record: what moved, the backups kept and where, and how to roll back, in `{{PLAN_FILE}}` (and the changelog if the project has one). Files: `{{PLAN_FILE}}`. Verify: `grep -n 'Rollback' {{PLAN_FILE}}` shows the section.
+- [ ] **S008** {rung:sonnet-medium est:6m tok:500k} Record: what moved, the backups kept and where, the stage gate's answers, and how to roll back, in `{{PLAN_FILE}}` (and the changelog if the project has one). Files: `{{PLAN_FILE}}`. Verify: `grep -n 'Rollback' {{PLAN_FILE}}` shows the section.

@@ -208,6 +208,14 @@ def h_problems(ctx, args):
     return ctx.py + [str(p), "--loop-dir", str(repo / "loop")] + rest, str(repo)
 
 
+def h_gate(ctx, args):
+    """`loop-kit gate list|show|answer` = the platform's own `loop/controls.py gate` (OWNER-UX § 6.7)."""
+    repo, rest = resolve_repo(args)
+    if not (repo / "loop" / "engine" / "gates.py").is_file():
+        return die("this loop has no stage gates (kit older than 4.7)", 1)
+    return ctx.py + [str(repo / "loop" / "controls.py"), "gate"] + rest, str(repo)
+
+
 def h_deps(ctx, args):
     """`loop-kit deps` = the platform's own `loop/engine/deps.py view` (§ 14.7)."""
     repo, rest = resolve_repo(args)
@@ -239,6 +247,18 @@ def h_knowledge(ctx, args):
     if not p.is_file():
         p = ctx.kit_file("engine", "knowledge.py")
     return need(p, "knowledge.py") or (ctx.py + [str(p)] + rest + ["--repo", str(repo)], None)
+
+
+def h_pitfalls(ctx, args):
+    """`loop-kit pitfalls …` = the platform's own loop/engine/pitfalls.py, else the kit's (FEATURES § 18.1):
+    learned pitfalls of the loop's failed attempts."""
+    repo, rest = resolve_repo(args)
+    if not rest or rest[0].startswith("-"):
+        return die("usage: loop-kit pitfalls list|candidates|apply|drop|propose … [--repo <path>]")
+    p = repo / "loop" / "engine" / "pitfalls.py"
+    if not p.is_file():
+        p = ctx.kit_file("engine", "pitfalls.py")
+    return need(p, "pitfalls.py") or (ctx.py + [str(p)] + rest + ["--repo", str(repo)], None)
 
 
 def h_start(ctx, args):
@@ -372,7 +392,7 @@ def h_version(ctx, args):
 
 
 SUBCOMMANDS = [
-    Sub("doctor", "doctor [--json]", "check this machine for what the loop needs", engine_tool("doctor.py")),
+    Sub("doctor", "doctor [--json] [--needs <a,b>]", "check this machine for what the loop needs (or only those step prerequisites)", engine_tool("doctor.py")),
     Sub("init", "init [<repo>] [--yes …]", "set up a repository for the loop (wizard)", h_init),
     Sub("new", "new [--template <t>] [--set K=V …] [--out <f>] [--queue]", "write a steps file from a template", h_new),
     Sub("templates", "templates [show <t>]", "list the templates, or print one", h_templates),
@@ -400,12 +420,17 @@ SUBCOMMANDS = [
         "status.py", "--steps", missing="this loop has no status.py (kit older than 2.0): use loop/start.sh --status")),
     Sub("problems", "problems [--repo <path>] [--json]",
         "every problem of the loop (blocked, waits, stuck, deferred …) with the owner's commands", h_problems),
+    Sub("gate", "gate list|show <id>|answer <id> Q1=<n> … [--repo <path>]",
+        "stage gates: the questions a program asks at a stage, and your answers", h_gate),
     Sub("deps", "deps [--repo <path>] [--step <id>] [--json]",
         "step dependencies with their states (--program, --depth: see deps --help)", h_deps),
     Sub("brief", "brief skeleton|check|stale|topic|stamp|gain [--repo <path>]",
         "program briefs: build, check, stale sources, what a step reads (see brief --help)", h_brief),
     Sub("knowledge", "knowledge skeleton|check|stale|section|stamp [--repo <path>]",
         "project knowledge files: build, check, stale entries, read a section (see knowledge --help)", h_knowledge),
+    Sub("pitfalls", "pitfalls list|candidates|apply|drop|propose [--repo <path>]",
+        "learned pitfalls: mistakes the loop saw in 3 attempts and the fix that worked (see pitfalls --help)",
+        h_pitfalls),
     Sub("dashboard", "dashboard [--repo <path>] [--once]", "the terminal dashboard", platform_py("dashboard.py")),
     Sub("controls", "controls <args> [--repo <path>]", "show or change settings, send requests", platform_py("controls.py")),
     Sub("schedule", "schedule add|list|cancel|due [--project <path>]",

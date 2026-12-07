@@ -116,6 +116,44 @@ CATALOGUE = {
         default="off", range="off, on",
         example="LOOP_LIVE_PARTIAL=on",
         caution="Other agents ignore it.")),
+    # OWNER-UX § 6.1 (4.7 S001): stage gates. LOOP_QUESTIONS is read by the loop-program skill at planning time;
+    # the runner honours every gate step a program has, whatever it says now. engine/gates.py reads the other two
+    # at every gate (a program's `Gate strategy:` / `Gate timeout:` header lines win). Defaults: no gates (3.x).
+    "LOOP_QUESTIONS": _k("Runner", "enum", "upfront", "4.7", "next program", "loop-program skill",
+                         choices=("upfront", "gates"), help=dict(
+        what="When Claude asks you the planning questions of a new program: all before it starts, or the questions "
+             "of each stage when the loop reaches that stage.",
+        when="Choose gates for long programs whose later stages depend on what the first ones show; keep upfront "
+             "to answer everything once and let the loop run alone.",
+        effect="For the next program Claude plans. With gates it asks now only what the first stage needs and writes "
+               "a stage gate step, with recommended answers, at the start of each later stage. Programs already "
+               "planned keep their gates.",
+        default="upfront", range="upfront, gates",
+        example="LOOP_QUESTIONS=gates",
+        caution="")),
+    "LOOP_GATE_STRATEGY": _k("Runner", "enum", "wait-then-default", "4.7", "next", "gates.py reach",
+                             choices=("wait-then-default", "wait", "continue"), help=dict(
+        what="What the loop does while a stage's questions are open: wait and then take the recommended answers, "
+             "wait as long as it takes, or keep running the steps that do not depend on the answers.",
+        when="Use wait when every answer matters; continue to keep the loop busy; wait-then-default so the loop "
+             "never stands still for long.",
+        effect="At the next stage gate the loop reaches; a gate that is already open keeps its strategy. A "
+               "program's `Gate strategy:` header line wins over this setting.",
+        default="wait-then-default", range="wait-then-default, wait, continue",
+        example="LOOP_GATE_STRATEGY=continue",
+        caution="With continue, the steps that need the answers wait; when nothing else is left the loop takes "
+                "the recommended answers after LOOP_GATE_TIMEOUT.")),
+    "LOOP_GATE_TIMEOUT": _k("Runner", "duration", "12h", "4.7", "next", "gates.py reach", lo=60, hi=30 * 86400,
+                            help=dict(
+        what="How long the loop waits for your answers before it takes the recommended ones (only with "
+             "wait-then-default).",
+        when="Shorten it when you rarely change the recommended answers; lengthen it when you are often away.",
+        effect="At the next stage gate the loop reaches; a gate that is already open keeps its time. A program's "
+               "`Gate timeout:` header line wins over this setting.",
+        default="12h", range="1m-30d",
+        example="LOOP_GATE_TIMEOUT=6h",
+        caution="The recommended answer is used for real work; you can still change it before the affected steps "
+                "start.")),
     # OWNER-UX § 6k.2 (4.5 S009j): thresholds of the Warnings list (engine/warns.py); shown only, never stop a loop.
     # The plan-usage level is one machine value since 4.5 S009t: the policy key warn_usage_pct (RETIRED below).
     "LOOP_WARN_TIME_PCT": _k("Warnings", "int", "150", "4.5", "next", "warns", lo=100, hi=1000, help=dict(
@@ -179,6 +217,108 @@ CATALOGUE = {
     "LOOP_BRIEF": _k("Worker", "bool", "1", "4.2", "next", "worker_launch_prep"),
     # FEATURES § 16.5 (S037): project knowledge files (loop/knowledge/) used when present; 0 = left alone
     "LOOP_KNOWLEDGE": _k("Worker", "bool", "1", "4.2", "next", "worker_launch_prep"),
+    # OWNER-UX § 6n (4.7 S008): which tests workers run; engine/testlevel.py resolves a step's level (its
+    # `{tests:…}` tag > LOOP_TESTS_AT_REVIEW for review and release steps > LOOP_TESTS), both runners pass it.
+    "LOOP_TESTS": _k("Worker", "enum", "smart", "4.7", "next", "tests_prepare",
+                     choices=("full", "smart", "changed", "fast", "off"), help=dict(
+        what="Which tests workers run in each step: every suite, the fast suites plus the slow ones the step's "
+             "changes touch, only the tests for what the step changed, only the fast suites, or none.",
+        when="Keep smart for most projects; choose full when every step must prove everything, fast or off to "
+             "save time while you test yourself.",
+        effect="From the next attempt on: the runner tells the worker the step's level in its prompt and in "
+               "LOOP_TESTS_LEVEL. An override (`controls.py override set … --tests`) and then a step's {tests:…} "
+               "tag win; review and release steps use LOOP_TESTS_AT_REVIEW.",
+        default="smart", range="full, smart, changed, fast, off",
+        example="LOOP_TESTS=fast",
+        caution="fast and off let defects through until a review or release step runs the tests; the status "
+                "table and Settings show them in amber.")),
+    "LOOP_TESTS_AT_REVIEW": _k("Worker", "enum", "full", "4.7", "next", "tests_prepare",
+                               choices=("full", "smart", "changed", "fast", "off"), help=dict(
+        what="Which tests review and release steps run (steps that may insert follow-up steps, and the steps of "
+             "a release section).",
+        when="Keep full so each review and release proves the whole project; lower it only when you run the "
+             "tests yourself.",
+        effect="From the next attempt of a review or release step on. An override and then a step's {tests:…} "
+               "tag win.",
+        default="full", range="full, smart, changed, fast, off",
+        example="LOOP_TESTS_AT_REVIEW=full",
+        caution="off means nothing in the loop runs the full suites.")),
+    # OWNER-UX § 6n.1 item 5 (4.7 S008b): new_program inserts a "Full test" step S<n>ft (engine/fulltest.py) before
+    # a program's docs or release topic, else at the end; off = programs are installed as written.
+    "LOOP_TESTS_FINAL": _k("Worker", "enum", "off", "4.7", "next program", "new_program",
+                           choices=("off", "program", "build"), help=dict(
+        what="Whether new programs get a \"Full test\" step that runs every test suite in full before their docs "
+             "or release steps (at the end when they have none): never, in every program, or only in a program "
+             "handed to the loop while no other program waits in the queue (the last of a build).",
+        when="Turn it on with LOOP_TESTS=changed: each step runs the tests for what it changed, and one full test "
+             "at the end proves the whole project.",
+        effect="For programs installed or queued from now on; a running program is not changed. A program that "
+               "already has a full test step gets no second one.",
+        default="off", range="off, program, build",
+        example="LOOP_TESTS_FINAL=program",
+        caution="Adds one step per program (build: per build), which costs time and tokens; failures it finds "
+                "become fix steps after it.")),
+    "LOOP_TESTS_FINAL_RUNG": _k("Worker", "rung", "opus-high", "4.7", "next program", "new_program", help=dict(
+        what="The model and effort of the \"Full test\" step.",
+        when="Keep it high: the step fixes small failures itself and plans fix steps for the rest.",
+        effect="For programs installed or queued from now on.",
+        example="LOOP_TESTS_FINAL_RUNG=opus-medium")),
+    # FEATURES § 18.1/18.3 (4.7 S016): learned pitfalls. The runner calls engine/pitfalls.py after every attempt
+    # that ends (no model call); off = never called (no log line, no state file).
+    "LOOP_PITFALLS": _k("Worker", "enum", "on", "4.7", "next", "the runner, after each attempt",
+                        choices=("on", "off"), help=dict(
+        what="Whether the loop learns pitfalls: a command that failed the same way in 3 attempts, paired with what "
+             "worked instead, is written into loop/knowledge/facts.md so later workers read it first.",
+        when="Keep it on; turn it off when you do not want the runner to add entries to the knowledge files.",
+        effect="From the next attempt that ends. A pitfall learned or dropped is committed by the runner, logged "
+               "(`pitfall learned:` / `pitfall dropped:`) and added to the owner queue; `loop-kit pitfalls list` "
+               "shows them, `loop-kit pitfalls drop <anchor>` removes one.",
+        default="on", range="on, off",
+        example="LOOP_PITFALLS=off",
+        caution="Rule-based, no model call. A contradiction (the failing command works later) removes a pitfall "
+                "on its own.")),
+    "LOOP_PITFALLS_PROPOSE": _k("Worker", "bool", "0", "4.7", "next", "the review prompt line", help=dict(
+        what="Whether review steps are asked to propose pitfalls the rules did not pair with a fix (at most 3 per "
+             "review, through `loop-kit pitfalls propose`).",
+        when="Turn it on when the loop keeps repeating a mistake the miner does not catch.",
+        effect="From the next review step. A proposal still needs 3 confirmations before it is written.",
+        default="0", range="0, 1",
+        example="LOOP_PITFALLS_PROPOSE=1",
+        caution="Costs tokens at each review step.")),
+    # FEATURES § 18.2/18.3 (4.7 S017): the in-session loop guard, a worker hook beside the turn budget (0 = no hook,
+    # no variable: the 4.6 worker argv, settings file and environment)
+    "LOOP_GUARD": _k("Worker", "bool", "1", "4.7", "next", "worker_launch_prep", help=dict(
+        what="Whether each worker gets the in-session loop guard: a hook that notices when the worker repeats the "
+             "same failing command, edits a file back and forth, or fails call after call, and tells it once to "
+             "stop and try another way.",
+        when="Keep it on; turn it off when a worker must run without extra hooks.",
+        effect="From the next attempt. A looping attempt is logged (`loop guard: <step> looping`), shown as a "
+               "problem and alert, and its retry is told to take a different approach.",
+        default="1", range="0, 1",
+        example="LOOP_GUARD=0",
+        caution="Rule-based, no model call; it stores only counts and short signatures, never commands or output.")),
+    "LOOP_GUARD_REPEATS": _k("Worker", "int", "3", "4.7", "next", "worker_launch_prep", lo=2, hi=20, help=dict(
+        what="How many times the same thing must happen before the loop guard speaks: the same command failing "
+             "the same way, or the same file edited back and forth (twice this many failed calls in a row also count).",
+        when="Raise it when the guard speaks too early for this project; lower it to catch loops sooner.",
+        effect="From the next attempt.",
+        default="3", range="2 to 20",
+        example="LOOP_GUARD_REPEATS=4")),
+    "LOOP_GUARD_NUDGES": _k("Worker", "int", "1", "4.7", "next", "worker_launch_prep", lo=0, hi=5, help=dict(
+        what="How many redirect notes the loop guard gives in one attempt before it counts the attempt as looping.",
+        when="0 marks an attempt looping at the first sign, without telling the worker.",
+        effect="From the next attempt.",
+        default="1", range="0 to 5",
+        example="LOOP_GUARD_NUDGES=2")),
+    "LOOP_GUARD_STOP": _k("Worker", "enum", "off", "4.7", "next", "worker_launch_prep", choices=("off", "on"),
+                          help=dict(
+        what="Whether a looping attempt ends early: the worker is told to hand off, and the session ends 8 tool "
+             "calls later, so the runner retries the step one rung stronger instead of waiting for the safety cap.",
+        when="Turn it on when looping workers waste much time or tokens on this project.",
+        effect="From the next attempt.",
+        default="off", range="off, on",
+        example="LOOP_GUARD_STOP=on",
+        caution="An ended attempt counts as unfinished, like any other.")),
     # FEATURES § 1.7 (S026): worker sandbox, read by engine/sandbox.py at attempt start; `off` = 3.x argv
     "LOOP_SANDBOX": _k("Safety", "enum", "off", "4.0", "attempt start", "worker_launch_prep",
                        choices=("off", "repo", "strict", "process", "container")),
@@ -215,11 +355,15 @@ CATALOGUE = {
                                choices=("ntfy", "telegram", "email", "desktop", "webhook")),
     "LOOP_NOTIFY_EVENTS": _k("Notifications", "names",
                              "program_done all_done stuck deferred owner_queue env_fault runner_stopped "
-                             "blocked waiting_blocked", "4.1", "next",
+                             "blocked waiting_blocked gate_open gate_default owner_action signin_expiring looping", "4.1",
+                             "next",
                              "notify.py", choices=("step_done", "program_done", "all_done", "stuck", "deferred",
                                                    "owner_queue", "verify_failed", "usage_wait", "env_fault",
                                                    "runner_stopped", "merge_conflict", "limit_fallback",
-                                                   "blocked", "skip_ahead", "unblocked", "waiting_blocked")),
+                                                   "blocked", "skip_ahead", "unblocked", "waiting_blocked",
+                                                   "gate_open", "gate_default", "owner_action",
+                                                   "signin_expiring", "pitfall_learned", "pitfall_dropped",
+                                                   "looping")),
     "LOOP_NOTIFY_DETAIL": _k("Notifications", "enum", "ids", "4.1", "next", "notify.py", choices=("ids", "full")),
     "LOOP_NOTIFY_RATE": _k("Notifications", "int", "6", "4.1", "next", "notify.py", lo=1, hi=60),
     "LOOP_NOTIFY_DIGEST": _k("Notifications", "duration", "1h", "4.1", "next", "notify.py", lo=60, hi=24 * H),
@@ -1162,7 +1306,7 @@ def _models_conf_layer(loop_dir):
 def read_overlay(loop_dir):
     """Return (overlay dict, error or None). An invalid overlay is returned empty with the error."""
     p = overlay_path(loop_dir)
-    empty = {"version": OVERLAY_VERSION, "updated": 0, "values": {}, "overrides": {}}
+    empty = {"version": OVERLAY_VERSION, "updated": 0, "values": {}, "overrides": {}, "tests_overrides": {}}
     if not p.exists():
         return empty, None
     try:
@@ -1175,10 +1319,13 @@ def read_overlay(loop_dir):
             raise ValueError("values must map keys to strings")
         if not isinstance(overrides, dict):
             raise ValueError("overrides must be an object")
+        tests_ov = data.get("tests_overrides", {})     # OWNER-UX § 6n.1 (4.7 S008a): {program: {target: level}}
+        if not isinstance(tests_ov, dict):
+            raise ValueError("tests_overrides must be an object")
     except (OSError, ValueError) as e:
         return empty, f"overlay {p} ignored: {e}"
     return {"version": OVERLAY_VERSION, "updated": data.get("updated", 0), "values": values,
-            "overrides": overrides}, None
+            "overrides": overrides, "tests_overrides": tests_ov}, None
 
 
 def kit_home():
@@ -1567,7 +1714,7 @@ def delete_preset(name):
 # with no runner active (start lock, then the loop lock without blocking; a busy lock leaves them).
 
 START_LOCK_WAIT = 10                  # seconds apply waits for loop/.state/start.lock (start.sh waits 30)
-TASK_ACTIONS = ("note", "append-step", "defer", "undefer", "undo-step")  # edit loop/TASKS.md, committed
+TASK_ACTIONS = ("note", "append-step", "defer", "undefer", "undo-step", "gate-answer")  # loop/TASKS.md, committed
 QUEUE_ACTIONS = ("queue-reorder", "queue-hold", "queue-release", "queue-remove", "queue-restore")  # gitignored
 PROBLEM_ACTIONS = ("retry-now", "resolve", "skip")  # FEATURES § 14.7: blocked steps; the runner applies them
 REQUEST_ACTIONS = TASK_ACTIONS + QUEUE_ACTIONS + ("queue-program", "queue-edit", "save-defaults") + PROBLEM_ACTIONS
@@ -1834,6 +1981,12 @@ def undo_plan(loop_dir, sid, lines=None, running_check=True):
         refuse(1, f"step {sid} is {'deferred' if marks[sid] == '~' else 'unticked'}, not done")
     if running_check and (_running_step(loop_dir, program) == sid or _workers_running(loop_dir, sid)):
         refuse(2, f"step {sid} is running")
+    gate = _gate_of(lines, sid)
+    if gate is not None:                             # OWNER-UX § 6.4.5: a stage gate has no commits of its own
+        plan["gate"] = True
+        keep, drop = _gate_note_steps(loop_dir, lines, sid, program)
+        plan["notes_removed"], plan["notes_kept"] = drop, keep
+        return plan
     dirty = _git(loop_dir, "status", "--porcelain").stdout.splitlines()
     if dirty:
         refuse(3, "the working tree has uncommitted changes: " + ", ".join(x[3:] for x in dirty[:5])
@@ -2319,6 +2472,9 @@ def _check(loop_dir, action, args, lines, running_check=True):
         if action == "defer":
             if mark != " ":
                 raise ControlError(f"step {sid} is {'done' if mark == 'x' else 'already deferred'}")
+            if _gate_of(lines, sid) is not None:
+                raise ControlError(f"{sid} is a stage gate and cannot be deferred: answer it, or remove it with "
+                                   "the program editor")
             if running_check and _running_step(loop_dir, active_program(lines)) == sid:
                 raise ControlError(f"step {sid} is running: use kill with mode defer")
             reason = args.get("reason") or "deferred by owner"
@@ -2334,7 +2490,9 @@ def _check(loop_dir, action, args, lines, running_check=True):
         blocking = plan["refusals"] + ([] if force else plan["warnings"])
         if blocking:
             raise ConflictError(f"undo {sid} refused: " + "; ".join(r["text"] for r in blocking))
-        return {"step": sid, "reason": reason, "force": force}
+        return dict({"step": sid, "reason": reason, "force": force}, **({"gate": True} if plan.get("gate") else {}))
+    if action == "gate-answer":
+        return _check_gate_answer(args, lines)
     if action in QUEUE_ACTIONS:
         return _check_queue(loop_dir, action, args)
     if action == "queue-program":
@@ -2459,80 +2617,115 @@ def _apply_problem(loop_dir, req, applier, args, lines):
     return _commit_paths(loop_dir, req, applier, msg, f"step {sid}: {args['reason']}", [prog_rel])
 
 
-# ---- rung overrides (CONTROLS § 7.3, § 8.2): overlay data, no request, no commit ---------------------
+# ---- rung and tests overrides (CONTROLS § 7.3, § 8.2; OWNER-UX § 6n.1): overlay data, no request, no commit ----
+# "overrides" → {program: {step or phase id: rung}}; "tests_overrides" → {program: {step, topic id or the program
+# slug: tests level}}, read by engine/testlevel.py (override > {tests:…} tag > LOOP_TESTS_AT_REVIEW > LOOP_TESTS).
+OVERRIDE_FIELDS = {"rung": "overrides", "tests": "tests_overrides"}
+TEST_LEVELS = ("full", "smart", "changed", "fast", "off")     # engine/testlevel.py LEVELS
 
-def _check_override(loop_dir, program, target, rung=None):
+
+def _check_override(loop_dir, program, target, rung=None, tests=None):
     lines = _tasks_lines(loop_dir)
     active = active_program(lines)
+    setting = rung is not None or tests is not None
     if not isinstance(program, str) or not SLUG_RE.match(program):
         raise ControlError(f"bad program slug {program!r}")
     if program != active:
         raise ControlError(f"program {program} is not the active program ({active})")
-    if isinstance(target, str) and PHASE_RE.match(target):
+    if target == program:
+        if rung is not None:
+            raise ControlError("a program target takes --tests only (rung overrides name a step or a phase)")
+        if setting and not any(m == " " for _, _, m in _steps(lines)):
+            raise ControlError(f"program {program} has no pending step")
+    elif isinstance(target, str) and PHASE_RE.match(target):
         start = next((i for i, line in enumerate(lines)
                       if (m := PHASE_HEAD_RE.match(line)) and m.group(1) == target), None)
         if start is None:
             raise ControlError(f"no phase {target} ('## {target} — …') in the active program")
         end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
-        if rung is not None and not any(i in range(start, end) and m == " " for i, _, m in _steps(lines)):
+        if setting and not any(i in range(start, end) and m == " " for i, _, m in _steps(lines)):
             raise ControlError(f"phase {target} has no pending step")
     else:
         sid = _step_id(target)
         _, mark = _find_step(lines, sid)
-        if rung is not None and mark == "x":
+        if setting and mark == "x":
             raise ControlError(f"step is done: {sid}")
     if rung is not None:
         ladder = effective(loop_dir)["LOOP_LADDER"][0].split()
         if not isinstance(rung, str) or rung not in ladder:
             raise ControlError(f"rung {rung!r} is not on the ladder ({' '.join(ladder)})")
+    if tests is not None and tests not in TEST_LEVELS:
+        raise ControlError(f"tests level {tests!r} is not one of {', '.join(TEST_LEVELS)}")
     return target
 
 
-def _write_overrides(loop_dir, mutate, key, new):
+def _write_overrides(loop_dir, mutate, key, new, field="overrides"):
+    """MUTATE({program: {target: value}}) of overlay FIELD (one of OVERRIDE_FIELDS' values), under the lock."""
     with _Locked(loop_dir):
         overlay, err = read_overlay(loop_dir)
         if err:
             raise ControlError(f"{err}; fix or `reset` it first")
-        ov = {p: dict(t) for p, t in overlay["overrides"].items() if isinstance(t, dict)}
+        ov = {p: dict(t) for p, t in overlay[field].items() if isinstance(t, dict)}
         old = json.loads(json.dumps(ov))
         mutate(ov)
-        overlay["overrides"] = {p: t for p, t in ov.items() if t}
+        overlay[field] = {p: t for p, t in ov.items() if t}
         overlay["updated"] = int(time.time())
         _atomic_write(overlay_path(loop_dir), overlay)
-    audit(loop_dir, "override", key, old, new)
-    return overlay["overrides"]
+    audit(loop_dir, "override" if field == "overrides" else "override-tests", key, old, new)
+    return overlay[field]
 
 
-def override_set(loop_dir, program, target, rung):
-    """Rung override for a pending step or a phase of the active program (next attempt; § 7.3)."""
+def override_set(loop_dir, program, target, rung=None, tests=None):
+    """Rung and/or tests override for a pending step, a phase (topic) or, tests only, the whole active program
+    (next attempt; § 7.3, OWNER-UX § 6n.1)."""
     key = f"{program}/{target}"
     try:
-        _check_override(loop_dir, program, target, rung)
+        if rung is None and tests is None:
+            raise ControlError("override set needs --rung or --tests")
+        _check_override(loop_dir, program, target, rung, tests)
     except ControlError as e:
-        audit(loop_dir, "override", key, None, rung, result=f"rejected: {e}")
+        audit(loop_dir, "override", key, None, rung or tests, result=f"rejected: {e}")
         raise
+    out = None
+    for kind, val in (("rung", rung), ("tests", tests)):
+        if val is not None:
+            def m(ov, val=val):
+                ov.setdefault(program, {})[target] = val
+            out = _write_overrides(loop_dir, m, key, val, OVERRIDE_FIELDS[kind])
+    return out
 
-    def m(ov):
-        ov.setdefault(program, {})[target] = rung
-    return _write_overrides(loop_dir, m, key, rung)
 
-
-def override_clear(loop_dir, program=None, target=None, clear_all=False):
-    """Remove one override (PROGRAM, TARGET) or, with CLEAR_ALL, every override."""
+def override_clear(loop_dir, program=None, target=None, clear_all=False, kind=None):
+    """Remove one override (PROGRAM, TARGET) or, with CLEAR_ALL, every override; KIND "rung" or "tests" limits it
+    to that kind (None = both)."""
     key = "all" if clear_all else f"{program}/{target}"
     overlay, _ = read_overlay(loop_dir)
+    fields = [OVERRIDE_FIELDS[kind]] if kind else list(OVERRIDE_FIELDS.values())
+    what = f"{kind} overrides" if kind else "rung or tests overrides"
     if clear_all:
-        if not overlay["overrides"]:
-            audit(loop_dir, "override", key, None, None, result="rejected: no overrides")
-            raise ControlError("there are no rung overrides")
-        return _write_overrides(loop_dir, lambda ov: ov.clear(), key, None)
-    if target not in (overlay["overrides"].get(program) or {}):
+        hit = [f for f in fields if overlay[f]]
+        if not hit:
+            audit(loop_dir, "override", key, None, None, result=f"rejected: no {what}")
+            raise ControlError(f"there are no {what}")
+        for f in hit:
+            _write_overrides(loop_dir, lambda ov: ov.clear(), key, None, f)
+        return
+    hit = [f for f in fields if target in (overlay[f].get(program) or {})]
+    if not hit:
         audit(loop_dir, "override", key, None, None, result="rejected: no such override")
-        raise ControlError(f"no rung override for {program} {target}")
+        raise ControlError(f"no {what} for {program} {target}")
+    for f in hit:
+        def m(ov):
+            ov[program].pop(target, None)
+        _write_overrides(loop_dir, m, key, None, f)
 
-    def m(ov):
-        ov[program].pop(target, None)
-    return _write_overrides(loop_dir, m, key, None)
+
+def override_list(loop_dir):
+    """{"rung": {program: {target: rung}}, "tests": {program: {target: level}}} of the overlay."""
+    overlay, err = read_overlay(loop_dir)
+    if err:
+        raise ControlError(err)
+    return {k: overlay[f] for k, f in OVERRIDE_FIELDS.items()}
 
 
 def _request_id():
@@ -2759,6 +2952,31 @@ def _edit(loop_dir, req, lines):
                           f"diagnosis {sid}dx and dependents {' '.join(deps) or 'none'}{parked} · meanwhile: {done_n}/{total} steps of "
                           f"{program} completed; the runner moved on\n")
         body = f"step {sid}: {args['reason']}"
+    elif a == "undo-step":                           # only a stage gate comes here (§ 6.4.5)
+        sid = args["step"]
+        keep, drop = _gate_note_steps(loop_dir, lines, sid, active_program(lines))
+        rx = re.compile(r"^  - Note from owner \(gate " + re.escape(sid) + r"[,)]")
+        for x in drop:
+            j, _ = _find_step(lines, x)
+            end = _block_end(lines, j)
+            lines[j:end] = [line for line in lines[j:end] if not rx.match(line)]
+        i, _ = _find_step(lines, sid)
+        lines[i] = "- [ ]" + lines[i][5:]
+        note = f"  - Note from undo ({today}, {req.get('source') or 'cli'}): {args['reason']}; answers removed from " \
+               f"{', '.join(drop) or 'no step'}"
+        if keep:
+            note += f"; {', '.join(keep)} already started and keep{'s' if len(keep) == 1 else ''} them"
+        lines.insert(_block_end(lines, i), note + "\n")
+        prog_rel = _rel(loop_dir, Path(loop_dir) / "PROGRESS.md")
+        pp = _repo_root(loop_dir) / prog_rel
+        old = pp.read_text(encoding="utf-8") if pp.is_file() else ""
+        if old and not old.endswith("\n"):
+            old += "\n"
+        extra[prog_rel] = old + (f"\n### {sid} — UNDONE — {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}\n"
+                                 f"- Did: owner undo of stage gate {sid} via {req.get('source') or 'cli'}: answers "
+                                 f"removed from {', '.join(drop) or 'no step'}; the gate opens again\n"
+                                 f"- Handoff: {args['reason']}\n")
+        body = f"stage gate {sid}: {args['reason']}"
     elif a == "undefer":
         sid = args["step"]
         ids = _undefer_set(lines, sid)
@@ -2771,6 +2989,160 @@ def _edit(loop_dir, req, lines):
     else:
         raise ControlError(f"unknown request action {a!r}")
     return lines, extra, body
+
+
+# ---- stage gates (OWNER-UX § 6.7): gate-answer requests, gate list|show|answer, defer/undo of a gate -------
+
+def _gates():
+    """engine/gates.py of this loop (kit 4.7)."""
+    eng = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
+    if not os.path.isfile(os.path.join(eng, "gates.py")):
+        raise ControlError("this loop has no engine/gates.py (stage gates need kit 4.7 or later)")
+    if eng not in sys.path:
+        sys.path.insert(0, eng)
+    import gates
+    return gates
+
+
+def _gate_of(lines, sid):
+    """The parsed stage gate SID of LINES, or None (not a gate, or a loop without gates.py)."""
+    try:
+        return _gates().find("".join(lines or []), sid)
+    except ControlError:
+        return None
+
+
+def _gate_note_steps(loop_dir, lines, sid, program):
+    """(kept, removed): the steps gate SID's questions affect, split into started (done, deferred or running:
+    their notes stay) and not started (an undo removes the gate's notes there)."""
+    g = _gate_of(lines, sid) or {"questions": []}
+    marks = {s: m for _, s, m in _steps(lines)}
+    run = _running_step(loop_dir, program)
+    keep, drop = [], []
+    for q in g["questions"]:
+        for t in q["affects"]:
+            if t in keep or t in drop:
+                continue
+            (drop if marks.get(t) == " " and t != run and not _workers_running(loop_dir, t) else keep).append(t)
+    return keep, drop
+
+
+GATE_VIA = ("web", "cli", "chat")
+
+
+def _check_gate_answer(args, lines):
+    """gate-answer args: step, answers {Q1: option number | option text | free text}, other [Q ids], amend,
+    via (web|cli|chat). The values are checked against the gate's questions; gates.py checks the state."""
+    gates = _gates()
+    sid = _step_id(args.get("step"))
+    g = gates.find("".join(lines), sid)
+    if g is None:
+        raise ControlError(f"{sid} is not a stage gate in the active program")
+    if g["errors"]:
+        raise ControlError(f"stage gate {sid} does not parse: {g['errors'][0][1]}")
+    amend = args.get("amend") is True
+    if g["mark"] != " " and not amend:
+        raise ControlError(f"stage gate {sid} is already answered; use --amend to change an answer")
+    answers = args.get("answers")
+    if not isinstance(answers, dict) or not answers:
+        raise ControlError("no answer given (Q1=<option number or text>)")
+    other = args.get("other") or []
+    if not isinstance(other, list) or not all(isinstance(x, str) for x in other):
+        raise ControlError("other must be a list of question ids")
+    qs = {q["id"]: q for q in g["questions"]}
+    out = {}
+    for qid, raw in answers.items():
+        q = qs.get(qid)
+        if q is None:
+            raise ControlError(f"stage gate {sid} has no question {qid} ({', '.join(qs)})")
+        if not isinstance(raw, (str, int)) or isinstance(raw, bool):
+            raise ControlError(f"{qid}: the answer must be an option number or text")
+        try:
+            out[qid] = gates._value(q, raw, qid in other)
+        except gates.GateError as e:
+            raise ControlError(str(e))
+    bad = [x for x in other if x not in out]
+    if bad:
+        raise ControlError(f"--other {', '.join(bad)}: no answer given for it")
+    via = args.get("via") or "cli"
+    if via not in GATE_VIA:
+        raise ControlError(f"via: one of {', '.join(GATE_VIA)}")
+    res = {"step": sid, "answers": out, "other": [x for x in other if x in out], "via": via}
+    if amend:
+        res["amend"] = True
+    return res
+
+
+def _apply_gate_answer(loop_dir, req, program, applier):
+    """Record the answers (gates.py answer). The runner applies a complete gate at its next check point; with no
+    runner active (`apply`) an open gate whose answers are complete is applied and committed here."""
+    gates = _gates()
+    args = req["args"]
+    sid = args["step"]
+    tasks = Path(loop_dir) / "TASKS.md"
+    sd = str(state_dir(loop_dir))
+    run = _running_step(loop_dir, program)
+    src = req.get("source") or "cli"
+    by = f"{args.get('via') or src}:{req.get('actor') or ''}".rstrip(":")
+    try:
+        st = gates.answer(sd, sid, args["answers"], other=args.get("other") or [], by=by,
+                          source=args.get("via") if args.get("via") in gates.SOURCES else "cli",
+                          amend=bool(args.get("amend")), tasks=tasks.read_text(encoding="utf-8"),
+                          running=[run] if run else [], now=None)
+    except gates.GateError as e:
+        return "failed", str(e)
+    got = f"{sid}: {len(st['answers'])} of {len(st['questions'])} answered ({st['status']})"
+    text = tasks.read_text(encoding="utf-8")
+    if applier == "runner" or sid not in gates.answered(text, sd):
+        why = "the runner applies them when it reaches the gate" if st["status"] == "pending" else \
+            "the answers are recorded"
+        return "ok", f"{got}; {why}; handed to the runner"
+    try:
+        q_rel = _owner_queue_rel(loop_dir)
+    except ControlError:
+        q_rel = None
+    root = _repo_root(loop_dir)
+    try:
+        paths = gates.apply(str(tasks), sid, sd, queue=str(root / q_rel) if q_rel else None,
+                            progress=str(Path(loop_dir) / "PROGRESS.md"),
+                            metrics=str(Path(loop_dir) / "metrics.jsonl"))
+    except gates.GateError as e:
+        return "failed", str(e)
+    rels = [_rel(loop_dir, Path(x)) for x in paths]
+    msg = f"chore(loop): gate {sid} answered"
+    _commit_marker(loop_dir, msg, rels)
+    pairs = "; ".join(f"{k}={v['value']}" for k, v in st["answers"].items())
+    with open(Path(loop_dir) / "loop.log", "a", encoding="utf-8") as f:
+        f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}] gate answered: {sid} — {pairs} "
+                f"(by {args.get('via') or src})\n")
+    return _commit_paths(loop_dir, req, applier, msg, f"stage gate {sid}: {pairs}", rels)
+
+
+def _gate_pairs(pairs, other, amend):
+    """CLI Q1=<n|text> pairs and --other lists → gate-answer args."""
+    answers = {}
+    for p in pairs or []:
+        qid, sep, val = p.partition("=")
+        if not sep or not re.match(r"^Q[0-9]+\Z", qid.strip()):
+            raise ControlError(f"not an answer: {p!r} (Q1=<option number or text>)")
+        answers[qid.strip()] = val
+    out = {"answers": answers, "other": [x.strip() for o in other or [] for x in o.split(",") if x.strip()]}
+    if amend:
+        out["amend"] = True
+    return out
+
+
+def gate_list(loop_dir, step=None):
+    """gates.summary of the active program (one gate with STEP)."""
+    gates = _gates()
+    text = "".join(_tasks_lines(loop_dir))
+    gs = gates.summary(text, str(state_dir(loop_dir)))
+    if step is None:
+        return gs
+    d = next((g for g in gs if g["step"] == step), None)
+    if d is None:
+        raise ControlError(f"{step} is not a stage gate in the active program")
+    return d
 
 
 def _commit_marker(loop_dir, msg, paths):
@@ -2804,13 +3176,15 @@ def _apply_one(loop_dir, req, applier):
         req = dict(req, args=_check(loop_dir, req["action"], req.get("args"), lines))
     except ControlError as e:
         return "failed", str(e)
-    if req["action"] == "undo-step":
+    if req["action"] == "undo-step" and not req["args"].get("gate"):
         try:
             return _apply_undo(loop_dir, req, program)
         except ControlError as e:
             return "failed", str(e)
     if _git(loop_dir, "diff", "--quiet", "HEAD", "--", tasks_rel, check=False).returncode != 0:
         return "pending", f"waiting: {tasks_rel} has uncommitted changes"
+    if req["action"] == "gate-answer":
+        return _apply_gate_answer(loop_dir, req, program, applier)
     try:
         new_lines, extra, body = _edit(loop_dir, req, lines)
     except ControlError as e:
@@ -2833,6 +3207,11 @@ def _apply_one(loop_dir, req, applier):
     if req["action"] in ("defer", "undefer"):
         for x in cascade or [req["args"]["step"]]:
             _drop_state_rows(loop_dir, program, x)
+    if req["action"] == "undo-step":                 # a stage gate (§ 6.4.5): it opens again from the steps file
+        try:
+            os.unlink(_gates().state_path(str(state_dir(loop_dir)), req["args"]["step"]))
+        except (OSError, ControlError):
+            pass
     # on a failed commit the marker stays: the runner's next start commits exactly these paths
     res = _commit_paths(loop_dir, req, applier, msg, body, paths)
     if req["action"] == "defer" and cascade:
@@ -4054,7 +4433,8 @@ def full_view(loop_dir):
     return {
         "kit_version": have, "kit_installed": inst,
         "catalogue": cat, "values": values, "errors": errors,
-        "overrides": overlay.get("overrides", {}), "overlay_error": err,
+        "overrides": overlay.get("overrides", {}), "tests_overrides": overlay.get("tests_overrides", {}),
+        "overlay_error": err,
         "state": {"runner_active": active, "stop_flag": stop_flag,
                   "stop_after_program": sap, "hold": hold, "kill": kill, "upgrade": upg,
                   "upgrade_available": {"from": have, "to": inst} if newer else None,
@@ -4130,8 +4510,9 @@ ACTION_HELP = {
                 "From the next attempt on; `undo` brings the values back.", "controls.py reset"),
     "undo": _a("command", "Reverts the last settings change that was not undone yet.",
                "Right after a change you did not mean.", "From the next attempt on.", "controls.py undo"),
-    "override": _a("command", "Pins the rung of one step or topic of a program, whatever its tags say; `clear` removes the pin.",
-                   "When you know a step needs a stronger or cheaper model than planned.",
+    "override": _a("command", "Pins the rung or the tests level of one step, topic or whole program, whatever its tags say; "
+                   "`list` shows the pins, `clear` removes them.",
+                   "When you know a step needs a stronger or cheaper model, or more or fewer tests, than planned.",
                    "From that step's next attempt on.", "controls.py override set --target S004 --rung opus-high"),
     # requests (CONTROLS § 1.4): applied by the runner between attempts, or at once when no runner runs
     "note": _a("request", "Adds a note from you under a pending step, or for every remaining step.",
@@ -4190,6 +4571,11 @@ ACTION_HELP = {
                "steps that do not depend on it.", "When a step cannot run yet and you do not want to wait.",
                "Applied between attempts; refused when skip-ahead is off (LOOP_BLOCK_AFTER=0) or the step runs.",
                "controls.py request skip --step S007 --reason \"server down\""),
+    "gate-answer": _a("request", "Answers the questions of a stage gate; each answer becomes a note under the steps "
+                      "it affects.", "When the loop asks you a stage's questions (it waits, or runs other steps).",
+                      "At once when no runner is active; otherwise the runner writes the notes at its next check.",
+                      "controls.py gate answer S020 Q1=1 Q2=No",
+                      "`--amend` changes an answer only while the steps it affects have not started."),
     # built-in presets (CONTROLS § 7.5)
     "Balanced": _a("preset", "Goes back to the kit defaults: clears every changed setting (like reset).",
                    "When you want the standard behaviour back.", "From the next attempt on.",
@@ -4348,9 +4734,28 @@ def main(argv=None):
     p.add_argument("--reason", help="defer, undo-step, resolve, skip: why (at most 200 characters)")
     p.add_argument("--force", action="store_true",
                    help="undo-step: override the refusals for later steps on the same files and done inserted steps")
+    p.add_argument("--answer", action="append", default=[], metavar="Q1=<n|text>",
+                   help="gate-answer: one answer (repeat for more questions)")
+    p.add_argument("--other", action="append", default=[], metavar="Q1",
+                   help="gate-answer: this question's answer is your own text, not an option")
+    p.add_argument("--amend", action="store_true", help="gate-answer: change an answer already applied")
+    p.add_argument("--via", choices=GATE_VIA, help="gate-answer: where the answer came from (default: the source)")
     p.add_argument("--source", default="cli", choices=("web", "cli"))
     p.add_argument("--actor")
     p.add_argument("--no-apply", action="store_true", help="only queue it")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("gate", help="stage gates (OWNER-UX § 6.7): list | show <id> | answer <id> Q1=<n|text> …")
+    p.add_argument("op", choices=("list", "show", "answer"))
+    p.add_argument("id", nargs="?", help="show/answer: the gate's step id")
+    p.add_argument("pairs", nargs="*", metavar="Q1=<n|text>", help="answer: option number, option text, or with "
+                                                                   "--other your own text")
+    p.add_argument("--other", action="append", default=[], metavar="Q1",
+                   help="answer: this question's answer is your own text (comma list or repeat)")
+    p.add_argument("--amend", action="store_true", help="answer: change an answer already applied (before the "
+                                                       "affected steps start)")
+    p.add_argument("--source", default="cli", choices=GATE_VIA, help="answer: web, cli or chat (default cli)")
+    p.add_argument("--actor")
+    p.add_argument("--no-apply", action="store_true", help="answer: only queue the request")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("draft", help="program editor drafts in loop/.state/drafts/: list | get ID | "
                                      "save FILE (JSON; no id = new) | delete ID")
@@ -4358,12 +4763,17 @@ def main(argv=None):
     p.add_argument("arg", nargs="?", help="get/delete: the draft id; save: a JSON file (- = stdin)")
     p.add_argument("--rev", type=int, help="delete: refuse unless the draft is still at this rev")
     p.add_argument("--json", action="store_true")
-    p = sub.add_parser("override", help="rung override for a pending step or phase: set|clear")
-    p.add_argument("op", choices=("set", "clear"))
+    p = sub.add_parser("override", help="rung or tests override for a pending step, phase or program: "
+                                         "set|list|clear")
+    p.add_argument("op", choices=("set", "list", "clear"))
     p.add_argument("--program")
-    p.add_argument("--target", help="step id (S012) or phase id (T3)")
-    p.add_argument("--rung")
-    p.add_argument("--all", action="store_true", help="clear: every override")
+    p.add_argument("--target", help="step id (S012), phase/topic id (T3) or, --tests only, the program slug")
+    p.add_argument("--rung", help="set: the rung; clear: a bare --rung clears only the rung override",
+                   nargs="?", const="")
+    p.add_argument("--tests", help="set: the tests level (full, smart, changed, fast, off); clear: a bare --tests "
+                                   "clears only the tests override", nargs="?", const="")
+    p.add_argument("--all", action="store_true", help="clear: every override (of --rung or --tests only)")
+    p.add_argument("--json", action="store_true", help="list: JSON {rung, tests}")
     p = sub.add_parser("apply", help="apply pending requests (needs the loop lock; busy = left for the runner)")
     p.add_argument("--as-runner", action="store_true", help="called by run_loop.sh, which holds the loop lock")
     p.add_argument("--json", action="store_true")
@@ -4527,6 +4937,10 @@ def main(argv=None):
                 args["reason"] = a.reason
             if a.force:
                 args["force"] = True
+            if a.action == "gate-answer":
+                args.update(_gate_pairs(a.answer, a.other, a.amend))
+                if a.via:
+                    args["via"] = a.via
             src = a.g_source if a.g_source and a.source == "cli" else a.source
             req = make_request(loop_dir, a.action, args, source=src, actor=a.actor or a.g_actor)
             res = None if a.no_apply else apply_requests(loop_dir)
@@ -4538,6 +4952,31 @@ def main(argv=None):
                     _print_apply(res)
             if res and res["failed"]:
                 return 3 if a.action == "undo-step" else 1
+        elif a.cmd == "gate":
+            if a.op != "list" and not a.id:
+                raise ControlError(f"gate {a.op} needs the gate's step id")
+            if a.op == "list":
+                gs = gate_list(loop_dir)
+                print(json.dumps({"gates": gs}, indent=1, ensure_ascii=False) if a.json else "\n".join(
+                    f"{g['step']}  {g['status']}  {len(g['questions'])} questions"
+                    + (f"  default in {_gates().fmt_duration(g['seconds_left'])}" if g["seconds_left"] is not None
+                       else "") + (f"  {g['section']}" if g["section"] else "") for g in gs) or "no stage gates")
+            elif a.op == "show":
+                d = gate_list(loop_dir, _step_id(a.id))
+                print(json.dumps(d, indent=1, ensure_ascii=False) if a.json else _gates().show_text(d))
+            else:
+                args = dict(_gate_pairs(a.pairs, a.other, a.amend), step=a.id, via=a.source)
+                src = "web" if a.source == "web" else (a.g_source or "cli")
+                req = make_request(loop_dir, "gate-answer", args, source=src, actor=a.actor or a.g_actor)
+                res = None if a.no_apply else apply_requests(loop_dir)
+                if a.json:
+                    print(json.dumps({"request": req, "apply": res}, indent=1, ensure_ascii=False))
+                else:
+                    print(f"queued {req['id']} (gate-answer {a.id})")
+                    if res is not None:
+                        _print_apply(res)
+                if res and res["failed"]:
+                    return 1
         elif a.cmd == "draft":
             if a.op != "list" and not a.arg:
                 raise ControlError(f"draft {a.op} needs " + ("a JSON file" if a.op == "save" else "a draft id"))
@@ -4586,14 +5025,31 @@ def main(argv=None):
                 return 1
         elif a.cmd == "override":
             if a.op == "set":
-                if not (a.program and a.target and a.rung):
-                    raise ControlError("override set needs --program, --target and --rung")
-                override_set(loop_dir, a.program, a.target, a.rung)
-                print(f"override {a.program} {a.target} -> {a.rung} (overlay; next attempt)")
+                if not (a.program and a.target and (a.rung or a.tests)):
+                    raise ControlError("override set needs --program, --target and --rung and/or --tests")
+                override_set(loop_dir, a.program, a.target, a.rung or None, a.tests or None)
+                got = " ".join(f"{k}={v}" for k, v in (("rung", a.rung), ("tests", a.tests)) if v)
+                print(f"override {a.program} {a.target} -> {got} (overlay; next attempt)")
+            elif a.op == "list":
+                lst = override_list(loop_dir)
+                if a.json:
+                    print(json.dumps(lst, ensure_ascii=False))
+                else:
+                    rows = {}
+                    for kind, per in lst.items():
+                        for prog, t in sorted(per.items()):
+                            for target, v in (t.items() if isinstance(t, dict) else ()):
+                                rows.setdefault((prog, target), []).append(f"{kind}={v}")
+                    for (prog, target), vals in sorted(rows.items()):
+                        print(f"{prog} {target} {' '.join(vals)}")
+                    if not rows:
+                        print("no overrides")
             else:
+                kind = ("rung" if a.rung is not None else None) if a.tests is None else \
+                    (None if a.rung is not None else "tests")
                 if not a.all and not (a.program and a.target):
                     raise ControlError("override clear needs --program and --target, or --all")
-                override_clear(loop_dir, a.program, a.target, clear_all=a.all)
+                override_clear(loop_dir, a.program, a.target, clear_all=a.all, kind=kind)
                 print("override(s) cleared")
         elif a.cmd == "window-next":
             if a.windows is None or a.tz is None:

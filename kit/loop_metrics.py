@@ -922,7 +922,8 @@ def cmd_estimate(loop_dir, rung, tagtext=""):
 
 # ---- record / archive -----------------------------------------------------------------------------------
 INT_KEYS = {"attempt", "rc", "secs", "est_secs", "est_tokens", "started", "ended", "wait_secs", "turns", "base_context", "continues",
-            "verify_checks", "verify_secs", "tokens_total", "parallel", "merge_secs"}
+            "verify_checks", "verify_secs", "tokens_total", "parallel", "merge_secs",
+            "guard_nudges", "guard_looping"}   # loop guard (FEATURES § 18.3): only on attempts where it fired
 BOOL_KEYS = {"worktree", "fallback"}   # parallel steps (FEATURES § 5.7), limit fallback (§ 6.7): "1"/"0" -> true/false
 # Every other field stays a string, e.g. `brief` (on | stale | off, FEATURES § 15.3), which only attempts of a
 # program with a brief carry (a program without one has no such field).

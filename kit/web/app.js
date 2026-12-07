@@ -629,6 +629,21 @@
     if (s.autostart) line(c, "card-sub", "autostart " + s.autostart);
     root.appendChild(c);
 
+    // Questions: open stage gates (OWNER-UX § 6.5), only while one is open.
+    var gps = pbSnapItems().filter(function (p) { return p && p.kind === "gate"; });
+    if (gps.length) {
+      c = card("Questions");
+      gps.forEach(function (p) {
+        var gl = line(c, "card-line st-warn", "? stage gate " + p.step + " · " + (p.reason || "questions"));
+        gl.setAttribute("data-gate", p.step);
+        line(c, "card-sub", num(p.next_check) ? "default at " + at(p.next_check) + " (in " + clock(p.next_check - now()) + ")" : (p.now || ""));
+      });
+      var ab = el("button", "chip small", "Answer…"); ab.type = "button";
+      ab.addEventListener("click", function () { openDrawer("questions"); });
+      c.appendChild(ab);
+      root.appendChild(c);
+    }
+
     // Program #n of total, wall clock and working time.
     c = card("Phase", "phase");
     var total = b.programs_total || 1;
@@ -1250,6 +1265,10 @@
   }
   var STATE_MARK = { done: "✓ done", running: "▶ running", finishing: "◐ finishing", pending: "○ pending", deferred: "⚠ deferred" };
   var STATE_CLS = { done: "st-ok sx-done", running: "st-run sx-run", finishing: "st-run sx-run", pending: "st-muted", deferred: "st-warn sx-halt" };
+  // § 6l: a Status word takes the colour of its row's dot (a step) or triangle (a phase, topic, the
+  // build), always steady; the dot and the triangle blink, the word never does. FALLBACK: when stepstate.js is missing.
+  var KEY_CLS = { done: "sx-done", run: "sx-run", retry: "sx-retry", halt: "sx-halt", todo: "st-muted" };
+  function keyCls(key, fallback) { return KEY_CLS[key] || fallback || ""; }
   function fi(name) { return ((S.tree && S.tree.step_fields) || []).indexOf(name); }
   // Parallel mode (FEATURES § 5.7): the snapshot's `running` lists every running attempt (one per worker,
   // oldest first; `current` = the oldest). Serial and older servers: [current].
@@ -1768,7 +1787,12 @@
     if (blive) TK.pct = { cur: blive.cur, est: blive.est, fill: blive.fill, cells: [] };
     var bAct = t.programs.some(function (p) { return p.state === "active"; }), bQd = t.programs.some(function (p) { return p.state === "queued"; });
     var bv = pctCell(bw, blive, "build");
-    bv.state = bAct ? "▶ active" : bQd ? "○ queued" : "✓ done"; bv.stateCls = bAct ? "st-run" : bQd ? "st-muted" : "st-ok";
+    bv.roll = rollKey([].concat.apply([], t.programs.map(function (p) { // § 6l: the build's triangle over every step
+      var d = [];
+      (p.phases || []).forEach(function (ph) { (ph.steps || []).forEach(function (r) { d.push(dotState(p, stepObj(p, r))); }); });
+      return d;
+    })));
+    bv.state = bAct ? "▶ active" : bQd ? "○ queued" : "✓ done"; bv.stateCls = keyCls(bv.roll, bAct ? "st-run" : bQd ? "st-muted" : "st-ok");
     bv.es = bf.es; bv.as = bf.as; bv.et = bf.et; bv.at = bf.at; bv.wt = WTV.b; bv.wtKey = "b";
     bv.rw = W.rwMerge(t.programs.map(function (p) { return (p.figures || {}).rw; }));
     treeRow(tbody, 0, "build", "Build" + (t.prefix ? " " + t.prefix : ""), t.programs.length + " phases · " + bf.done + "/" + bf.total + " steps",
@@ -1784,7 +1808,7 @@
       var pw = works[pi], pv = pctCell(pw.sum, pw.live, p.key), pdots = {};
       phs.forEach(function (x) { x.all.forEach(function (o) { pdots[o.id] = dotState(p, o); }); });
       pv.roll = rollKey(Object.keys(pdots).map(function (k) { return pdots[k]; }));
-      pv.state = st; pv.stateCls = p.state === "active" ? "st-run" : p.state === "queued" ? "st-muted" : "st-ok";
+      pv.state = st; pv.stateCls = keyCls(pv.roll, p.state === "active" ? "st-run" : p.state === "queued" ? "st-muted" : "st-ok");
       pv.es = f.expected_secs; pv.as = f.actual_secs; pv.pace = f.pace; pv.et = f.expected_tokens; pv.at = f.actual_tokens;
       pv.tr = f.token_ratio; pv.cls = "prog"; pv.rw = f.rw; pv.wt = WTV["p:" + p.key]; pv.wtKey = "p:" + p.key;
       var ptr = treeRow(tbody, 1, p.key, "#" + (pi + 1) + " " + (p.slug || p.key), (p.title && p.title !== p.slug ? p.title + " · " : "") +
@@ -1805,6 +1829,7 @@
           tv.et = g.et; tv.at = g.at; tv.tr = g.et && g.at ? g.at / g.et : null; tv.cls = "phase"; tv.wt = WTV["t:" + ph.key]; tv.wtKey = "t:" + ph.key;
           tv.rw = W.rwMerge(rows.map(stepRw));
           tv.roll = rollKey(x.all.map(function (o) { return pdots[o.id]; }));
+          tv.stateCls = keyCls(tv.roll, gs[1]); // § 6l: the topic's word in its triangle's colour
           var phr = treeRow(tbody, 2, ph.key, ph.name || "(no topic)", g.done + "/" + g.total + " steps" + (ph.context ? " · " + ph.context : ""),
             showSt && rows.length > 0, tv);
           if (p.state === "active" && phaseId(ph) && (ph.steps || []).some(function (r) { return rowObj(r).state === "pending"; })) {
@@ -1824,11 +1849,12 @@
           var sw = pw.byId[o.id] || W.workOf(o.state, o.est_secs, o.secs), sl = pw.live && pw.live.item === sw ? pw.live : null;
           var nk = o.kids ? nestOpen(o, p) : null;
           if (nk && !nk.open) shutAt = o.nest;
+          var sroll = o.kids ? rollKey((o.desc || []).map(function (d) { return d && pdots[d.id]; })) : "";
           var trow = treeRow(tbody, showPh ? 3 : 2, o.key, o.id, o.name, !!o.kids, {
             nest: o.nest, open: nk ? nk.open : undefined, forced: nk && nk.forced, onToggle: nk ? nk.toggle : null,
-            dot: pdots[o.id], roll: o.kids ? rollKey((o.desc || []).map(function (d) { return d && pdots[d.id]; })) : "",
-            rollup: nk ? nk.text : "", rollupCls: nk ? nk.cls : "", runsIn: o.home !== null && o.home !== undefined ? o.runsIn : "",
-            step: sp, state: STATE_MARK[o.state] || o.state, stateCls: STATE_CLS[o.state] || "",
+            dot: pdots[o.id], roll: sroll,
+            rollup: nk ? nk.text : "", rollupCls: nk ? keyCls(sroll, nk.cls) : "", runsIn: o.home !== null && o.home !== undefined ? o.runsIn : "",
+            step: sp, state: STATE_MARK[o.state] || o.state, stateCls: pdots[o.id] ? keyCls(pdots[o.id].key) : STATE_CLS[o.state] || "",
             pc: W.workFrac(sw), pcLive: sl ? { w: 0, d: 0 } : null,
             es: o.est_secs, as: num(o.secs) ? o.secs : null, pace: num(o.secs) && o.secs > 0 && o.est_secs ? o.est_secs / o.secs : null,
             et: o.est_tokens, at: num(o.tokens) ? o.tokens : null, tr: num(o.tokens) && o.est_tokens ? o.tokens / o.est_tokens : null,
@@ -1837,6 +1863,7 @@
             wt: WTV["s:" + p.key + "/" + o.id], wtKey: "s:" + p.key + "/" + o.id,
             cls: "step" + (T.sel === o.key ? " sel" : "") });
           addBadges(trow.firstChild, pbb[o.id]);
+          testsBadgeEl(trow.firstChild, o); // OWNER-UX § 6n.1 (4.7 S008c)
           screenBtn(trow.firstChild, sp, o); // § 6f.2 (S009g)
           if (p.state === "active" && o.state === "pending") rungButton(trow, p.slug, o.id, o.id);
           if (p.state === "active" && (o.state === "pending" || o.state === "deferred")) taskButtons(trow, p.slug, o);
@@ -4151,7 +4178,8 @@
       ["Attempts", String(row.attempts || 0)], ["Expected", span(row.est_secs)], ["Actual", num(row.secs) ? span(row.secs) : "–"],
       ["Tokens", num(row.tokens) ? tok(row.tokens) + " of " + tok(row.est_tokens) + " expected" : "–"],
       ["Started", whenFull(row.started)], ["Finished", row.state === "done" ? whenFull(row.finished) : "–"],
-      ["Phase", String(pk.program || "–")]]));
+      ["Phase", String(pk.program || "–")]].concat(row.tests ? [["Tests", testsText(row), "st-tests" + (testsAmber(row.tests) ? " ctl-amber" : "")]] : [])));
+    if (row && row.tests) stepTestsPicker(root, row, pk);
     stepKids(root, nk);
     root.appendChild(el("pre", "step-text", d.text || "(no step text)"));
     renderStepDeps(root, d, pk);
@@ -4180,6 +4208,32 @@
           ", read % " + cs(null, "pct", null) + ", orientation " + cs("orient_secs", "time", span) + " · " +
           cs("orient_tokens", "tokens", tok) + (rt.rw_timed < rt.attempts ? " (* some attempts have no transcript)" : ""));
       }
+      // FEATURES § 18.3 (4.7 S018): a "Loop guard" row per attempt the in-session loop guard fired in
+      var gAtt = d.attempts.filter(function (a) { return a && typeof a.guard_trigger === "string" && a.guard_trigger; });
+      if (gAtt.length) {
+        root.appendChild(el("h3", "det-sub", "Loop guard"));
+        var gStop = { note: "stop note given", ended: "attempt ended by the guard" };
+        grid(root, ["#", "Trigger", "Redirects", "Looping", "Stopped"], gAtt.map(function (a) {
+          return [String(a.attempt), a.guard_trigger, num(a.guard_nudges) ? String(a.guard_nudges) : "0",
+            String(a.guard_looping) === "1" ? "yes" : "no", gStop[a.guard_stop] || "no"];
+        }), ["num", "", "num", "", ""]);
+      }
+    }
+    // FEATURES § 18.3: the learned pitfalls the step's topic carries, those seen in this topic first
+    var pits = Array.isArray(d.pitfalls) ? d.pitfalls.filter(function (x) { return x && typeof x.title === "string"; }) : [];
+    if (pits.length) {
+      root.appendChild(el("h3", "det-sub", "Learned pitfalls"));
+      var ul = el("ul", "step-pitfalls");
+      pits.forEach(function (x) {
+        var li = el("li", "", x.title);
+        var meta = [];
+        if (num(x.confirmations)) meta.push(x.confirmations + (x.confirmations === 1 ? " confirmation" : " confirmations"));
+        if (typeof x.learned === "string" && x.learned) meta.push("learned " + x.learned);
+        if (x.in_topic === true) meta.push("seen in this topic");
+        if (meta.length) li.appendChild(el("span", "muted", " — " + meta.join(" · ")));
+        ul.appendChild(li);
+      });
+      root.appendChild(ul);
     }
   }
   document.addEventListener("loopweb:step", function (ev) {
@@ -4255,6 +4309,7 @@
     sig += "|" + sk;
     if (sig === PB.sig) { renderBanner(); return; }
     PB.sig = sig;
+    gFetch();
     pbAnnounce(items);
     if (items.length) pbFetch(); else { PB.data = null; PB.err = null; }
     renderProblems(); renderTree(); renderProjects(); if (STEP.pick) renderStep();
@@ -4302,6 +4357,10 @@
       var row = el("div", "pb-line pb-l-" + ln.severity);
       row.appendChild(el("span", "pb-sev", ln.severity === "red" ? "!!" : "!"));
       row.appendChild(el("span", "pb-text", ln.text));
+      if (ln.command) { // OWNER-UX § 6d.3 (4.7 S007): the command the owner runs, with its ⓘ tip
+        row.appendChild(el("code", "pb-cmd", ln.command));
+        tipAdd(null, "Command to run", tipId("pb-command"), { into: row, id: "pb-command" });
+      }
       var d = pbBtn("Details", function () { openProblems(ln.id); });
       d.setAttribute("aria-label", "Details: " + ln.text.split(" · ").slice(0, 2).join(" · "));
       row.appendChild(d); b.appendChild(row);
@@ -4379,7 +4438,8 @@
       c.appendChild(r);
     }
     if (p.now) c.appendChild(el("div", null, "The loop now: " + p.now));
-    if (num(p.next_check)) c.appendChild(el("div", null, "Next check: " + at(p.next_check)));
+    if (num(p.next_check)) c.appendChild(el("div", null, (p.kind === "gate" ? "Recommended answers taken at " : "Next check: ") + at(p.next_check)
+      + (p.kind === "gate" ? " (in " + clock(p.next_check - now()) + ")" : "")));
     var hl = L.heldList(p.held_up);
     if (hl.shown.length) {
       var hu = el("div", "pb-held", "Held up: ");
@@ -4412,7 +4472,7 @@
     if (!acts.length) return;
     var bar_ = el("div", "ctl-btns pb-acts");
     acts.forEach(function (a) {
-      var b = el("button", "chip small", a.label), why = ctlReason(a.verb); b.type = "button";
+      var b = el("button", "chip small", a.label), why = ctlReason(a.verb === "answer" ? "gate-answer" : a.verb); b.type = "button";
       b.setAttribute("data-verb", a.verb);
       if (p.step) b.setAttribute("aria-label", a.label + " " + p.step);
       if (why || PB.busy) { b.disabled = true; b.title = why || "busy"; }
@@ -4423,6 +4483,7 @@
   }
   function pbDo(p, a) {
     var s = p.step;
+    if (a.verb === "answer") return openDrawer("questions"); // OWNER-UX § 6.7: the stage gate's questions
     if (a.verb === "skip") return skipDialog(p);
     if (a.verb === "defer") return deferDialog(s, function (args) { pbAct(p, "Defer " + s, "defer", args, s); }, p.held_up);
     if (a.verb === "note") return noteDialog(s, function (t) { pbAct(p, "Note under " + s, "note", { step: s, text: t }); });
@@ -4900,6 +4961,7 @@
     var why = ctlReason();
     ctlStateLine(root, d, why);
     renderRunner(root, d);
+    renderQuestions(root, d);
     renderSchedule(root, d);
     renderTasks(root, d);
     renderRequests(root, d);
@@ -5771,6 +5833,9 @@
         }, off));
         var meta = [rangeHint(k), k.since ? "since " + k.since : "", "applies: " + appliesText(k.applies)].filter(Boolean).join(" · ");
         row.appendChild(el("div", "sub muted", meta));
+        // OWNER-UX § 6n (4.7 S008): fast or off tests show an amber note under both tests keys
+        var tred = (k.key === "LOOP_TESTS" || k.key === "LOOP_TESTS_AT_REVIEW") && LD.testsReduced ? LD.testsReduced(vals) : null;
+        if (tred) row.appendChild(el("div", "ctl-fmsg ctl-amber", "⚠ " + tred));
         tipAdd(null, k.label || k.key, k.help || tipId(k.key), { into: head, why: gwhy, id: k.key });
         var msg = el("div", "ctl-fmsg ctl-err", f.errs[k.key] ? "✗ " + f.errs[k.key] : ""); msg.id = "ctl-f-" + k.key + "-msg";
         if (f.errs[k.key]) msg.setAttribute("role", "alert");
@@ -5849,6 +5914,92 @@
     });
   }
 
+  // ---------- Tests level per step (OWNER-UX § 6n.1, 4.7 S008c) ----------
+  // The server resolves each step's level (tests, tests_from, tests_default); the page shows it and writes overrides.
+  function testsAmber(level) { var U = window.LoopDrawer; return !!(U && U.testsAmber && U.testsAmber(level)); }
+  function testsText(row) {
+    var U = window.LoopDrawer, src = U && U.testsSource ? U.testsSource(row.tests_from) : String(row.tests_from || "");
+    return row.tests + " (set by " + src + ")" + (row.state === "done" ? "" : row.tests_default && row.tests_default !== row.tests
+      ? "; project default " + row.tests_default : "");
+  }
+  function testsBadgeEl(td, o) { // a small badge on a step whose level differs from the platform default
+    var U = window.LoopDrawer, b = U && U.testsBadge ? U.testsBadge(o.tests, o.tests_from, o.tests_default) : null;
+    if (!b) return;
+    var s = el("span", "badge tests-badge" + (b.amber ? " tests-amber" : ""), b.text); s.title = b.title;
+    var lbl = td.querySelector(".lbl"); td.insertBefore(s, lbl ? lbl.nextSibling : null);
+  }
+  function testsWritable() { return !!(C.data && (C.data.capabilities || {}).full) && !readOnly() && "tests_overrides" in (C.data || {}); }
+  // Step details: a level picker for a step not yet finished (it writes the step's own override; a running step
+  // changes from its next attempt). A locked or read-only page shows the level only.
+  function stepTestsPicker(root, row, pk) {
+    var U = window.LoopDrawer, act = S.snap && (!S.snap.program || S.snap.program === pk.program);
+    if (row.state === "done" || !act || !U || !U.testsRequest || !testsWritable()) return;
+    var cur = (((C.data.tests_overrides || {})[pk.program]) || {})[pk.step] || "", why = ctlReason();
+    var box = el("div", "ctl-inline st-tests-pick"), lb = el("label", null, "Tests for " + pk.step + " "), sel = el("select");
+    sel.id = "st-tests-sel"; lb.htmlFor = sel.id;
+    option(sel, "", cur ? "clear the step's override" : "(no override for this step)");
+    U.TESTS_LEVELS.forEach(function (v) { option(sel, v, v); });
+    sel.value = cur;
+    lb.appendChild(sel); box.appendChild(lb);
+    var b = el("button", "chip small", "Set"); b.type = "button"; b.id = "st-tests-set";
+    b.setAttribute("aria-label", "Set the tests level of " + pk.step);
+    if (why || R.busy) { b.disabled = true; sel.disabled = true; b.title = why || "busy"; }
+    else b.addEventListener("click", function () {
+      var v = sel.value;
+      if (v === cur) return;
+      STEP.msg = { step: pk.step, text: "Tests for " + pk.step + "…", ok: true }; renderStep();
+      post("/api/control", Object.assign({ p: S.pid }, U.testsRequest(pk.program, pk.step, v))).then(function (r) {
+        STEP.msg = { step: pk.step, ok: r.ok, text: r.ok ? "✓ Tests for " + pk.step + (v ? " set to " + v : ": override cleared") +
+          (row.state === "running" ? "; it counts from the next attempt" : "") : "✗ Tests for " + pk.step + " refused: " + errText(r) };
+        renderStep(); fetchControls();
+      });
+    });
+    box.appendChild(b);
+    root.appendChild(box);
+    if (why) root.appendChild(el("p", "card-sub ctl-why-off", "Disabled: " + why));
+  }
+  // The Tests part of the Overrides panel: every tests override with Clear, and a field to set one.
+  var TOV = { target: "", level: "changed" };
+  function renderTestsOverrides(p, d) {
+    var U = window.LoopDrawer;
+    if (!U || !U.testsOverrideRows || !("tests_overrides" in d)) return;
+    var rows = U.testsOverrideRows(d.tests_overrides), why = ctlReason(), slug = S.snap && S.snap.program;
+    p.appendChild(el("h4", "ctl-sub", "Tests level (" + rows.length + ")"));
+    if (!rows.length) line(p, "muted", "None: every step runs the level its tag or the project's settings give it.");
+    rows.forEach(function (r) {
+      var row = el("div", "ctl-inline tests-ovr-row");
+      row.appendChild(el("span", "lbl", r[1] === r[0] ? "whole phase" : r[1]));
+      row.appendChild(el("span", "muted", r[0]));
+      row.appendChild(el("span", testsAmber(r[2]) ? "ctl-amber" : null, "→ tests " + r[2]));
+      var c = el("button", "chip small", "Clear"); c.type = "button"; c.setAttribute("aria-label", "Clear tests override " + r[1]);
+      if (why || R.busy) { c.disabled = true; c.title = why || "busy"; }
+      else c.addEventListener("click", function () {
+        runAct("Clear tests override " + r[1], "/api/control", U.testsRequest(r[0], r[1], ""), renderTree);
+      });
+      if (!readOnly()) row.appendChild(c);
+      p.appendChild(row);
+    });
+    if (readOnly() || !slug) return;
+    var f = el("div", "ctl-inline tests-ovr-form");
+    var tl = el("label", null, "Step, topic or phase "), ti = el("input"); ti.type = "text"; ti.id = "tests-ovr-target";
+    ti.placeholder = "S012, T3 or " + slug; ti.value = TOV.target; ti.maxLength = 64; tl.htmlFor = ti.id;
+    ti.addEventListener("input", function () { TOV.target = ti.value; });
+    tl.appendChild(ti); f.appendChild(tl);
+    var ll = el("label", null, " Tests "), ls = el("select"); ls.id = "tests-ovr-level"; ll.htmlFor = ls.id;
+    U.TESTS_LEVELS.forEach(function (v) { option(ls, v, v); });
+    ls.value = TOV.level; ls.addEventListener("change", function () { TOV.level = ls.value; });
+    ll.appendChild(ls); f.appendChild(ll);
+    var b = el("button", "chip small", "Set"); b.type = "button"; b.id = "tests-ovr-set";
+    if (why || R.busy) { b.disabled = true; b.title = why || "busy"; }
+    else b.addEventListener("click", function () {
+      var t = String(TOV.target || "").trim();
+      if (!U.testsTargetOk(t, slug)) { R.msg = { text: "✗ Tests: give a pending step id (S012), a topic id (T3) or " + slug, ok: false }; renderControls(); return; }
+      runAct("Tests for " + t + " = " + TOV.level, "/api/control", U.testsRequest(slug, t, TOV.level), function () { TOV.target = ""; renderTree(); });
+    });
+    f.appendChild(b); p.appendChild(f);
+    line(p, "card-sub muted", "First match wins: step > topic > phase > the step's tag > the settings. A change counts from the step's next attempt.");
+  }
+
   // ---------- Rung overrides from the tree (CONTROLS § 7.3, § 10.2 item 3, § 10.3) ----------
   function phaseId(ph) { var m = /^(T\d{1,3}[a-z]?)\b/.exec(String(ph && ph.name || "")); return m ? m[1] : null; }
   function overrideOf(slug, target) {
@@ -5892,8 +6043,10 @@
     Object.keys(ov).forEach(function (slug) {
       Object.keys(ov[slug] || {}).forEach(function (t) { rows.push([slug, t, String(ov[slug][t])]); });
     });
-    var p = ctlPanel(root, "overrides", "Rung overrides (" + rows.length + ")", false), why = ctlReason();
-    if (!rows.length) { line(p, "muted", "None. Use “rung…” on a pending step or topic row in the tree."); return; }
+    var tn = (window.LoopDrawer && window.LoopDrawer.testsOverrideRows ? window.LoopDrawer.testsOverrideRows(d.tests_overrides) : []).length;
+    var p = ctlPanel(root, "overrides", "Overrides (" + (rows.length + tn) + ")", false), why = ctlReason();
+    p.appendChild(el("h4", "ctl-sub", "Rung (" + rows.length + ")"));
+    if (!rows.length) line(p, "muted", "None. Use “rung…” on a pending step or topic row in the tree.");
     rows.forEach(function (r) {
       var row = el("div", "ctl-inline");
       row.appendChild(el("span", "lbl", r[1]));
@@ -5910,6 +6063,7 @@
       if (!readOnly()) row.appendChild(c);
       p.appendChild(row);
     });
+    renderTestsOverrides(p, d); // OWNER-UX § 6n.1 (4.7 S008c)
     if (why) line(p, "card-sub ctl-why-off", "Disabled: " + why);
   }
 
@@ -6215,6 +6369,103 @@
     return Object.keys(a).filter(function (k) { return k !== "text"; }).map(function (k) {
       var v = a[k]; return k + "=" + (Array.isArray(v) ? v.join(",") : String(v));
     }).join(" ").slice(0, 200) + (typeof a.text === "string" ? " “" + a.text.slice(0, 80) + (a.text.length > 80 ? "…" : "") + "”" : "");
+  }
+  // ---------- Questions: stage gates (OWNER-UX § 6.7, 4.7 S003) ----------
+  // GQ.data: /api/gates of GQ.pid; GQ.picks[gate][Q]: {n} | {other}; GQ.otherText[gate][Q]: the Other field's text.
+  var GQ = { pid: null, data: null, err: null, busy: false, msg: {}, picks: {}, otherText: {}, seq: 0 };
+  function gFetch() {
+    var pid = S.pid; if (!pid) return;
+    var seq = ++GQ.seq;
+    api("/api/gates?p=" + encodeURIComponent(pid)).then(function (d) {
+      if (seq !== GQ.seq || pid !== S.pid) return;
+      if (GQ.pid !== pid) { GQ.picks = {}; GQ.otherText = {}; GQ.msg = {}; }
+      GQ.pid = pid; GQ.data = d; GQ.err = null;
+    }, function (e) {
+      if (seq !== GQ.seq || pid !== S.pid) return;
+      GQ.pid = pid; GQ.data = null; GQ.err = e.message;
+    }).then(function () { if (pid === S.pid) { renderControls(); renderCards(); } });
+  }
+  function gViews() {
+    var LDr = window.LoopDrawer;
+    if (!LDr || !LDr.gateView || !GQ.data || GQ.pid !== S.pid) return [];
+    return (Array.isArray(GQ.data.gates) ? GQ.data.gates : []).map(function (g) { return LDr.gateView(g, now()); }).filter(Boolean);
+  }
+  function gAnswer(v, ids, label) {
+    var args = window.LoopDrawer.gateRequest(v.step, GQ.picks[v.step], ids);
+    if (!args || GQ.busy) return;
+    var pid = S.pid;
+    GQ.busy = true; GQ.msg[v.step] = { text: label + "…", ok: true }; renderControls();
+    post("/api/action", { p: pid, action: "gate-answer", args: args, confirm: null }).then(function (r) {
+      GQ.busy = false;
+      GQ.msg[v.step] = r.ok ? { text: "✓ " + label + ": " + resultText(r.data || {}), ok: true } : { text: "✗ " + label + " refused: " + errText(r), ok: false };
+      if (r.ok) ids.forEach(function (q) { delete (GQ.picks[v.step] || {})[q]; });
+      renderControls(); fetchControls(); gFetch();
+    });
+  }
+  function renderQuestions(root, d) {
+    if (!(d.capabilities || {}).full) return;
+    var vs = gViews();
+    if (!vs.length && !(GQ.data && GQ.data.unsupported) && !GQ.err) return; // the panel shows only while a gate waits
+    var open = vs.filter(function (v) { return v.status === "open"; }).length;
+    var p = ctlPanel(root, "questions", "Questions (" + (open ? open + " stage gate" + (open > 1 ? "s" : "") + " open" : "none open") + ")", open > 0);
+    if (GQ.data && GQ.data.unsupported) { line(p, "muted", "Stage gates need kit 4.7: this project's loop is older."); return; }
+    if (GQ.err) line(p, "st-bad small", "Questions could not be loaded: " + GQ.err);
+    var why = ctlReason("gate-answer");
+    if (why && !readOnly()) line(p, "card-sub ctl-why-off", "Read only: " + why);
+    vs.forEach(function (v) {
+      var c = el("article", "gate-card" + (v.status === "open" ? " gate-open" : "")); c.setAttribute("data-gate", v.step);
+      var h = el("div", "gate-head");
+      h.appendChild(el("span", "pb-badge pb-amber", v.status === "open" ? "stage gate" : v.status === "pending" ? "answers kept" : "upcoming"));
+      h.appendChild(stepLink(v.step, v.step + (v.section ? " — " + v.section : "")));
+      c.appendChild(h);
+      var when = v.status !== "open" ? "The loop asks these when it reaches " + v.step + "; answers given now are kept until then."
+        : v.leftText ? "Recommended answers are taken in " + v.leftText + " (" + at(now() + v.left) + ")."
+        : v.strategy === "continue" ? "Steps that do not need the answers keep running." : "The loop waits for your answers.";
+      c.appendChild(el("p", "small gate-when", when));
+      if (v.holds.length) c.appendChild(el("p", "small muted", "Waiting for the answers: " + v.holds.join(", ")));
+      var pk = GQ.picks[v.step] = GQ.picks[v.step] || {}, ot = GQ.otherText[v.step] = GQ.otherText[v.step] || {}, ready = [];
+      v.questions.forEach(function (q) {
+        var fs = el("fieldset", "gate-q"); fs.setAttribute("data-q", q.id);
+        fs.appendChild(el("legend", null, q.id + ": " + q.text));
+        if (q.affects.length) fs.appendChild(el("div", "small muted", "Affects " + q.affects.join(", ")));
+        if (q.answer) fs.appendChild(el("div", "small st-ok", "Answered: " + q.answer.value + (q.answer.by ? " (" + q.answer.by + ")" : "")));
+        var name = "gate-" + v.step + "-" + q.id, dis = !!why || readOnly() || !!q.answer || GQ.busy;
+        function radio(val, text, rec) {
+          var lb = el("label", "gate-opt" + (rec ? " gate-rec" : "")), r = el("input"); r.type = "radio"; r.name = name; r.value = val;
+          r.disabled = dis; r.checked = val === "other" ? !!(pk[q.id] && typeof pk[q.id].other === "string") : !!(pk[q.id] && pk[q.id].n === Number(val));
+          r.addEventListener("change", function () {
+            pk[q.id] = val === "other" ? { other: ot[q.id] || "" } : { n: Number(val) }; renderControls();
+          });
+          lb.appendChild(r); lb.appendChild(document.createTextNode(" " + text)); if (rec) lb.appendChild(el("span", "badge gate-rec-mark", "recommended"));
+          fs.appendChild(lb); return lb;
+        }
+        q.options.forEach(function (o) { radio(String(o.n), o.text, o.recommended); });
+        var olb = radio("other", "Other:", false), oi = el("input", "gate-other"); oi.type = "text"; oi.maxLength = 300;
+        oi.id = name + "-other"; oi.value = ot[q.id] || ""; oi.disabled = dis; oi.setAttribute("aria-label", q.id + " other answer");
+        oi.addEventListener("input", function () { ot[q.id] = oi.value; if (pk[q.id] && typeof pk[q.id].other === "string") pk[q.id].other = oi.value; });
+        oi.addEventListener("focus", function () { if (!(pk[q.id] && typeof pk[q.id].other === "string")) { pk[q.id] = { other: oi.value }; } });
+        olb.appendChild(oi);
+        if (!q.answer) {
+          ready.push(q.id);
+          if (!readOnly()) {
+            var b = el("button", "chip small", "Answer"); b.type = "button"; b.setAttribute("aria-label", "Answer " + q.id + " of " + v.step);
+            if (why || GQ.busy) { b.disabled = true; b.title = why || "busy"; }
+            else b.addEventListener("click", function () { gAnswer(v, [q.id], "Answer " + q.id + " of " + v.step); });
+            fs.appendChild(b);
+          }
+        }
+        c.appendChild(fs);
+      });
+      if (ready.length > 1 && !readOnly()) {
+        var all = el("button", "chip", "Answer all"); all.type = "button"; all.setAttribute("aria-label", "Answer all questions of " + v.step);
+        if (why || GQ.busy) { all.disabled = true; all.title = why || "busy"; }
+        else all.addEventListener("click", function () { gAnswer(v, ready, "Answer all of " + v.step); });
+        c.appendChild(all);
+      }
+      var m = GQ.msg[v.step];
+      if (m) { var mp = el("p", "ctl-res " + (m.ok ? "st-ok" : "st-bad"), m.text); mp.setAttribute("role", "status"); c.appendChild(mp); }
+      p.appendChild(c);
+    });
   }
   function renderRequests(root, d) {
     if (!(d.capabilities || {}).full) return;
@@ -7279,7 +7530,8 @@
   function panelFor(sp) {
     if (!sp) return null;
     if (sp.state === "running") return "runner";
-    if (sp.state === "pending" || sp.state === "deferred") return overrideOf(sp.program, sp.step) ? "overrides" : "tasks";
+    if (sp.state === "pending" || sp.state === "deferred") return overrideOf(sp.program, sp.step) ||
+      ((((C.data && C.data.tests_overrides) || {})[sp.program]) || {})[sp.step] ? "overrides" : "tasks";
     if (sp.state === "done") return "history";
     return null;
   }

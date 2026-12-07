@@ -97,6 +97,13 @@ class Clock(Base):
         self.assertEqual(bl.tick(st, "S004", "worker", "", 30, 300, now=20)["result"], "counting")
         self.assertEqual(bl.tick(st, "S004", "owner", "owner", 30, 300, now=20)["result"], "counting")
 
+    def test_owner_action_never_same(self):
+        # 4.7 S005: an owner-action block is set aside at once, never through a clock: it pauses no other clock
+        st, _ = self.load()
+        bl.mark(st, "S002", "owner_action", "owner_action:S002", "owner:install bwrap", probe="command -v bwrap", now=10)
+        self.assertEqual(bl.tick(st, "S004", "owner_action", "owner_action:S002", 30, 300, now=20)["result"], "counting")
+        self.assertEqual(bl.entry(st, "S002")["probe"], "command -v bwrap")
+
     def test_reset(self):
         st, _ = self.load()
         bl.tick(st, "S002", "worker", "", 30, 300, now=1)
