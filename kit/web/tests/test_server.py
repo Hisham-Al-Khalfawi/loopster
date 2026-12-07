@@ -98,7 +98,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.httpd.server_address[0], "127.0.0.1")
 
     def test_static_routes_and_security_headers(self):
-        for path, ctype in (("/", "text/html"), ("/charts.js", "text/javascript"), ("/explain.js", "text/javascript"), ("/cardlog.js", "text/javascript"), ("/filters.js", "text/javascript"), ("/panel.js", "text/javascript"), ("/monitor.js", "text/javascript"), ("/app.js", "text/javascript"),
+        for path, ctype in (("/", "text/html"), ("/charts.js", "text/javascript"), ("/explain.js", "text/javascript"), ("/cardlog.js", "text/javascript"), ("/filters.js", "text/javascript"), ("/nest.js", "text/javascript"), ("/worktime.js", "text/javascript"), ("/stepstate.js", "text/javascript"), ("/panel.js", "text/javascript"), ("/monitor.js", "text/javascript"), ("/app.js", "text/javascript"),
                             ("/view.js", "text/javascript"), ("/brand.js", "text/javascript"),
                             ("/brand/icon-32.png", "image/png"), ("/brand/lobster-claws.png", "image/png"),
                             ("/app.css", "text/css")):
@@ -126,7 +126,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.req("GET", "/brand/nope.png")[0].status, 404)
         for path in ("/", "/hub", "/sessions"):
             html = self.req("GET", path)[1].decode()
-            for frag in ('id="about-open"', 'logo-body', 'logo-claws', 'logo-glow', 'logo-word',
+            for frag in ('id="about-open"', 'logo-body', 'logo-claws', 'logo-claw-upper', 'logo-claw-lower', 'logo-word-o1', 'logo-word-o2', 'logo-glow', 'logo-word',
                          '<span class="sr-only">Loopster</span>', 'by Hisham Al-Khalfawi', 'id="brand-ver"',
                          'href="/brand/icon-32.png"', 'rel="apple-touch-icon"', '<script src="/brand.js" defer>'):
                 self.assertIn(frag, html, path)
@@ -187,6 +187,18 @@ class ServerTest(unittest.TestCase):
         with mock.patch.object(loop_web.D, "read_plan_usage", return_value=None):
             self.assertIsNone(self.get_json("/api/config")["plan"])
 
+    def test_config_and_snapshot_give_the_usage_view(self):
+        """OWNER-UX § 1 (4.5 S001): /api/config and the snapshot carry the Usage rows built from every window."""
+        rec = {"updated": 1000, "rate_limits": {"five_hour": {"used_percentage": 37, "resets_at": 9999999999},
+                                                "seven_day": {"used_percentage": 22, "resets_at": 9999999999}}}
+        with mock.patch.object(loop_web.D, "read_plan_usage", return_value=rec):
+            u = self.get_json("/api/config")["usage"]
+            self.assertTrue(u["available"])
+            self.assertEqual([r["key"] for r in u["rows"]], ["five_hour", "seven_day"])
+            self.assertEqual(self.get_json("/api/snapshot?p=" + self.pid)["usage"]["rows"][1]["used_percentage"], 22)
+        with mock.patch.object(loop_web.D, "read_plan_usage", return_value=None):
+            self.assertFalse(self.get_json("/api/config")["usage"]["available"])
+
     def test_config_says_read_only(self):
         """OWNER-UX § 6c.2 D (4.4 S022): a read-only server (no token) hides the monitoring switch."""
         self.assertIs(self.get_json("/api/config")["read_only"], True)
@@ -230,6 +242,20 @@ class ServerTest(unittest.TestCase):
             for f in (stop, hold, wait, after):
                 if os.path.exists(f):
                     os.remove(f)
+
+    def test_platforms_stop_pending(self):
+        """4.5 S009z: a pending kit upgrade (`.state/owner_upgrade` at=step|program) is a stop the runner will make."""
+        up = os.path.join(self.root, "loop", ".state", "owner_upgrade")
+        try:
+            self.assertIsNone(self.get_json("/api/platforms")[0]["stop_pending"])
+            for at in ("step", "program"):
+                write(up, "at=%s\nby=owner\nt=%d\n" % (at, time.time()))
+                self.assertEqual(self.get_json("/api/platforms")[0]["stop_pending"], {"kind": "upgrade", "at": at})
+            write(up, "at=sometime\n")  # the runner only acts on step or program
+            self.assertIsNone(self.get_json("/api/platforms")[0]["stop_pending"])
+        finally:
+            if os.path.exists(up):
+                os.remove(up)
 
     def test_snapshot(self):
         s = self.get_json("/api/snapshot?p=" + self.pid)

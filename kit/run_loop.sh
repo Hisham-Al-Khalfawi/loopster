@@ -132,6 +132,11 @@ LOOP_AGENT_PRICES="${LOOP_AGENT_PRICES:-}"
 LOOP_NOTIFY="${LOOP_NOTIFY:-off}"
 # Blocked steps and skip-ahead (kit 4.2, FEATURES §§ 14.2–14.5): 0 = off, the 4.1 waits and step order.
 LOOP_BLOCK_AFTER="${LOOP_BLOCK_AFTER:-5m}"
+# Step work view (kit 4.5, OWNER-UX § 6f): each attempt's stream kept under loop/.state/activity/ (engine/activity.py).
+LOOP_ACTIVITY_MAX_MB="${LOOP_ACTIVITY_MAX_MB:-20}"
+LOOP_ACTIVITY_KEEP_DAYS="${LOOP_ACTIVITY_KEEP_DAYS:-30}"
+# OWNER-UX § 6f.2 (4.5 S009e): on = Claude Code workers stream partial messages (text word by word, Live screen)
+LOOP_LIVE_PARTIAL="${LOOP_LIVE_PARTIAL:-off}"
 
 # Model ladder defaults; loop/models.conf (per platform) overrides them.
 LOOP_LADDER="haiku-low sonnet-medium sonnet-high sonnet-xhigh opus-medium opus-high opus-xhigh fable-high"
@@ -164,7 +169,7 @@ LOOP_KNOWLEDGE=${LOOP_KNOWLEDGE:-1}"
 # Controls (kit 3.7): every key below is re-read before every attempt by load_controls, from
 # `controls.py env` (kit default < environment < models.conf < overlay), else (no python3) from CONTROL_BASE
 # (kit default < environment) and models.conf. Only these names are ever assigned from that output.
-RUNNER_KEYS="SOFT_LIMIT ITERATION_TIMEOUT PAUSE_SECONDS STALL_LIMIT MAX_ITERATIONS LIMIT_FALLBACK_WAIT LIMIT_MAX_WAITS FABLE_FALLBACK_WAIT ENV_BACKOFF_MAX LOOP_MIN_FREE_MB LOOP_LADDER LOOP_DEFAULT_RUNG LOOP_FLOOR_RUNG LOOP_ESCALATE LOOP_FABLE_FALLBACK LOOP_MODEL_SELECTION LOOP_RUN_WINDOWS LOOP_RUN_TZ LOOP_DIAGNOSE LOOP_PROGRAM_TOKEN_BUDGET LOOP_PROGRAM_COST_BUDGET LOOP_DAY_TOKEN_CAP LOOP_DAY_COST_CAP LOOP_GUARD_WEEKLY LOOP_GUARD_5H LOOP_GUARD_MAX_AGE LOOP_RELATIVE_CAP LOOP_RELATIVE_CAP_FLOOR LOOP_STEP_TOKEN_CAP LOOP_PARALLEL LOOP_WORKTREE_KEEP LOOP_LIMIT_FALLBACK LOOP_LIMIT_FALLBACK_MAX_RUNG LOOP_AGENT_PRICES LOOP_NOTIFY LOOP_BLOCK_AFTER"
+RUNNER_KEYS="SOFT_LIMIT ITERATION_TIMEOUT PAUSE_SECONDS STALL_LIMIT MAX_ITERATIONS LIMIT_FALLBACK_WAIT LIMIT_MAX_WAITS FABLE_FALLBACK_WAIT ENV_BACKOFF_MAX LOOP_MIN_FREE_MB LOOP_LADDER LOOP_DEFAULT_RUNG LOOP_FLOOR_RUNG LOOP_ESCALATE LOOP_FABLE_FALLBACK LOOP_MODEL_SELECTION LOOP_RUN_WINDOWS LOOP_RUN_TZ LOOP_DIAGNOSE LOOP_PROGRAM_TOKEN_BUDGET LOOP_PROGRAM_COST_BUDGET LOOP_DAY_TOKEN_CAP LOOP_DAY_COST_CAP LOOP_GUARD_WEEKLY LOOP_GUARD_5H LOOP_GUARD_MAX_AGE LOOP_RELATIVE_CAP LOOP_RELATIVE_CAP_FLOOR LOOP_STEP_TOKEN_CAP LOOP_PARALLEL LOOP_WORKTREE_KEEP LOOP_LIMIT_FALLBACK LOOP_LIMIT_FALLBACK_MAX_RUNG LOOP_AGENT_PRICES LOOP_NOTIFY LOOP_BLOCK_AFTER LOOP_ACTIVITY_MAX_MB LOOP_ACTIVITY_KEEP_DAYS LOOP_LIVE_PARTIAL"
 CONTROL_KEYS="$RUNNER_KEYS $WORKER_KEYS"
 CONTROL_BASE="$WORKER_ENV_DEFAULTS"
 for k in $RUNNER_KEYS; do CONTROL_BASE+=$'\n'"$k=${!k//$'\n'/ }"; done
@@ -927,6 +932,7 @@ run_worker() {
   *)
   if [ -n "$resume" ]; then prompt="$RESUME_PROMPT"; args+=(--resume "$resume"); else prompt="$(cat "$PROMPT_FILE")$PAR_PROMPT$SKIP_PROMPT$BRIEF_PROMPT"; fi
   [ "$HAVE_PY" = 1 ] && args+=(--output-format stream-json --verbose)
+  [ "$HAVE_PY" = 1 ] && [ "$LOOP_LIVE_PARTIAL" = on ] && args+=(--include-partial-messages)
   echo "out=$out" >>"$CUR_FILE"
   if [ "$LOOP_MODEL_SELECTION" = "1" ] && [ -n "$model" ]; then
     args+=(--model "$model")
@@ -2109,6 +2115,18 @@ raw_info() {
   [ "$HAVE_PY" = 1 ] && [ -n "$1" ] && [ -f "$1" ] || return 0
   python3 "$LOOP_DIR/loop_metrics.py" extract "$1" "$1.txt" "$1.info" 2>/dev/null && echo "$1.info"
 }
+# activity_keep <raw output file> <program> <step> <attempt> (kit 4.5, OWNER-UX § 6f): the attempt's stream is kept
+# as loop/.state/activity/<program>/<step>-a<n>.jsonl.gz (gzip, LOOP_ACTIVITY_MAX_MB cap, a summary beside it) and
+# streams older than LOOP_ACTIVITY_KEEP_DAYS are removed (never the running program's). Best effort, python3 only:
+# a failure never changes the attempt's outcome. Before the raw file is removed.
+activity_keep() { # <raw> <program> <step> <attempt> [rung]
+  case "${1##*/}" in claude-loop-iter.*) ;; *) return 0 ;; esac   # only the runner's own temp files
+  [ "$HAVE_PY" = 1 ] && [ -s "$1" ] && [ -n "$3" ] && [ -f "$LOOP_DIR/engine/activity.py" ] || return 0
+  python3 -B "$LOOP_DIR/engine/activity.py" keep --loop "$LOOP_DIR" --raw "$1" --program "$2" --step "$3" \
+    --attempt "${4:-1}" --rung "${5:-$RUNG}" --max-mb "${LOOP_ACTIVITY_MAX_MB:-20}" --keep-days "${LOOP_ACTIVITY_KEEP_DAYS:-30}" \
+    >/dev/null 2>&1 || loop_log "could not keep the stream of $3 attempt ${4:-1} (engine/activity.py keep)"
+  return 0
+}
 # drop_raw <raw output file>: an interrupted attempt's output is not needed once it is handled (only
 # the runner's own mktemp files, never another path a damaged state file might name).
 drop_raw() { case "${1##*/}" in claude-loop-iter.*) rm -f "$1" "$1.txt" "$1.info" ;; esac; return 0; }
@@ -2134,6 +2152,7 @@ recover_interrupted() {
     ( program="$c_prog"; next_step="$c_step"; RUNG="$c_rung"; BASE_RUNG="$(kv base_rung "$cur")"; TRIAL_ARM="$(kv trial_arm "$cur")"; ATTEMPT="$(kv attempt "$cur")"
       rc=""; start="$(kv started "$cur")"; elapsed=$(( $(date +%s) - ${start:-0} )); info="$(raw_info "$(kv out "$cur")")"; resume_used=0; est_secs=""
       record_attempt "done_orphan" )
+    activity_keep "$(kv out "$cur")" "$(kv program "$cur")" "$(kv step "$cur")" "$(kv attempt "$cur")" "$(kv rung "$cur")"
     drop_raw "$(kv out "$cur")"
     attempt_put "$c_prog" "$c_step" 0 -; interrupts_put "$c_prog" "$c_step" 0; rm -f "$RESUME_NOTE" "$cur"
     case "$c_step" in *dx) ;; *) rm -f "$BASELINE_FILE" ;; esac
@@ -2163,6 +2182,7 @@ recover_interrupted() {
       loop_log "step $c_step interrupted $n times: this interruption counts as a failed attempt$( [ -z "$why" ] && [ "$LOOP_ESCALATE" = 1 ] && [ "$LOOP_MODEL_SELECTION" = 1 ] && rung_valid "$c_rung" && echo "; next attempt escalates to $(policy_up "$c_rung")")."
       [ -n "$why" ] && ( program="$c_prog"; step_stuck "$c_step" "$why" )
     fi
+    activity_keep "$(kv out "$cur")" "$(kv program "$cur")" "$(kv step "$cur")" "$(kv attempt "$cur")" "$(kv rung "$cur")"
     drop_raw "$(kv out "$cur")"
   fi
   # deferred by the stuck path just now: nothing to resume, the next unchecked step runs
@@ -2497,6 +2517,7 @@ par_finish() { # <worker id>: its session ended; record the attempt, merge and a
   txt="$out.txt"; info="$out.info"
   kill_reason="$(head -n 1 "$f.kill" 2>/dev/null)"
   python3 "$LOOP_DIR/loop_metrics.py" extract "$out" "$txt" "$info" 2>/dev/null || { cp "$out" "$txt" 2>/dev/null; : >"$info"; }
+  activity_keep "$out" "$program" "$next_step" "$ATTEMPT"
   failed=0; { [ "$rc" -ne 0 ] || [ "$(sed -n 's/^is_error=//p' "$info" 2>/dev/null | head -n 1)" = "1" ]; } && failed=1
   { printf '%s\n' "----- worker output (iteration $it, $w, step $next_step, exit $rc, ${elapsed}s) -----"
     cat "$txt" 2>/dev/null; printf '%s\n' "----- end worker output -----"; } >>"$LOG_FILE"
@@ -2576,14 +2597,16 @@ par_finish() { # <worker id>: its session ended; record the attempt, merge and a
         record_attempt owner_kill "kill_mode=defer" "worker=$w" "parallel=$par" "worktree=1"
         defer_step "${next_step%dx}" "deferred by the owner (killed)" "owner kill, mode defer" "its commits, if any, stay on a loop/stale/$next_step-<epoch> branch" ;;
       *)
-        record_attempt "$outcome" ${kill_reason:+"kill_mode=${kill_reason#owner_kill }"} "worker=$w" "parallel=$par" "worktree=1" \
-          ${VERIFY_REC[@]+"${VERIFY_REC[@]}"}
         cnt=$((cnt + 1)); if [ "$ahead" = 1 ]; then noprog=0; else noprog=$((noprog + 1)); fi
         attempt_put "$program" "$next_step" "$cnt" "$RUNG" "$noprog" "$waits" "$conts"
         why="$(stuck_reason counted "$next_step" "$PLANNED_RUNG" "$cnt" "$noprog" "$waits" 0)"
+        esc_to=""
         if [ -z "$why" ] && [ "$LOOP_ESCALATE" = "1" ] && [ "$LOOP_MODEL_SELECTION" = "1" ] && [ "$(policy_up "$RUNG")" != "$RUNG" ]; then
-          loop_log "step $next_step not finished on $RUNG; next attempt escalates to $(policy_up "$RUNG").$WSFX"
-        fi ;;
+          esc_to="$(policy_up "$RUNG")"
+        fi
+        record_attempt "$outcome" ${kill_reason:+"kill_mode=${kill_reason#owner_kill }"} "worker=$w" "parallel=$par" "worktree=1" \
+          ${VERIFY_REC[@]+"${VERIFY_REC[@]}"} "entry_status=$status" "escalate_to=$esc_to"
+        [ -n "$esc_to" ] && loop_log "step $next_step not finished on $RUNG; next attempt escalates to $esc_to.$WSFX" ;;
     esac
     # the worktree goes; commits it made stay on loop/stale/<id>-<epoch> (engine/worktrees.py recover); a blocked
     # step's, or one whose block clock runs, stays (par_keep)
@@ -2775,6 +2798,7 @@ while :; do
     cp "$out" "$txt"; : >"$info"
   fi ;;
   esac
+  activity_keep "$out" "$program" "$next_step" "$ATTEMPT"
   session_id="$(sed -n 's/^session_id=//p' "$info" 2>/dev/null | head -n 1)"
   failed=0   # the session ended in an error (exit status, or is_error in the JSON result)
   if [ "$rc" -ne 0 ] || [ "$(sed -n 's/^is_error=//p' "$info" 2>/dev/null | head -n 1)" = "1" ]; then failed=1; fi
@@ -3035,18 +3059,25 @@ while :; do
     else
       if [ "$cont_told" = 1 ]; then loop_log "continue: $next_step limit LOOP_MAX_CONTINUES=$LOOP_MAX_CONTINUES reached; counted as INCOMPLETE"
       elif [ "$cont_claim" = 1 ]; then loop_log "continue: $next_step claimed without a turn-budget message; counted as INCOMPLETE"; fi
-      if [ "$VERIFY_REOPENED" = 1 ]; then record_attempt "verify_failed" "${VERIFY_REC[@]}"
-      elif [ -n "$kill_outcome" ]; then record_attempt "$kill_outcome" ${kill_mode:+"kill_mode=$kill_mode"}
-      elif [ "$rc" -eq 124 ]; then record_attempt "killed"
-      elif [ "$legacy_blocked" = 1 ]; then record_attempt "blocked"
-      elif [ "$(head_sha)" != "$before_sha" ]; then record_attempt "handoff"
-      else record_attempt "no_progress"; fi
       cnt=$((cnt + 1))
       if [ "$(head_sha)" != "$before_sha" ]; then noprog=0; else noprog=$((noprog + 1)); fi
       attempt_put "$program" "$next_step" "$cnt" "$RUNG" "$noprog" "$waits" "$conts"
       why="$(stuck_reason counted "$next_step" "$PLANNED_RUNG" "$cnt" "$noprog" "$waits" "$stuck_mark")"
+      esc_to=""   # the record's escalate_to (kit 4.5): the rung the next attempt runs on, when it escalates
       if [ -z "$why" ] && [ "$LOOP_ESCALATE" = "1" ] && [ "$LOOP_MODEL_SELECTION" = "1" ] && [ "$(policy_up "$RUNG")" != "$RUNG" ]; then
-        loop_log "step ${next_step:-?} not finished on $RUNG; next attempt escalates to $(policy_up "$RUNG")."
+        esc_to="$(policy_up "$RUNG")"
+      fi
+      # entry_status: the status of the step's latest PROGRESS entry, so the record's `end` tells a handoff,
+      # an INCOMPLETE, a FAILED and a STUCK entry apart (loop_metrics.end_of)
+      ent_st="$(printf '%s\n' "$latest_entry" | sed -nE 's/^### [^ ]+ — ([A-Z_]+) — .*/\1/p')"
+      if [ "$VERIFY_REOPENED" = 1 ]; then record_attempt "verify_failed" "${VERIFY_REC[@]}" "escalate_to=$esc_to"
+      elif [ -n "$kill_outcome" ]; then record_attempt "$kill_outcome" ${kill_mode:+"kill_mode=$kill_mode"} "escalate_to=$esc_to"
+      elif [ "$rc" -eq 124 ]; then record_attempt "killed" "escalate_to=$esc_to"
+      elif [ "$legacy_blocked" = 1 ]; then record_attempt "blocked" "escalate_to=$esc_to"
+      elif [ "$(head_sha)" != "$before_sha" ]; then record_attempt "handoff" "entry_status=$ent_st" "escalate_to=$esc_to"
+      else record_attempt "no_progress" "escalate_to=$esc_to"; fi
+      if [ -n "$esc_to" ]; then
+        loop_log "step ${next_step:-?} not finished on $RUNG; next attempt escalates to $esc_to."
       fi
     fi
     [ -n "$why" ] && step_stuck "$next_step" "$why"

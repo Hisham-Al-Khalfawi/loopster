@@ -11,20 +11,30 @@
 <link rel="icon" type="image/png" sizes="16x16" href="/brand/icon-16.png">
 <link rel="apple-touch-icon" sizes="180x180" href="/brand/icon-180.png">
 <script src="/brand.js" defer></script>
+<script src="/panel.js" defer></script>
 <script src="/sessions.js" defer></script>
 </head>
 <body>
 <header class="top">
-  <h1 class="brand"><button id="about-open" class="brand-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="About Loopster"><span class="logo" id="logo" data-state="none" aria-hidden="true"><span class="logo-glow logo-glow-body" data-state="none"><span class="logo-layer logo-body" data-state="none"></span></span><span class="logo-glow logo-glow-claws" data-state="none"><span class="logo-layer logo-claws" data-state="none"></span></span></span><span class="logo-word" aria-hidden="true"><span class="logo-layer"></span></span><span class="sr-only">Loopster</span></button><span class="brand-meta"><span class="brand-ver" id="brand-ver" title="Loopster version — the kit that serves this page"></span><span class="brand-by">by Hisham Al-Khalfawi</span></span></h1>
-  <span class="hub-title">Accounts and sessions</span>
-  <span class="conn"><span id="conn-dot" class="dot dot-amber" aria-hidden="true"></span><span id="conn-text">connecting</span></span>
-  <span id="updated" class="muted">not updated yet</span>
-  <label class="field"><input id="sess-all" type="checkbox"> <span class="field-label">Show finished background sessions</span></label>
-  <a class="chip" href="/">This machine's dashboard</a>
+  <button id="lp-open" class="chip lp-open" type="button" aria-controls="left-panel" aria-expanded="false" aria-label="Open the Page panel" title="Page: connection, Settings and links to the other pages">☰</button>
+  <h1 class="brand"><button id="about-open" class="brand-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="About Loopster"><span class="logo" id="logo" data-state="none" aria-hidden="true"><span class="logo-layer logo-body"></span><span class="logo-glow logo-glow-upper" data-state="none"><span class="logo-layer logo-claws logo-claw-upper" data-state="none"></span></span><span class="logo-glow logo-glow-lower" data-state="none"><span class="logo-layer logo-claws logo-claw-lower" data-state="none"></span></span></span><span class="logo-word" id="logo-word" aria-hidden="true"><span class="logo-layer logo-word-base"></span><span class="logo-glow logo-glow-o1" data-state="none"><span class="logo-layer logo-word-o logo-word-o1" data-state="none"></span></span><span class="logo-glow logo-glow-o2" data-state="none"><span class="logo-layer logo-word-o logo-word-o2" data-state="none"></span></span></span><span class="sr-only">Loopster</span></button><span class="brand-meta"><span class="brand-ver" id="brand-ver" title="Loopster version — the kit that serves this page"></span><span class="brand-by">by Hisham Al-Khalfawi</span></span></h1>
 </header>
+<nav id="left-panel" class="lp" aria-label="Page">
+  <div id="lp-page" class="lp-page" role="group" aria-labelledby="lp-page-h">
+    <h2 id="lp-page-h" class="lp-group-h">Page</h2>
+    <ul class="lp-plist">
+      <li class="lp-pitem lp-conn" data-item="conn"><span class="conn"><span id="conn-dot" class="dot dot-amber" aria-hidden="true"></span><span class="lp-pwords"><span id="conn-text">connecting</span> <span id="updated" class="muted">not updated yet</span></span></span></li>
+      <li class="lp-pitem" data-item="settings"><button id="settings-open" class="chip settings-open" type="button" aria-haspopup="dialog" aria-controls="settings-dlg" aria-expanded="false" title="Settings: display, time zone, logo, notifications, warnings, this project, this machine and access">⚙ Settings</button></li>
+      <li class="lp-pitem" data-item="hosts"><a id="hub-link" class="chip" href="/hub" hidden title="Goes to the page of other machines' loops, read over SSH">🖧 Hosts</a></li>
+      <li class="lp-pitem" data-item="dashboard"><a class="chip" href="/" title="Goes back to this machine's dashboard of loops">⌂ Dashboard</a></li>
+    </ul>
+  </div>
+</nav>
 <main>
+  <h2 class="page-title">Accounts and sessions</h2>
   <p class="hub-ro" role="note">Interactive Claude Code sessions and loop workers are view-only: this page never sends them anything, stops or attaches them.</p>
   <p id="notice" class="notice" hidden></p>
+  <p class="sess-opts"><label class="field"><input id="sess-all" type="checkbox"> <span class="field-label">Show finished background sessions</span></label></p>
   <section id="acc-cards" class="cards acc-cards" aria-label="Accounts"></section>
   <section id="cloud-card" class="card cloud-card" aria-label="Cloud sessions">
     <h2 class="acc-name">Cloud sessions (Claude Code on the web)</h2>
@@ -59,6 +69,18 @@
     </details>
   </section>
 </main>
+<dialog id="settings-dlg" class="card-dlg settings-dlg" aria-labelledby="settings-title">
+  <div class="card-dlg-head settings-head">
+    <h2 id="settings-title" class="card-dlg-title">Settings <span id="settings-plat" class="muted"></span></h2>
+    <input id="settings-q" class="settings-q" type="search" placeholder="Search settings" aria-label="Search every setting (label, key or words of its tip)" autocomplete="off">
+    <button id="settings-close" class="chip card-dlg-close" type="button" aria-label="Close Settings">✕</button>
+  </div>
+  <div class="settings-main">
+    <div id="settings-tabs" class="settings-tabs" role="tablist" aria-label="Settings tabs" aria-orientation="vertical"></div>
+    <div id="settings-body" class="settings-body">
+    </div>
+  </div>
+</dialog>
 <footer class="foot muted">Sessions come from <code>claude agents --json</code> for each account; plan usage from the status line. Values are shown as plain text.</footer>
 </body>
 </html>

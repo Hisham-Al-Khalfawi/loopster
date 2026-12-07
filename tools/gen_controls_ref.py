@@ -34,7 +34,8 @@ for _k in [k for k in os.environ if k.startswith("LOOP_")]:
 sys.path.insert(0, str(ROOT / "kit"))
 import controls as C  # noqa: E402
 
-GROUPS = ("Time", "Runner", "Models", "Retries", "Budget", "Worker", "Safety", "Throughput", "Notifications")
+GROUPS = ("Time", "Runner", "Models", "Retries", "Budget", "Worker", "Safety", "Throughput", "Notifications",
+          "Warnings")
 FORM_GROUPS = ("Time", "Models", "Budget", "Retries", "Worker", "Notifications")   # kit/web/app.js FORM_GROUPS
 
 MEANING = {
@@ -49,6 +50,19 @@ MEANING = {
                         "10:00-14:00`. A running step is never cut. Empty = always.",
     "LOOP_RUN_TZ": "Time zone of `LOOP_RUN_WINDOWS`. Empty = the runner's local time.",
     "MAX_ITERATIONS": "Stop the runner (exit code 3) after this many attempts. `0` = no cap.",
+    "LOOP_ACTIVITY_MAX_MB": "The most stream data (MB before compression) kept per attempt for the step work view; "
+                            "a longer stream keeps its start and its final message.",
+    "LOOP_ACTIVITY_KEEP_DAYS": "Days a kept attempt stream stays (`loop/.state/activity/`, local only); older ones "
+                               "are removed, their summary and the removal date stay. The running program's are "
+                               "always kept. `0` = keep every stream.",
+    "LOOP_LIVE_VIEW": "`on` = the web page offers the Live screen and a screen button on every step (token with "
+                      "`view.live`); `off` = none of them, and their routes answer 404.",
+    "LOOP_LIVE_PARTIAL": "`on` = Claude Code workers run with `--include-partial-messages`, so the Live screen shows "
+                         "text word by word; bigger streams, counted in `LOOP_ACTIVITY_MAX_MB`.",
+    "LOOP_WARN_TIME_PCT": "Elapsed time of the running step, in % of its `est:`, at which the Warnings list "
+                          "says it runs long. No `est:`, no warning.",
+    "LOOP_WARN_TOKENS_PCT": "Tokens of the running step (or of the program's done steps), in % of their `tok:`, "
+                            "at which the Warnings list says they use many tokens.",
     "LOOP_LADDER": "The rungs this loop may use, cheapest first. Escalation climbs it.",
     "LOOP_DEFAULT_RUNG": "Rung of a step that has no `{rung:…}` tag.",
     "LOOP_FLOOR_RUNG": "No step runs below this rung. Empty = no floor.",
@@ -249,6 +263,10 @@ POLICY = [
      "Like `LOOP_GUARD_WEEKLY` for every loop; the stricter of the two wins."),
     ("plan_guard.five_hour", "percent", "0–100", "`0` (off)",
      "Like `LOOP_GUARD_5H` for every loop; the stricter of the two wins."),
+    ("warn_usage_pct", "percent", "%d–%d" % C.WARN_USAGE_RANGE, "`%d`" % C.WARN_USAGE_DEFAULT,
+     "Plan usage (% of a session or weekly window) at which the logo turns amber, the Usage rows turn amber "
+     "and the Warnings list warns that the plan is near its limit. One value for the machine (plan usage "
+     "belongs to the account). Shown only; loops wait at 100 %."),
 ]
 
 

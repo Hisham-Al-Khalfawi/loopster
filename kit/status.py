@@ -12,6 +12,8 @@
                                          (first 10; with --all-steps every one)
   python3 loop/status.py --calibration   measured minutes, tokens and turns per finished step by rung (median,
                                          75th percentile) over this loop's whole history; with --json a list
+  python3 loop/status.py --report ID     how step ID went (OWNER-UX § 6f.1): verdict, reasons, attempts, waits, where
+                                         the time went; with --json the report as JSON
   python3 loop/status.py --loop DIR      read the loop folder DIR instead of this script's own folder (read-only)
 
 From Python: collect(loop_dir, program=None, build_prefix=None, now=None) returns the dict --json prints.
@@ -36,6 +38,7 @@ Definitions
 - Tokens = all tokens processed (input + output + cache writes + cache reads, every model in the session).
   Cost-eq. = the CLI's list-price figure: a common unit for how much allowance different models use.
 """
+import hashlib
 import json
 import os
 import re
@@ -64,6 +67,14 @@ try:  # kit 4.2: program briefs (§ 15.5); an older loop/engine/ has none and sh
     import brief as BR  # noqa: E402
 except ImportError:  # pragma: no cover
     BR = None
+try:  # kit 4.5: warnings (OWNER-UX § 6k.2); an older loop/engine/ has none and shows no Warnings section
+    import warns as WN  # noqa: E402
+except ImportError:  # pragma: no cover
+    WN = None
+try:  # kit 4.5: step reports "How it went" (OWNER-UX § 6f.1); an older loop/engine/ has none and shows no column
+    import step_report as SRP  # noqa: E402
+except ImportError:  # pragma: no cover
+    SRP = None
 
 
 def problems_of(loop_dir, now):
@@ -94,6 +105,259 @@ def brief_of(loop_dir, ctl=None):
                                 tasks_path=os.path.join(loop_dir, "TASKS.md"))
     except Exception:  # noqa: BLE001 — the status table never fails on the brief view
         return None
+
+
+# ---- warnings (OWNER-UX § 6k.2 CLI; 4.5 S009m) -----------------------------------------------------------
+# The same facts as the web server's Warnings.project_facts / account_facts (kit/web/loop_web.py), read only, for
+# this project plus the account and machine kinds the terminal can read (A1, A2, A3, A6; A7 has no recorded
+# facts yet). Not A4, A5, P2, R4: those belong to the web server and the page. Never called by collect(), so the
+# web server's status reads stay as cheap as before.
+WARN_KEYS = ("LOOP_WARN_TIME_PCT", "LOOP_WARN_TOKENS_PCT")
+WARN_BUDGETS = ("LOOP_PROGRAM_TOKEN_BUDGET", "LOOP_PROGRAM_COST_BUDGET", "LOOP_DAY_TOKEN_CAP", "LOOP_DAY_COST_CAP")
+
+
+def _w_mtime(path):
+    try:
+        return int(os.stat(path).st_mtime)
+    except OSError:
+        return None
+
+
+def _w_read(path, limit=None):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read(limit) if limit else f.read()
+    except OSError:
+        return None
+
+
+def _w_git(root, *args):
+    try:
+        r = subprocess.run(["git", "-C", root] + list(args), capture_output=True, text=True, errors="replace",
+                           timeout=5, stdin=subprocess.DEVNULL, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _w_kit_home():
+    try:
+        import loop_config
+        return str(loop_config.kit_home())
+    except Exception:  # noqa: BLE001
+        return os.path.join(os.path.expanduser("~"), ".claude", "loop-kit")
+
+
+def _w_values(loop_dir, d):
+    keys = WARN_KEYS + WARN_BUDGETS + ("LOOP_TZ",)
+    vals = {k: v for k in keys for v in [_conf(loop_dir, k)] if v not in (None, "")}
+    ov = ((d.get("controls") or {}).get("overlay")) or {}
+    vals.update({k: v for k, v in ov.items() if k in keys})
+    return vals
+
+
+def _w_budgets(loop_dir, program, vals, now):
+    """P8: the same sums as loop_metrics.guard_check (as the web server's Warnings._budgets)."""
+    p_tok, p_cost = lm.parse_count(vals.get("LOOP_PROGRAM_TOKEN_BUDGET")), lm._num(vals.get("LOOP_PROGRAM_COST_BUDGET"))
+    d_tok, d_cost = lm.parse_count(vals.get("LOOP_DAY_TOKEN_CAP")), lm._num(vals.get("LOOP_DAY_COST_CAP"))
+    out = []
+    if (p_tok or p_cost) and program:
+        mine = [r for r in lm.load_records([os.path.join(loop_dir, "metrics.jsonl")]) if r.get("program") == program]
+        if p_tok:
+            out.append({"key": "LOOP_PROGRAM_TOKEN_BUDGET", "used": sum(lm._tok(r) for r in mine), "limit": p_tok})
+        if p_cost:
+            out.append({"key": "LOOP_PROGRAM_COST_BUDGET", "used": sum(lm._cost(r) for r in mine), "limit": p_cost})
+    if d_tok or d_cost:
+        day = [r for r in lm.load_records(lm.history_files(loop_dir))
+               if isinstance(r.get("ended"), int) and now - lm.DAY < r["ended"] <= now]
+        if d_tok:
+            out.append({"key": "LOOP_DAY_TOKEN_CAP", "used": sum(lm._tok(r) for r in day), "limit": d_tok})
+        if d_cost:
+            out.append({"key": "LOOP_DAY_COST_CAP", "used": sum(lm._cost(r) for r in day), "limit": d_cost})
+    return out
+
+
+def _w_owner_queue(loop_dir):
+    rel = _conf(loop_dir, "LOOP_OWNER_QUEUE") or ""
+    if not rel or "$" in rel:
+        rel = "loop/OWNER_QUEUE.md"
+    root = os.path.dirname(os.path.abspath(loop_dir))
+    text = _w_read(rel if os.path.isabs(rel) else os.path.join(root, rel))
+    return [l for l in (text or "").splitlines() if l.startswith("- ")]
+
+
+def _w_seen(pid):
+    """R3: the web server's seen mark for this project ($LOOP_WEB_STATE/owner-queue-seen.json), read only."""
+    state = os.environ.get("LOOP_WEB_STATE") or os.path.join(_w_kit_home(), "web", "state")
+    try:
+        data = json.loads(_w_read(os.path.join(state, "owner-queue-seen.json")) or "")
+        mark = (data.get("seen") or {}).get(pid)
+        return mark if isinstance(mark, dict) else None
+    except (ValueError, AttributeError):
+        return None
+
+
+def _w_engine(name):
+    try:
+        return __import__(name)
+    except ImportError:
+        return None
+
+
+def warning_facts(loop_dir, d, now, quick=False):
+    """(P facts, S facts, R facts, account facts) of the loop in LOOP_DIR, `d` its collect() dict. QUICK (--steps)
+    skips `git status` (P7) and the knowledge stale check."""
+    L = os.path.abspath(loop_dir)
+    root = os.path.realpath(os.path.dirname(L))
+    sd = os.path.join(L, ".state")
+    pid = "%s-%s" % (os.path.basename(root.rstrip("/")) or "root", hashlib.sha1(root.encode()).hexdigest()[:6])
+    proj = {"id": pid, "name": os.path.basename(root)}
+    vals = _w_values(L, d)
+    sets = {k: vals[k] for k in WARN_KEYS if k in vals}
+    tz = vals.get("LOOP_TZ") or ""
+    archived = bool(d.get("archived"))
+    running = [c for c in (d.get("running") or []) if c.get("id")]
+    active = bool(d.get("runner_active"))
+    qdir = os.path.join(L, "queue")
+    queue = None
+    if os.path.isdir(qdir):
+        queue = [{"slug": n[:-3], "held": False} for n in sorted(os.listdir(qdir)) if n.endswith(".md")]
+        hdir = os.path.join(qdir, "held")
+        if os.path.isdir(hdir):
+            queue += [{"slug": n[:-3], "held": True} for n in sorted(os.listdir(hdir)) if n.endswith(".md")]
+    sch = _w_engine("scheduled")
+    try:
+        rules = [r for r in sch.read(L).get("rules") or [] if r.get("state") == "pending"] if sch else None
+    except Exception:  # noqa: BLE001 — no or broken schedule file: no P6
+        rules = None
+    hold = read_kv(os.path.join(sd, "owner_hold"))
+    w = read_kv(os.path.join(sd, "wait")) if active else None
+    git_dir = (_w_git(root, "rev-parse", "--absolute-git-dir") or "").strip() or os.path.join(root, ".git")
+    dirty = None
+    if not quick:
+        out = _w_git(root, "status", "--porcelain", "--untracked-files=normal")
+        if out is not None:
+            dirty = [p for p in (line[3:].split(" -> ")[-1].strip().strip('"') for line in out.splitlines()) if p]
+    kit_ver = (_w_read(os.path.join(L, "KIT_VERSION"), 40) or "").strip() or None
+    kit_inst = (_w_read(os.path.join(_w_kit_home(), "VERSION"), 40) or "").strip() or None
+    base = _w_read(os.path.join(sd, "baseline.dirty")) if running else None
+    pf = {"project": proj, "monitored": True, "pending": 0 if archived else d.get("remaining_steps"), "alive": active,
+          "step": running[0]["id"] if running else None, "wait": (w or {}).get("kind"),
+          "stop_flag": _w_mtime(os.path.join(git_dir, "loop-stop")),
+          "hold": dict(hold, t=_w_mtime(os.path.join(sd, "owner_hold"))) if hold is not None else None,
+          "stop_after": _w_mtime(os.path.join(sd, "owner_stop_after_program")),
+          "last_line_t": _w_mtime(os.path.join(L, "loop.log")), "autostart": d.get("autostart"),
+          "kit_version": kit_ver, "kit_installed": kit_inst, "schedule": rules, "running": bool(running),
+          "dirty": dirty, "baseline_dirty": [l.strip() for l in base.splitlines() if l.strip()] if base is not None else None,
+          "budgets": _w_budgets(L, None if archived else d.get("program"), vals, now), "settings": sets, "tz": tz}
+    if queue is not None:
+        pf["queue"] = queue
+    # the step kinds: tags straight from TASKS.md (a step without `est:`/`tok:` gets no S1/S2)
+    steps = {s["id"]: s for s in parse_tasks(os.path.join(L, "TASKS.md"))[1]}
+    rows = []
+    for c in running:
+        tag = (steps.get(c["id"]) or {}).get("tag") or {}
+        rows.append({"id": c["id"], "attempt": c.get("attempt"), "started": c.get("started"),
+                     "est_secs": lm.parse_duration(tag.get("est")) if tag.get("est") else None,
+                     "est_tokens": lm.parse_tokens(tag.get("tok")) if tag.get("tok") else None,
+                     "tokens": c.get("tokens_so_far"), "rung": c.get("rung"),
+                     "tag_rung": tag.get("rung") or c.get("base_rung"), "fallback": c.get("fallback")})
+    done_tok = done_exp = 0
+    by_id = {r.get("id"): r for r in d.get("done_steps") or []}
+    for s in steps.values():
+        tag = s.get("tag") or {}
+        row = by_id.get(s["id"]) if s.get("done") and tag.get("tok") else None
+        if row and row.get("tokens"):
+            done_tok += row["tokens"]
+            done_exp += lm.parse_tokens(tag["tok"]) or 0
+    lad = ladder(L)
+    sf = {"project": proj, "settings": sets, "ladder": lad, "running": rows,
+          "done": {"tokens": done_tok, "expected": done_exp} if done_exp and not archived else None}
+    # plan and records
+    brief = os.path.join(sd, "brief-stale")
+    btext = _w_read(brief, 20000)
+    know = None
+    kn_mod = None if quick else _w_engine("knowledge")
+    if kn_mod is not None:
+        try:
+            kn = kn_mod.load(root)
+            if kn is not None:
+                stale = kn_mod.stale_rows(root, kn.entries)
+                know = {"count": len(stale), "anchors": [r["anchor"] for r in stale]}
+        except Exception:  # noqa: BLE001 — unreadable knowledge: no R1 part
+            know = None
+    lint = []
+    pl = _w_engine("plan_lint")
+    progs = [("active", os.path.join(L, "TASKS.md"))] if not archived else []
+    if os.path.isdir(qdir):
+        progs += [(re.sub(r"^\d{8,}-", "", n[:-3]), os.path.join(qdir, n))   # <stamp>-<slug>.md
+                  for n in sorted(os.listdir(qdir)) if n.endswith(".md")]
+    for name, path in progs if pl else ():
+        try:
+            res = pl.lint(_w_read(path) or "", ladder=lad)
+            codes = [x.get("id") for x in res.get("warnings") or () if str(x.get("id", "")).startswith("W")]
+        except Exception:  # noqa: BLE001
+            codes = None
+        if codes:
+            lint.append({"program": (d.get("program") or name) if name == "active" else name, "codes": codes})
+    rf = {"project": proj, "brief_stale": {"text": btext, "t": _w_mtime(brief)} if btext is not None else None,
+          "knowledge_stale": know, "lint": lint, "owner_queue": {"lines": _w_owner_queue(L), "seen": _w_seen(pid)}}
+    # account and machine: A1/A2 (plan usage), A3 (other accounts), A6 (this repository's disk)
+    af = {"tz": tz}
+    try:
+        import loop_config
+        path = loop_config.get("LOOP_PLAN_USAGE")
+        text = _w_read(path) if path else None
+        plan = json.loads(text) if text else None
+        af["plan"] = plan if isinstance(plan, dict) else None
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import controls as C
+        af["warn_usage_pct"] = C.warn_usage_pct()
+    except Exception:  # noqa: BLE001 — no controls.py beside this file: the default level
+        pass
+    acc = _w_engine("accounts")
+    try:
+        r = acc.read()
+        af["accounts"] = [{"label": a["label"], "usage": acc.plan_usage(a["label"], acc.kit_home())}
+                          for a in r["accounts"] if not a.get("default")]
+        af["account_errors"] = [str(e) for e in r["errors"]]
+    except Exception:  # noqa: BLE001 — no accounts module or file: no A3
+        pass
+    try:
+        u = shutil.disk_usage(root)
+        mn = lm._num(_conf(L, "LOOP_MIN_FREE_MB")) or 2048
+        mount = os.path.realpath(root)
+        while not os.path.ismount(mount) and os.path.dirname(mount) != mount:
+            mount = os.path.dirname(mount)
+        af["disks"] = [{"mount": mount, "free_mb": u.free // (1 << 20), "min_free_mb": mn, "projects": [proj["name"]]}]
+    except OSError:
+        pass
+    return pf, sf, rf, af
+
+
+def warnings_of(loop_dir, d, now=None, quick=False):
+    """The ordered § 6k.2 warning records of this project plus the account and machine kinds the terminal reads;
+    [] for an archived program view or an older engine. Never raises: the status views never fail on warnings."""
+    if WN is None or d is None:
+        return []
+    now = int(time.time()) if now is None else int(now)
+    try:
+        pf, sf, rf, af = warning_facts(loop_dir, d, now, quick)
+        recs = WN.project_kinds(pf, now) + WN.step_kinds(sf, now) + WN.record_kinds(rf, now) + WN.account_kinds(af, now)
+        return WN.order(recs, pf["project"]["id"])
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def warnings_section(d, colour=None):
+    """The Warnings section (lines and a blank line after), [] when there are none."""
+    if WN is None or not d.get("warnings"):
+        return []
+    if colour is None:
+        colour = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    return WN.cli_lines(d["warnings"], colour) + [""]
 
 
 HEADER_SECTIONS = {"context loading", "project rules", "step format", "owner decisions", "decisions",
@@ -1042,6 +1306,68 @@ def render_done_by_rung(out, d):
     rw_note(out, rows, [9, 10, 11])
 
 
+HOW_WIDTH = 60  # the "How it went" cell: verdict and top reason, cut to fit
+
+
+def how_text(h):
+    """The Done steps cell: "late ×2.4 — 33 min running the full self-test …", cut at HOW_WIDTH."""
+    if not h:
+        return "—"
+    t = h["text"] + (" — " + h["top"] if h.get("top") else "")
+    return t if len(t) <= HOW_WIDTH else t[:HOW_WIDTH - 1].rstrip() + "…"
+
+
+def attach_reports(loop_dir, d, ids=None):
+    """OWNER-UX § 6f.1 CLI (4.5 S009d): each finished step row (only IDS when given) gets `report` (the whole
+    step_report) and `how` (its summary, the table cell). Read only; a report that cannot be built leaves no key."""
+    if SRP is None or not d.get("program"):
+        return
+    rows = [x for x in d.get("done_steps") or [] if ids is None or x["id"] in ids]
+    if not rows:
+        return
+    try:
+        arch = SRP.archive_dir(loop_dir, d["program"]) if d.get("archived") else None
+        reps = SRP.reports(loop_dir, d["program"], [x["id"] for x in rows], arch=arch)
+    except Exception:  # noqa: BLE001  (a broken report never breaks the status table)
+        return
+    for x in rows:
+        r = reps.get(x["id"])
+        if r:
+            x["report"] = r
+            x["how"] = SRP.summary(r)
+
+
+def report_main(loop_dir, prog, step, as_json):
+    """`status.py --report <id>`: the step's whole report as plain text (or JSON). Exit 1 when the step is in
+    neither the program's tasks nor its metrics, or the loop has no step_report engine (kit older than 4.5)."""
+    if SRP is None:
+        print("status.py --report needs kit 4.5 (loop/engine/step_report.py is missing).")
+        return 1
+    program, steps = parse_tasks(os.path.join(loop_dir, "TASKS.md"))
+    arch = None
+    if prog and prog != program or not steps:
+        arch = SRP.archive_dir(loop_dir, prog) if prog else None
+        if arch is None and not prog:
+            a = os.path.join(loop_dir, "archive")
+            cands = sorted(x for x in (os.listdir(a) if os.path.isdir(a) else [])
+                           if os.path.isdir(os.path.join(a, x)))
+            arch = os.path.join(a, cands[-1]) if cands else None
+        if arch is None:
+            print("No program %sin %s." % (prog + " " if prog else "", loop_dir))
+            return 1
+        program, steps = parse_tasks(os.path.join(str(arch), "TASKS.md"))
+        program = program or prog or archive_slug(str(arch), None)
+    r = SRP.report(loop_dir, program, step, arch=arch)
+    if step not in {s["id"] for s in steps} and not r["attempts"]:
+        print("No step %s in program %s." % (step, program))
+        return 1
+    if as_json:
+        print(json.dumps(r, ensure_ascii=False, indent=1, default=str))
+    else:
+        sys.stdout.write(SRP.render_text(r))
+    return 0
+
+
 def render_done_steps(out, d, all_steps):
     section(out, "Done steps")
     rows = d["done_steps"]
@@ -1055,10 +1381,18 @@ def render_done_steps(out, d, all_steps):
               frw_pct(x.get("rw")), ftok(x["est_tokens"]),
               fpct(x["token_ratio"], 0), fcost(x["cost"]), fctx(x.get("base_context_median")),
               x["outcome"] + (" " + x["verify"] if x.get("verify") else "")] for x in shown]
+    hows = any("how" in x for x in shown)
+    if hows:
+        for r, x in zip(trows, shown):
+            r.append(how_text(x.get("how")))
     table(out, ["Step", "Topic", "Title", "Model · effort", "Rungs tried", "Attempts", "Time", "Expected", "Pace",
                 "Tokens", "Read · work", "Read · work tok.", "Read %", "Expected tokens", "% of expected", "Cost-eq.",
-                "Base ctx", "Outcome"], trows)
+                "Base ctx", "Outcome"] + (["How it went"] if hows else []), trows)
     rw_note(out, trows, [10, 11, 12])
+    if hows:
+        out.append("")
+        out.append("How it went: the verdict against the expected time and the top reason; "
+                   "`status.py --report <id>` prints the whole report.")
     if len(shown) < len(rows):
         out.append("")
         out.append("Showing the last %d of %d done or deferred steps; --all-steps prints every row." % (len(shown), len(rows)))
@@ -1199,6 +1533,9 @@ def render_steps(d, all_steps=False):
     """The short view (--steps): steps finished, the running step, the remaining steps."""
     out = ["**Steps · %s** · %s · runner %s" % (d["program"], utc(d["generated"]), run_state(d)), ""]
     out += problems_section(d)
+    wl = WN.steps_line(d.get("warnings")) if WN is not None else None
+    if wl:
+        out += [wl, ""]
     out += brief_lines(d)
     b = d.get("build") or {}
     progs = b.get("programs") or []
@@ -1255,6 +1592,9 @@ def render(d, all_steps=False):
         state = "waiting: %s" % d["wait"]
     out = ["`%s` **status · %s** · %s · runner %s" % (LOGO_LINE, d["program"], utc(d["generated"]), state)]
     sec = problems_section(d)
+    if sec:
+        out += [""] + sec[:-1]
+    sec = warnings_section(d)
     if sec:
         out += [""] + sec[:-1]
     bl = brief_lines(d)
@@ -1325,6 +1665,7 @@ def main(argv):
     calib = False
     steps_view = False
     facts_view = False
+    report_id = None
     loop_dir = HERE
     i = 1
     while i < len(argv):
@@ -1334,6 +1675,10 @@ def main(argv):
             continue
         if argv[i] == "--program" and i + 1 < len(argv):
             prog = argv[i + 1]
+            i += 2
+            continue
+        if argv[i] == "--report" and i + 1 < len(argv):
+            report_id = argv[i + 1]
             i += 2
             continue
         if argv[i] == "--build" and i + 1 < len(argv):
@@ -1357,6 +1702,8 @@ def main(argv):
         for line in controls_lines(controls_facts(loop_dir, prog)):
             print(line)
         return 0
+    if report_id:
+        return report_main(loop_dir, prog, report_id, as_json)
     if calib:
         rows = lm.calibration_table(lm.load_records(lm.history_files(loop_dir)), ladder(loop_dir))
         print(json.dumps(rows, indent=1) if as_json else render_calibration(rows))
@@ -1365,6 +1712,13 @@ def main(argv):
     if d is None:
         print("No active or archived loop program found in %s." % loop_dir)
         return 1
+    # § 6k.2: warnings only for the CLI views (collect() stays as cheap for the web server); --steps skips git
+    d["warnings"] = [] if prog else warnings_of(loop_dir, d, d["generated"], quick=steps_view)
+    if as_json:
+        attach_reports(loop_dir, d)
+    elif not steps_view:
+        shown = d["done_steps"] if all_steps else d["done_steps"][-DONE_ROWS:]
+        attach_reports(loop_dir, d, {x["id"] for x in shown})
     if as_json:
         print(json.dumps(d, indent=1, default=str))
     else:

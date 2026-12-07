@@ -191,3 +191,68 @@ class ParallelLogLineTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _log_at(epoch, text):
+    import time as _t
+    return "[%s UTC] %s\n" % (_t.strftime("%Y-%m-%d %H:%M:%S", _t.gmtime(epoch)), text)
+
+
+class StepTimesTest(unittest.TestCase):
+    """OWNER-UX § 2 (4.5 S003): finished = the last `step done:` (or gate answered / default taken) line;
+    started = the first attempt of the current run (after an unblock or an earlier `step done:`, i.e. an undo)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="loop-web-times-")
+        lp = self.loop = os.path.join(self.tmp, "loop")
+        arch = os.path.join(lp, "archive", "20261101-1000-x-alpha")
+        write(os.path.join(arch, "TASKS.md"), ALPHA)
+        write(os.path.join(arch, "metrics.jsonl"), "\n".join(json.dumps(r) for r in [
+            rec("x-alpha", "S001", "no_progress", 300, 100, "sonnet-medium", started=100),
+            rec("x-alpha", "S001", "done", 400, 200, "sonnet-high", started=500, attempt=2),
+            rec("x-alpha", "S002", "done", 250, 300, "opus-high", started=1000),   # no step done line: no time
+        ]) + "\n")
+        write(os.path.join(lp, "TASKS.md"), BETA)
+        write(os.path.join(lp, "metrics.jsonl"), "\n".join(json.dumps(r) for r in [
+            rec("x-beta", "S001", "done", 100, 50, "haiku-low", started=2000),         # first run, then undone
+            rec("x-beta", "S001", "done", 120, 50, "haiku-low", started=2600),         # the current run
+            rec("x-beta", "S002", "handoff", 100, 70, "opus-medium", started=2200),    # before the unblock
+            rec("x-beta", "S002", "handoff", 100, 70, "opus-medium", started=2900),
+        ]) + "\n")
+        write(os.path.join(lp, "loop.log"), "".join([
+            _log_at(50, "active program: x-alpha"),
+            _log_at(900, "step done: S001 [x-alpha] — 1/2 (50%), 400s; next: S002"),
+            _log_at(1990, "started program x-beta"),
+            _log_at(2100, "step done: S001 [x-beta] — 1/4 (25%), 100s; next: S002"),
+            _log_at(2500, "unblocked: S002 — probe passed; runs next"),
+            _log_at(2720, "step done: S001 [x-beta] — 1/4 (25%), 120s; next: S002"),
+            _log_at(2800, "gate answered: S003 — Q1=SQLite (by web)"),
+        ]))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_step_times_from_the_log(self):
+        t = model.step_times(self.loop)
+        self.assertEqual(t[("x-alpha", "S001")]["finished"], 900)
+        self.assertEqual(t[("x-beta", "S001")]["finished"], 2720)
+        self.assertEqual(t[("x-beta", "S001")]["done"], [2100, 2720])  # the earlier one: then undone
+        self.assertEqual(t[("x-beta", "S002")]["unblocked"], 2500)
+        self.assertEqual(t[("x-beta", "S003")]["finished"], 2800)  # gate line, program carried over
+
+    def test_tree_rows_carry_started_and_finished(self):
+        progs = model.build_tree(self.loop, runner_active=False, now=4000)["programs"]
+        a = {s["id"]: s for ph in progs[0]["phases"] for s in ph["steps"]}
+        b = {s["id"]: s for ph in progs[1]["phases"] for s in ph["steps"]}
+        self.assertEqual((a["S001"]["started"], a["S001"]["finished"]), (100, 900))
+        self.assertIsNone(a["S002"]["finished"])             # never a guess
+        self.assertEqual((b["S001"]["started"], b["S001"]["finished"]), (2600, 2720))
+        self.assertEqual(b["S002"]["started"], 2900)
+        self.assertIsNone(b["S002"]["finished"])             # not done: no finish time
+        self.assertIsNone(b["S004"]["started"])
+
+    def test_wire_rows_carry_started_and_finished(self):
+        import loop_web
+        self.assertIn("started", loop_web.STEP_FIELDS)
+        self.assertIn("finished", loop_web.STEP_FIELDS)
+        self.assertEqual(loop_web.STEP_FIELDS[-1], "rw_pending")

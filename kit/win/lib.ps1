@@ -626,6 +626,12 @@ function archive_active_program {
         $r = Invoke-Py $lm @('archive', $script:LOOP_DIR, $slug, $dest)
         if ($r.Out.Trim() -eq '1') { [void](Invoke-Git @('add', '--', "$relDest/metrics.jsonl")) }
     }
+    # Kit 4.5 (OWNER-UX 6f): a small summary per kept attempt stream travels with it; the raw streams stay local.
+    $act = [System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'activity.py')
+    if ((Get-Python).Count -and [System.IO.File]::Exists($act) -and [System.IO.Directory]::Exists([System.IO.Path]::Combine($script:STATE_DIR, 'activity', $slug))) {
+        $r = Invoke-Py $act @('archive', '--loop', $script:LOOP_DIR, '--program', $slug, '--dest', $dest)
+        if ($r.Out.Trim() -eq '1') { [void](Invoke-Git @('add', '--', "$relDest/activity.json")) }
+    }
     $ok = (Invoke-Git (@('commit', '-q', '-m', $msg, '--', 'loop/TASKS.md', 'loop/PROGRESS.md', $relDest) + $bpath)).Code -eq 0
     if (-not $ok) { $ok = (Invoke-Git (@('commit', '-q', '-m', $msg, '--', 'loop/TASKS.md', $relDest) + $bpath)).Code -eq 0 }
     if ($ok) { runner_commit_end }

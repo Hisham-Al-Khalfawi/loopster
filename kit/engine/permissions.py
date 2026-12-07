@@ -39,6 +39,7 @@ SETTINGS_INFO = {
     "Safety": ("change the Safety settings (sandbox, runner verification, plan review)", RUNS),
     "Throughput": ("change the Throughput settings", CHANGE),
     "Notifications": ("change the Notifications settings", CHANGE),
+    "Warnings": ("change the Warnings settings (thresholds of the Warnings list)", CHANGE),  # OWNER-UX § 6k.2
 }
 
 # (id, group, allows, risk, scope); the settings.<group> rows are inserted where "@settings" stands.
@@ -81,6 +82,8 @@ _TABLE = (
     ("policy.plan-guard", "Machine policy", "change plan_guard", CHANGE, MACHINE),
     ("policy.remote-control", "Machine policy", "change remote_control (lets hubs act on this machine)", RUNS,
      MACHINE),
+    ("policy.warn-usage-pct", "Machine policy", "change warn_usage_pct (the plan-usage % at which the logo turns "
+     "amber and the Warnings section warns)", CHANGE, MACHINE),
     ("policy.channel", "Machine policy", "turn the preview chat channel into terminal sessions on or off", RUNS,
      MACHINE),
     ("notify.test", "Notifications", "send a test notification", CHANGE, PLATFORM),
@@ -104,6 +107,7 @@ _TABLE = (
     ("view.live", "Views", "the Live screen stream", VIEW, PLATFORM),
     ("view.monitor", "Views", "turn the dashboard's monitoring of a project on or off; its loop keeps running",
      CHANGE, PLATFORM),
+    ("queue.seen", "Views", "mark the owner queue as read (the Warnings list)", CHANGE, PLATFORM),
     ("admin.tokens", "Admin only", "create, list, show and revoke tokens", ADMIN, MACHINE),
     ("admin.rotate", "Admin only", "rotate the admin token", ADMIN, MACHINE),
 )
@@ -133,7 +137,7 @@ CONTROL_OP_PERM = {"reset": "settings.reset", "undo": "settings.reset", "preset"
 # POST /api/policy {set: {key: …}}: each key needs its own permission
 POLICY_PERM = {"max_active_workers": "policy.max-active-workers", "priority": "policy.priority",
                "plan_guard": "policy.plan-guard", "remote_control": "policy.remote-control",
-               "channel": "policy.channel"}
+               "channel": "policy.channel", "warn_usage_pct": "policy.warn-usage-pct"}
 # POST /api/chat {target}: by target kind (chat.KINDS)
 CHAT_PERM = {"note": "chat.note", "bg": "chat.background", "cloud": "chat.cloud", "channel": "chat.channel"}
 # POST /api/cloud {action}
@@ -154,7 +158,8 @@ _HUB_READ = frozenset(_HUB_VIEW + ("drafts", "draft-get", "draft-base", "templat
 PRESETS_BASE = {
     "viewer": ("view.work", "view.live", "chat.view", "sessions.view", "hub.view"),
     "operator": ("runner.pause", "runner.release", "runner.resume", "runner.stop", "runner.stop-after-program",
-                 "runner.kill", "schedule.add", "schedule.cancel", "notify.test", "hub.actions", "request.retry-now", "view.monitor"),
+                 "runner.kill", "schedule.add", "schedule.cancel", "notify.test", "hub.actions", "request.retry-now", "view.monitor",
+                 "queue.seen"),
 }
 _EDITOR_NOT = ("settings.worker", "settings.safety")
 

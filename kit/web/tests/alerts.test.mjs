@@ -176,3 +176,37 @@ test("logAlert: blocked, unblocked, skip ahead; waiting on blocked once per stre
   assert.equal(A.logAlert(w).type, "waiting_blocked"); // without a memo every line fires
   assert.equal(A.logAlert(ev("connection", "connection: down (api.anthropic.com https: timeout); the loop waits, no step is blocked")), null);
 });
+
+// OWNER-UX § 6k.4 5 (4.5 S009x): the Notifications tab's status line and the outside channels' setup lines.
+test("notifyStatus: browser alerts and outside messages in one line", () => {
+  const cfg = A.parseCfg({ desktop: true, types: { step_done: { popup: true }, stuck: { popup: true, sound: true }, env_fault: { popup: true } } });
+  assert.equal(A.notifyStatus(cfg, { on: false, channels: {} }), "Browser alerts: on, 3 events with pop-ups, 1 with sound · Outside messages: off");
+  assert.equal(A.notifyStatus(A.parseCfg({}), { on: true, channels: { ntfy: "configured", email: "missing" } }),
+    "Browser alerts: on, list only · Outside messages: on, 1 channel configured");
+  assert.equal(A.notifyStatus(A.parseCfg({}), { on: true, channels: { ntfy: "configured", telegram: "configured" } }),
+    "Browser alerts: on, list only · Outside messages: on, 2 channels configured");
+  assert.equal(A.notifyStatus(A.parseCfg({}), { on: true, channels: {} }), "Browser alerts: on, list only · Outside messages: on, no channel configured");
+  // pop-ups chosen but this browser's desktop pop-ups are off: said so
+  const nd = A.parseCfg({ types: { stuck: { popup: true } } });
+  assert.equal(A.notifyStatus(nd, null), "Browser alerts: on, 1 event with pop-ups (desktop pop-ups off) · Outside messages: not known yet");
+  assert.equal(A.notifyStatus(A.parseCfg({ mute: true }), { error: "x" }), "Browser alerts: muted (the list still fills) · Outside messages: not available");
+  assert.equal(A.notifyStatus(null, undefined), "Browser alerts: on, list only · Outside messages: not known yet");
+});
+
+test("setupInfo: the terminal command and what it asks for, per channel, as notify.py SETUP_FIELDS", async () => {
+  const { readFileSync } = await import("node:fs");
+  const py = readFileSync(new URL("../../engine/notify.py", import.meta.url), "utf8");
+  const block = py.slice(py.indexOf("SETUP_FIELDS = {"), py.indexOf("\n}\n", py.indexOf("SETUP_FIELDS = {")));
+  assert.deepEqual(A.NOTIFY_CHANNELS.map((c) => c[0]), ["ntfy", "telegram", "email", "desktop", "webhook"]);
+  for (const [ch] of A.NOTIFY_CHANNELS) {
+    const m = new RegExp('"' + ch + '": \\[([^\\]]*)\\]').exec(block);
+    assert.ok(m, ch);
+    const prompts = [...m[1].matchAll(/\("NOTIFY_\w+", "([^"]+)", (True|False)\)/g)].map((x) => x[1]);
+    const info = A.setupInfo(ch);
+    assert.equal(info.command, "loop-kit notify setup " + ch);
+    assert.deepEqual(info.asks, prompts, ch);
+  }
+  assert.match(A.setupInfo("desktop").text, /^Asks nothing/);
+  assert.match(A.setupInfo("telegram").text, /^Asks for: bot token \(typed hidden\), chat id\.$/);
+  assert.equal(A.setupInfo("pigeon"), null);
+});

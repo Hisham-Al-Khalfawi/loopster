@@ -30,7 +30,7 @@ The repository root is your working directory. Loop files live in `loop/`.
 8. Do the step. Test first where the step names a test: write it, run it, see it fail for the expected reason, then implement.
 9. Verify. Run the step's `Verify:` commands and read the output. The step is done only when every check passes. Tests (`loop/RULES.md`): the fast suites always; a slow suite (a long self-test) only for the part your changes touch (its `--changed` selection where it has one), in full only in review and release steps. If a check fails and you cannot fix it within the budget, go to "Handoff without finishing".
 10. Tick the box: change that one line's `- [ ]` to `- [x]` in `loop/TASKS.md`.
-11. Append an entry to `loop/PROGRESS.md` in the format its header gives (status `DONE`).
+11. Append an entry to `loop/PROGRESS.md` in the format its header gives (status `DONE`). When the step ran past its expected time (`est:` in its tag) or needed more than one attempt, add `- Delays: <what took the time, in minutes>`; surprises the user should know go in `- Issues: …`.
 12. Commit: `git add <the files you changed> loop/TASKS.md loop/PROGRESS.md`, then commit with a Conventional Commits message that ends with the step id in brackets, e.g. `fix(fabric): reactivate retired entity types [S005]`. Run `git status --short` afterwards; the tree must be clean except for files the step says to leave.
 13. Run `grep -c '^- \[ \]' loop/TASKS.md`. If it prints `0`, output `ALL_TASKS_COMPLETE` on its own line. Otherwise output `STEP_DONE <step id>`. Exit immediately.
 
@@ -57,11 +57,11 @@ Every turn re-sends the whole session, so every token you load is paid again on 
 
 ## Handoff without finishing
 
-Do not tick the box. Do not commit half-done code. Append an `INCOMPLETE` entry (or `WAITING` for a step that waits on a background job) to `loop/PROGRESS.md` saying exactly what is done, what is left, which files are modified, and the next command to run. Commit only `loop/PROGRESS.md` with message `chore(loop): handoff <step id>`. Output `STEP_INCOMPLETE <step id>` and exit. Leave the code changes in the working tree for the next session.
+Do not tick the box. Do not commit half-done code. Append an `INCOMPLETE` entry (or `WAITING` for a step that waits on a background job) to `loop/PROGRESS.md` saying exactly what is done, what is left, which files are modified, and the next command to run. Every `INCOMPLETE`, `FAILED` or `WAITING` entry has a one-line `- Why: <why this attempt ends without finishing>`, and `- Delays: …` when time went somewhere you did not expect. Commit only `loop/PROGRESS.md` with message `chore(loop): handoff <step id>`. Output `STEP_INCOMPLETE <step id>` and exit. Leave the code changes in the working tree for the next session.
 
 ## Turn budget handoff
 
-If a `LOOP TURN BUDGET` message appears, follow it: finish the action in progress, start nothing new. A step that is complete and verified is finished normally. Otherwise: do not tick the box, do not commit half-done code; append a `CONTINUE` entry to `loop/PROGRESS.md` (same fields as `INCOMPLETE`: what is done, what is left, modified files, next command); commit only `loop/PROGRESS.md` with message `chore(loop): continue <step id>`; output `STEP_CONTINUE <step id>` on its own line and exit. `CONTINUE` entries do not count toward the attempt cap.
+If a `LOOP TURN BUDGET` message appears, follow it: finish the action in progress, start nothing new. A step that is complete and verified is finished normally. Otherwise: do not tick the box, do not commit half-done code; append a `CONTINUE` entry to `loop/PROGRESS.md` (same fields as `INCOMPLETE`: what is done, what is left, modified files, next command, `Why:`); commit only `loop/PROGRESS.md` with message `chore(loop): continue <step id>`; output `STEP_CONTINUE <step id>` on its own line and exit. `CONTINUE` entries do not count toward the attempt cap.
 
 ## Environment faults
 

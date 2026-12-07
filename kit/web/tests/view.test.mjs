@@ -43,7 +43,7 @@ test("attrs: the <html> attributes for a settings object", () => {
     "data-text": "m", "data-density": "comfortable", "data-clock": "24", "data-motion": "full",
     "data-motion-pref": "full", "data-explain": "short", "data-palette": "default",
     "data-logo-glow-none": "off", "data-logo-glow-running": "on", "data-logo-glow-paused": "off", "data-logo-glow-warn": "on",
-    "data-logo-glow-stopped": "on" });
+    "data-logo-glow-stopped": "on", "data-logo-glow-stopping": "on" });
   const a = V.attrs({ theme: "light", text: "l", density: "compact", clock: "12", motion: "reduced", explain: "off", palette: "cb" }, true);
   assert.equal(a["data-theme"], "light");
   assert.equal(a["data-text"], "l");
@@ -137,7 +137,7 @@ test("merge applies a patch and sanitizes the result", () => {
 // ---------- Logo appearance (OWNER-UX § 6c "User-adjustable", 4.3 S006) ----------
 test("logo defaults: S005 colours, glow on except 'none', 2 s + 2 s, separate timing", () => {
   const l = V.defaults().logo;
-  assert.deepEqual(V.LOGO_STATES, ["none", "running", "paused", "warn", "stopped"]);
+  assert.deepEqual(V.LOGO_STATES, ["none", "running", "paused", "stopping", "warn", "stopped"]);
   assert.equal(l.same, false);
   assert.deepEqual(l.none, { claw: "#9d52ec", glow: "#9d52ec", on: false, fin: 2, fout: 2, body: "" });
   assert.deepEqual(l.paused, { claw: "#8b95a1", glow: "#9aa3ad", on: false, fin: 2, fout: 2 });
@@ -177,8 +177,8 @@ test("keyframe split follows fade-in ÷ (fade-in + fade-out)", () => {
   const k = V.logoKeyframes(1, 3);
   assert.equal(k.name, "logo-glow-s2500");
   assert.match(k.css, /^@keyframes logo-glow-s2500 \{/);
-  assert.match(k.css, /0%, 100% \{ filter: drop-shadow\(0 0 0 transparent\)/);
-  assert.match(k.css, / 25% \{ filter: drop-shadow\(0 0 3px var\(--glow\)\)/);
+  assert.match(k.css, /0%, 100% \{ filter: drop-shadow\(0 0 0 color-mix\(in srgb, var\(--glow\) 0%, transparent\)\)/);
+  assert.match(k.css, / 25% \{ filter: drop-shadow\(0 0 calc\(3px \* var\(--glow-width, 1\)\) color-mix\(in srgb, var\(--glow\) min\(100%, calc\(100% \* var\(--glow-intensity, 1\)\)\), transparent\)\)/);
 });
 
 test("logo CSS variables and attributes: colours, times, animation name, glow on/off, same timing", () => {
@@ -207,13 +207,13 @@ test("logo CSS variables and attributes: colours, times, animation name, glow on
 
 // ---- 4.4 S020 (OWNER-UX § 6c.2 C): paused row, the none row's body colour, the body/claws switches ----
 test("logo watch switches: all on by default, booleans only, per part and state", () => {
-  const all = { running: true, paused: true, warn: true, stopped: true };
-  assert.deepEqual(V.defaults().logo.watch, { body: all, claws: all });
-  assert.deepEqual(V.LOGO_WATCH, ["running", "paused", "warn", "stopped"]);
-  const w = V.sanitize({ logo: { watch: { body: { running: false, paused: "no", none: false }, claws: 7 } } }).logo.watch;
-  assert.deepEqual(w.body, { running: false, paused: true, warn: true, stopped: true });
-  assert.deepEqual(w.claws, all);
-  assert.deepEqual(V.sanitize({ logo: { watch: "junk" } }).logo.watch, { body: all, claws: all });
+  const all = { running: true, paused: true, stopping: true, warn: true, stopped: true };
+  assert.deepEqual(V.defaults().logo.watch, { upper: all, lower: all });
+  assert.deepEqual(V.LOGO_WATCH, ["running", "paused", "stopping", "warn", "stopped"]);
+  const w = V.sanitize({ logo: { watch: { upper: { running: false, paused: "no", none: false }, lower: 7 } } }).logo.watch;
+  assert.deepEqual(w.upper, { running: false, paused: true, stopping: true, warn: true, stopped: true });
+  assert.deepEqual(w.lower, all);
+  assert.deepEqual(V.sanitize({ logo: { watch: "junk" } }).logo.watch, { upper: all, lower: all });
 });
 
 test("logo: 4.3 settings load unchanged with the new defaults added", () => {
@@ -240,14 +240,121 @@ test("logo none.body: a hex colour or empty (the theme's teal); --body-none empt
 });
 
 test("logo watch patches merge per part and state; paused glow attribute; reset restores the switches", () => {
-  let v = V.merge(V.defaults(), { logo: { watch: { claws: { running: false } } } });
-  v = V.merge(v, { logo: { watch: { body: { stopped: false } } } });
-  assert.equal(v.logo.watch.claws.running, false);
-  assert.equal(v.logo.watch.body.stopped, false);
-  assert.equal(v.logo.watch.body.running, true);
+  let v = V.merge(V.defaults(), { logo: { watch: { lower: { running: false } } } });
+  v = V.merge(v, { logo: { watch: { upper: { stopped: false } } } });
+  assert.equal(v.logo.watch.lower.running, false);
+  assert.equal(v.logo.watch.upper.stopped, false);
+  assert.equal(v.logo.watch.upper.running, true);
   v = V.merge(v, { logo: { paused: { on: true } } });
   assert.equal(V.attrs(v, false, false)["data-logo-glow-paused"], "on");
   const r = V.resetView(v, "logo");
   assert.deepEqual(r.logo.watch, V.defaults().logo.watch);
   assert.equal(r.logo.paused.on, false);
+});
+
+// OWNER-UX § 2 (4.5 S003): each step's finish time (done) or start time (running) in the tree, full date in tooltips
+test("fmtFull: full date with the zone label, both clocks", () => {
+  const t = Date.UTC(2026, 10, 30, 14, 32) / 1000; // Mon 30 Nov 2026 14:32 UTC
+  assert.equal(V.fmtFull(t, 0, "24"), "Mon 30 Nov 2026 14:32 GMT+0");
+  assert.equal(V.fmtFull(t, 180, "24"), "Mon 30 Nov 2026 17:32 GMT+3");
+  assert.equal(V.fmtFull(t, -330, "12"), "Mon 30 Nov 2026 9:02 AM GMT−5:30");
+  assert.equal(V.fmtFull(t, 600, "24"), "Tue 1 Dec 2026 00:32 GMT+10"); // the zone moves the date
+  assert.equal(V.fmtFull(undefined, 0, "24"), "–");
+  assert.equal(V.zoneLabel(0), "GMT+0");
+  assert.equal(V.zoneLabel(345), "GMT+5:45");
+});
+
+test("stepWhen: done → finish time, running → start time, never a guess", () => {
+  const now = Date.UTC(2026, 11, 6, 12, 0) / 1000;
+  const today = Date.UTC(2026, 11, 6, 8, 32) / 1000, mon = Date.UTC(2026, 10, 30, 14, 32) / 1000;
+  const old = Date.UTC(2025, 10, 30, 14, 32) / 1000;
+  assert.deepEqual(V.stepWhen({ state: "done", started: mon, finished: today }, 0, "24", now),
+    { kind: "finished", t: today, text: "08:32", title: "Finished Sun 6 Dec 2026 08:32 GMT+0" });
+  assert.equal(V.stepWhen({ state: "done", finished: mon }, 0, "24", now).text, "Mon 14:32");
+  assert.equal(V.stepWhen({ state: "done", finished: old }, 0, "24", now).text, "2025-11-30 14:32");
+  assert.equal(V.stepWhen({ state: "done", finished: today }, 0, "12", now).text, "8:32 AM");
+  const run = V.stepWhen({ state: "running", started: mon }, 180, "12", now);
+  assert.deepEqual(run, { kind: "started", t: mon, text: "Mon 5:32 PM", title: "Started Mon 30 Nov 2026 5:32 PM GMT+3" });
+  assert.equal(V.stepWhen({ state: "finishing", started: today, finished: null }, 0, "24", now).kind, "started");
+  assert.equal(V.stepWhen({ state: "done", started: mon, finished: null }, 0, "24", now), null); // no step done line
+  assert.equal(V.stepWhen({ state: "pending", started: mon }, 0, "24", now), null);
+  assert.equal(V.stepWhen({ state: "running" }, 0, "24", now), null);
+  assert.equal(V.stepWhen(null, 0, "24", now), null);
+});
+
+test("logo watch: 4.4 body/claws switches are read as upper/lower claw (2026-12-07)", () => {
+  const w = V.sanitize({ logo: { watch: { body: { stopped: false }, claws: { running: false } } } }).logo.watch;
+  assert.equal(w.upper.stopped, false); assert.equal(w.upper.running, true);
+  assert.equal(w.lower.running, false); assert.equal(w.lower.stopped, true);
+  assert.equal("body" in w, false); assert.equal("claws" in w, false);
+  const n = V.sanitize({ logo: { watch: { upper: { warn: false }, body: { warn: true } } } }).logo.watch;
+  assert.equal(n.upper.warn, false); // the new key wins over the old one
+});
+
+// Kit 4.5: Glow width, Glow intensity and Logo size in ⚙ Settings › Logo, per browser.
+test("logo scales: defaults 1×, ranges, step 0.25, bad values fall back to 1", () => {
+  const l = V.defaults().logo;
+  assert.equal(l.glowWidth, 1); assert.equal(l.glowIntensity, 1); assert.equal(l.size, 1);
+  assert.deepEqual(V.LOGO_SCALES.glowWidth, { min: 0.5, max: 3, step: 0.25, dflt: 1, css: "--glow-width",
+    label: "Glow width", tip: "How far the logo's glow spreads; 1× is the default" });
+  assert.deepEqual([V.LOGO_SCALES.glowIntensity.min, V.LOGO_SCALES.glowIntensity.max], [0.25, 2]);
+  assert.deepEqual([V.LOGO_SCALES.size.min, V.LOGO_SCALES.size.max], [0.5, 1.5]);
+  const ok = V.sanitize({ logo: { glowWidth: 3, glowIntensity: 0.25, size: 1.5 } }).logo;
+  assert.deepEqual([ok.glowWidth, ok.glowIntensity, ok.size], [3, 0.25, 1.5]);
+  const low = V.sanitize({ logo: { glowWidth: 0.25, glowIntensity: 0, size: 0.4 } }).logo;
+  assert.deepEqual([low.glowWidth, low.glowIntensity, low.size], [1, 1, 1]);
+  const high = V.sanitize({ logo: { glowWidth: 3.25, glowIntensity: 2.5, size: 2 } }).logo;
+  assert.deepEqual([high.glowWidth, high.glowIntensity, high.size], [1, 1, 1]);
+  const text = V.sanitize({ logo: { glowWidth: "2", glowIntensity: "wide", size: null } }).logo;
+  assert.deepEqual([text.glowWidth, text.glowIntensity, text.size], [1, 1, 1]);
+  assert.equal(V.sanitize({ logo: { glowWidth: 1.6 } }).logo.glowWidth, 1.5); // snapped to the 0.25 step
+  let v = V.merge(V.defaults(), { logo: { glowWidth: 2 } });
+  v = V.merge(v, { logo: { size: 0.75 } });
+  assert.deepEqual([v.logo.glowWidth, v.logo.glowIntensity, v.logo.size], [2, 1, 0.75]);
+  assert.equal(V.resetView(v, "logo").logo.glowWidth, 1);
+});
+
+test("logo scales become --glow-width / --glow-intensity / --logo-scale", () => {
+  const cv = V.cssVars(V.merge(V.defaults(), { logo: { glowWidth: 0.5, glowIntensity: 2, size: 1.25 } }));
+  assert.equal(cv["--glow-width"], "0.5"); assert.equal(cv["--glow-intensity"], "2"); assert.equal(cv["--logo-scale"], "1.25");
+  const d = V.cssVars(V.defaults());
+  assert.equal(d["--glow-width"], "1"); assert.equal(d["--glow-intensity"], "1"); assert.equal(d["--logo-scale"], "1");
+});
+
+test("boot sets the scale variables on <html> on load and again on change", () => {
+  const props = {}, store = { "loopweb.view": JSON.stringify({ v: 1, logo: { glowWidth: 3, size: 0.5 } }) };
+  const html = { setAttribute() {}, getAttribute() { return null; }, style: { setProperty(n, val) { props[n] = val; } } };
+  const doc = { documentElement: html, readyState: "loading", addEventListener() {}, getElementById() { return null; } };
+  const win = { document: doc, location: { hash: "", pathname: "/" }, history: {}, addEventListener() {}, dispatchEvent() {}, CustomEvent: function () {},
+    localStorage: { getItem: (k) => store[k] || null, setItem: (k, val) => { store[k] = val; } } };
+  const api = require("../view.js");
+  const saved = { get: api.get, set: api.set, reset: api.reset };
+  api.boot(win);
+  assert.equal(props["--glow-width"], "3"); assert.equal(props["--logo-scale"], "0.5"); assert.equal(props["--glow-intensity"], "1");
+  api.set({ logo: { glowIntensity: 1.75 } });
+  assert.equal(props["--glow-intensity"], "1.75");
+  assert.equal(JSON.parse(store["loopweb.view"]).logo.glowIntensity, 1.75);
+  Object.assign(api, saved);
+});
+
+// ---- Kit 4.5: the pink "stopping" row ----
+test("logo stopping row: pink defaults, glow on, label and what; old stored settings gain it", () => {
+  const l = V.defaults().logo;
+  assert.deepEqual(l.stopping, { claw: "#e8489a", glow: "#ff5fb4", on: true, fin: 2, fout: 2 });
+  assert.equal(V.LOGO.stopping.label, "Stopping");
+  assert.match(V.LOGO.stopping.what, /set to stop: stop flag, stop after its program, or a pending kit upgrade stop/);
+  assert.equal(V.logoLabel("stopping"), "Stopping");
+  const old = { v: 1, logo: { running: { claw: "#112233" }, paused: { on: true },
+    watch: { upper: { running: false, paused: true, warn: true, stopped: true }, lower: { paused: false } } } };
+  const p = V.parse(JSON.stringify(old)).logo;
+  assert.deepEqual(p.stopping, l.stopping);
+  assert.equal(p.running.claw, "#112233");
+  assert.equal(p.watch.upper.stopping, true); assert.equal(p.watch.upper.running, false);
+  assert.equal(p.watch.lower.stopping, true); assert.equal(p.watch.lower.paused, false);
+  const s = V.sanitize({ logo: { stopping: { claw: "#AA0011", on: false, fin: 4 }, watch: { lower: { stopping: false } } } }).logo;
+  assert.deepEqual(s.stopping, { claw: "#aa0011", glow: "#ff5fb4", on: false, fin: 4, fout: 2 });
+  assert.equal(s.watch.lower.stopping, false);
+  const css = V.cssVars(V.defaults());
+  assert.equal(css["--claw-stopping"], "#e8489a"); assert.equal(css["--glow-stopping"], "#ff5fb4");
+  assert.equal(V.attrs({ logo: { stopping: { on: false } } })["data-logo-glow-stopping"], "off");
 });

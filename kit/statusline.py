@@ -2,8 +2,10 @@
 """Claude Code status line that also records the plan's usage limits for loop/dashboard.py (kit 3.3).
 
 Purpose: Claude Code hands its status-line command a JSON object on stdin. On Pro/Max plans it
-carries `rate_limits.five_hour` and `rate_limits.seven_day` (`used_percentage`, `resets_at`),
-the only documented source of plan usage. This script saves them to
+carries `rate_limits.five_hour` and `rate_limits.seven_day` (`used_percentage`, `resets_at`), and behind a
+spend-limit gateway `spend_limit`: the only documented source of plan usage. This script saves the two classic
+windows at the top level and every window it receives under `rate_limits` (numbers and strings of at most
+40 characters only), plus `updated`, to
 <kit home>/plan-usage.json (or $LOOP_PLAN_USAGE) for the dashboard (with an accounts.conf, also or only
 <kit home>/plan-usage/<account>.json, FEATURES § 12.4), and prints a short
 line for the status bar: "5h 23% · week 41% (resets Tue 14:00)". Plans state limits as
@@ -96,6 +98,17 @@ def _save(record, OUT):
         pass
 
 
+def _clean(window):
+    """One rate-limit window with only numbers and short strings (at most 40 characters); other values dropped."""
+    out = {}
+    for k, v in window.items():
+        if not isinstance(k, str) or isinstance(v, bool):
+            continue
+        if isinstance(v, (int, float)) or (isinstance(v, str) and len(v) <= 40):
+            out[k] = v
+    return out
+
+
 def main():
     if loop_os is not None:
         loop_os.utf8_stdio()
@@ -104,9 +117,15 @@ def main():
     except ValueError:
         data = {}
     limits = data.get("rate_limits") or {}
-    windows = {k: limits[k] for k in ("five_hour", "seven_day") if isinstance(limits.get(k), dict)}
-    if windows:
-        record = dict(windows, updated=int(time.time()))
+    if not isinstance(limits, dict):
+        limits = {}
+    every = {k: _clean(w) for k, w in limits.items() if isinstance(k, str) and isinstance(w, dict)}
+    every = {k: w for k, w in every.items() if w}
+    windows = {k: every[k] for k in ("five_hour", "seven_day") if k in every}
+    if every:
+        # top-level five_hour/seven_day stay for older readers (usage guard, accounts view); rate_limits holds
+        # every window received (OWNER-UX § 1: spend_limit and any unknown one too)
+        record = dict(windows, rate_limits=every, updated=int(time.time()))
         legacy, label = _targets()
         if legacy:
             _save(record, OUT)

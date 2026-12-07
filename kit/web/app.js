@@ -82,11 +82,12 @@
   }
 
   // ---------- time zone ----------
-  function initHubLink() { // FEATURES § 10.4: a hub server links its Hosts page (hub.js) from the top bar
+  function initHubLink() { // FEATURES § 10.4: a hub server links its Hosts page (hub.js) from the left panel (Page group)
     api("/api/config").then(function (cfg) {
       var a = $("hub-link"); if (a && cfg && cfg.hub === true) a.hidden = false;
       var v = $("brand-ver"); if (v && cfg && cfg.version) v.textContent = "v" + cfg.version; // next to the title
-      S.cfgPlan = (cfg && cfg.plan) || null; renderLogo(); // the logo's plan usage while no snapshot carries it
+      S.cfgPlan = (cfg && cfg.plan) || null; // the logo's plan usage while no snapshot carries it
+      setWarnPct(cfg && cfg.warn_usage_pct); // the machine's plan-usage warning level (4.5 S009t); repaints the logo
       S.cfgReadOnly = !!(cfg && cfg.read_only === true); renderMonitor(); // § 6c.2 D: read-only hides the switch
     }).catch(function () {});
   }
@@ -106,14 +107,23 @@
     sel.addEventListener("change", function () {
       S.tz = parseInt(sel.value, 10) || 0; store(LS_TZ, S.tz); rerenderTz();
     });
+    // Settings › Time › Reset this tab (4.5 S009v): forget the choice, back to the machine's display zone
+    window.addEventListener("loopweb:tzreset", function () {
+      try { localStorage.removeItem(LS_TZ); } catch (e) { /* private mode */ }
+      S.tz = DEFAULT_TZ; tzOption(S.tz); sel.value = String(S.tz); rerenderTz(); configTz();
+    });
     if (hasSaved) return;
-    api("/api/config").then(function (cfg) {
-      var d = cfg && cfg.display_tz;
-      if (!d || savedTz() !== null) return; // a choice made meanwhile wins
-      var m = d.mode === "local" ? -new Date().getTimezoneOffset() : parseInt(d.offset_min, 10);
-      if (!isFinite(m) || m === S.tz) return;
-      S.tz = m; tzOption(m); sel.value = String(m); rerenderTz();
-    }).catch(function () {});
+    configTz();
+    function configTz() {
+      api("/api/config").then(function (cfg) {
+        var d = cfg && cfg.display_tz;
+        if (!d || savedTz() !== null) return; // a choice made meanwhile wins
+        var m = d.mode === "local" ? -new Date().getTimezoneOffset() : parseInt(d.offset_min, 10);
+        if (!isFinite(m) || m === S.tz) return;
+        S.tz = m; tzOption(m); sel.value = String(m); rerenderTz();
+        sel.dispatchEvent(new Event("loopweb:tzshown")); // the Settings dialog's "Now:" sample
+      }).catch(function () {});
+    }
   }
   // the configured or browser offset may be missing from the list (e.g. GMT+5:45 is there, GMT−2:30 is not)
   function tzOption(m) {
@@ -125,7 +135,7 @@
     }
     sel.appendChild(o);
   }
-  function rerenderTz() { renderCards(); renderFinished(); renderDetails(); renderCharts(); renderTimeline(); renderActivity(); renderLogList(); renderStep(); renderControls(); }
+  function rerenderTz() { renderCards(); renderTree(); renderFinished(); renderDetails(); renderCharts(); renderTimeline(); renderActivity(); renderLogList(); renderStep(); renderControls(); }
 
   // ---------- data ----------
   function api(path) {
@@ -148,14 +158,14 @@
     n.hidden = !text; n.textContent = text || "";
   }
   function setPlatforms(list) {
-    S.platforms = Array.isArray(list) ? list : [];
+    S.platforms = Array.isArray(list) ? list : []; S.platformsSeen = true;
     var sel = $("platform"); clear(sel);
     S.platforms.forEach(function (p) {
       var LM = window.LoopMonitor, off = p.monitored === false;
       var o = el("option", off ? "mon-off-opt" : null, LM ? LM.label(p) : (p.runner_active ? "● " : "○ ") + p.name + (p.program ? " — " + p.program : ""));
       o.value = p.id; sel.appendChild(o);
     });
-    renderProjects(); renderLogo();
+    renderProjects(); renderLogo(); wnCheck();
     if (!S.platforms.length) { notice("No project with a loop was found."); return; }
     var want = S.pid || queryPlatform() || load(LS_PLATFORM);
     var ids = S.platforms.map(function (p) { return p.id; });
@@ -171,11 +181,112 @@
     if (location.search) { try { history.replaceState(null, "", location.pathname + location.hash); } catch (e) { /* keep it */ } }
     return m ? m[1] : null;
   }
-  function renderRunnerDot() {
-    var p = S.platforms.filter(function (x) { return x.id === S.pid; })[0];
-    var d = $("runner-dot");
-    d.className = "dot " + (p && p.runner_active ? "dot-green" : "dot-grey");
-    d.title = p && p.runner_active ? "runner active" : "runner stopped";
+  function renderRunnerDot() { renderPicker(logoView().platforms); }
+  // ---------- project picker (OWNER-UX § 6k.3 5, 4.5 S009r; brand.js projectDot, pickerKey, typeAhead) ----------
+  // A listbox picker over the hidden native #platform select: the button shows the selected project's dot (#runner-dot),
+  // name and state words; the list every project with its dot, name, program and state words. Choosing sets
+  // #platform's value and fires its change event, so the rest of this file keeps using #platform. rows: the
+  // /api/platforms rows with the selected loop's live snapshot over its row (logoView), so the dots follow every
+  // platforms refresh and the selected one every snapshot.
+  var PK = { open: false, active: -1, buf: "", bufAt: 0, rows: [], bound: false };
+  function pickPhrase(words) { var i = words.indexOf(" — "); return i >= 0 ? words.slice(i + 3) : words; }
+  function pickDot(d) {
+    var dot = el("span", "dot pdot"); dot.setAttribute("data-state", d.state); dot.setAttribute("aria-hidden", "true");
+    return dot;
+  }
+  function renderPicker(rows) {
+    var B = window.LoopBrand, btn = $("platform-btn");
+    if (!B || !B.projectDot || !btn) return;
+    initPicker();
+    PK.rows = Array.isArray(rows) ? rows : [];
+    var pid = S.pid || $("platform").value || "";
+    var row = PK.rows.filter(function (p) { return p.id === pid; })[0];
+    var d = row ? B.projectDot(row) : B.projectDot(null, pid || null);
+    if (!row && !pid) d.words = S.platformsSeen ? "no project" : "loading projects…";
+    var dot = $("runner-dot");
+    dot.setAttribute("data-state", d.state); dot.title = d.words;
+    $("platform-name").textContent = d.words;
+    btn.title = d.words + (row && row.program ? " (program " + row.program + ")" : "") + " — choose another project";
+    btn.setAttribute("aria-label", "Project: " + d.words);
+    if (PK.open) buildPickList();
+  }
+  function buildPickList() {
+    var B = window.LoopBrand, list = $("platform-list"), pid = S.pid || $("platform").value;
+    clear(list);
+    PK.rows.forEach(function (p, i) {
+      var d = B.projectDot(p), o = el("span", "pf-opt" + (p.monitored === false ? " pf-off" : "") + (i === PK.active ? " pf-active" : ""));
+      o.id = "pf-opt-" + i; o.setAttribute("role", "option"); o.setAttribute("aria-selected", p.id === pid ? "true" : "false");
+      o.setAttribute("aria-label", d.words + (p.program ? ", program " + p.program : ""));
+      o.title = d.words + (p.program ? " (program " + p.program + ")" : "");
+      o.appendChild(pickDot(d));
+      o.appendChild(el("span", "pf-opt-name", p.name || p.id));
+      o.appendChild(el("span", "pf-opt-meta", (p.program ? p.program + " · " : "") + pickPhrase(d.words)));
+      o.addEventListener("mousedown", function (ev) { ev.preventDefault(); }); // keep the focus on the list
+      o.addEventListener("click", function () { pickChoose(i); });
+      list.appendChild(o);
+    });
+    if (PK.active >= 0 && PK.active < PK.rows.length) list.setAttribute("aria-activedescendant", "pf-opt-" + PK.active);
+    else list.removeAttribute("aria-activedescendant");
+  }
+  function pickActive(i) {
+    PK.active = i;
+    var list = $("platform-list");
+    Array.prototype.forEach.call(list.children, function (o, j) { o.classList.toggle("pf-active", j === i); });
+    var o = $("pf-opt-" + i);
+    if (o) { list.setAttribute("aria-activedescendant", o.id); if (o.scrollIntoView) o.scrollIntoView({ block: "nearest" }); }
+  }
+  function pickOpen() {
+    if (!PK.rows.length) return;
+    var pid = S.pid || $("platform").value;
+    PK.open = true; PK.buf = "";
+    PK.active = Math.max(0, PK.rows.map(function (p) { return p.id; }).indexOf(pid));
+    var list = $("platform-list");
+    buildPickList(); list.hidden = false; $("platform-btn").setAttribute("aria-expanded", "true");
+    list.focus(); pickActive(PK.active);
+  }
+  function pickClose(refocus) {
+    if (!PK.open) return;
+    PK.open = false; $("platform-list").hidden = true; $("platform-btn").setAttribute("aria-expanded", "false");
+    if (refocus) $("platform-btn").focus();
+  }
+  function pickChoose(i) {
+    var p = PK.rows[i], sel = $("platform");
+    pickClose(true);
+    if (!p || p.id === sel.value) return;
+    sel.value = p.id;
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  function initPicker() {
+    if (PK.bound) return;
+    PK.bound = true;
+    var btn = $("platform-btn"), list = $("platform-list");
+    btn.addEventListener("click", function () { if (PK.open) pickClose(true); else pickOpen(); });
+    btn.addEventListener("keydown", function (ev) {
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") { ev.preventDefault(); pickOpen(); }
+    });
+    list.addEventListener("keydown", function (ev) {
+      var B = window.LoopBrand, n = PK.rows.length;
+      if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      var typing = ev.key.length === 1 && (ev.key !== " " || (PK.buf && Date.now() - PK.bufAt < 600));
+      if (typing) {
+        PK.buf = (Date.now() - PK.bufAt < 600 ? PK.buf : "") + ev.key; PK.bufAt = Date.now();
+        var j = B.typeAhead(PK.buf, PK.rows.map(function (p) { return p.name || p.id; }), PK.active);
+        if (j >= 0) pickActive(j);
+        ev.preventDefault(); return;
+      }
+      var r = B.pickerKey(ev.key, PK.active, n);
+      if (r.action === "none") return;
+      if (r.action !== "close" || ev.key !== "Tab") ev.preventDefault();
+      if (r.action === "move") pickActive(r.index);
+      else if (r.action === "choose") pickChoose(r.index);
+      else if (r.action === "close") pickClose(ev.key === "Escape");
+    });
+    document.addEventListener("mousedown", function (ev) {
+      if (PK.open && !list.contains(ev.target) && !btn.contains(ev.target)) pickClose(false);
+    });
+    list.addEventListener("focusout", function (ev) {
+      if (PK.open && ev.relatedTarget && !list.contains(ev.relatedTarget) && ev.relatedTarget !== btn) pickClose(false);
+    });
   }
   function selectPlatform(pid) {
     S.pid = pid; store(LS_PLATFORM, pid);
@@ -187,6 +298,7 @@
       closeStream(); resetControlsView(); C.data = null; C.error = "monitoring is off for this project";
       if (window.LoopChat) window.LoopChat.project(null);
       renderRunnerDot(); renderProjects(); renderMonitor(); renderLogo(); renderControls();
+      dlgFromHash(); // a #dlg=warnings link still opens (4.5 S009n)
       return;
     }
     renderRunnerDot(); renderCards(); renderProjects(); renderTree(); renderMonitor();
@@ -289,7 +401,7 @@
     notice("");
     if (snap.tree_version && snap.tree_version !== S.treeEtag) fetchTree();
     alertsFromSnap(S.pid, snap);
-    pbOnSnapshot();
+    pbOnSnapshot(); wnCheck();
     renderCards(); tickUpdated(); renderDetails(); renderLogo();
   }
   function fetchTree() { // one fetch per platform at a time; a request during it fetches again afterwards
@@ -356,11 +468,21 @@
     var lost = S.conn === "lost" || (S.conn !== "off" && SW && SW.view().state === "lost");
     var LV = window.LoopView, vw = LV && LV.get ? LV.get() : null;
     return { platforms: plats, plan: snap && snap.plan ? snap.plan : (S.cfgPlan || null), conn: lost ? "lost" : (S.conn && S.conn !== "off" ? S.conn : "live"),
-      now: now(), selected: S.pid || null, toggles: vw && vw.logo ? vw.logo.watch : null };
+      now: now(), selected: S.pid || null, toggles: vw && vw.logo ? vw.logo.watch : null, warnPct: S.warnPct };
+  }
+  // 4.5 S009t: the plan-usage warning level, one machine value (policy warn_usage_pct, /api/config, default 90):
+  // the logo's amber, the View menu's Logo row label and the Usage rows' marks follow it.
+  function setWarnPct(v) {
+    var B = window.LoopBrand, LV = window.LoopView;
+    S.warnPct = B && B.warnPct ? B.warnPct(v) : v;
+    if (LV && LV.setWarnPct) LV.setWarnPct(S.warnPct);
+    renderLogo();
   }
   function renderLogo() {
     var B = window.LoopBrand;
-    if (B && B.paintLogo) B.paintLogo(B.logoState(logoView()));
+    var v = logoView();
+    if (B && B.paintLogo) B.paintLogo(B.logoState(v));
+    renderPicker(v.platforms); // the selector's dots follow the same rows (§ 6k.3 5)
   }
   function refreshPlatformsQuiet() { // other loops change without an event: re-read the cheap list now and then
     if (document.visibilityState === "hidden") return;
@@ -368,7 +490,7 @@
       if (!Array.isArray(list)) return;
       var ids = function (l) { return l.map(function (p) { return p.id + (p.monitored === false ? "-" : ""); }).join(","); };
       if (ids(list) !== ids(S.platforms || [])) return setPlatforms(list);
-      S.platforms = list; renderRunnerDot(); renderLogo();
+      S.platforms = list; renderRunnerDot(); renderLogo(); wnCheck();
     }).catch(function () {});
   }
   function lostReconnect() { // the watchdog heard nothing for 40 s: drop the (maybe half-open) stream, retry with back-off
@@ -508,7 +630,7 @@
     var started = pc && pc.start !== null ? pc.start : (cur && cur.started) || null;
     if (started) {
       live.progWall = { node: line(c, "card-line clock", ""), start: started };
-      live.progWork = { node: line(c, "card-sub", ""), base: pc ? pc.work : 0 };
+      live.progWork = { node: line(c, "card-sub", "") }; // OWNER-UX § 6i: wtTick, the tree's phase number
     } else {
       line(c, "card-sub", "no step metrics yet");
     }
@@ -522,7 +644,8 @@
     if (runs.length > 1) {
       runs.forEach(function (r) {
         var rc = card("Running · " + (r.worker || "?"), "run-" + r.id), rfin = curFinishing(r);
-        line(rc, "card-value st-run", (rfin ? "◐ " : "▶ ") + r.id + (rfin ? " finishing" : ""));
+        var rv = line(rc, "card-value st-run", (rfin ? "◐ " : "▶ ") + r.id + (rfin ? " finishing" : ""));
+        runScreenBtn(rv, r.id);
         line(rc, "card-line", r.name || r.title || "");
         line(rc, "card-sub", rungText(r.rung) + " · attempt " + (r.attempt || "1"));
         var rclk = line(rc, "card-line clock", ""), rbar = bar(rc, 0, "run");
@@ -534,7 +657,8 @@
     } else c = card("Current step", "current");
     if (!c) { /* the running-step cards above */ } else if (cur) {
       var fin = curFinishing(cur);
-      line(c, "card-value st-run", (fin ? "◐ " : "▶ ") + cur.id + (fin ? " finishing" : ""));
+      var cv = line(c, "card-value st-run", (fin ? "◐ " : "▶ ") + cur.id + (fin ? " finishing" : ""));
+      runScreenBtn(cv, cur.id);
       line(c, "card-line", cur.name || cur.title || "");
       if (fin) line(c, "card-sub", "ticked in TASKS.md; the worker is still verifying, recording and committing — done when it exits");
       line(c, "card-sub", rungText(cur.rung) + " · attempt " + (cur.attempt || "1") +
@@ -558,6 +682,7 @@
     line(c, "card-value", pct(frac));
     line(c, "card-line", (bDone || 0) + " / " + (bTot || 0) + " steps" + (b.programs_total > 1 ? " · " + b.programs_total + " phases" : ""));
     bar(c, frac, "ok");
+    if (S.tree && window.LoopWorkTime) { live.buildWork = { node: line(c, "card-sub clock", "") }; wtTick(now()); } // OWNER-UX § 6i: the tree's build number
     var fin = b.projected_finish || s.eta_wall;
     if (fin) {
       line(c, "card-line", "finish ≈ " + at(fin));
@@ -595,24 +720,49 @@
     if (num(st.done_cost)) line(c, "card-sub", "cost-eq. $" + st.done_cost.toFixed(2));
     root.appendChild(c);
 
-    // Plan limits.
-    c = card("Plan limits", "usage");
-    var plan = s.plan;
-    function limit(label, key) {
-      var lim = (plan && plan[key]) || {};
-      if (!num(lim.used_percentage)) { line(c, "card-sub", label + ": not available yet (needs the status-line hook)"); return; }
-      var used = lim.used_percentage, left = Math.max(0, 100 - used);
-      line(c, "card-line " + (left < 10 ? "st-bad" : left < 25 ? "st-warn" : ""), label + ": " + left.toFixed(0) + "% left (" + used.toFixed(0) + "% used)");
-      bar(c, used / 100, left < 25 ? "over" : "");
-      if (lim.resets_at) line(c, "card-sub", "resets " + at(lim.resets_at));
-    }
-    limit("This week", "seven_day");
-    limit("5-hour session", "five_hour");
-    if (plan && plan.updated) line(c, "card-sub", "as of " + at(plan.updated));
+    // Usage (OWNER-UX § 1, 4.5 S002): the plan's usage windows, then the loop's own figures below a divider.
+    c = card("Usage", "usage");
+    usageBlock(c, usageNow());
     root.appendChild(c);
 
     tick();
     cdlRefresh(); cdlRefocus(fk);
+  }
+
+  // ---------- Usage block (OWNER-UX § 1, 4.5 S002): status card, its dialog and the Tokens detail ----------
+  function usageFmt() {
+    return { now: now(), tok: tok, warnPct: S.warnPct, at: function (t) { return at(t, true); }, hm: function (t) { return at(t, false); },
+      wday: function (t) { return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date((t + S.tz * 60) * 1000).getUTCDay()]; } };
+  }
+  function usageNow() { // the view of the selected project's snapshot (usage, week spend, projection) and the guard
+    var s = S.snap || {}, D = window.LoopCardDialog;
+    return D.usageView(s.usage, s.tokens, P.data && P.data.plan_guard, usageFmt());
+  }
+  function usageBlock(parent, v) { // heading, one row per window (label, % used, bar, resets), last updated, extras
+    var box = el("div", "usage");
+    box.appendChild(el("div", "usage-head", v.title));
+    if (!v.available) box.appendChild(el("div", "card-sub usage-na", v.hint));
+    v.rows.forEach(function (r) {
+      var row = el("div", "usage-row"), top = el("div", "usage-top"), name = el("span", "usage-label", r.label);
+      if (r.sub) { name.appendChild(document.createTextNode(" ")); name.appendChild(el("span", "usage-sub", r.sub)); }
+      name.title = r.label + (r.sub ? " " + r.sub : ""); top.appendChild(name);
+      if (r.used) top.appendChild(el("span", "usage-used " + r.cls, r.used));
+      row.appendChild(top);
+      if (r.expired) row.appendChild(el("div", "card-sub usage-expired", r.expired));
+      else {
+        if (r.frac !== null) bar(row, r.frac, r.cls ? "over" : "");
+        if (r.resets) row.appendChild(el("div", "card-sub usage-resets", r.resets));
+      }
+      box.appendChild(row);
+    });
+    if (v.updated) box.appendChild(el("div", "card-sub usage-updated", v.updated));
+    if (v.stale) box.appendChild(el("div", "card-sub usage-stale st-warn", v.stale));
+    if (v.extras.length) {
+      box.appendChild(el("hr", "usage-divider"));
+      v.extras.forEach(function (e) { box.appendChild(el("div", "card-sub usage-extra", e[0] + ": " + e[1])); });
+    }
+    Array.prototype.forEach.call(box.querySelectorAll(".card-sub"), function (n) { n.title = n.textContent; }); // a card cuts long lines
+    parent.appendChild(box); return box;
   }
 
   // ---------- card details dialog (OWNER-UX § 6e, 4.4 S006; the shared component is cardlog.js) ----------
@@ -639,7 +789,11 @@
     return document.querySelector("#cards " + q) || document.querySelector("#details " + q);
   }
   function cdlFmt() {
-    return { at: function (t) { return at(t, true); }, span: span, clock: mss, tok: tok, rung: rungText, now: now() };
+    return { at: function (t) { return at(t, true); }, span: span, clock: mss, tok: tok, rung: rungText, now: now(), path: curPath };
+  }
+  function curPath(id) { // § 6h: the running step's path in the active program
+    var p = ((S.tree && S.tree.programs) || []).filter(function (x) { return x.state === "active" && (!S.snap || !S.snap.program || x.slug === S.snap.program); })[0];
+    return p ? stepPath(p, id) : id;
   }
   function cdlProject() { var p = (S.platforms || []).filter(function (x) { return x.id === S.pid; })[0]; return p ? p.name : S.pid; }
   function cdlStamp() {
@@ -721,7 +875,7 @@
     function rows() { return D.runnerRows(S.snap, G.data && G.data.waits, cdlFmt()); }
     var cells = cdlRows(body, rows());
     cdlLive(cells, "Current wait", rows);
-    cdlLinks(body, [["⚙ Open Controls", function () { openDrawer(); }]]); CDL.linked = true;
+    cdlLinks(body, [["🎛 Open Controls", function () { openDrawer(); }]]); CDL.linked = true;
   };
   function cdlStepLog(body, id) {
     var ev = window.LoopCardDialog.stepLog(LOG.events, id, 10);
@@ -756,7 +910,9 @@
     var prog = runningProgram();
     cdlLinks(body, [["Step details", function () {
       if (prog) pickStep({ key: prog.key + "/" + c.id, program: prog.slug, program_key: prog.key, step: c.id, state: "running" });
-    }, true], ["⚙ Open Controls", function () { openDrawer(); }]]); CDL.linked = true;
+    }, true], ["Work ▸", function () { // § 6f: the running step's live feed
+      if (prog) pickStep({ key: prog.key + "/" + c.id, program: prog.slug, program_key: prog.key, step: c.id, state: "running" }, null, "work");
+    }, true], ["🎛 Open Controls", function () { openDrawer(); }]]); CDL.linked = true;
   };
 
   // 4.4 S007 (OWNER-UX § 6e content): the other status cards, and for every dialog its ⓘ tip, its chart's
@@ -778,9 +934,10 @@
   }
   function cdlPhaseLive() { // wall clock and working time of the running phase (the Phase card's live lines)
     var prog = runningProgram(), pc = prog ? programClock(prog) : null, t = now(), cur = S.snap && S.snap.current;
-    var started = pc && pc.start !== null ? pc.start : (cur && cur.started) || null, run = 0;
-    snapRunning().forEach(function (c) { if (c && c.started) run += Math.max(0, t - c.started); });
-    return started ? [["Wall clock", clock(t - started) + " since " + at(started, true)], ["Working on steps", clock((pc ? pc.work : 0) + run)]] : [];
+    var started = pc && pc.start !== null ? pc.start : (cur && cur.started) || null, w = prog ? wtCompute(t)["p:" + prog.key] : null;
+    var wt = w && window.LoopWorkTime ? window.LoopWorkTime.wallText(w.secs, w.wall, clock) : "";
+    return started ? [["Wall clock", clock(t - started) + " since " + at(started, true)],
+      ["Working on steps", clock(w ? w.secs : 0) + (wt ? " (" + wt + ": parallel steps)" : "")]] : []; // § 6i: the tree's phase number
   }
   CDL.renderers.phase = function (body) {
     var D = window.LoopCardDialog, run = S.tree && S.tree.aggregates && S.tree.aggregates.running;
@@ -818,8 +975,7 @@
     cdlPanel(body, "rungs", "Per model · effort");
   };
   CDL.renderers.usage = function (body) {
-    var D = window.LoopCardDialog;
-    cdlRows(body, D.usageRows(S.snap.plan, P.data && P.data.plan_guard, cdlFmt()));
+    usageBlock(body, usageNow());
   };
   function cdlTip(body, name, text) { // the card's ⓘ tip (§ 6b): a small button that shows or hides one help line
     var row = el("p", "card-dlg-about muted"), b = el("button", "view-tip-btn", "i"), t = el("p", "view-tip muted", text);
@@ -863,8 +1019,10 @@
       var cur = S.snap && S.snap.current, prog = runningProgram();
       if (info.step && cur && prog) links.push(["Step details · " + cur.id, function () {
         pickStep({ key: prog.key + "/" + cur.id, program: prog.slug, program_key: prog.key, step: cur.id, state: "running" });
+      }, true], ["Work ▸", function () { // § 6f
+        pickStep({ key: prog.key + "/" + cur.id, program: prog.slug, program_key: prog.key, step: cur.id, state: "running" }, null, "work");
       }, true]);
-      if (info.controls) links.push(["⚙ Open Controls", function () { openDrawer(); }]);
+      if (info.controls) links.push(["🎛 Open Controls", function () { openDrawer(); }]);
     }
     if (links.length) cdlLinks(body, links);
   }
@@ -874,11 +1032,6 @@
     var t = now();
     if (live.wait) live.wait.node.textContent = "◐ " + live.wait.what + " until " + at(live.wait.until) + " (in " + clock(live.wait.until - t) + ")";
     if (live.progWall) live.progWall.node.textContent = "wall clock " + clock(t - live.progWall.start) + " · since " + at(live.progWall.start);
-    if (live.progWork) {
-      var curRun = 0;
-      snapRunning().forEach(function (c) { if (c && c.started) curRun += Math.max(0, t - c.started); });
-      live.progWork.node.textContent = "working on steps " + clock(live.progWork.base + curRun);
-    }
     (live.steps || []).forEach(function (L) { // one live counter per running step (FEATURES § 5.7)
       if (!L.started) return;
       var secs = L.prior + Math.max(0, t - L.started), est = L.est;
@@ -891,10 +1044,7 @@
       L.label.setAttribute("aria-label", pct(est ? secs / est : 0, 0) + " of expected time");
     });
     if (live.countdown) live.countdown.node.textContent = "in " + clock(live.countdown.at - t);
-    (TK.trees || []).forEach(function (tr) { // each running step's actual time in the tree (one per worker)
-      var sc = runningEntry(tr.id);
-      if (sc && sc.started && tr.node.isConnected) tr.node.textContent = mss((sc.prior_secs || 0) + Math.max(0, t - sc.started));
-    });
+    wtTick(t); // OWNER-UX § 6i: running steps and every ancestor, same frame
     var sc0 = S.snap && S.snap.current;
     if (TK.pct && sc0 && sc0.started && sc0.id === TK.pct.cur.id) { // "%" cells that hold the running step: its time so far counts
       var L = TK.pct, ra = (sc0.prior_secs || 0) + Math.max(0, t - sc0.started), rw = W.workOf("running", L.est, ra);
@@ -1094,6 +1244,14 @@
     return Array.isArray(s.running) && s.running.length ? s.running : s.current ? [s.current] : [];
   }
   function runningEntry(id) { return snapRunning().filter(function (c) { return c && c.id === id; })[0] || null; }
+  function stepWhen(o) { // OWNER-UX § 2 (view.js stepWhen): {kind, text, title} of a tree row, in the chosen zone and clock
+    var LV = window.LoopView;
+    return LV && LV.stepWhen ? LV.stepWhen(o, S.tz, undefined, now()) : null;
+  }
+  function whenFull(t) { // Step details "Started" / "Finished": the full date with the zone label
+    var LV = window.LoopView;
+    return !num(t) ? "–" : LV && LV.fmtFull ? LV.fmtFull(t, S.tz) : at(t) + " " + tzLabel(S.tz);
+  }
   function rowObj(r) {
     var o = {}; (S.tree.step_fields || []).forEach(function (f, i) { o[f] = r[i]; }); return o;
   }
@@ -1110,6 +1268,107 @@
     var o = rowObj(r);
     if (window.LoopCharts.stepFinishing(o.state, o.id, p.slug, p.state, runningEntry(o.id), S.snap && S.snap.program)) o.state = "finishing";
     return o;
+  }
+  // ---------- nested steps (OWNER-UX § 6h, 4.5 S004): nest.js puts sub-steps under their parents ----------
+  // A parent step's collapsed state is remembered per browser (localStorage loopweb.treenest: {key: 1} = collapsed;
+  // open by default); a running or waiting sub-step keeps its parent open.
+  var LS_NEST = "loopweb.treenest", NESTSHUT = null;
+  function nestShut(key) {
+    if (!NESTSHUT) { try { NESTSHUT = JSON.parse(load(LS_NEST) || "{}") || {}; } catch (e) { NESTSHUT = {}; } }
+    return !!NESTSHUT[key];
+  }
+  function nestSave(key, shut) {
+    nestShut(key);
+    if (shut) NESTSHUT[key] = 1; else delete NESTSHUT[key];
+    store(LS_NEST, JSON.stringify(NESTSHUT));
+  }
+  function nestPhases(p, fon) { // each topic's display rows: [{ph, all, rows}] (rows = after the tree filters)
+    var N = window.LoopNest, objs = {}, items = [];
+    (p.phases || []).forEach(function (ph, i) {
+      (ph.steps || []).forEach(function (r) {
+        var o = stepObj(p, r);
+        if (objs[o.id]) return;
+        o.key = p.key + "/" + o.id; o.ph = ph; objs[o.id] = o; items.push({ id: o.id, topic: i });
+      });
+    });
+    var par = N.parents(items.map(function (x) { return x.id; })), kids = N.children(par), L = N.layout(items);
+    function deco(r) {
+      var o = {}, src = objs[r.id];
+      Object.keys(src).forEach(function (k) { o[k] = src[k]; });
+      o.nest = r.depth; o.home = r.home; o.kids = r.hasKids; o.parentId = r.parent;
+      o.runsIn = r.home !== null ? N.runsIn(((p.phases || [])[r.home] || {}).name) : "";
+      o.desc = N.descendants(r.id, kids).map(function (id) { return objs[id]; });
+      return o;
+    }
+    return (p.phases || []).map(function (ph, i) {
+      var lay = L[i] || [], all = lay.map(deco);
+      var rows = fon ? N.prune(lay, function (id) { return stepMatches(objs[id], objs[id].ph, p); }, par).map(deco) : all;
+      return { ph: ph, all: all, rows: rows, moved: (ph.steps || []).length > 0 && !lay.length };
+    });
+  }
+  function nestOpen(o, p) { // a parent step's toggle: open, forced, roll-up text and colour
+    var marks = p.state === "active" ? T.marks || {} : {};
+    var r = window.LoopNest.rollup((o.desc || []).map(function (x) { return { state: x.state, marks: marks[x.id] || [] }; }));
+    var forced = r.running + r.waiting > 0;
+    return { open: forced || filtersOn() || !nestShut(o.key), forced: forced, text: r.text,
+      cls: r.running ? "st-run" : r.waiting ? "st-warn" : r.n && r.done === r.n ? "st-ok" : "muted",
+      toggle: function (v) { nestSave(o.key, !v); } };
+  }
+  // ---------- step state dots and parent triangles (OWNER-UX § 6l, 4.5 S007): stepstate.js ----------
+  function heldNow() { // {id, text}: the step the runner is held on (usage limit, fault, gate, pause, stop flag), else null
+    var s = S.snap, t = S.tree;
+    if (!s || !t || !Array.isArray(t.programs)) return null;
+    var text = "";
+    if (s.stop_flag && !s.runner_active) text = "stopped by the stop flag";
+    else if (s.runner_active) { var w = waitInfo(s); if (w) text = WAIT_KIND[w.kind] || w.kind || "waiting"; }
+    if (!text) return null;
+    var id = s.current && s.current.id;
+    if (!id) t.programs.forEach(function (p) {
+      if (id || p.state !== "active") return;
+      (p.phases || []).forEach(function (ph) { (ph.steps || []).forEach(function (r) { var o = rowObj(r); if (!id && o.state === "pending") id = o.id; }); });
+    });
+    return id ? { id: id, text: text } : null;
+  }
+  function treeWaits() { // {step id: [ids of the blocked or deferred steps that hold it up]}
+    var m = {};
+    pbItems().forEach(function (p) {
+      if (!p || !p.step || (p.kind !== "blocked" && p.kind !== "deferred")) return;
+      (Array.isArray(p.held_up) ? p.held_up : []).forEach(function (h) { if (!m[h]) m[h] = []; if (m[h].indexOf(p.step) < 0) m[h].push(p.step); });
+    });
+    return m;
+  }
+  function dotState(p, o) { // {key, text} of one step of program p (tree row object o)
+    var SS = window.LoopStepState; if (!SS || !o) return null;
+    var act = p && p.state === "active", cur = act ? runningEntry(o.id) : null;
+    var marks = act ? ((T.marks || {})[o.id] || []).slice() : [], waits = act ? (T.waits || {})[o.id] || [] : [];
+    if (waits.length && marks.indexOf("waiting") < 0) marks.push("waiting");
+    return SS.stepState({ state: o.state, attempt: cur && cur.attempt, attempts: o.attempts, marks: marks, waits_for: waits,
+      held: act && o.state !== "done" && T.held && T.held.id === o.id ? T.held.text : "" });
+  }
+  function rollKey(states) { // a parent's triangle colour from its descendants' {key}
+    var SS = window.LoopStepState;
+    return SS ? SS.rollup(states.filter(Boolean).map(function (d) { return d.key; })) : "";
+  }
+  function stateDot(d, name, onClick) { // the bullet beside a step name: tooltip and aria-label say the state in words
+    var b = el("button", "sdot sd-" + d.key); b.type = "button";
+    b.setAttribute("data-state", d.key); b.setAttribute("aria-haspopup", "dialog");
+    b.title = name + ": " + d.text; b.setAttribute("aria-label", "Step " + name + ", " + d.text + ": open details");
+    if (onClick) b.addEventListener("click", function () { onClick(b); });
+    return b;
+  }
+  // The shared blink clock: every sblink animation starts at the document timeline's origin, so all marks pulse together.
+  document.addEventListener("animationstart", function (e) {
+    if (e.animationName !== "sblink" || !e.target || !e.target.getAnimations) return;
+    e.target.getAnimations().forEach(function (a) { if (a.animationName === "sblink" && a.startTime !== 0) a.startTime = 0; });
+  });
+  function progParents(p) { // {id: parent id or null} from the tree's parent field (§ 6h)
+    var par = {}, iP = fi("parent"), iId = fi("id");
+    (p && p.phases || []).forEach(function (ph) { (ph.steps || []).forEach(function (r) { par[r[iId]] = iP >= 0 ? r[iP] || null : null; }); });
+    return par;
+  }
+  function stepPath(p, id, par) { // "S013 › S013y › S013y1", else the id
+    if (!p || !id || !window.LoopNest) return id || "";
+    return window.LoopNest.pathText(id, par || progParents(p));
   }
   function filtersOn() { return !!(window.LoopFilters && window.LoopFilters.active("tree", fltGet("tree"))); }
   function stepMatches(o, ph, prog) { // OWNER-UX § 6j: the tree's filter bar (filters.js treeMatch)
@@ -1243,6 +1502,73 @@
     all.forEach(function (it) { byId[it.id] = it; });
     return { phases: phs.map(W.workSum), sum: W.workSum(all), byId: byId, live: live };
   }
+  // ---------- work time (OWNER-UX § 6i, 4.5 S006): worktime.js, the twin of engine/worktime.py ----------
+  // {key: {secs, wall, live}} for every step ("s:<prog key>/<id>": own + sub-steps), topic ("t:<topic key>"),
+  // phase ("p:<prog key>") and the build ("b") at time t. Finished totals come from the tree; a running attempt
+  // adds t − its start (the snapshot's, else the tree's run_started). One rule, so every parent equals the sum
+  // of what is shown under it, to the second; rounding is for display only.
+  function wtCompute(t) {
+    var WT = window.LoopWorkTime, N = window.LoopNest, out = {}, bsecs = [], bspans = [], blive = false, tr = S.tree;
+    if (!WT || !N || !tr || !Array.isArray(tr.programs)) return out;
+    tr.programs.forEach(function (p) {
+      var items = [], spans = {}, run = {};
+      (p.phases || []).forEach(function (ph, i) {
+        (ph.steps || []).forEach(function (r) {
+          var o = stepObj(p, r), cur = liveStep(p, o);
+          var rs = cur ? cur.started : o.state === "running" && num(o.run_started) ? o.run_started : null;
+          if (rs) run[o.id] = true;
+          items.push({ id: o.id, topic: i, secs: o.secs, run_started: rs });
+          spans[o.id] = (Array.isArray(o.spans) ? o.spans.filter(function (x) { return x && num(x[1]); }) : []).concat(rs ? [[rs, null]] : []);
+        });
+      });
+      var r = WT.program(items, t), par = N.parents(items.map(function (x) { return x.id; })), kids = N.children(par);
+      var memo = {}, lv = {};
+      function sp(id) { // spans of a step and every sub-step
+        if (memo[id]) return memo[id];
+        var a = (spans[id] || []).slice();
+        (kids[id] || []).forEach(function (k) { if (k !== id) a = a.concat(sp(k)); });
+        return (memo[id] = a);
+      }
+      Object.keys(run).forEach(function (id) { N.path(id, par).forEach(function (a) { lv[a] = true; }); });
+      var tsp = [], tlive = [], pall = [];
+      items.forEach(function (x) {
+        if (Object.prototype.hasOwnProperty.call(out, "s:" + p.key + "/" + x.id)) return;
+        out["s:" + p.key + "/" + x.id] = { secs: r.steps[x.id], wall: WT.wall(sp(x.id), t), live: !!lv[x.id] };
+        if (par[x.id]) return;
+        (tsp[x.topic] = tsp[x.topic] || []).push.apply(tsp[x.topic], sp(x.id));
+        if (lv[x.id]) tlive[x.topic] = true;
+        pall.push.apply(pall, sp(x.id));
+      });
+      (p.phases || []).forEach(function (ph, i) { out["t:" + ph.key] = { secs: r.topics[i] || 0, wall: WT.wall(tsp[i] || [], t), live: !!tlive[i] }; });
+      var plive = Object.keys(run).length > 0;
+      out["p:" + p.key] = { secs: r.program, wall: WT.wall(pall, t), live: plive };
+      bsecs.push(r.program); bspans.push.apply(bspans, pall); blive = blive || plive;
+    });
+    out.b = { secs: WT.build(bsecs), wall: WT.wall(bspans, t), live: blive };
+    return out;
+  }
+  function wtFill(td, w) { // the "Actual" cell of a tree row: work time, plus the wall-clock span when parallel attempts overlapped
+    var WT = window.LoopWorkTime, fmt = w.live ? mss : span, wt = WT ? WT.wallText(w.secs, w.wall, fmt) : "";
+    td.setAttribute("data-work", String(w.secs));
+    clear(td);
+    td.appendChild(el("span", "wt-work", fmt(w.secs)));
+    if (wt) td.appendChild(el("span", "muted small wt-wall", wt));
+    td.title = "work time" + (w.live ? " (live)" : "") + ": every attempt of this and everything below it, retries included; waits are not work time" +
+      (wt ? " · wall clock " + span(w.wall) + ": parallel steps overlapped, so the work time is longer than the clock" : "");
+    td.classList.toggle("clock", !!w.live);
+  }
+  function wtTick(t) { // the 1 s ticker: every live counter (running steps, their parents, topic, phase, build) in one frame
+    if (!(TK.wt && TK.wt.length) && !live.progWork && !live.buildWork) return;
+    var v = wtCompute(t);
+    (TK.wt || []).forEach(function (c) {
+      var w = v[c.key];
+      if (!w || !c.node.isConnected) return;
+      if (c.last !== w.secs + "/" + w.wall) { c.last = w.secs + "/" + w.wall; wtFill(c.node, w); }
+    });
+    var prog = runningProgram(), pw = prog && v["p:" + prog.key];
+    if (live.progWork && pw) live.progWork.node.textContent = "working on steps " + clock(pw.secs) + (window.LoopWorkTime.wallText(pw.secs, pw.wall, clock) ? " · " + window.LoopWorkTime.wallText(pw.secs, pw.wall, clock) : "");
+    if (live.buildWork && v.b) live.buildWork.node.textContent = "work time " + clock(v.b.secs) + (window.LoopWorkTime.wallText(v.b.secs, v.b.wall, clock) ? " · " + window.LoopWorkTime.wallText(v.b.secs, v.b.wall, clock) : "");
+  }
   function groupState(rows) { // a topic's state from its steps
     var n = rows.length, done = 0, run = false, def = false;
     rows.forEach(function (o) { if (o.state === "done") done++; else if (o.state === "running" || o.state === "finishing") run = true; else if (o.state === "deferred") def = true; });
@@ -1266,17 +1592,23 @@
   }
   // One row: name cell (with toggle), state, Time (expected, actual, pace), Tokens (expected, actual, ratio), Models (rung, final, tries)
   function treeRow(tbody, level, key, label, sub, kids, v) {
-    var tr = el("tr", "lvl" + level + (v.cls ? " " + v.cls : ""));
+    var tr = el("tr", "lvl" + level + (v.cls ? " " + v.cls : "") + (v.nest ? " nested" : ""));
+    if (v.nest) tr.style.setProperty("--nest", String(v.nest)); // OWNER-UX § 6h: a sub-step's depth under its parent
     var td = el("td", "name");
     var ind = el("span", "ind ind" + level); td.appendChild(ind);
     if (kids) {
-      var open = !!T.open[key] || (filtersOn() && level < 3);
-      var b = el("button", "tog", open ? "▾" : "▸"); b.type = "button";
+      var open = v.open !== undefined ? !!v.open : !!T.open[key] || (filtersOn() && level < 3);
+      var b = el("button", "tog" + (v.roll ? " sd-" + v.roll : ""), open ? "▾" : "▸"); b.type = "button";
       b.setAttribute("aria-expanded", open ? "true" : "false");
-      b.setAttribute("aria-label", (open ? "Collapse " : "Expand ") + label);
-      b.addEventListener("click", function () { T.open[key] = !open; renderTree(); });
+      var rt = v.roll && window.LoopStepState ? " (" + window.LoopStepState.rollupText(v.roll) + ")" : ""; // § 6l roll-up
+      if (v.roll) b.setAttribute("data-state", v.roll);
+      b.setAttribute("aria-label", (open ? "Collapse " : "Expand ") + label + rt);
+      b.title = (v.forced ? "Kept open: a sub-step runs or waits" : (open ? "Collapse" : "Expand")) + rt;
+      b.addEventListener("click", function () { if (v.onToggle) v.onToggle(!open); else T.open[key] = !open; renderTree(); });
       td.appendChild(b);
-    } else if (v.step) {
+    }
+    if (v.step && v.dot) td.appendChild(stateDot(v.dot, label, function (n) { pickStep(v.step, n, "work"); })); // § 6l; § 6f: the Work tab
+    else if (v.step && !kids) {
       var sb = el("button", "tog step-pick", "·"); sb.type = "button";
       sb.setAttribute("aria-label", "Show details of " + label);
       sb.addEventListener("click", function () { pickStep(v.step, sb); });
@@ -1289,7 +1621,16 @@
       lb.addEventListener("click", function () { pickStep(v.step, lb); });
       td.appendChild(lb);
     } else td.appendChild(el("span", "lbl", label));
+    if (v.when) { // OWNER-UX § 2: a done step's finish time, a running step's start time; full date in the tooltip
+      var wh = el("span", "muted small step-when " + v.when.kind, v.when.text); wh.title = v.when.title;
+      td.appendChild(wh);
+    }
+    if (v.runsIn) { // OWNER-UX § 6h: a sub-step whose line sits in another topic of the file
+      var ri = el("span", "chip small runs-in", v.runsIn); ri.title = "This sub-step is listed under another topic in the task file; it is shown under its parent";
+      td.appendChild(ri);
+    }
     if (sub) td.appendChild(el("span", "muted small sub", sub));
+    if (v.rollup) td.appendChild(el("span", "small sub rollup" + (v.rollupCls ? " " + v.rollupCls : ""), v.rollup));
     tr.appendChild(td);
     function col(k, cls, text, title) { return colOn(k) ? cell(tr, cls + " c-" + k, text, title) : null; }
     var stc = col("state", "state " + (v.stateCls || ""), v.state || "");
@@ -1297,14 +1638,15 @@
       clear(stc);
       var sbg = el("button", "linkish state-open " + (v.stateCls || ""), v.state); sbg.type = "button";
       sbg.setAttribute("aria-haspopup", "dialog"); sbg.setAttribute("aria-label", "Open step " + label + " (" + v.state + ")");
-      sbg.addEventListener("click", function () { pickStep(v.step, sbg); });
+      sbg.addEventListener("click", function () { pickStep(v.step, sbg, "work"); }); // § 6f: the state badge opens the Work tab
       stc.appendChild(sbg);
     }
     var pcc = col("pct", "num pct", v.pc === undefined ? "" : pctFloor(v.pc),
       "completion by time: finished work ÷ the time of every step below, each step counted at max(expected, actual)");
     if (pcc && v.pcLive && TK.pct) TK.pct.cells.push({ node: pcc, w: v.pcLive.w, d: v.pcLive.d });
     col("expected", "num g-time", v.es === undefined ? "" : span(v.es), "expected time");
-    col("actual", "num g-time", v.as === undefined ? "" : span(v.as), "actual time");
+    var acc = col("actual", "num g-time", v.as === undefined ? "" : span(v.as), "actual time");
+    if (acc && v.wt) { wtFill(acc, v.wt); if (v.wt.live) TK.wt.push({ node: acc, key: v.wtKey }); } // OWNER-UX § 6i
     col("pace", "num g-time " + ratioCls(v.pace, true), num(v.pace) ? v.pace.toFixed(2) + "×" : "", "pace = expected ÷ actual");
     col("exptok", "num g-tokens", v.et === undefined ? "" : tok(v.et), "expected tokens");
     col("tokens", "num g-tokens", v.at === undefined ? "" : tok(v.at), "actual tokens");
@@ -1321,8 +1663,8 @@
     tbody.appendChild(tr);
     return tr;
   }
-  function pickStep(sp, opener) { // opens the Step dialog (OWNER-UX § 6j); inside another dialog it stacks (← Back)
-    T.sel = sp.key; STEP.opener = opener || null;
+  function pickStep(sp, opener, tab) { // opens the Step dialog (OWNER-UX § 6j) at TAB; inside another dialog it stacks (← Back)
+    T.sel = sp.key; STEP.opener = opener || null; STEP.openTab = tab || null;
     document.dispatchEvent(new CustomEvent("loopweb:step", { detail: sp }));
     renderTree();
   }
@@ -1345,9 +1687,14 @@
       ["tattn", "only my attention", "Shows only steps that need you: waiting, blocked, parked, deferred, stuck, at a gate or with an environment fault", "check"]
     ], function () { T.limit = 400; renderTree(); });
   }
-  function renderTree() {
+  function keepTableScroll(root) { return window.LoopView && window.LoopView.keepTableScroll ? window.LoopView.keepTableScroll(root) : function () {}; }
+  function renderTree() { // a live re-render keeps the table's scroll under its sticky header (4.5 S009h)
+    var back = keepTableScroll(hostEl("tree"));
+    try { renderTreeNow(); } finally { back(); }
+  }
+  function renderTreeNow() {
     var ae = document.activeElement, fx = ae && /^flt-tree-/.test(ae.id || "") ? { id: ae.id, at: ae.selectionStart } : null; // a live re-render keeps the filter's focus
-    var root = hostEl("tree"); clear(root); TK.trees = []; TK.pct = null;
+    var root = hostEl("tree"); clear(root); TK.trees = []; TK.pct = null; TK.wt = [];
     root.classList.add("g-programs");
     var t = S.tree;
     depsTop();
@@ -1376,7 +1723,7 @@
     fb.addEventListener("click", function () { openFinished(); });
     all.appendChild(fb);
     head.appendChild(all); root.appendChild(head);
-    T.marks = treeMarks();
+    T.marks = treeMarks(); T.waits = treeWaits(); T.held = heldNow(); // § 6l: dots and triangles
     var fcount = buildFilters(root), nAll = 0, nShown = 0;
     if (fx && $(fx.id)) { var fn = $(fx.id); fn.focus(); try { if (fx.at !== null && fx.at !== undefined) fn.setSelectionRange(fx.at, fx.at); } catch (e) { /* not text */ } }
 
@@ -1399,7 +1746,7 @@
       bf.es += f.expected_secs || 0; bf.as += f.actual_secs || 0;
       bf.et += f.expected_tokens || 0; bf.at += f.actual_tokens || 0;
     });
-    var bOpen = !!T.open.build || fon;
+    var bOpen = !!T.open.build || fon, WTV = wtCompute(now()); // OWNER-UX § 6i: one set of work times for every row
     var works = t.programs.map(progWork), bw = W.workSum(works.map(function (x) { return x.sum; }));
     var blive = null;
     works.forEach(function (x) { if (x.live) blive = x.live; });
@@ -1407,26 +1754,24 @@
     var bAct = t.programs.some(function (p) { return p.state === "active"; }), bQd = t.programs.some(function (p) { return p.state === "queued"; });
     var bv = pctCell(bw, blive, "build");
     bv.state = bAct ? "▶ active" : bQd ? "○ queued" : "✓ done"; bv.stateCls = bAct ? "st-run" : bQd ? "st-muted" : "st-ok";
-    bv.es = bf.es; bv.as = bf.as; bv.et = bf.et; bv.at = bf.at;
+    bv.es = bf.es; bv.as = bf.as; bv.et = bf.et; bv.at = bf.at; bv.wt = WTV.b; bv.wtKey = "b";
     bv.rw = W.rwMerge(t.programs.map(function (p) { return (p.figures || {}).rw; }));
     treeRow(tbody, 0, "build", "Build" + (t.prefix ? " " + t.prefix : ""), t.programs.length + " phases · " + bf.done + "/" + bf.total + " steps",
       t.programs.length > 0, bv);
     if (bOpen) t.programs.forEach(function (p, pi) {
       var f = p.figures || {};
       // collect matching steps per phase only when filtering (cheap otherwise)
-      var phs = (p.phases || []).map(function (ph) {
-        var rows = (ph.steps || []).map(function (r) { return stepObj(p, r); }).map(function (o) { o.key = p.key + "/" + o.id; return o; });
-        var keep = fon ? rows.filter(function (o) { return stepMatches(o, ph, p); }) : rows;
-        nAll += rows.length; nShown += keep.length;
-        return { ph: ph, rows: keep };
-      });
+      var phs = nestPhases(p, fon);
+      phs.forEach(function (x) { nAll += x.all.length; nShown += x.rows.length; });
       if (fon && !phs.some(function (x) { return x.rows.length; })) return;
       var pOpen = !!T.open[p.key] || fon;
       var st = p.state === "active" ? "▶ active" : p.state === "queued" ? "○ queued" : "✓ archived";
-      var pw = works[pi], pv = pctCell(pw.sum, pw.live, p.key);
+      var pw = works[pi], pv = pctCell(pw.sum, pw.live, p.key), pdots = {};
+      phs.forEach(function (x) { x.all.forEach(function (o) { pdots[o.id] = dotState(p, o); }); });
+      pv.roll = rollKey(Object.keys(pdots).map(function (k) { return pdots[k]; }));
       pv.state = st; pv.stateCls = p.state === "active" ? "st-run" : p.state === "queued" ? "st-muted" : "st-ok";
       pv.es = f.expected_secs; pv.as = f.actual_secs; pv.pace = f.pace; pv.et = f.expected_tokens; pv.at = f.actual_tokens;
-      pv.tr = f.token_ratio; pv.cls = "prog"; pv.rw = f.rw;
+      pv.tr = f.token_ratio; pv.cls = "prog"; pv.rw = f.rw; pv.wt = WTV["p:" + p.key]; pv.wtKey = "p:" + p.key;
       var ptr = treeRow(tbody, 1, p.key, "#" + (pi + 1) + " " + (p.slug || p.key), (p.title && p.title !== p.slug ? p.title + " · " : "") +
         (f.steps_done || 0) + "/" + (f.steps_total || 0) + " steps", phs.length > 0, pv);
       depsButton(ptr, p);
@@ -1435,15 +1780,16 @@
       if (!pOpen) return;
       phs.forEach(function (x, xi) {
         var ph = x.ph, rows = x.rows;
-        if (fon && !rows.length) return;
+        if ((fon && !rows.length) || x.moved) return; // x.moved: every step of the topic is shown under a parent elsewhere
         var phOpen = !showPh || !!T.open[ph.key] || fon;
         if (showPh) {
-          var g = sumSteps(rows), gs = groupState((ph.steps || []).map(function (r) { return stepObj(p, r); }));
-          var tw = pw.phases[xi], tl = pw.live && tw.w && (ph.steps || []).some(function (r) { return pw.byId[rowObj(r).id] === pw.live.item; }) ? pw.live : null;
+          var g = sumSteps(rows), gs = groupState(x.all); // § 6h: each step counted once, in the topic it is shown in
+          var tw = W.workSum(x.all.map(function (o) { return pw.byId[o.id]; }).filter(Boolean)), tl = pw.live && tw.w && x.all.some(function (o) { return pw.byId[o.id] === pw.live.item; }) ? pw.live : null;
           var tv = pctCell(tw, tl, ph.key);
           tv.state = gs[0]; tv.stateCls = gs[1]; tv.es = g.es; tv.as = g.as; tv.pace = g.as ? g.pe / g.as : null;
-          tv.et = g.et; tv.at = g.at; tv.tr = g.et && g.at ? g.at / g.et : null; tv.cls = "phase";
+          tv.et = g.et; tv.at = g.at; tv.tr = g.et && g.at ? g.at / g.et : null; tv.cls = "phase"; tv.wt = WTV["t:" + ph.key]; tv.wtKey = "t:" + ph.key;
           tv.rw = W.rwMerge(rows.map(stepRw));
+          tv.roll = rollKey(x.all.map(function (o) { return pdots[o.id]; }));
           var phr = treeRow(tbody, 2, ph.key, ph.name || "(no topic)", g.done + "/" + g.total + " steps" + (ph.context ? " · " + ph.context : ""),
             showSt && rows.length > 0, tv);
           if (p.state === "active" && phaseId(ph) && (ph.steps || []).some(function (r) { return rowObj(r).state === "pending"; })) {
@@ -1452,30 +1798,33 @@
           rendered++;
         }
         if (!showSt || !phOpen) return;
-        var pbb = p.state === "active" ? pbBadges() : {};
+        var pbb = p.state === "active" ? pbBadges() : {}, shutAt = -1;
         rows.forEach(function (o) {
+          if (shutAt >= 0 && o.nest > shutAt) return; // under a collapsed parent step
+          shutAt = -1;
           if (rendered >= T.limit) { cut++; return; }
           rendered++;
           var sp = { key: o.key, program: p.slug, program_key: p.key, step: o.id, state: o.state };
-          var cur = runningEntry(o.id), liveRow = (o.state === "running" || o.state === "finishing") && cur && cur.started &&
-            (!S.snap.program || S.snap.program === p.slug);
+          var cur = runningEntry(o.id);
           var sw = pw.byId[o.id] || W.workOf(o.state, o.est_secs, o.secs), sl = pw.live && pw.live.item === sw ? pw.live : null;
-          var trow = treeRow(tbody, showPh ? 3 : 2, o.key, o.id, o.name, false, {
+          var nk = o.kids ? nestOpen(o, p) : null;
+          if (nk && !nk.open) shutAt = o.nest;
+          var trow = treeRow(tbody, showPh ? 3 : 2, o.key, o.id, o.name, !!o.kids, {
+            nest: o.nest, open: nk ? nk.open : undefined, forced: nk && nk.forced, onToggle: nk ? nk.toggle : null,
+            dot: pdots[o.id], roll: o.kids ? rollKey((o.desc || []).map(function (d) { return d && pdots[d.id]; })) : "",
+            rollup: nk ? nk.text : "", rollupCls: nk ? nk.cls : "", runsIn: o.home !== null && o.home !== undefined ? o.runsIn : "",
             step: sp, state: STATE_MARK[o.state] || o.state, stateCls: STATE_CLS[o.state] || "",
             pc: W.workFrac(sw), pcLive: sl ? { w: 0, d: 0 } : null,
             es: o.est_secs, as: num(o.secs) ? o.secs : null, pace: num(o.secs) && o.secs > 0 && o.est_secs ? o.est_secs / o.secs : null,
             et: o.est_tokens, at: num(o.tokens) ? o.tokens : null, tr: num(o.tokens) && o.est_tokens ? o.tokens / o.est_tokens : null,
             rung: o.rung, final: o.final_rung, tries: o.attempts, verify: o.verify || "", rw: W.rwMerge([stepRw(o)]),
+            when: stepWhen(o.state === "running" && cur && num(cur.started) && !num(o.started) ? { state: o.state, started: cur.started } : o),
+            wt: WTV["s:" + p.key + "/" + o.id], wtKey: "s:" + p.key + "/" + o.id,
             cls: "step" + (T.sel === o.key ? " sel" : "") });
           addBadges(trow.firstChild, pbb[o.id]);
+          screenBtn(trow.firstChild, sp, o); // § 6f.2 (S009g)
           if (p.state === "active" && o.state === "pending") rungButton(trow, p.slug, o.id, o.id);
           if (p.state === "active" && (o.state === "pending" || o.state === "deferred")) taskButtons(trow, p.slug, o);
-          var ac = liveRow ? trow.querySelector(".c-actual") : null;
-          if (ac) { // live counter: earlier attempts + this attempt so far
-            ac.title = "actual time so far (running)"; ac.classList.add("clock");
-            TK.trees.push({ node: ac, id: o.id });
-            ac.textContent = mss((cur.prior_secs || 0) + Math.max(0, now() - cur.started));
-          }
         });
       });
     });
@@ -1523,22 +1872,25 @@
     if (!t || !Array.isArray(t.programs)) { note(root, "Loading…"); return; }
     var iSt = fi("state"), rows = [];
     t.programs.forEach(function (p) {
+      var par = progParents(p);
       (p.phases || []).forEach(function (ph) {
         (ph.steps || []).forEach(function (r) {
           if (r[iSt] !== "done" || stepObj(p, r).state === "finishing") return; // finished once its worker exits
-          var o = rowObj(r); o.prog = p.slug || p.key; o.pkey = p.key; o.phase = ph.name;
+          var o = rowObj(r); o.prog = p.slug || p.key; o.pkey = p.key; o.phase = ph.name; o.path = stepPath(p, o.id, par);
           o.pace = num(o.secs) && o.secs > 0 && o.est_secs ? o.est_secs / o.secs : null;
+          o.how = HOW.data ? HOW.data[o.pkey + "/" + o.id] || null : null; // § 6f.1 (S009c)
           rows.push(o);
         });
       });
     });
     if (!rows.length) { root.appendChild(el("p", "muted", "No finished step yet.")); return; }
+    howLoad();
     // OWNER-UX § 6j filters (filters.js finMatch): phase, topic, model · effort, outcome, ended, duration, pace, tokens, text
     var LF = window.LoopFilters, ff = fltGet("finished"), opt = function (k, txt) {
       var m = {}; rows.forEach(function (o) { var v = k(o); if (v) m[v] = 1; });
       return Object.keys(m).sort().map(function (v) { return [v, txt ? txt(v) : v]; });
     };
-    var zone = " (times in the zone chosen in the top bar)";
+    var zone = " (times in the zone chosen in the left panel)";
     var fcount = fltBar(root, "finished", [
       ["q", "Search", "Shows steps whose id or title contains this text", "text", "step id or title"],
       ["phase", "Phase", "Shows only the steps of this phase (program)", "select", opt(function (o) { return o.prog; })],
@@ -1551,11 +1903,16 @@
       ["dmax", "Max minutes", "Shows steps that took at most this many minutes", "text", "e.g. 30"],
       ["pace", "Pace", "Faster: took no longer than expected; slower: took longer than expected", "select", [["faster", "faster than expected"], ["slower", "slower than expected"]]],
       ["tmin", "Min tokens", "Shows steps that used at least this many tokens (250k, 1.5M)", "text", "e.g. 250k"],
-      ["tmax", "Max tokens", "Shows steps that used at most this many tokens (250k, 1.5M)", "text", "e.g. 3M"]
+      ["tmax", "Max tokens", "Shows steps that used at most this many tokens (250k, 1.5M)", "text", "e.g. 3M"],
+      ["hlate", "Late", "Shows only steps that took more than 25 % longer than expected (How it went)", "check"],
+      ["hretry", "Retried", "Shows only steps that needed more than one attempt (How it went)", "check"],
+      ["hup", "Upgraded", "Shows only steps that moved to another model or more effort on a later attempt (How it went)", "check"]
     ], function () { FIN.limit = 200; renderFinished(); });
     var all = rows.length;
     rows = rows.filter(function (o) { return LF.finMatch(o, ff, S.tz); });
-    fcount.textContent = LF.countText(rows.length, all) + " finished steps, all phases";
+    var WTm = window.LoopWorkTime, fsum = WTm ? rows.reduce(function (a, o) { return a + WTm.stepSecs(o.secs); }, 0) : null; // § 6i: same rule
+    fcount.textContent = LF.countText(rows.length, all) + " finished steps, all phases" + (num(fsum) && rows.length ? " · work time " + span(fsum) : "");
+    if (num(fsum)) fcount.setAttribute("data-work", String(fsum));
     if (!rows.length) { root.appendChild(el("p", "muted", "No finished step matches the filters.")); return; }
     var key = { ended: "ended", duration: "secs", pace: "pace", tokens: "tokens" }[FIN.sort] || "ended";
     rows.sort(function (a, b) {
@@ -1576,18 +1933,21 @@
       });
       h.appendChild(b); tr.appendChild(h);
     }
-    th("Step"); th("Phase"); th("Ended", "ended", "num"); th("Duration", "duration", "num g-time");
+    th("Step"); th("How it went", null, "how-col"); th("Phase"); th("Ended", "ended", "num"); th("Duration", "duration", "num g-time");
     th("Expected", null, "num g-time"); th("Pace", "pace", "num g-time"); th("Tokens", "tokens", "num g-tokens");
     th("Model · effort", null, "g-models");
     var thead = el("thead"); thead.appendChild(tr); table.appendChild(thead);
     var tbody = el("tbody");
     rows.slice(0, FIN.limit).forEach(function (o) {
       var r = el("tr", T.sel === o.pkey + "/" + o.id ? "sel" : "");
-      var td = el("td", "name"), b = el("button", "linkish", o.id); b.type = "button";
+      var td = el("td", "name"), b = el("button", "linkish step-path", o.path || o.id); b.type = "button"; // § 6h: the path of a sub-step
       b.title = o.name || "";
       b.setAttribute("aria-haspopup", "dialog");
-      b.addEventListener("click", function () { pickStep({ key: o.pkey + "/" + o.id, program: o.prog, program_key: o.pkey, step: o.id, state: "done" }); });
-      td.appendChild(b); td.appendChild(el("span", "muted small sub", o.name || "")); r.appendChild(td);
+      var fsp = { key: o.pkey + "/" + o.id, program: o.prog, program_key: o.pkey, step: o.id, state: "done" };
+      b.addEventListener("click", function () { pickStep(fsp); });
+      if (window.LoopStepState) td.appendChild(stateDot(window.LoopStepState.stepState({ state: "done" }), o.id, function (n) { pickStep(fsp, n, "work"); })); // § 6l, § 6f
+      td.appendChild(b); screenBtn(td, fsp, o); td.appendChild(el("span", "muted small sub", o.name || "")); r.appendChild(td);
+      r.appendChild(howTd(o.how, fsp)); // § 6f.1 (S009c), next to the step so it shows without scrolling
       cell(r, "", o.prog, o.phase || "");
       cell(r, "num", num(o.ended) ? at(o.ended) : "–");
       cell(r, "num g-time", num(o.secs) ? span(o.secs) : "–");
@@ -1605,6 +1965,117 @@
     }
   }
   document.addEventListener("loopweb:tree", function () { renderTree(); });
+
+  // ---------- "How it went" (OWNER-UX § 6f.1, 4.5 S009c): the Finished steps cell and the Step dialog tab ----------
+  // /api/step-reports answers without a token (verdict, reasons, marks: never a command); it is fetched again when
+  // the tree's version changes. The tab's /api/step-report carries the command lists only for a view.work token.
+  var HOW = { pid: null, ver: null, data: null, busy: false };
+  function howLoad() {
+    var pid = S.pid, ver = S.tree && S.tree.version;
+    if (!pid || HOW.busy || (HOW.pid === pid && HOW.ver === ver)) return;
+    HOW.busy = true;
+    api("/api/step-reports?p=" + encodeURIComponent(pid)).then(function (d) {
+      HOW.busy = false;
+      if (S.pid !== pid) return;
+      HOW.pid = pid; HOW.ver = ver; HOW.data = (d && d.reports) || {};
+      renderFinished();
+    }, function () { HOW.busy = false; HOW.pid = pid; HOW.ver = ver; HOW.data = HOW.data || {}; });
+  }
+  function howChip(c) {
+    var w = el("span", "how-chip " + c.cls, c.chip);
+    return w;
+  }
+  function howMarks(parent, c) {
+    c.marks.forEach(function (m) { var x = el("span", "how-mark how-m-" + m.key, m.sym); x.title = m.label; x.setAttribute("aria-label", m.label); parent.appendChild(x); });
+  }
+  function howTd(s, fsp) { // the table cell: chip, marks, the top reason in one line; the full text in the tooltip
+    var LD = window.LoopCardDialog, c = LD.howCell(s), td = el("td", "how-col");
+    if (!s) { td.appendChild(el("span", "muted", HOW.data ? "–" : "…")); return td; }
+    var b = el("button", "linkish how-open"); b.type = "button"; b.title = c.tip;
+    b.setAttribute("aria-haspopup", "dialog"); b.setAttribute("aria-label", "How " + fsp.step + " went: " + c.tip.replace(/\n- /g, "; "));
+    b.appendChild(howChip(c)); howMarks(b, c);
+    if (c.top) b.appendChild(el("span", "how-top small", c.top));
+    b.addEventListener("click", function () { pickStep(fsp, b, "how"); });
+    td.appendChild(b); return td;
+  }
+  var HW = { key: null, data: null, err: null, seq: 0 };
+  function hwReset() { HW = { key: null, data: null, err: null, seq: HW.seq + 1 }; }
+  document.addEventListener("loopweb:token", function () { hwReset(); }); // locked or unlocked: ask again
+  function stepHowTab(pane, pk, redo) {
+    var LD = window.LoopCardDialog, key = stepKey(pk) + (wkOpen() ? "#u" : "#l");
+    if (HW.key !== key) {
+      hwReset(); HW.key = key; var seq = HW.seq;
+      var q = "/api/step-report?" + wkQuery(pk);
+      (wkOpen() ? tokenFetch(q) : api(q).then(function (d) { return { ok: true, data: d }; }, function (e) { return { ok: false, data: { error: e.message } }; }))
+        .then(function (r) {
+          if (seq !== HW.seq) return;
+          if (r.ok) HW.data = r.data; else HW.err = (r.data && r.data.error) || "HTTP " + r.status;
+          redo();
+        });
+    }
+    if (HW.err) { pane.appendChild(el("p", "st-bad", "Report unavailable: " + HW.err)); return; }
+    var r = HW.data;
+    if (!r) { note(pane, "Loading…"); return; }
+    var v = r.verdict || {}, c = LD.howCell({ verdict: v.kind, text: v.text, top: r.top, reasons: [],
+      retried: (r.attempts || []).length > 1, upgraded: (r.attempts || []).some(function (a) { return /→/.test(a.changed || ""); }),
+      waited: !!(r.waits || []).length, fault: (r.reasons || []).some(function (x) { return x.cause === "env_fault"; }) });
+    var head = el("p", "how-verdict"); head.appendChild(howChip(c)); howMarks(head, c);
+    head.appendChild(el("span", "muted", " " + (num(v.actual_secs) ? span(v.actual_secs) + " of work" : "") +
+      (num(v.expected_secs) ? " · " + span(v.expected_secs) + " expected" : "") +
+      (num(v.tokens) ? " · " + tok(v.tokens) + " tokens" + (num(v.expected_tokens) ? " of " + tok(v.expected_tokens) + " expected" : "") : "")));
+    pane.appendChild(head);
+    pane.appendChild(el("h3", "det-sub", "Where the time went"));
+    var segs = LD.howBar(r.time, r.not_counted_secs);
+    if (segs.length) {
+      var bar = el("div", "how-bar"); bar.setAttribute("role", "img");
+      bar.setAttribute("aria-label", segs.map(function (x) { return x.label + " " + span(x.secs); }).join(", "));
+      var leg = el("ul", "how-legend");
+      segs.forEach(function (x) {
+        var seg = el("span", "how-seg how-k-" + x.key); seg.style.width = x.pct.toFixed(2) + "%"; seg.title = x.label + ": " + span(x.secs); bar.appendChild(seg);
+        var li = el("li"); li.appendChild(el("span", "how-sw how-k-" + x.key)); li.appendChild(document.createTextNode(x.label + " " + span(x.secs))); leg.appendChild(li);
+      });
+      pane.appendChild(bar); pane.appendChild(leg);
+    }
+    if (!r.time) note(pane, "No activity stream was kept for this step, so the split by kind is not known.");
+    pane.appendChild(el("h3", "det-sub", "Why"));
+    if ((r.reasons || []).length) {
+      var ul = el("ul", "queue-lines how-reasons");
+      r.reasons.forEach(function (x) { ul.appendChild(el("li", null, String(x.text || ""))); });
+      pane.appendChild(ul);
+    } else note(pane, v.kind === "late" ? "No single cause shows." : "Nothing held it up.");
+    var atts = LD.howAttempts(r, span);
+    if (atts.length) { pane.appendChild(el("h3", "det-sub", "Attempts")); grid(pane, ["#", "Model · effort", "Outcome", "Time", "Why", "What changed"], atts, ["num", "g-models", "", "num g-time", "", ""]); }
+    if ((r.waits || []).length) {
+      pane.appendChild(el("h3", "det-sub", "Not counted as work"));
+      var wl = el("ul", "queue-lines how-waits");
+      r.waits.forEach(function (w) { wl.appendChild(el("li", null, span(w.secs) + " waiting (" + String(w.kind || "").replace(/_/g, " ") + (w.launches ? ", " + w.launches + " failed launches" : "") + ")")); });
+      pane.appendChild(wl);
+    }
+    var wk = r.worker || {};
+    [["delays", "Delays (the worker's words)"], ["issues", "Issues (the worker's words)"]].forEach(function (x) {
+      if (!(wk[x[0]] || []).length) return;
+      pane.appendChild(el("h3", "det-sub", x[1]));
+      var l = el("ul", "queue-lines how-" + x[0]);
+      wk[x[0]].forEach(function (t) { l.appendChild(el("li", null, String(t))); });
+      pane.appendChild(l);
+    });
+    if ((r.good_to_know || []).length) {
+      pane.appendChild(el("h3", "det-sub", "Good to know"));
+      var gl = el("ul", "queue-lines how-good");
+      r.good_to_know.forEach(function (g) { gl.appendChild(el("li", null, String(g.kind || "").replace(/_/g, " ") + ": " + String(g.text || ""))); });
+      pane.appendChild(gl);
+    }
+    var lists = LD.howLists(r, span);
+    if (lists.locked) pane.appendChild(el("p", "work-unlock how-unlock", "Unlock with the write token to see the commands (the longest calls and the repeated commands)" + (readOnly() ? " (this server is read-only)" : "") + "."));
+    [["repeats", "Repeated commands"], ["longest", "Longest calls"]].forEach(function (x) {
+      if (!lists[x[0]].length) return;
+      pane.appendChild(el("h3", "det-sub", x[1]));
+      var l = el("ul", "queue-lines how-" + x[0]);
+      lists[x[0]].forEach(function (t) { l.appendChild(el("li", "mono", t)); });
+      pane.appendChild(l);
+    });
+    (r.notes || []).forEach(function (n) { note(pane, n); });
+  }
 
   // ---------- details panels: every status.py figure + dashboard tokens panel (PLAN § 8) ----------
   var DET = { allDone: true }; // the dialog shows every done step (the tile's body is hidden on the page)
@@ -1906,23 +2377,16 @@
       });
     }, { data: function () { return { rows: (tr && tr.rows) || [] }; } });
   }
-  function chartsTokens(p, d, t) { // charts 21–23: plan-usage gauges, cumulative tokens vs expected, burn rate
-    detCard(p, "tokens", "Tokens", "Plan usage, tokens against their tags, and the burn rate", function (card, LC) {
-      var plan = d.plan || {}, ser = detSer(), out = [], c = d.current;
-      var g = [["Week", "seven_day"], ["5 hours", "five_hour"]].filter(function (x) { return num((plan[x[1]] || {}).used_percentage); });
+  function chartsTokens(p, d, t) { // charts 21–23: the Usage block (4.5 S002), cumulative tokens vs expected, burn rate
+    detCard(p, "tokens", "Tokens", "Usage, tokens against their tags, and the burn rate", function (card, LC) {
+      var ser = detSer(), out = [], c = d.current;
+      var uv = window.LoopCardDialog.usageView(d.usage, d.tokens, P.data && P.data.plan_guard, usageFmt());
       var cum = (ser.tokens_cumulative || []).filter(function (r) { return num(r[0]); });
       var tph = (ser.tokens_per_hour || []).slice(-6), live = c ? Math.max(num(t && t.live) ? t.live : 0, num(c.tokens_so_far) ? c.tokens_so_far : 0) : 0;
       var tphSum = tph.reduce(function (a, r) { return a + (r[1] || 0); }, 0) + live;
-      if (!g.length && !cum.length && !tphSum) return t ? "No plan figures and no tokens yet." : "No token figures.";
+      if (!uv.available && !cum.length && !tphSum) return t ? "No plan figures and no tokens yet." : "No token figures.";
       card.ready();
-      if (g.length) {
-        var gb = detBox(card, "Plan usage (% used)");
-        out.push(LC.bullet(gb, g.map(function (x) {
-          var l = plan[x[1]];
-          return { label: x[0], value: l.used_percentage, max: 100, ranges: [80, 95], note: num(l.resets_at) ? "resets " + at(l.resets_at) : "reset time unknown" };
-        }), { gauge: true, fmt: function (v) { return num(v) ? v.toFixed(0) + "%" : "–"; },
-          label: "Plan usage: " + g.map(function (x) { var l = plan[x[1]]; return x[0] + " " + l.used_percentage.toFixed(0) + "% used" + (num(l.resets_at) ? ", resets " + at(l.resets_at) : ""); }).join("; ") }));
-      } else detNote(detBox(card, "Plan usage"), "Plan figures not available yet (needs the status-line hook).");
+      usageBlock(detBox(card, "Usage"), uv);
       if (cum.length) {
         var lastC = cum[cum.length - 1];
         out.push(LC.line(detBox(card, "Cumulative tokens vs expected"), [
@@ -2081,6 +2545,10 @@
       grid(p, ["Step", "Topic", "Name", "Model · effort", "Expected time", "Expected tokens"],
         rl2.map(function (x) { return [x.id, x.section || "", x.name || x.title || "", rungText(x.rung), span(x.est_secs), tok(x.est_tokens)]; }),
         ["", "", "name", "g-models", "num g-time", "num g-tokens"]);
+      var rprog = runningProgram(), rtrs = p.lastChild && p.lastChild.querySelectorAll ? p.lastChild.querySelectorAll("tbody tr") : [];
+      if (rprog) Array.prototype.forEach.call(rtrs, function (tr, i) { // § 6f.2 (S009g)
+        var x = rl2[i]; if (x && tr.firstChild) screenBtn(tr.firstChild, { program: rprog.slug, program_key: rprog.key, step: x.id, state: "pending" });
+      });
     }
     chartsRemaining(p, d, r);
 
@@ -2923,7 +3391,7 @@
     if (!a || !TL.data) return;
     var sp = tlFindStep(a[0], a[6]);
     if (!sp) return;
-    pickStep(sp); // the Step dialog (OWNER-UX § 6j)
+    pickStep(sp, null, "work"); // the Step dialog (OWNER-UX § 6j) at its Work tab (§ 6f)
   }
   function tlLabel(d) {
     var n = (d.attempts || []).length, w = (d.waits || []).length;
@@ -2954,10 +3422,15 @@
     TL.card.ready();
     d = tlClip(d);
     if (TL.chart) { TL.chart.setLabel && TL.chart.setLabel(tlLabel(d)); TL.chart.update(d); return; } // keeps the zoom
-    TL.chart = LC.gantt(TL.card.body, d, { tz: S.tz, laneWidth: 160, label: tlLabel(d), onClick: tlClick,
+    TL.chart = LC.gantt(TL.card.body, d, { tz: S.tz, laneWidth: 160, label: tlLabel(d), onClick: tlClick, stepLabel: tlStepLabel,
       onZoom: function (z) { TL.zoom = z && z.zoomed ? [z.from, z.to] : null; if (TL.ex) TL.ex.update(); } });
     if (TL.zoom) TL.chart.zoom(TL.zoom);
     if (TL.ex) TL.ex.update();
+  }
+  function tlStepLabel(id, lane) { // § 6h: a sub-step's bar names its path; the lane key is "<program key>#<topic>"
+    var pk = String((lane && lane.key) || "").split("#")[0];
+    var p = ((S.tree && S.tree.programs) || []).filter(function (x) { return x.key === pk; })[0];
+    return p ? stepPath(p, id) : id;
   }
   function tlExData() { // what the Timeline explanation reads (4.4 S005): the drawn data, waits clipped like the chart
     var d = TL.data && TL.data.attempts ? tlClip(TL.data) : {}, c = {};
@@ -3083,17 +3556,13 @@
     Object.keys(SPIN).forEach(function (id) { SPIN[id].seq++; SPIN[id].pick = null; SPIN[id].data = null; SPIN[id].error = null; }); // another project
     logBadge();
   }
-  // ---------- the Logs dialog (OWNER-UX § 6j): a top-bar button with a badge for new problems ----------
+  // ---------- the Logs dialog (OWNER-UX § 6j): the panel's Logs button carries #logs-badge, new problems (§ 6k.3 4) ----------
   function logSeenKey() { return "loopweb.logseen." + (S.pid || ""); }
   function logNew() { var D = window.LoopCardDialog; return D ? D.newProblems(LOG.events, Number(load(logSeenKey()) || 0)) : 0; }
   function logBadge() {
-    var b = $("logs-badge"), D = window.LoopCardDialog; if (!b || !D) return;
+    var D = window.LoopCardDialog; if (!D) return;
     if (D.key() === "logs" || (window.LoopPanel && window.LoopPanel.isPinned("logs"))) store(logSeenKey(), String(now()));
-    var n = logNew();
-    if (window.LoopPanel) window.LoopPanel.renderButtons(); // the Logs button's live badge
-    b.hidden = !n; b.textContent = n ? String(n) : "";
-    var btn = $("logs-open");
-    if (btn) btn.setAttribute("aria-label", "Logs" + (n ? " — " + n + " new problem" + (n === 1 ? "" : "s") + " since you last looked" : ""));
+    if (window.LoopPanel) window.LoopPanel.renderButtons(); // the Logs button and its #logs-badge (count, words)
   }
   function openLogs() {
     var o = logsSpec(); if (!o) return;
@@ -3107,7 +3576,7 @@
       title: function () { return D.title("Logs", { project: cdlProject() }); },
       stamp: cdlStamp,
       render: function (body) { cdlLiveReset(); renderLogs(body); },
-      refocus: function () { return $("logs-open"); } };
+      refocus: function () { return lpBtn("logs"); } };
   }
   function logPauseText() {
     var b = $("log-pause"); if (!b) return;
@@ -3123,7 +3592,7 @@
     var head = el("div", "panel-head"), progs = {};
     ((S.tree && S.tree.programs) || []).forEach(function (p) { if (p.slug) progs[p.slug] = 1; });
     LOG.events.forEach(function (e) { if (e.program) progs[e.program] = 1; });
-    var zone = " (times in the zone chosen in the top bar)";
+    var zone = " (times in the zone chosen in the left panel)";
     var fcount = fltBar(root, "logs", [ // OWNER-UX § 6j (filters.js logMatch); older events come from /api/log
       ["q", "Search", "Shows events whose text contains this", "text", "text"],
       ["kind", "Event kind", "Shows only events of this kind; errors only = stuck, environment faults, blocked, parked, deferred and no progress", "select",
@@ -3280,7 +3749,7 @@
     var st = stepPinState(o.key);
     st.pick = STEP.pick; st.data = STEP.data; st.error = STEP.error; st.tab = STEP.tab;
   }
-  var STEP_TABS = [["overview", "Overview"], ["progress", "PROGRESS entries"], ["commits", "Commits"], ["log", "Log"]];
+  var STEP_TABS = [["overview", "Overview"], ["work", "Work"], ["how", "How it went"], ["progress", "PROGRESS entries"], ["commits", "Commits"], ["log", "Log"]];
   function stepKey(pk) { return "step:" + pk.program_key + "/" + pk.step; }
   function openStepDialog(sp, opener, tab) { // the Step dialog (OWNER-UX § 6j); opened inside another dialog it stacks (← Back)
     var D = window.LoopCardDialog; if (!D) return;
@@ -3290,7 +3759,7 @@
     STEP.pick = pk; STEP.data = null; STEP.error = null;
     var o = { key: k,
       dlg: function () { return fltDlg("step", { dlg: "step", prog: pk.program_key, step: pk.step, tab: STEP.tab !== "overview" ? STEP.tab : null }); },
-      title: function () { return D.title("Step " + pk.step + (pk.name ? " — " + pk.name : ""), { project: cdlProject(), scope: "phase " + pk.program }); },
+      title: function () { return D.title("Step " + stepNest(pk).path + (pk.name ? " — " + pk.name : ""), { project: cdlProject(), scope: "phase " + pk.program }); },
       stamp: cdlStamp,
       render: function (body) {
         if (STEP.pick !== pk) { STEP.pick = pk; STEP.data = null; STEP.error = null; T.sel = pk.key; loadStep(); } // ← Back to an earlier step
@@ -3299,6 +3768,18 @@
       refocus: stepRefocus(pk, opener) }; // 📌 pins step:<program key>/<id>: the pinned Step follows its id (4.4 S012)
     D.open(o);
     loadStep();
+  }
+  function stepDotLine(pk) { // § 6l: the Step dialog's state in words beside its dot
+    var t = S.tree, p = null, o = null;
+    ((t && t.programs) || []).forEach(function (x) { if (!p && x.key === pk.program_key) p = x; });
+    if (!p) return null;
+    (p.phases || []).forEach(function (ph) { (ph.steps || []).forEach(function (r) { if (!o) { var y = stepObj(p, r); if (y.id === pk.step) o = y; } }); });
+    var d = o && dotState(p, o);
+    if (!d) return null;
+    var line = el("p", "step-state-line"), dot = el("span", "sdot sd-" + d.key);
+    dot.setAttribute("data-state", d.key); dot.setAttribute("aria-hidden", "true");
+    line.appendChild(dot); line.appendChild(el("span", "", d.text.charAt(0).toUpperCase() + d.text.slice(1)));
+    return line;
   }
   function stepRefocus(pk, opener) {
     return function () {
@@ -3318,6 +3799,7 @@
   function stepBody(root, pk, st, redo) { // st/redo: a pinned Step's own state and refresh (default: the Step dialog)
     st = st || STEP; redo = redo || function () { window.LoopCardDialog.refresh(); };
     var head = el("p", "card-dlg-links"), act = S.snap && (!S.snap.program || S.snap.program === pk.program);
+    screenBtn(head, pk); // § 6f.2 (S009g): the step's screen, live or its history
     if (act) { // § 2.12: open the drawer at the panel that acts on this step
       var oc = el("button", "chip", "Open in Controls"); oc.type = "button";
       oc.title = "Open the Controls drawer at the panel for step " + pk.step;
@@ -3333,6 +3815,8 @@
         head.appendChild(ub);
       }
     }
+    var sdl = stepDotLine(pk);
+    if (sdl) root.appendChild(sdl);
     if (head.firstChild) root.appendChild(head);
     if (st.error) root.appendChild(el("p", "st-bad", st.error));
     if (STEP.msg && STEP.msg.step === pk.step) {
@@ -3343,8 +3827,10 @@
       st.tab = t; redo(); dlgSync();
     });
     if (tab === "log") { stepLogTab(pane, pk); return; }
+    if (tab === "how") { stepHowTab(pane, pk, redo); return; } // OWNER-UX § 6f.1 (S009c)
     var d = st.data && st.data.step === pk.step ? st.data : null;
     if (!d) { if (!st.error) note(pane, "Loading…"); return; }
+    if (tab === "work") { stepWorkTab(pane, d, pk, redo); return; } // OWNER-UX § 6f
     var LF = window.LoopFilters, sf = fltGet("step");
     if (tab === "progress") {
       var pe = d.progress || [], att = LF.progAttempts(pe), atts = {};
@@ -3397,12 +3883,261 @@
     });
     pane.appendChild(ul);
   }
+  // ---------- Step details Work tab (OWNER-UX § 6f, 4.5 S009) ----------
+  // Locked (no token in this tab, or a read-only server): only the PROGRESS entries, the commit titles and the unlock
+  // line; no activity or diff request is made and nothing is cached. Unlocked: the live feed of a running step (polls
+  // /api/activity with since=, auto-scroll with pause, files touched, elapsed and tokens against expected), "What it
+  // did" for a finished one (PROGRESS fields, attempts with replay, the final message, files changed with diffs), the
+  // reason and the unblocking action of a waiting one. WK holds one step's feed; it is dropped on lock.
+  var WK = { key: null, att: null, ans: null, events: [], err: null, seq: 0, timer: null, paused: false,
+    diff: null, diffKey: null, diffErr: null, feed: null, meter: null, files: null };
+  var WORK_POLL_MS = 2000;
+  function wkReset(key) {
+    if (WK.timer) clearTimeout(WK.timer);
+    WK = { key: key || null, att: null, ans: null, events: [], err: null, seq: WK.seq + 1, timer: null, paused: false,
+      diff: null, diffKey: null, diffErr: null, feed: null, meter: null, files: null };
+  }
+  function wkQuery(pk) {
+    return "p=" + encodeURIComponent(S.pid) + "&program=" + encodeURIComponent(pk.program_key) + "&step=" + encodeURIComponent(pk.step);
+  }
+  function wkOpen() { return unlocked() && !readOnly(); }
+  function wkLoad(pk, redo, poll) { // one /api/activity call; a poll appends to the feed in place (no re-render)
+    var key = stepKey(pk), seq = WK.seq;
+    if (WK.timer) { clearTimeout(WK.timer); WK.timer = null; }
+    var since = poll ? (WK.ans ? WK.ans.next : 0) : 0;
+    tokenFetch("/api/activity?" + wkQuery(pk) + (WK.att ? "&attempt=" + WK.att : "") + "&since=" + since + "&limit=2000").then(function (r) {
+      if (seq !== WK.seq || WK.key !== key) return;
+      if (!r.ok) {
+        WK.err = r.status === 403 || r.status === 401 ? "locked" : ((r.data && r.data.error) || "HTTP " + r.status);
+        if (WK.err === "locked") { WK.events = []; WK.ans = null; }
+        redo(); return;
+      }
+      var a = r.data || {}, fresh = !poll;
+      WK.err = null; WK.ans = a; if (!WK.att && a.attempt) WK.att = a.attempt;
+      var before = WK.events.length;
+      WK.events = fresh ? (a.events || []) : window.LoopCardDialog.workMerge(WK.events, a.events);
+      if (a.more) { wkLoad(pk, redo, true); }
+      if (fresh || !WK.feed || !WK.feed.isConnected) { redo(); }
+      else if (!a.running) redo(); // the attempt ended: show what it did
+      else { wkAppend(WK.events.slice(before)); wkMeter(pk); wkFiles(); }
+      if (a.running && !a.more) WK.timer = setTimeout(function () {
+        WK.timer = null;
+        if (WK.key === key && WK.feed && WK.feed.isConnected && wkOpen()) wkLoad(pk, redo, true);
+      }, WORK_POLL_MS);
+    });
+  }
+  function wkLoadDiff(pk, redo) {
+    var key = stepKey(pk), seq = WK.seq;
+    WK.diffKey = key;
+    tokenFetch("/api/diff?" + wkQuery(pk)).then(function (r) {
+      if (seq !== WK.seq || WK.key !== key) return;
+      if (r.ok) { WK.diff = r.data; WK.diffErr = null; } else WK.diffErr = r.status === 403 || r.status === 401 ? "locked" : ((r.data && r.data.error) || "HTTP " + r.status);
+      redo();
+    });
+  }
+  function wkLine(e) {
+    var LD = window.LoopCardDialog, l = LD.workLine(e);
+    var cls = { call: "", ok: "muted", bad: "st-bad", msg: "", think: "muted", todo: "", end: "st-ok", seg: "muted" }[l.cls] || "";
+    var row = el("div", "work-ev work-" + (l.cls || "other") + (cls ? " " + cls : ""));
+    row.setAttribute("data-i", String(e.i));
+    if (e.kind === "tool_result" && e.text) { // the tool's output, folded
+      var det = el("details"), sm = el("summary", null, l.text);
+      det.appendChild(sm); det.appendChild(el("pre", "step-text", String(e.text) + (e.cut ? "\n… (cut)" : "")));
+      row.appendChild(det);
+    } else if (e.kind === "message" && e.text && String(e.text) !== l.text) row.textContent = String(e.text);
+    else row.textContent = l.text;
+    if (num(e.t)) row.title = at(e.t, true);
+    return row;
+  }
+  function wkAppend(evs) {
+    var f = WK.feed; if (!f || !f.isConnected || !evs.length) return;
+    evs.forEach(function (e) { f.appendChild(wkLine(e)); });
+    if (!WK.paused) f.scrollTop = f.scrollHeight;
+  }
+  function wkTokens() { var e = WK.events[WK.events.length - 1]; return e && num(e.tokens) ? e.tokens : 0; }
+  function wkMeter(pk) {
+    if (!WK.meter || !WK.meter.isConnected) return;
+    var row = stepSpecRow(pk), cur = S.snap && S.snap.current, started = null;
+    ((S.snap && S.snap.running) || []).forEach(function (r) { if (r && r.id === pk.step && num(r.started)) started = r.started; });
+    if (started === null && cur && cur.id === pk.step && num(cur.started)) started = cur.started;
+    if (started === null && row && num(row.run_started)) started = row.run_started;
+    WK.meter.textContent = window.LoopCardDialog.workMeter(started === null ? null : Math.max(0, now() - started),
+      row && row.est_secs, wkTokens(), row && row.est_tokens, { span: span, tok: tok });
+  }
+  function wkFiles() {
+    var box = WK.files; if (!box || !box.isConnected) return;
+    var fs = window.LoopCardDialog.workFiles(WK.events, WK.ans && WK.ans.summary);
+    clear(box);
+    if (!fs.length) { box.appendChild(el("li", "muted", "none yet")); return; }
+    fs.forEach(function (f) { box.appendChild(el("li", null, f)); });
+  }
+  function stepSpecRow(pk) { // the step's tree row object (est_secs, est_tokens, run_started, state)
+    var p = ((S.tree && S.tree.programs) || []).filter(function (x) { return x.key === pk.program_key; })[0], hit = null;
+    if (!p) return null;
+    (p.phases || []).forEach(function (ph) { (ph.steps || []).forEach(function (r) { var o = rowObj(r); if (o.id === pk.step) hit = o; }); });
+    return hit;
+  }
+  function wkLocked(pane, d) {
+    var u = el("p", "work-unlock", "Unlock with the write token to see the live work" + (readOnly() ? " (this server is read-only)" : "") + ".");
+    pane.appendChild(u);
+    pane.appendChild(el("h3", "det-sub", "PROGRESS entries"));
+    var pe = d.progress || [];
+    if (!pe.length) note(pane, "No PROGRESS entry for this step.");
+    pe.forEach(function (e) { pane.appendChild(el("div", "entry-head", e.status + " · " + e.time)); pane.appendChild(el("pre", "step-text", e.text)); });
+    pane.appendChild(el("h3", "det-sub", "Commits"));
+    if (!(d.commits || []).length) note(pane, "No commit mapped to this step.");
+    var ul = el("ul", "queue-lines work-commits");
+    (d.commits || []).forEach(function (c) { ul.appendChild(el("li", null, String(c.subject || ""))); });
+    pane.appendChild(ul);
+  }
+  function wkFeedBox(pane) {
+    var f = el("div", "step-text work-feed"); f.setAttribute("role", "log"); f.setAttribute("aria-live", "off");
+    f.setAttribute("aria-label", "Work feed of the step");
+    f.addEventListener("scroll", function () { // scrolling up pauses the auto-scroll; back at the bottom resumes it
+      var bottom = f.scrollHeight - f.scrollTop - f.clientHeight < 8;
+      if (!bottom && !WK.paused && WK.ans && WK.ans.running) { WK.paused = true; if (WK.pauseBtn) WK.pauseBtn.textContent = "Resume auto-scroll"; }
+    });
+    WK.feed = f; pane.appendChild(f);
+    WK.events.forEach(function (e) { f.appendChild(wkLine(e)); });
+    if (!WK.paused) setTimeout(function () { f.scrollTop = f.scrollHeight; }, 0);
+    return f;
+  }
+  function wkAttempts(pane, pk, d, redo) { // each attempt with rung, time, outcome, tokens; a click replays its feed
+    var atts = (WK.ans && WK.ans.attempts) || [], meta = {};
+    (d.attempts || []).forEach(function (a) { meta[a.attempt] = a; });
+    if (!atts.length) return;
+    pane.appendChild(el("h3", "det-sub", "Attempts"));
+    var bar = el("p", "card-dlg-links work-attempts");
+    atts.forEach(function (a) {
+      var m = meta[a.attempt] || {};
+      var txt = "Attempt " + a.attempt + " · " + rungText(a.rung || m.rung) + (m.outcome ? " · " + m.outcome : (a.running ? " · running" : "")) +
+        (num(m.secs) ? " · " + span(m.secs) : "") + (num(m.tokens) ? " · " + tok(m.tokens) : "") + (a.removed ? " · stream removed" : "");
+      var b = el("button", "chip" + (a.attempt === WK.att ? " on" : ""), txt); b.type = "button";
+      b.setAttribute("aria-pressed", a.attempt === WK.att ? "true" : "false");
+      b.title = a.kept || a.running ? "Replay this attempt's feed" : "Only the summary of this attempt is kept";
+      b.addEventListener("click", function () { WK.att = a.attempt; WK.ans = null; WK.events = []; WK.paused = false; wkLoad(pk, redo, false); redo(); });
+      bar.appendChild(b);
+    });
+    pane.appendChild(bar);
+  }
+  function wkDiffs(pane, pk, redo) {
+    pane.appendChild(el("h3", "det-sub", "Files changed"));
+    if (WK.diffKey !== stepKey(pk)) { wkLoadDiff(pk, redo); note(pane, "Loading…"); return; }
+    if (WK.diffErr) { note(pane, WK.diffErr === "locked" ? "Unlock with the write token to see the diffs." : "Diffs unavailable: " + WK.diffErr); return; }
+    if (!WK.diff) { note(pane, "Loading…"); return; }
+    var n = 0, LD = window.LoopCardDialog;
+    (WK.diff.commits || []).forEach(function (c) {
+      (c.files || []).forEach(function (f) {
+        n++;
+        var det = el("details", "work-diff"), sm = el("summary", null, f.path + " · " + f.status + " · +" + (f.add || 0) + " −" + (f.del || 0) +
+          " · " + String(c.sha).slice(0, 7));
+        det.appendChild(sm);
+        det.addEventListener("toggle", function () { // the patch is drawn on first open
+          if (!det.open || det.querySelector("pre")) return;
+          var pre = el("pre", "step-text work-patch");
+          String(f.patch || "").split("\n").forEach(function (ln) {
+            var k = LD.diffCls(ln);
+            pre.appendChild(el("span", k === "add" ? "st-ok" : k === "del" ? "st-bad" : k ? "muted" : null, ln + "\n"));
+          });
+          if (f.cut) pre.appendChild(el("span", "muted", "… cut (the diff is capped)"));
+          det.appendChild(pre);
+        });
+        pane.appendChild(det);
+      });
+    });
+    if (!n) note(pane, "No file changed by this step's commits.");
+    if (WK.diff.cut) note(pane, "Some diffs were cut: the answer is capped.");
+  }
+  document.addEventListener("loopweb:token", function () { if (!wkOpen()) wkReset(null); }); // locked: drop the feed
+  function stepWorkTab(pane, d, pk, redo) {
+    var LD = window.LoopCardDialog, key = stepKey(pk);
+    var row = stepSpecRow(pk), state = (row && row.state) || pk.state || "";
+    var mine = /^active:/.test(String(pk.program_key || "")) ? pbItems().filter(function (p) { return p && p.step === pk.step; }) : [];
+    if (mine.length && state !== "running" && state !== "finishing" && state !== "done") state = mine[0].kind === "parked" ? "parked" : "waiting";
+    var view = LD.workView(state, wkOpen());
+    if (view === "locked") { wkReset(null); wkLocked(pane, d); return; }
+    if (WK.key !== key) wkReset(key);
+    if (WK.err === "locked") { wkLocked(pane, d); return; } // the server refused this token the Work view
+    if (view === "none") { note(pane, "Not started yet: the Work view fills in when the step runs."); return; }
+    if (view === "waiting") {
+      pane.appendChild(el("h3", "det-sub", "Why it waits"));
+      if (!mine.length) note(pane, "Nothing recorded holds it up now: it runs when the steps before it are done (" + state + ").");
+      mine.forEach(function (p) { pane.appendChild(problemCard(p)); });
+      if (!(d.attempts || []).length) return;
+    }
+    if (!WK.ans && !WK.err) { wkLoad(pk, redo, false); note(pane, "Loading…"); return; }
+    if (WK.err) { pane.appendChild(el("p", "st-bad", "Work feed unavailable: " + WK.err)); return; }
+    var live = !!(WK.ans && WK.ans.running);
+    if (view === "live" && live) {
+      var m = el("p", "work-meter"); WK.meter = m; pane.appendChild(m); wkMeter(pk);
+      var pb = el("button", "chip", WK.paused ? "Resume auto-scroll" : "Pause auto-scroll"); pb.type = "button";
+      pb.setAttribute("aria-label", "Pause or resume the feed's auto-scroll");
+      pb.addEventListener("click", function () {
+        WK.paused = !WK.paused; pb.textContent = WK.paused ? "Resume auto-scroll" : "Pause auto-scroll";
+        if (!WK.paused && WK.feed) WK.feed.scrollTop = WK.feed.scrollHeight;
+      });
+      WK.pauseBtn = pb;
+      var bar = el("p", "card-dlg-links"); bar.appendChild(pb);
+      bar.appendChild(el("span", "muted small", " attempt " + (WK.att || "–") + " · live, new events every " + WORK_POLL_MS / 1000 + " s"));
+      pane.appendChild(bar);
+      wkFeedBox(pane);
+      pane.appendChild(el("h3", "det-sub", "Files touched"));
+      var fl = el("ul", "queue-lines work-files"); WK.files = fl; pane.appendChild(fl); wkFiles();
+      wkAttempts(pane, pk, d, redo);
+      return;
+    }
+    // What it did (a finished, failed or retried step; or an earlier attempt of a waiting one)
+    var pe = d.progress || [], last = null;
+    pe.forEach(function (e) { if (e.status === "DONE") last = e; });
+    last = last || pe[pe.length - 1];
+    pane.appendChild(el("h3", "det-sub", "What it did"));
+    var fields = last ? LD.progressFields(last.text) : [];
+    if (fields.length) cdlRows(pane, fields.map(function (x) { return [x[0] === "Verified" ? "Verify results" : x[0], x[1]]; }));
+    else note(pane, "No PROGRESS entry with Did / Verified lines.");
+    wkAttempts(pane, pk, d, redo);
+    var sm = WK.ans && WK.ans.summary, end = null;
+    WK.events.forEach(function (e) { if (e.kind === "end") end = e; });
+    var fin = (end && end.text) || (sm && sm.final) || "";
+    if (fin) { pane.appendChild(el("h3", "det-sub", "Final message")); pane.appendChild(el("pre", "step-text work-final", String(fin))); }
+    if (WK.att) {
+      var rp = el("details", "work-replay"), rs = el("summary", null, "Replay attempt " + WK.att + " (" + WK.events.length + " events)");
+      rp.appendChild(rs); pane.appendChild(rp);
+      if (WK.events.length) wkFeedBox(rp); else rp.appendChild(el("p", "muted small", "No kept stream for this attempt."));
+    }
+    wkDiffs(pane, pk, redo);
+  }
+  function stepNest(pk) { // § 6h: {path, kids: [step objects]} of a Step dialog's step, from the tree
+    var p = ((S.tree && S.tree.programs) || []).filter(function (x) { return x.key === pk.program_key; })[0];
+    if (!p || !window.LoopNest) return { path: pk.step, kids: [], p: null };
+    var par = progParents(p), objs = [];
+    (p.phases || []).forEach(function (ph) { (ph.steps || []).forEach(function (r) { var o = stepObj(p, r); if (par[o.id] === pk.step) objs.push(o); }); });
+    return { path: window.LoopNest.pathText(pk.step, par), kids: objs, p: p };
+  }
+  function stepKids(root, nk) { // a parent step's sub-steps with their states; each opens its own Step dialog
+    if (!nk.kids.length) return;
+    root.appendChild(el("h3", "det-sub", "Sub-steps (" + nk.kids.length + ")"));
+    var ul = el("ul", "step-kids");
+    nk.kids.forEach(function (o) {
+      var li = el("li"), b = el("button", "linkish", o.id); b.type = "button"; b.setAttribute("aria-haspopup", "dialog");
+      b.addEventListener("click", function () {
+        pickStep({ key: nk.p.key + "/" + o.id, program: nk.p.slug, program_key: nk.p.key, step: o.id, state: o.state }, b);
+      });
+      li.appendChild(b); li.appendChild(document.createTextNode(" "));
+      li.appendChild(el("span", "small " + (STATE_CLS[o.state] || ""), STATE_MARK[o.state] || o.state));
+      if (o.name) li.appendChild(el("span", "muted small", " · " + o.name));
+      ul.appendChild(li);
+    });
+    root.appendChild(ul);
+  }
   function stepOverview(root, d, pk) {
     var row = d.row && !Array.isArray(d.row) ? d.row : (Array.isArray(d.row) && S.tree ? rowObj(d.row) : null);
-    if (row) cdlRows(root, [["State", String(row.state || pk.state || "–")], ["Model · effort", rungText(row.final_rung || row.rung)],
+    var nk = stepNest(pk);
+    if (row) cdlRows(root, (nk.path !== pk.step ? [["Path", nk.path]] : []).concat([["State", String(row.state || pk.state || "–")], ["Model · effort", rungText(row.final_rung || row.rung)],
       ["Attempts", String(row.attempts || 0)], ["Expected", span(row.est_secs)], ["Actual", num(row.secs) ? span(row.secs) : "–"],
       ["Tokens", num(row.tokens) ? tok(row.tokens) + " of " + tok(row.est_tokens) + " expected" : "–"],
-      ["Ended", num(row.ended) ? at(row.ended) : "–"], ["Phase", String(pk.program || "–")]]);
+      ["Started", whenFull(row.started)], ["Finished", row.state === "done" ? whenFull(row.finished) : "–"],
+      ["Phase", String(pk.program || "–")]]));
+    stepKids(root, nk);
     root.appendChild(el("pre", "step-text", d.text || "(no step text)"));
     renderStepDeps(root, d, pk);
     if ((d.attempts || []).length) { // FEATURES § 6.7: the agent of each attempt, a limit-fallback marker
@@ -3433,12 +4168,12 @@
     }
   }
   document.addEventListener("loopweb:step", function (ev) {
-    var o = STEP.opener; STEP.opener = null;
-    openStepDialog(ev.detail, o);
+    var o = STEP.opener, tab = STEP.openTab; STEP.opener = null; STEP.openTab = null;
+    openStepDialog(ev.detail, o, tab);
   });
   document.addEventListener("loopweb:log", function (ev) { addEvents(ev.detail.events); });
   document.addEventListener("loopweb:tree", function () {
-    renderLogSide(); loadStep(); loadStepPins(); renderFinished(); dlgFromHash();
+    renderLogSide(); loadStep(); loadStepPins(); renderFinished(); dlgFromHash(); wnPending();
     var fb = $("fin-open"); if (fb && S.tree) fb.textContent = "Finished steps (" + finishedCount(S.tree) + ")";
     syncSections();
   });
@@ -3460,6 +4195,7 @@
     if (!x) return false;
     if (x.dlg === "logs") { fltLink("logs", h); if (D.key() !== "logs") openLogs(); else renderLogs(); return true; }
     if (x.dlg === "finished") { fltLink("finished", h); if (D.key() !== "finished") openFinished(); else renderFinished(); return true; }
+    if (x.dlg === "warnings") { fltLink("warnings", h); if (D.key() !== "warnings") openWarnings(); else renderWarnings(); return true; }
     fltLink("step", h);
     if (!S.tree) return false;
     var sp = stepSpec(x.step, x.prog);
@@ -3472,7 +4208,9 @@
     if (DL.done) return;
     var D = window.LoopCardDialog, x = D && D.dlgHash(location.hash);
     if (!x) { DL.done = true; return; }
-    if (!S.tree || !S.pid) return; // after the project is chosen (choosing one closes its dialogs)
+    // after the project is chosen (choosing one closes its dialogs); the Warnings dialog is account-wide, so an
+    // unmonitored project (no tree ever) opens it too (4.5 S009n)
+    if (!S.pid || (!S.tree && !(S.monOff && x.dlg === "warnings"))) return;
     DL.done = true; dlgOpenFrom(location.hash);
   }
 
@@ -3757,7 +4495,7 @@
         mb.setAttribute("aria-haspopup", "dialog");
         mb.setAttribute("aria-label", (back ? "Back to the dependency map at " : "Show ") + pk.step + (back ? "" : " in the dependency map"));
         mb.addEventListener("click", function () {
-          openDepMap(pk.program_key, pk.step, function () { return document.querySelector("#card-dlg .dm-show") || $("deps-open"); });
+          openDepMap(pk.program_key, pk.step, function () { return document.querySelector("#card-dlg .dm-show") || lpBtn("deps"); });
         });
         root.appendChild(mb);
       }
@@ -3770,7 +4508,7 @@
     mine.forEach(function (p) { root.appendChild(problemCard(p)); });
   }
   // ---------- dependency map dialog (FEATURES § 14.9; the dialog itself is depmap.js) ----------
-  var DM = { back: null, hashDone: false };
+  var DM = { back: null, hashDone: false, has: false };
   function dmPrograms() { // the active program first, then the queued ones in queue order, then the archived, newest first
     var ps = (S.tree && S.tree.programs) || [], out = [];
     function add(p, tag) { out.push({ key: p.key, label: (p.slug || p.key) + " (" + tag + ")" }); }
@@ -3791,7 +4529,7 @@
     var LM = window.LoopDepMap, progs = dmPrograms(), pid = S.pid;
     if (!LM || !pid || !progs.length) return;
     if (!key || !progs.some(function (p) { return p.key === key; })) key = progs[0].key;
-    LM.open({ programs: progs, key: key, step: step || null, opener: opener || $("deps-open"), pid: pid, scope: scope || null, topic: topic || null,
+    LM.open({ programs: progs, key: key, step: step || null, opener: opener || lpBtn("deps"), pid: pid, scope: scope || null, topic: topic || null,
       load: function (k, q) {
         var u = "/api/deps?p=" + encodeURIComponent(pid) + "&program=" + encodeURIComponent(k);
         Object.keys(q || {}).forEach(function (n) { u += "&" + n + "=" + encodeURIComponent(q[n]); });
@@ -3812,12 +4550,33 @@
     b.addEventListener("click", function (ev) {
       ev.stopPropagation();
       openDepMap(p.key, null, function () {
-        return Array.prototype.filter.call(document.querySelectorAll("#tree .dm-prog"), function (x) { return x.getAttribute("data-key") === p.key; })[0] || $("deps-open");
+        return Array.prototype.filter.call(document.querySelectorAll("#tree .dm-prog"), function (x) { return x.getAttribute("data-key") === p.key; })[0] || lpBtn("deps");
       }, "phase");
     });
     tr.firstChild.appendChild(b);
   }
   // ---------- program brief dialog (FEATURES § 15.5; the content is brief.js, text only) ----------
+  // ---------- the screen button on every step (OWNER-UX § 6f.2, 4.5 S009g; live.js stepButton) ----------
+  // Running → the Live screen pinned to the step; started before → its whole history; not started → disabled.
+  function treeStep(pkey, id) { // the step's tree object (state, attempts), or null
+    var t = S.tree, iId = fi("id"), hit = null;
+    ((t && t.programs) || []).forEach(function (p) {
+      if (hit || p.key !== pkey) return;
+      (p.phases || []).forEach(function (ph) { (ph.steps || []).forEach(function (r) { if (!hit && r[iId] === id) hit = stepObj(p, r); }); });
+    });
+    return hit;
+  }
+  function screenBtn(parent, sp, o) { // sp: {program (slug), program_key, step, state}; o: its tree object when known
+    var LL = window.LoopLive;
+    if (!LL || !LL.stepButton || !parent || !sp || !sp.step) return null;
+    o = o || treeStep(sp.program_key, sp.step) || {};
+    var b = LL.stepButton({ slug: sp.program, pkey: sp.program_key, step: sp.step, state: o.state || sp.state, attempts: o.attempts || 0 });
+    parent.appendChild(b); return b;
+  }
+  function runScreenBtn(parent, id) { // the Current step card(s): the running program's step
+    var prog = runningProgram();
+    if (prog) screenBtn(parent, { program: prog.slug, program_key: prog.key, step: id, state: "running" }, { state: "running" });
+  }
   function briefButton(tr, p) { // the program row's "Brief" button: only for a program that has a brief
     if (!p.brief || !window.LoopBrief) return;
     var b = el("button", "linkish small brief-prog", "Brief"); b.type = "button";
@@ -3839,9 +4598,11 @@
       okB.focus();
     }, "Close", function () {});
   }
-  function depsTop() { // the top-bar button, and a reload with #deps=… reopens the map once the tree is in
-    var b = $("deps-open"), has = !!(window.LoopDepMap && S.tree && (S.tree.programs || []).length);
-    if (b) b.hidden = !has;
+  // a left-panel section button (4.5 S009q: the Logs and Dependencies chips left the top bar for the panel)
+  function lpBtn(id) { return document.querySelector('#lp-list button[data-sec="' + id + '"]'); }
+  function depsTop() { // the panel's Dependency map button, and a reload with #deps=… reopens the map once the tree is in
+    var has = !!(window.LoopDepMap && S.tree && (S.tree.programs || []).length);
+    if (has !== DM.has) { DM.has = has; syncSections(); }
     if (!has || DM.hashDone) return;
     DM.hashDone = true;
     var hh = window.LoopDepMap.parseHash(location.hash);
@@ -3961,12 +4722,12 @@
       });
     }, function (e) { return { status: 0, ok: false, data: { ok: false, error: e.message || "network error" } }; });
   }
-  // The lock widget is drawn twice: in the top bar (#lock, ids "lock-…") and in the drawer head
-  // (#ctl-drawer-lock, ids "dlock-…", DRAWER § 2.6). Both share C.form and C.msg; renderLock() redraws both
+  // The lock widget is drawn three times: in the Page group (#lock, ids "lock-…"), in the drawer head
+  // (#ctl-drawer-lock, ids "dlock-…", DRAWER § 2.6) and in ⚙ Settings › Access (#access-lock, ids "alock-…"). Both share C.form and C.msg; renderLock() redraws both
   // and keeps the focus, caret and typed value of a token field that an SSE refetch redraws.
   function renderLock() {
     var keep = null;
-    ["lock-input", "dlock-input"].forEach(function (id) {
+    ["lock-input", "dlock-input", "alock-input"].forEach(function (id) {
       var n = $(id); if (!n) return;
       if (document.activeElement === n || n.value) {
         keep = keep || {};
@@ -3977,6 +4738,7 @@
     });
     lockInto($("lock"), "lock");
     lockInto($("ctl-drawer-lock"), "dlock");
+    lockInto($("access-lock"), "alock"); // ⚙ Settings › Access (4.5 S009w)
     if (keep) Object.keys(keep).forEach(function (id) {
       var n = $(id), k = keep[id]; if (!n) return;
       n.value = k.value;
@@ -3985,13 +4747,13 @@
     renderCtlButton();
     if (DW.ready && DW.openAfterUnlock) { DW.openAfterUnlock = false; if (unlocked()) openDrawer(null, { soft: true }); }
   }
-  // Top-bar "⚙ Controls" button (DRAWER § 2.7): lock glyph or "(read-only)", and the pending + failed badge.
+  // Page-group "🎛 Controls" button (⚙ is Settings since 4.5 S009v) (DRAWER § 2.7): lock glyph or "(read-only)", and the pending + failed badge.
   // Called from renderLock, so it follows every token change (unlock, lock, a 403) and every controls refetch (SSE).
   function renderCtlButton() {
     var b = $("ctl-open"); if (!b) return;
     var ro = readOnly(), on = unlocked(), d = C.data;
     var n = d && (d.capabilities || {}).full ? LD.badgeCount(d.requests, now()) : 0;
-    var lbl = ro ? "⚙ Controls (read-only)" : "⚙ Controls " + (on ? "🔓" : "🔒");
+    var lbl = ro ? "🎛 Controls (read-only)" : "🎛 Controls " + (on ? "🔓" : "🔒");
     var badge = $("ctl-badge") || el("span", "badge ctl-badge");
     badge.id = "ctl-badge";
     clear(b);
@@ -4033,7 +4795,7 @@
         var v = inp.value.trim(); inp.value = "";
         var m = /(?:#|^)token=([^&\s]+)/.exec(v); if (m) v = m[1]; // a pasted URL works too
         if (!v) return;
-        ["lock-input", "dlock-input"].forEach(function (id) { var o = $(id); if (o) o.value = ""; });
+        ["lock-input", "dlock-input", "alock-input"].forEach(function (id) { var o = $(id); if (o) o.value = ""; });
         tokenSet(v); C.msg = ""; C.form = false; DW.openAfterUnlock = true; renderLock(); renderControls();
       });
     }
@@ -4093,14 +4855,16 @@
   // head's quick actions and the body (the head's lock copy keeps its own in renderLock).
   function renderControls() {
     var root = $("ctl-drawer-body"); if (!root) return;
-    var scope = $("ctl-drawer") || root;
-    var ae = document.activeElement, fid = ae && ae.id && scope.contains(ae) ? ae.id : null, caret = null;
+    var scope = $("ctl-drawer") || root, sdlg = $("settings-dlg"), sbody = $("settings-body");
+    var ae = document.activeElement, fid = ae && ae.id && (scope.contains(ae) || (sdlg && sdlg.contains(ae))) ? ae.id : null, caret = null;
     try { caret = fid && (ae.type === "text" || ae.tagName === "TEXTAREA") ? [ae.selectionStart, ae.selectionEnd] : null; } catch (e) { caret = null; }
-    var top = root.scrollTop;
+    var top = root.scrollTop, stop = sbody ? sbody.scrollTop : 0, tback = keepTableScroll(root), sback = keepTableScroll(sbody);
     renderDrawerHead();
     clear(root);
     renderControlsBody(root);
-    root.scrollTop = top;
+    renderSettings(); // the settings that left the drawer, in ⚙ Settings (4.5 S009w)
+    root.scrollTop = top; tback();
+    if (sbody) { sbody.scrollTop = stop; sback(); }
     if (fid && $(fid)) { // an SSE refetch re-renders while the owner types: keep the focus and caret
       var n = $(fid); n.focus();
       if (caret) { try { n.setSelectionRange(caret[0], caret[1]); } catch (e) { /* not a text field */ } }
@@ -4110,13 +4874,26 @@
     if (pbGateKey() !== PB.gate) { renderProblems(); if (STEP.pick) renderStep(); } // problem buttons: lock, scope, read-only
     if (DW.panel && DW.open && $("ctl-p-" + DW.panel)) showPanel(DW.panel, DW.panelFocus);
   }
+  // The 🎛 Controls drawer keeps the actions (OWNER-UX § 6k.4 6, 4.5 S009w; order: LoopDrawer.layout("drawer")).
+  // Browser alerts and outside messages are in ⚙ Settings › Notifications (4.5 S009x).
   function renderControlsBody(root) {
     var d = C.data;
     if (!d) {
       root.appendChild(el("p", "muted", C.error ? "Controls unavailable: " + C.error : "Loading controls…"));
-      renderPolicy(root); renderAlerts(root); return;
+      settingsLink(root); return;
     }
-    var cap = d.capabilities || {}, why = ctlReason();
+    var why = ctlReason();
+    ctlStateLine(root, d, why);
+    renderRunner(root, d);
+    renderSchedule(root, d);
+    renderTasks(root, d);
+    renderRequests(root, d);
+    renderOverrides(root, d);
+    renderGated(root, d, why, "drawer");
+    settingsLink(root);
+  }
+  function ctlStateLine(root, d, why) { // the kit, why changes are off, and the overlay and read errors
+    var cap = d.capabilities || {};
     var st = el("p", "ctl-state");
     st.appendChild(el("span", "badge", cap.full ? "kit " + (d.kit_version || "3.7") : "limited"));
     st.appendChild(document.createTextNode(" " + (why ? "Settings: " + why + "." : "Settings can be changed (token set).")));
@@ -4128,20 +4905,79 @@
     if (d.overlay_error) errs.push("Overlay: " + d.overlay_error);
     if (Array.isArray(d.errors)) errs = errs.concat(d.errors.map(String));
     errs.forEach(function (t) { root.appendChild(el("p", "ctl-err", "⚠ " + t)); });
-    renderRunner(root, d);
-    renderSchedule(root, d);
-    renderForms(root, d);
-    renderNotify(root, d);
-    renderOverrides(root, d);
-    renderTasks(root, d);
-    renderRequests(root, d);
-    renderPresets(root, d);
-    renderHistory(root, d);
-    renderGated(root, d, why);
-    renderPolicy(root);
-    renderAlerts(root);
-    renderToken(root);
-    renderTokens(root);
+  }
+  function settingsLink(root) { // the drawer's way to the settings that moved out of it (§ 6k.4 6)
+    var p = el("p", "ctl-settings-link"), a = el("a", "chip", "⚙ Settings…");
+    a.href = "#settings=project"; a.id = "ctl-settings-link";
+    p.appendChild(a);
+    p.appendChild(document.createTextNode(" Settings of this project, this machine, notifications and access are in ⚙ Settings."));
+    root.appendChild(p);
+  }
+
+  // ---------- ⚙ Settings tabs drawn from the controls data (OWNER-UX § 6k.4 5, 4.5 S009w) ----------
+  // Warnings, This project, Machine and Access: the same render functions, write paths, token rules, validation
+  // and audit as in the drawer before; drawn again on every controls render (view.js empties each tab's box).
+  function setTab(root) { // the Settings tab a root sits in, or null (the drawer)
+    var n = root && root.closest ? root.closest(".settings-box") : null;
+    return n ? n.id.replace(/^settings-c-/, "") : null;
+  }
+  var SET_KIND = { notifications: "project", warnings: "project", project: "project", machine: "machine", access: "access" };
+  var SET_CLOSED = { presets: 1, history: 1, all: 1 }; // long panels start closed in the dialog
+  function markSetting(node, tab, label, key, tip, kind, applies) {
+    var LV = window.LoopView;
+    if (node && tab && LV && LV.markSetting) LV.markSetting(node, tab, label, key, tip, kind || SET_KIND[tab], applies);
+    return node;
+  }
+  function lockedLine(root) { // locked: the values are text to read; say why and where to unlock (§ 6k.4 4)
+    if (readOnly() || unlocked()) return;
+    var p = el("p", "card-sub ctl-why-off settings-locked"), a = el("a", null, "Access tab");
+    a.href = "#settings=access";
+    p.appendChild(document.createTextNode("Locked: these values can be read; unlock to change them ("));
+    p.appendChild(a); p.appendChild(document.createTextNode(")."));
+    root.appendChild(p);
+  }
+  function renderSettings() {
+    var LV = window.LoopView;
+    if (!LV || !LV.settingsPanel || !$("settings-c-project")) return;
+    var d = C.data, why = ctlReason();
+    var w = LV.settingsPanel("warnings"), pj = LV.settingsPanel("project"), m = LV.settingsPanel("machine");
+    var tok = $("alock-input"), tv = tok ? tok.value : "", a = LV.settingsPanel("access"), nt = LV.settingsPanel("notifications");
+    if (nt) renderNotifications(nt, d);
+    // Warnings: the machine's usage level and the project's time and token levels (§ 6k.2)
+    lockedLine(w);
+    renderWarnLevel(w);
+    if (d) renderForms(w, d, "warnings");
+    else line(w, "muted", C.error ? "Project settings unavailable: " + C.error : "Loading the project's settings…");
+    // This project
+    if (!d) line(pj, "muted", C.error ? "Project settings unavailable: " + C.error : "Loading the project's settings…");
+    else {
+      ctlStateLine(pj, d, why);
+      lockedLine(pj);
+      renderForms(pj, d, "project");
+      renderPresets(pj, d);
+      renderHistory(pj, d);
+      renderGated(pj, d, why, "project");
+      renderAllSettings(pj, d, why);
+    }
+    // Machine
+    lockedLine(m);
+    renderPolicy(m);
+    // Access: the lock (a third copy of #lock, ids "alock-…"), the write token and the scoped tokens
+    var al = el("div", "lock-row settings-item-lock"); al.id = "access-lock";
+    var ls = el("section", "ctl-panel settings-access-lock");
+    ls.appendChild(el("h4", "ctl-sub", "This tab's write token"));
+    line(ls, "muted small", readOnly() ? "The server is read-only: nothing can be changed from this page." :
+      "Unlock with the write token (or a scoped token) to change project, machine and access settings and to use 🎛 Controls. The token stays in this tab only.");
+    ls.appendChild(al); a.appendChild(ls);
+    markSetting(ls, "access", "Lock and unlock", "write token lock unlock", "Paste the write token to change settings; Lock forgets it in this tab", "tab");
+    lockInto(al, "alock");
+    if (tv && $("alock-input")) $("alock-input").value = tv;
+    renderToken(a);
+    renderTokens(a);
+    if (!readOnly() && scoped()) line(a, "muted small", "Rotating the token and the scoped tokens list need the admin token.");
+    if (LV.settingsRefresh) LV.settingsRefresh();
+  }
+  function renderAllSettings(root, d, why) { // the catalogue table: setting, value, source, since
     var cat = Array.isArray(d.catalogue) ? d.catalogue : [], vals = d.values || {};
     var nkeys = cat.filter(function (k) { return k && k.key; }).length;
     var all = ctlPanel(root, "all", "All settings (" + nkeys + ")", readOnly());
@@ -4189,26 +5025,39 @@
   }
   // An old-kit platform (CONTROLS § 1.7): every 3.7 control area shows as a closed, disabled panel that
   // names the gate, so the owner sees what the upgrade brings. Nothing in it can be changed.
-  var GATED_PANELS = [["form-Time", "Time settings"], ["form-Models", "Models settings"], ["form-Budget", "Budget settings"],
-    ["form-Retries", "Retries settings"], ["form-Worker", "Worker settings"], ["overrides", "Rung overrides"],
-    ["tasks", "Tasks and queue"], ["requests", "Requests"], ["presets", "Presets"], ["history", "History"]];
-  function renderGated(root, d, why) {
+  // The panels (GATED_PANELS: LoopDrawer.gatedPanels) split as the drawer and This project split (4.5 S009w).
+  function renderGated(root, d, why, where) {
     if ((d.capabilities || {}).full || readOnly()) return;
-    GATED_PANELS.forEach(function (g) {
+    LD.gatedPanels(where).forEach(function (g) {
       var p = ctlPanel(root, g[0], g[1] + " — " + (why || "needs kit 3.7"), false);
       p.classList.add("ctl-gated");
       line(p, "card-sub ctl-why-off", "Disabled: " + (why || "needs kit 3.7"));
     });
   }
   function ctlPanel(root, id, title, dflt) {
-    var det = el("details", "ctl-panel"); det.id = "ctl-p-" + id; det.open = ctlOpen(id, dflt);
+    var tab = setTab(root), sk = tab ? "s:" + id : id; // in ⚙ Settings: open unless long, own open state
+    var det = el("details", "ctl-panel"); det.id = "ctl-p-" + id; det.open = ctlOpen(sk, tab ? !SET_CLOSED[id] : dflt);
     det.appendChild(el("summary", null, title));
     det.addEventListener("toggle", function () {
       var m = {}; try { m = JSON.parse(load(LS_CTLOPEN) || "{}") || {}; } catch (e) { m = {}; }
-      m[id] = det.open; store(LS_CTLOPEN, JSON.stringify(m));
+      m[sk] = det.open; store(LS_CTLOPEN, JSON.stringify(m));
     });
-    root.appendChild(det); return det;
+    root.appendChild(det);
+    // a form's fields are searchable one by one (renderForms); every other panel as a whole
+    if (tab && id.indexOf("form-") !== 0) markSetting(det, tab, title.replace(/ \(.*$/, ""), id, PANEL_TIPS[id] || title, PANEL_KIND[id]);
+    return det;
   }
+  var PANEL_KIND = { "warn-level": "machine", policy: "machine", token: "access", tokens: "access", alerts: "browser", notify: "secret" }; // else the tab's kind
+  var PANEL_TIPS = { // search words of the panels that are one item in ⚙ Settings
+    presets: "Presets: named sets of settings to apply at once; save the current values as a preset",
+    history: "History of setting changes; Undo a change, Reset overlay, Save as defaults",
+    all: "All settings table: every key with its value, source and since version",
+    policy: "Machine policy: max active workers slots, plan guard weekly 5-hour, platform priority order, chat into terminal sessions channel",
+    "warn-level": "Usage warning level warn_usage_pct: plan usage % at which the logo turns amber and the Warnings list warns",
+    token: "Write token: rotate the token; every other tab is locked",
+    alerts: "Browser alerts: per event list pop-up sound, quiet hours, urgent repeat, tones volume, mute, desktop pop-up permission, recent alerts",
+    notify: "Outside messages channels: ntfy Telegram e-mail desktop webhook, configured, Send test, loop-kit notify setup",
+    tokens: "Scoped tokens: create a token with chosen permissions for other people or tabs, list and revoke" };
   function epochOf(v) { var n = typeof v === "number" ? v : parseFloat(v); return isFinite(n) && n > 0 ? n : null; }
   function errText(r) {
     var d = r.data || {};
@@ -4854,11 +5703,14 @@
     raw.textContent = cur ? "= " + cur : "= always (no window)"; box.appendChild(raw);
     return first;
   }
-  function renderForms(root, d) {
+  // where = "drawer" | a Settings tab (LoopDrawer.layout(where).forms: the groups it shows, 4.5 S009w). Every
+  // place with a form gets its own bar; each bar applies every edit (F.edits is one set for the project).
+  function renderForms(root, d, where) {
     var cat = Array.isArray(d.catalogue) ? d.catalogue : [];
     if (!cat.length || readOnly()) return; // read-only: the values are in "All settings" (DRAWER § 2.8)
     var f = formState(), vals = d.values || {}, ladder = ladderOf(d), why = ctlReason(), off = !!why || f.busy;
-    FORM_GROUPS.forEach(function (g) {
+    var lay = LD.layout ? LD.layout(where) : null, groups = lay ? lay.forms : FORM_GROUPS, tab = setTab(root), drawn = 0;
+    groups.forEach(function (g) {
       var keys = LD.formKeys ? LD.formKeys(cat, g)
         : cat.filter(function (k) { return k && k.key && k.group === g && k.key !== "MAX_ITERATIONS"; });
       if (!keys.length) return;
@@ -4904,15 +5756,19 @@
         var msg = el("div", "ctl-fmsg ctl-err", f.errs[k.key] ? "✗ " + f.errs[k.key] : ""); msg.id = "ctl-f-" + k.key + "-msg";
         if (f.errs[k.key]) msg.setAttribute("role", "alert");
         row.appendChild(msg);
-        host.appendChild(row);
+        if (tab) markSetting(row, tab, k.label || k.key, k.key, k.help ? String(k.help) : "", "project", k.applies);
+        host.appendChild(row); drawn++;
       });
     });
-    var bar = el("div", "ctl-btns ctl-formbar"); bar.id = "ctl-formbar";
+    if (!drawn) return;
+    var bar = el("div", "ctl-btns ctl-formbar"); bar.id = where === "drawer" ? "ctl-formbar" : "ctl-formbar-" + where;
     root.appendChild(bar);
     updateFormBar();
   }
   function updateFormBar() {
-    var bar = $("ctl-formbar"); if (!bar) return;
+    Array.prototype.forEach.call(document.querySelectorAll(".ctl-formbar"), formBar);
+  }
+  function formBar(bar) {
     clear(bar);
     var f = formState(), n = Object.keys(f.edits).length, why = ctlReason();
     var ap = el("button", "chip on", "Preview and apply (" + n + " change" + (n === 1 ? "" : "s") + ")"); ap.type = "button";
@@ -5716,11 +6572,52 @@
       renderControls();
     });
   }
+  // ---------- ⚙ Settings › Notifications (OWNER-UX § 6k.4 5, 4.5 S009x) ----------
+  // A status line, then Browser alerts (this browser: renderAlerts, the recent alerts list with it) and Outside
+  // messages (this project: the channels and the catalogue group Notifications). Drawn on every controls render.
+  function notifyState(d) { // for LA.notifyStatus: null = not known yet, {error} = this project has none
+    var acts = d && (d.capabilities || {}).actions;
+    if (d && (!Array.isArray(acts) || acts.indexOf("notify-test") < 0)) return { error: "no notifications" };
+    if (NT.pid !== S.pid) return null;
+    return NT.error ? { error: NT.error } : NT.data;
+  }
+  function renderNotifications(root, d) {
+    if (!A.cfg) loadAlertCfg();
+    var st = el("p", "settings-line notify-status"); st.id = "notify-status";
+    root.appendChild(st);
+    root.appendChild(el("h4", "ctl-sub", "Browser alerts (this browser)"));
+    renderAlerts(root);
+    var ft = el("div", "settings-foot"), rb = el("button", "chip settings-reset", "Reset browser alerts");
+    rb.type = "button"; rb.id = "settings-reset-alerts";
+    rb.title = "Puts the browser alert switches, quiet hours, repeat, volume and mute back to the defaults (this browser only; Undo for 10 s)";
+    rb.addEventListener("click", function () {
+      var before = JSON.stringify(A.cfg), LV = window.LoopView;
+      A.cfg = LA.parseCfg(null); A.msg = null; saveAlertCfg(); renderControls();
+      if (LV && LV.settingsToast) LV.settingsToast("Browser alerts reset to the defaults.", function () { A.cfg = LA.parseCfg(before); saveAlertCfg(); renderControls(); });
+    });
+    ft.appendChild(rb); root.appendChild(ft);
+    root.appendChild(el("h4", "ctl-sub", "Outside messages (this project)"));
+    if (!d) line(root, "muted", C.error ? "Project settings unavailable: " + C.error : "Loading the project's settings…");
+    else {
+      lockedLine(root);
+      renderNotify(root, d);
+      renderForms(root, d, "notifications");
+    }
+    st.textContent = LA.notifyStatus(A.cfg, notifyState(d)); // after renderNotify: it starts the /api/notify fetch
+  }
+  function copySetup(b, cmd) {
+    var done = function () { b.textContent = "Copied"; };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(cmd).then(done, function () { b.textContent = "Copy failed: select the command"; });
+    else b.textContent = "Copy failed: select the command";
+  }
   function renderNotify(root, d) {
     var acts = (d.capabilities || {}).actions;
-    if (!Array.isArray(acts) || acts.indexOf("notify-test") < 0) return;
+    if (!Array.isArray(acts) || acts.indexOf("notify-test") < 0) {
+      line(root, "card-sub muted", "This project's kit has no outside messages (kit 4.1 or later).");
+      return;
+    }
     if (NT.pid !== S.pid) { NT.pid = S.pid; NT.data = null; NT.error = null; fetchNotify(); }
-    var p = ctlPanel(root, "notify", "Notifications", false), n = NT.data;
+    var p = ctlPanel(root, "notify", "Channels", false), n = NT.data;
     if (NT.error) { line(p, "card-sub muted", "Notifications: " + NT.error + "."); return; }
     if (!n) { line(p, "card-sub muted", "Loading…"); return; }
     line(p, "card-sub", (n.on ? "On" : "Off (LOOP_NOTIFY=off)") + " for this platform" +
@@ -5736,10 +6633,20 @@
         b.setAttribute("aria-label", "Send a test message on " + NOTIFY_CHANNEL_NAMES[c]);
       }
       list.appendChild(row);
+      var info = LA.setupInfo(c);
+      if (!info) return;
+      var su = el("div", "ctl-notify-setup"), cmd = el("code", "notify-cmd", info.command);
+      var cp = el("button", "chip small", "Copy"); cp.type = "button"; cp.id = "notify-setup-" + c;
+      cp.title = "Copy the terminal command " + info.command;
+      cp.setAttribute("aria-label", "Copy the terminal command that sets up " + NOTIFY_CHANNEL_NAMES[c]);
+      cp.addEventListener("click", function () { copySetup(cp, info.command); });
+      su.appendChild(cmd); su.appendChild(document.createTextNode(" ")); su.appendChild(cp);
+      su.appendChild(el("div", "sub muted", info.text));
+      list.appendChild(su);
     });
     p.appendChild(list);
     Object.keys(reasons).forEach(function (w) { line(p, "card-sub ctl-why-off", "Send test: " + w); });
-    line(p, "card-sub muted", "Set up a channel in a terminal: loop-kit notify setup <channel>. Secrets never reach this page.");
+    line(p, "card-sub muted", "Set up or change a channel in a terminal on this machine (Linux, macOS and Windows PowerShell: the same command). Secrets are typed there and never reach this page.");
   }
 
   function renderPresets(root, d) {
@@ -5853,7 +6760,10 @@
     P.busy = true; P.msg = { text: label + "…", ok: true }; renderControls();
     post("/api/policy", { set: changes }).then(function (r) {
       P.busy = false;
-      if (r.ok) { P.data = r.data; P.msg = { text: "✓ " + label, ok: true }; if (after) after(); }
+      if (r.ok) {
+        P.data = r.data; P.msg = { text: "✓ " + label, ok: true }; if (after) after();
+        if (r.data && r.data.policy) setWarnPct(r.data.policy.warn_usage_pct); // no key = the default level
+      }
       else P.msg = { text: "✗ " + label + " refused: " + errText(r), ok: false };
       renderControls();
     });
@@ -5873,6 +6783,40 @@
     parent.appendChild(lb); return inp;
   }
   function intOrNull(v) { v = String(v === undefined || v === null ? "" : v).trim(); return v === "" ? null : /^\d+$/.test(v) ? parseInt(v, 10) : NaN; }
+  // The machine's plan-usage warning level (4.5 S009t), in ⚙ Settings › Warnings since 4.5 S009w: the policy key
+  // warn_usage_pct, written through POST /api/policy like the rest of the machine policy.
+  function renderWarnLevel(root) {
+    var p = ctlPanel(root, "warn-level", "Usage warning level (this machine)", true), d = P.data;
+    if (!d) { line(p, "muted", P.error ? "Machine policy unavailable: " + P.error : "Loading policy…"); return; }
+    var pol = d.policy || {}, ro = readOnly();
+    if (P.msg) line(p, "ctl-res " + (P.msg.ok ? "st-ok" : "st-bad"), P.msg.text).setAttribute("role", "status");
+    // plan-usage warning level (4.5 S009t): one machine value for the logo's amber, the Usage rows and the Warnings
+    var B = window.LoopBrand, dflt = B && B.WARN_PCT_DEFAULT ? B.WARN_PCT_DEFAULT : 90;
+    var lvl = typeof pol.warn_usage_pct === "number" ? pol.warn_usage_pct : null, w5 = policyReason("warn_usage_pct");
+    var lvlTip = "The plan-usage % at which the logo turns amber and the Warnings section warns; " + dflt + " by default. " +
+      "One value for this machine: plan usage belongs to the account, not to one project. Loops still wait only at 100 %.";
+    var f5 = el("form", "ctl-q-form ctl-inline"); f5.id = "pol-warn-form";
+    var wu = policyNum(f5, "pol-warn", "Usage warning level %", String(lvl === null ? dflt : lvl),
+      "50–99 · empty = default " + dflt + (lvl === null ? " (in use)" : ""));
+    wu.disabled = !!w5;
+    var tb = el("button", "view-tip-btn", "i"), tt = el("p", "view-tip muted", lvlTip);
+    tb.type = "button"; tb.title = lvlTip; tt.hidden = true; tt.id = "pol-warn-tip";
+    tb.setAttribute("aria-label", "About: Usage warning level"); tb.setAttribute("aria-expanded", "false"); tb.setAttribute("aria-controls", tt.id);
+    tb.addEventListener("click", function () { tt.hidden = !tt.hidden; tb.setAttribute("aria-expanded", tt.hidden ? "false" : "true"); });
+    f5.appendChild(tb);
+    var b5 = el("button", "chip", "Apply"); b5.type = "submit"; b5.disabled = !!w5 || P.busy; if (w5) b5.title = w5;
+    f5.appendChild(b5);
+    f5.addEventListener("submit", function (ev) {
+      ev.preventDefault(); if (w5 || P.busy) return;
+      var n = intOrNull(wu.value);
+      if (n !== null && (isNaN(n) || n < 50 || n > 99)) { P.msg = { text: "✗ The usage warning level must be a whole number 50–99", ok: false }; renderControls(); return; }
+      policySet(n === null ? "Usage warning level back to " + dflt + "%" : "Usage warning level " + n + "%",
+        { warn_usage_pct: n }, function () { delete P.v["pol-warn"]; });
+    });
+    if (ro) line(p, "card-line", "Usage warning level: " + (lvl === null ? dflt + "% (default)" : lvl + "%"));
+    else { p.appendChild(f5); p.appendChild(tt); }
+    if (w5 && !ro && w5 !== "Loading policy") line(p, "card-sub ctl-why-off", "Disabled: " + w5);
+  }
   function renderPolicy(root) {
     var p = ctlPanel(root, "policy", "Machine policy", false), d = P.data;
     line(p, "muted small", "Applies to every project on this machine whose kit is 3.7 or newer, at its next attempt.");
@@ -6000,7 +6944,10 @@
   var A = { list: [], seen: {}, recent: {}, cfg: null, start: Date.now() / 1000, lastPost: 0, wait: {}, audit: {}, msg: null,
     ctx: null, prevSnap: null, prevPid: null, logMemo: {} };
   function loadAlertCfg() { A.cfg = LA.parseCfg(load(LS_ALERTS)); }
-  function saveAlertCfg() { store(LS_ALERTS, JSON.stringify(A.cfg)); renderAlertTop(); }
+  function saveAlertCfg() {
+    store(LS_ALERTS, JSON.stringify(A.cfg)); renderAlertTop();
+    var ns = $("notify-status"); if (ns) ns.textContent = LA.notifyStatus(A.cfg, notifyState(C.data)); // ⚙ Settings › Notifications
+  }
   function alertLabel(type) { return LA.label(type); }
   function platName(pid) { var p = S.platforms.filter(function (x) { return x.id === pid; })[0]; return p ? (p.name || pid) : (pid || ""); }
   function quietNow() { return LA.inQuiet(A.cfg.quiet, LA.minuteOfDay(now(), S.tz)); }
@@ -6315,6 +7262,7 @@
   // opts.soft: auto-open (stored state, deep link at load, unlock) does not take focus from a field in docked mode.
   function openDrawer(panel, opts) {
     opts = opts || {};
+    if (panel && openSettingsAt(panel)) return;
     if (!DW.open) {
       if (window.LoopPanel) window.LoopPanel.closeDrawer(); // the off-canvas Sections panel never sits under the drawer
       DW.lastFocus = document.activeElement;
@@ -6328,6 +7276,16 @@
       if ($("ctl-p-" + panel) || !focus) return;
     }
     if (focus) { var c = $("ctl-close"); if (c) c.focus(); }
+  }
+  // A panel that moved into ⚙ Settings (4.5 S009w, e.g. History for a finished step picked in the tree): open
+  // its tab and show the panel there. false = it is a drawer panel (or its tab is not built yet).
+  function openSettingsAt(panel) {
+    var LV = window.LoopView, tab = LD.panelPlace ? LD.panelPlace(panel) : null;
+    if (!tab || tab === "drawer" || !LV || !LV.openSettings || (LV.BUILT_TABS || []).indexOf(tab) < 0) return false;
+    LV.openSettings(tab);
+    var p = $("ctl-p-" + panel);
+    if (p) { p.open = true; if (p.scrollIntoView) p.scrollIntoView({ block: "nearest" }); }
+    return true;
   }
   function closeDrawer() {
     if (!DW.open) return;
@@ -6362,11 +7320,12 @@
     });
   }
   function initDrawer() {
-    var dob = $("deps-open");
-    if (dob) dob.addEventListener("click", function () { openDepMap(null, null, dob); });
     var btn = $("ctl-open"), c = $("ctl-close"), bd = $("ctl-backdrop"), dr = $("ctl-drawer");
     if (!dr) return;
     var st = LD.parseState(load(LS_DRAWER)), hs = LD.parseHash(location.hash);
+    // a panel that moved into ⚙ Settings opens its tab there, not the drawer (OWNER-UX § 6k.4 3; view.js routes it)
+    function movedToSettings(h) { var LV = window.LoopView; return !!(LV && LV.settingsHash && LV.settingsHash(h).moved); }
+    if (movedToSettings(location.hash)) hs.controls = false;
     DW.w = st.w;
     if (btn) btn.addEventListener("click", function () { if (DW.open) closeDrawer(); else openDrawer(); });
     if (c) c.addEventListener("click", closeDrawer);
@@ -6386,7 +7345,7 @@
     var h = dr.querySelector(".drawer-handle"); if (h) initResize(h);
     window.addEventListener("resize", function () { if (DW.open) applyDrawer(); });
     window.addEventListener("hashchange", function () {
-      var x = LD.parseHash(location.hash); if (x.controls) openDrawer(x.panel);
+      var x = LD.parseHash(location.hash); if (x.controls && !movedToSettings(location.hash)) openDrawer(x.panel);
     });
     DW.ready = true;
     applyDrawer();
@@ -6395,8 +7354,7 @@
   }
 
   function initDialogs() { // 4.4 S008: the Logs button, the address following the dialog, links opened by hash
-    var D = window.LoopCardDialog, lb = $("logs-open");
-    if (lb) lb.addEventListener("click", openLogs);
+    var D = window.LoopCardDialog;
     if (!D) return;
     D.onNav(function (o) { dlgSync(); if (o && o.key === "logs") logBadge(); hostPark(); if (window.LoopPanel) window.LoopPanel.dialogChanged(); });
     window.addEventListener("hashchange", function () {
@@ -6406,6 +7364,134 @@
     dlgFromHash();
   }
 
+  // ---------- warnings: the left panel's Warnings section (OWNER-UX § 6k.2, 4.5 S009l; warnlist.js) ----------
+  // GET /api/warnings (every project, the account and the machine; with the token A3–A5 rows too) is fetched at
+  // start, when the snapshot's or a platforms row's warnings.sig changes, on a token change, and every 60 s while
+  // the dialog or pin is open. R4 (page older than the server) is built here from /api/config and stale.js.
+  var WN = { data: null, err: null, seq: 0, busy: false, again: false, key: null, cfgAt: 0, pageVer: null, srvVer: null,
+    r4sig: null, r4since: null, pending: null };
+  function wnL() { return window.LoopWarnings; }
+  function wnSeen() { var W = wnL(); return W ? W.parseSeen(load(W.SEEN_KEY)) : {}; }
+  function wnSeenSave(seen) { var W = wnL(); if (W) store(W.SEEN_KEY, W.serializeSeen(seen)); }
+  function wnR4() {
+    var W = wnL(); if (!W) return null;
+    var v = SW ? SW.view() : { state: "live", age: null };
+    var r = W.pageWarning({ pageVersion: WN.pageVer, serverVersion: WN.srvVer, watchdog: S.conn === "off" ? "live" : v.state, age: v.age });
+    var sig = r ? r.sig : null;
+    if (sig !== WN.r4sig) { WN.r4sig = sig; WN.r4since = sig ? Math.round(now()) : null; }
+    if (r) r.since = WN.r4since;
+    return r;
+  }
+  function wnList() {
+    var list = (WN.data && Array.isArray(WN.data.warnings) ? WN.data.warnings : []).slice(), r4 = wnR4();
+    if (r4) list.push(r4);
+    return list;
+  }
+  function wnBadge() { var W = wnL(); return W ? W.badge(wnList(), wnSeen()) : { n: 0, tone: null, text: "", label: "" }; }
+  function wnOpen() {
+    var D = window.LoopCardDialog, LP = window.LoopPanel;
+    return !!((D && D.key() === "warnings") || (LP && LP.pins().indexOf("warnings") >= 0));
+  }
+  function wnFetch() {
+    if (WN.busy) { WN.again = true; return; }
+    WN.busy = true; var seq = ++WN.seq, t = tokenGet(), h = { "Accept": "application/json" };
+    if (t) h["X-Loop-Token"] = t;
+    fetch("/api/warnings", { headers: h, credentials: "same-origin" }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (d) {
+      if (seq !== WN.seq) return;
+      WN.data = d && typeof d === "object" ? d : null; WN.err = null;
+      var W = wnL(); if (W) wnSeenSave(W.pruneSeen(wnSeen(), wnList())); // ids that are gone leave the seen set
+    }).catch(function (e) { if (seq === WN.seq) WN.err = e.message || "network error"; }).then(function () {
+      WN.busy = false; renderWarnings();
+      if (WN.again) { WN.again = false; wnFetch(); }
+    });
+    if (Date.now() - WN.cfgAt > 55000) { // R4: the server's version now (the page's own is the first answer)
+      WN.cfgAt = Date.now();
+      api("/api/config").then(function (cfg) {
+        if (!cfg || !cfg.version) return;
+        if (!WN.pageVer) WN.pageVer = String(cfg.version);
+        WN.srvVer = String(cfg.version); renderWarnings();
+      }).catch(function () {});
+    }
+  }
+  function wnSigs() { // the warnings signatures the page has seen: a change refetches the list
+    var parts = [S.snap && S.snap.warnings ? S.snap.warnings.sig : ""];
+    (S.platforms || []).forEach(function (p) { if (p.warnings) parts.push(p.id + "=" + p.warnings.sig); });
+    return parts.join("|");
+  }
+  function wnCheck() { var k = wnSigs(); if (k !== WN.key) { WN.key = k; wnFetch(); } }
+  function warningsSpec() {
+    var D = window.LoopCardDialog; if (!D) return null;
+    return { key: "warnings", dlg: function () { return fltDlg("warnings", { dlg: "warnings" }); },
+      title: function () { return D.title("Warnings", {}); },
+      stamp: function () { return D.asOf(WN.data && num(WN.data.generated) ? WN.data.generated : now(), function (t) { return at(t, true); }); },
+      render: function (body) { renderWarnings(body); },
+      refocus: function () { return lpBtn("warnings"); } };
+  }
+  function openWarnings() { var o = warningsSpec(); if (o) { window.LoopCardDialog.open(o); wnFetch(); } }
+  function renderWarnings(root) {
+    var W = wnL(); if (!W) return;
+    if (!root) {
+      var D = window.LoopCardDialog;
+      if (D && D.key() === "warnings") D.refresh();
+      if (window.LoopPanel) window.LoopPanel.refresh("warnings");
+      syncSections(); // the badge
+      return;
+    }
+    W.render(document, root, { list: wnList(), seen: wnSeen(), filters: fltGet("warnings"), selected: S.pid, now: now(),
+      fmtFull: function (t) { return at(t, true); }, idPrefix: "wn", error: WN.err, loading: !WN.data,
+      onFilter: function (f) { FLT.warnings = f; fltSave("warnings"); renderWarnings(); },
+      onSeen: function (w) {
+        wnSeenSave(W.markSeen(wnSeen(), w));
+        if (w.kind === "R3" && w.project && wnCan("queue.seen")) // the server's seen mark too (R3 goes away at once)
+          post("/api/owner-queue/seen", { p: w.project.id }).then(function () { wnFetch(); });
+        renderWarnings();
+      },
+      onUnsee: function (id) { wnSeenSave(W.unsee(wnSeen(), id)); renderWarnings(); },
+      onLink: wnGo });
+  }
+  function wnCan(perm) {
+    if (!unlocked() || readOnly()) return false;
+    return !scoped() || (Array.isArray(TK.me.perms) && TK.me.perms.indexOf(perm) >= 0);
+  }
+  // a link of a warning card; a link into another project selects that project first and finishes once its tree is in
+  function wnGo(l, w, btn) {
+    var pid = w.project && w.project.id ? w.project.id : null, D = window.LoopCardDialog;
+    if (l.kind === "usage") { cdlOpen("usage"); return; }
+    if (l.kind === "hub") { window.location.href = "/hub"; return; }
+    if (l.kind === "controls" && !pid) { openDrawer(l.section || null); return; }
+    if (pid && pid !== S.pid) {
+      if (D && D.isOpen()) D.close();
+      WN.pending = l.kind === "monitor" ? null : { pid: pid, l: l };
+      var sel = $("platform"); if (sel) sel.value = pid;
+      selectPlatform(pid);
+      return;
+    }
+    wnRun(l, btn);
+  }
+  function wnRun(l, btn) {
+    var D = window.LoopCardDialog;
+    if (l.kind === "step") {
+      var sp = l.step ? stepSpec(l.step) : null;
+      if (sp) pickStep(sp, btn || null, l.tab || null); else notice("Step " + (l.step || "") + " is not in this project's active program.");
+    } else if (l.kind === "brief") {
+      var p = ((S.tree && S.tree.programs) || []).filter(function (x) { return x.state === "active"; })[0];
+      if (p) openBrief(p);
+    } else if (l.kind === "owner_queue") { openLogs(); }
+    else if (l.kind === "controls") { if (D && D.isOpen()) D.close(); openDrawer(l.section || null); }
+    else if (l.kind === "monitor") { if (D && D.isOpen()) D.close(); renderMonitor(); var m = $("mon-slot"); if (m) m.scrollIntoView({ block: "nearest" }); }
+    else if (l.kind === "editor") { // the running program opens in the editor; a queued one is edited from the drawer's queue
+      var ap = ((S.tree && S.tree.programs) || []).filter(function (x) { return x.state === "active"; })[0];
+      if (D && D.isOpen()) D.close();
+      if (ap && ap.slug === l.program) openEditor("running"); else openDrawer(null);
+    }
+  }
+  function wnPending() { // the selected project's tree is in: finish a link that switched project
+    var x = WN.pending; if (!x || x.pid !== S.pid || !S.tree) return;
+    WN.pending = null; wnRun(x.l, null);
+  }
   // ---------- the left panel and pins (OWNER-UX § 6k, 4.4 S011–S012; panel.js) ----------
   // Sections: id, label, icon, tip, live badge and the dialog object (spec) whose render also fills the pinned section.
   // Nothing below the Charts panel shows unless pinned (4.4 S012): the step tree, Problems, Projects and Chat wait in
@@ -6430,7 +7516,11 @@
     add("finished", "Finished steps", "✔", "Finished steps: every step that has finished, with filters", finishedSpec,
       { badge: function () { return S.tree ? finishedCount(S.tree) : null; }, badgeLabel: function (n) { return n + " finished"; } });
     add("logs", "Logs", "📜", "Logs: the loop's events, live; the badge counts new problems since you last looked", logsSpec,
-      { badge: function () { return logNew(); }, badgeLabel: function (n) { return n + " new problem" + (n === 1 ? "" : "s"); } });
+      { badge: function () { return logNew(); }, badgeId: "logs-badge",
+        badgeLabel: function (n) { return n + " new problem" + (n === 1 ? "" : "s") + " since you last looked"; } });
+    if (window.LoopWarnings) add("warnings", "Warnings", "⚑", window.LoopWarnings.TIP, warningsSpec,
+      { badge: function () { return wnBadge().n || null; }, badgeTone: function () { return wnBadge().tone; },
+        badgeLabel: function () { return wnBadge().label; } });
     add("problems", "Problems", "⚠", "Problems: what holds the loop up now (waits, blocked or parked steps, gates, faults) and what you can do",
       function () { return hostSpec("problems", "problems", "Problems", function (body, n) { if (n.hidden) note(body, "No problems now."); }); },
       { badge: function () { return S.pid && pbSnap() ? pbItems().length : null; }, badgeLabel: function (n) { return n + " problem" + (n === 1 ? "" : "s"); } });
@@ -6445,8 +7535,7 @@
     add("chat", "Chat", "💬", "Chat: messages to and from the loop's sessions (needs the write token)",
       function () { return hostSpec("chat", "chat", "Chat"); });
     add("docs", "Docs", "📖", "Docs: where the guides are", docsSpec);
-    var db = $("deps-open");
-    if (db && !db.hidden) add("deps", "Dependency map", "🕸", "Dependency map: which steps wait for which (opens its own dialog; it has no pin)", null,
+    if (DM.has) add("deps", "Dependency map", "🕸", "Dependency map: which steps wait for which (opens its own dialog; it has no pin)", null,
       { open: function (opener) { openDepMap(null, null, opener); } });
     LP.stepPins(LP.pins()).forEach(function (id) { // pinned Steps get a button of their own
       if (id === LP.CURRENT_STEP) return;
@@ -6503,14 +7592,18 @@
     renderCards();
     api("/api/platforms").then(setPlatforms).catch(function (e) { notice(e.message); setConn("lost"); });
     $("stale-reload").addEventListener("click", function () { window.location.reload(); });
-    document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") reconnectNow(); });
+    document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") { tick(); reconnectNow(); } }); // counters catch up at once
     window.addEventListener("online", reconnectNow);
     setInterval(tick, 1000);
     setInterval(renderBanner, 30000); // the banner's ages
     setInterval(refreshPlatformsQuiet, 20000); // the logo state of the other loops (§ 6c)
     document.addEventListener("loopweb:token", function () { renderMonitor(); renderProjects(); }); // § 6c.2 D switches
+    document.addEventListener("loopweb:token", function () { wnFetch(); }); // A3–A5 rows come and go with the token
+    setInterval(function () { if (wnOpen() && document.visibilityState !== "hidden") wnFetch(); else renderWarnings(); }, 60000); // § 6k.2
   }
   window.LoopWeb = { state: S, el: el, clear: clear, at: at, span: span, clock: clock, tok: tok, pct: pct, rungText: rungText, paceWord: paceWord,
-    chips: chipOn, renderTree: renderTree, controls: C, post: post, ctlReason: ctlReason, renderControls: renderControls };
+    chips: chipOn, renderTree: renderTree, controls: C, post: post, ctlReason: ctlReason, renderControls: renderControls,
+    tokenFetch: tokenFetch, unlocked: unlocked, now: now }; // 4.5 S009f: live.js (the Live screen) reads with the token
+  if (window.LoopLive && window.LoopLive.mount) window.LoopLive.mount(window.LoopWeb);
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();

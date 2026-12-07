@@ -2,11 +2,12 @@
 """Loop web dashboard server (PLAN §§ 4-7, 10).
 
 A read-only HTTP server on 127.0.0.1 (port 8765 or --port) for every platform loop on this machine. Fixed
-routes only: "/", "/hub", "/hub.js", "/charts.js", "/explain.js", "/cardlog.js", "/filters.js", "/panel.js", "/drawer.js", "/alerts.js", "/stale.js", "/editor.js", "/brief.js", "/app.js", "/app.css" (static whitelist), "/api/platforms", "/api/snapshot?p=<id>",
+routes only: "/", "/hub", "/hub.js", "/charts.js", "/explain.js", "/cardlog.js", "/filters.js", "/nest.js", "/worktime.js", "/stepstate.js", "/panel.js", "/drawer.js", "/alerts.js", "/stale.js", "/editor.js", "/brief.js", "/app.js", "/app.css" (static whitelist), "/api/platforms", "/api/snapshot?p=<id>",
 "/api/tree?p=<id>" (ETag / 304), "/api/log?p=<id>&n=<lines>[&since=<epoch s>][&until=<epoch s>][&kind=<types>]", "/api/step?p=<id>&program=<key>&step=<id>",
 "/api/series", "/api/series/projects", "/api/timeline" (CHARTS § 5: chart series, ETag / 304),
 "/api/undo-plan?p=<id>&step=<id>" (FEATURES § 4.5: the undo dry run),
 "/api/problems?p=<id>", "/api/deps?p=<id>[&program=<key>]" (FEATURES § 14.8: the problems model, the dependency graph),
+"/api/warnings[?p=<id>]" (OWNER-UX § 6k.2: warnings of every project, the account and the machine),
 "/api/brief?p=<id>[&program=<key>]" (FEATURES § 15.5: a program's brief, read only, masked),
 "/api/hub/hosts", "/api/hub/platform?h=<host>&p=<id>" (FEATURES § 10: only with --hub; GET only, read over SSH by
 engine/hub.py). `--dump summary|platform <id>` prints the JSON a hub reads (scope also from SSH_ORIGINAL_COMMAND).
@@ -94,7 +95,12 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/explain.js": ("explain.js", "text/javascript; charset=utf-8"),
           "/cardlog.js": ("cardlog.js", "text/javascript; charset=utf-8"),
           "/filters.js": ("filters.js", "text/javascript; charset=utf-8"),
+          "/nest.js": ("nest.js", "text/javascript; charset=utf-8"),
+          "/worktime.js": ("worktime.js", "text/javascript; charset=utf-8"),
+          "/stepstate.js": ("stepstate.js", "text/javascript; charset=utf-8"),
           "/panel.js": ("panel.js", "text/javascript; charset=utf-8"),
+          "/warnlist.js": ("warnlist.js", "text/javascript; charset=utf-8"),
+          "/live.js": ("live.js", "text/javascript; charset=utf-8"),
           "/monitor.js": ("monitor.js", "text/javascript; charset=utf-8"),
           "/drawer.js": ("drawer.js", "text/javascript; charset=utf-8"),
           "/alerts.js": ("alerts.js", "text/javascript; charset=utf-8"),
@@ -239,7 +245,9 @@ SNAPSHOT_KEYS = (
     "remaining_projected_tokens", "eta_busy", "eta_wall", "wait_ratio", "next_steps", "build")
 # compact step rows of /api/tree (PLAN § 3): one list per step, field names sent once
 STEP_FIELDS = ("id", "state", "rung", "est_secs", "est_tokens", "secs", "tokens", "cost", "attempts",
-               "final_rung", "ended", "name",
+               "final_rung", "ended", "name", "started", "finished",
+               "parent",   # OWNER-UX § 6h: the step's parent id (display nesting, engine/nesting.py), else null
+               "run_started", "spans",   # OWNER-UX § 6i: the running attempt's start; [start, end] per attempt
                # reading and working time (FEATURES § 17.5): the step sums, then what the cells' tooltips and the
                # topic sums need (§ 17.4); a step's rw_source is transcript | partial | none
                "read_secs", "work_secs", "read_tokens", "work_tokens", "rw_source",
@@ -467,6 +475,8 @@ def child_env():
 class Platform:
     """One platform loop: a repository root with loop/run_loop.sh. Every method only reads."""
 
+    warn_source = None  # the registry's Warnings.summary: the snapshot's `warnings` (OWNER-UX § 6k.2)
+
     def __init__(self, root, found):
         self.root = os.path.realpath(root)
         self.loop = os.path.join(self.root, "loop")
@@ -489,6 +499,9 @@ class Platform:
         self._proj = {}  # unit -> (tree version, time, projects-level series)
         self._log = None  # (LogTailSafe of loop.log, typed events so far)
         self._wmark = (None, "")  # (loop.log offset, hash of its wait intervals)
+        self._sr = (None, {})  # (tree version, {step key: step_report.summary}) of every finished step (S009c)
+        self._sr_arch = {}  # (archived program key, done step ids) -> {step: summary}: their files no longer change
+        self._sr_lock = threading.Lock()
         self.watch = Watch(self)
 
     # ---- cheap facts -------------------------------------------------------------------------------------
@@ -619,6 +632,7 @@ class Platform:
                "program": slug if steps else None, "step": step, "steps_done": sum(1 for s in steps if s["done"]),
                "steps_total": len(steps), "kit_version": kit}
         row.update(self.logo_facts(active))
+        row["live_view"] = self.live_view()  # 4.5 S009f: the page hides the Live item without a request
         if self.has_problems():  # FEATURES § 14.8: the overview's problem dot (red + amber, and red alone)
             try:
                 c = _engine("problems").build(self.loop).get("counts") or {}
@@ -627,9 +641,16 @@ class Platform:
                 pass
         return row
 
+    def live_view(self):
+        """True when the loop's LOOP_LIVE_VIEW is `on` (OWNER-UX § 6f.2; models.conf, then the controls overlay)."""
+        try:
+            return str(kit_controls().get_value(self.loop, "LOOP_LIVE_VIEW", environ={}) or "").lower() == "on"
+        except Exception:  # noqa: BLE001 — an older kit without the key: off
+            return False
+
     def logo_facts(self, active):
         """What the header logo's state needs per loop (OWNER-UX § 6c; brand.js logoState): the stop flag, a live
-        owner hold, a stop after program and, while the runner is alive, the kind of its wait (`loop/.state/wait`).
+        owner hold, a stop after program, a pending kit upgrade stop (stop_pending) and, while the runner is alive, the kind of its wait (`loop/.state/wait`).
         Cheap file reads."""
         st = os.path.join(self.loop, ".state")
         out = {"stop_flag": os.path.exists(os.path.join(self.git_dir(), "loop-stop")), "hold": False, "wait": None,
@@ -639,6 +660,10 @@ class Platform:
         if h is not None:
             u = (h.get("until") or "").strip()
             out["hold"] = u.isdigit() and (int(u) == 0 or int(u) > time.time())  # the runner ignores a bad until
+        # 4.5 S009z: a pending kit upgrade the runner stops for (CONTROLS § 4; at=step|program, anything else ignored)
+        u = S.read_kv(os.path.join(st, "owner_upgrade"))
+        at = (u.get("at") or "").strip() if u else ""
+        out["stop_pending"] = {"kind": "upgrade", "at": at} if at in ("step", "program") else None
         w = S.read_kv(os.path.join(st, "wait")) if active else None
         if w and w.get("kind"):
             out["wait"] = {"kind": self.clean(str(w.get("kind")))[:20]}
@@ -658,10 +683,13 @@ class Platform:
         version = self.tree_version(active)
         snap["avg"] = self._avg[1] if self._avg[0] == version else None
         snap["plan"] = D.read_plan_usage()
+        snap["usage"] = D.usage_view(snap["plan"])
         snap["tokens"] = token_panel(self.records(version), st, snap["plan"], st.get("generated") or int(time.time()))
         snap["tree_version"] = version
         snap["log_offset"] = self.log_offset()
         snap["problems"] = self.snapshot_problems(st)
+        if self.warn_source is not None:  # every project's and the machine's: the page refetches on a new sig
+            snap["warnings"] = self.warn_source()
         return snap
 
     # ---- problems and dependencies (FEATURES § 14.8) -------------------------------------------------------
@@ -989,6 +1017,39 @@ class Platform:
         key = "|".join("%s:%s:%s" % (w["kind"], w["from"], "open" if w["open"] else w["to"]) for w in ws)
         self._wmark = (off, hashlib.sha1(key.encode()).hexdigest()[:8])
         return self._wmark[1]
+
+    def step_reports(self):
+        """{step key: step_report.summary} of every finished step of the tree (OWNER-UX § 6f.1, 4.5 S009c):
+        archived programs computed once per server (their files no longer change), the rest per tree version."""
+        version, tree, _ = self.tree()
+        with self._sr_lock:
+            if self._sr[0] == version:
+                return self._sr[1]
+            SR, log, out = step_report_mod(), None, {}
+            for p in tree["programs"]:
+                ids = [st["id"] for ph in p["phases"] for st in ph["steps"] if st.get("state") == "done"]
+                if not ids or not p.get("slug"):
+                    continue
+                ck = (p["key"], tuple(ids))
+                hit = self._sr_arch.get(ck) if p["state"] == "done" else None
+                if hit is None:
+                    if log is None:
+                        log = SR.read_log(self.loop)
+                    hit = dict((sid, SR.summary(r)) for sid, r in SR.reports(
+                        self.loop, p["slug"], ids, log=log, arch=self.archive_of(p["key"])).items())
+                    if p["state"] == "done":
+                        self._sr_arch[ck] = hit
+                for sid, v in hit.items():
+                    out["%s/%s" % (p["key"], sid)] = v
+            self._sr = (version, out)
+            return out
+
+    def archive_of(self, program_key):
+        """The archive dir of an archived program key ("a:<dir>"), else None."""
+        if not program_key.startswith("a:"):
+            return None
+        d = os.path.join(self.loop, "archive", program_key[2:])
+        return d if os.path.isdir(d) else None
 
     def answer(self, args, make):
         """(tree version, JSON bytes) of a series-route answer: the LRU per (tree version, args); `make(version,
@@ -1418,6 +1479,7 @@ class Registry:
         self._at = 0
         self._lock = threading.Lock()
         self.monitor = Monitor()
+        self.warnings = Warnings(self)  # OWNER-UX § 6k.2 (4.5 S009k)
 
     def is_monitored(self, pid):
         return self.monitor.is_on(pid)
@@ -1436,6 +1498,7 @@ class Registry:
             Hub.drop_clients(plat)
             if self.platforms.get(pid) is plat:
                 self.platforms[pid] = Platform(plat.root, plat.found)
+                self.platforms[pid].warn_source = self.warnings.summary
         return on
 
     def discover(self):
@@ -1481,6 +1544,7 @@ class Registry:
                     plats[pid] = old
                 else:
                     plats[pid] = Platform(root, sorted(set(how)))
+                plats[pid].warn_source = self.warnings.summary
             self.platforms, self._at = plats, time.time()
             return plats
 
@@ -1499,14 +1563,430 @@ class Registry:
 def platform_row(registry, plat, locks=None):
     """The /api/platforms row: an unmonitored project is only {id, name, monitored: false} (nothing read)."""
     if not registry.is_monitored(plat.id):
-        return {"id": plat.id, "name": plat.name, "monitored": False}
-    return dict(plat.summary(locks), monitored=True)
+        return {"id": plat.id, "name": plat.name, "monitored": False}  # its P2 row is in /api/warnings only
+    return dict(plat.summary(locks), monitored=True, warnings=registry.warnings.summary(plat.id, own=True))
 
 
 def platform_rows(registry, plats=None):
     plats = registry.refresh() if plats is None else plats
     locks = _proc_lock_keys()
     return [platform_row(registry, p, locks) for p in sorted(plats.values(), key=lambda p: p.name)]
+
+
+# ---- warnings (OWNER-UX § 6k.2; 4.5 S009k) -------------------------------------------------------------------
+WARN_TTL = 30          # a project's warnings are recomputed at most every 30 s while its files stay the same
+WARN_SLOW_TTL = 60     # `git status` and `knowledge stale` at most once a minute per project
+WARN_SETTINGS = ("LOOP_WARN_TIME_PCT", "LOOP_WARN_TOKENS_PCT")   # per project; the usage level is machine policy
+BUDGET_KEYS = ("LOOP_PROGRAM_TOKEN_BUDGET", "LOOP_PROGRAM_COST_BUDGET", "LOOP_DAY_TOKEN_CAP", "LOOP_DAY_COST_CAP")
+
+
+def warns_mod():
+    return _engine("warns")
+
+
+_WARN_USAGE_MIGRATED = []
+
+
+def warn_usage_pct():
+    """The machine's plan-usage warning level (4.5 S009t): the policy key warn_usage_pct, else 90. The first call
+    of this server also moves a LOOP_WARN_USAGE_PCT of the machine config.env into the policy, once."""
+    try:
+        C = kit_controls()
+    except Exception:  # noqa: BLE001 — no kit controls.py next to the server: the default
+        return warns_mod().USAGE_PCT_DEFAULT
+    if not _WARN_USAGE_MIGRATED:
+        _WARN_USAGE_MIGRATED.append(True)
+        try:
+            line = C.migrate_warn_usage(None)
+            if line:
+                sys.stderr.write("loop web: policy: %s\n" % line)
+        except Exception:  # noqa: BLE001
+            pass
+    return C.warn_usage_pct()
+
+
+class OwnerQueueSeen:
+    """R3's seen marks (OWNER-UX § 6k.2): `$LOOP_WEB_STATE/owner-queue-seen.json` =
+    {"version": 1, "seen": {"<platform id>": {"lines", "hash", "t"}}}; never in a loop. A damaged file = no marks."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def path():
+        return _state_file("owner-queue-seen.json")
+
+    def read(self):
+        try:
+            with open(self.path(), encoding="utf-8") as f:
+                data = json.load(f)
+            seen = data.get("seen") if isinstance(data, dict) else None
+            return {k: v for k, v in (seen or {}).items() if isinstance(v, dict)} if isinstance(seen, dict) else {}
+        except (OSError, ValueError, UnicodeDecodeError):
+            return {}
+
+    def key(self):
+        return _stat_key(self.path())
+
+    def mark(self, pid, lines):
+        with self._lock:
+            seen = self.read()
+            seen[pid] = {"lines": len(lines), "hash": warns_mod().line_hash(lines[-1]) if lines else "",
+                         "t": int(time.time())}
+            os.makedirs(os.path.dirname(self.path()), mode=0o700, exist_ok=True)
+            write_private(self.path(), _json({"version": 1, "seen": seen}) + "\n")
+        return seen[pid]
+
+
+class Warnings:
+    """The warnings of every monitored project, the account and the machine (OWNER-UX § 6k.2): facts gathered
+    read-only from what Loopster records, turned into records by the kit's engine/warns.py. Per-project results
+    are cached by the project's file versions (WARN_TTL); `since` falls back to the first time this server saw a
+    warning (memory only). Nothing is written into any loop."""
+
+    def __init__(self, registry):
+        self.registry = registry
+        self.server = None              # make_server sets it: the hub poller and the token store
+        self.seen = OwnerQueueSeen()
+        self._lock = threading.Lock()
+        self._first = {}                # warning id -> first seen (epoch)
+        self._proj = {}                 # pid -> (key, time, records)
+        self._slow = {}                 # (pid, what) -> (time, value)
+        self._lint = {}                 # path -> ((mtime, size), codes)
+        self._acct = (0, None, None)   # (built at, records, the usage warning level they were built with)
+
+    # ---- facts -------------------------------------------------------------------------------------------
+    def _slow_fact(self, pid, what, fn):
+        t, v = self._slow.get((pid, what), (0, None))
+        if time.time() - t < WARN_SLOW_TTL and (pid, what) in self._slow:
+            return v
+        try:
+            v = fn()
+        except Exception:  # noqa: BLE001 — a fact that cannot be read gives no warning
+            v = None
+        self._slow[(pid, what)] = (time.time(), v)
+        return v
+
+    @staticmethod
+    def _mtime(path):
+        try:
+            return int(os.stat(path).st_mtime)
+        except OSError:
+            return None
+
+    @staticmethod
+    def _values(plat, st):
+        """The project's effective values of the warning settings, the budgets and LOOP_TZ (models.conf, then
+        the controls overlay)."""
+        vals = {}
+        for k in WARN_SETTINGS + BUDGET_KEYS + ("LOOP_TZ",):
+            v = S._conf(plat.loop, k)
+            if v not in (None, ""):
+                vals[k] = v
+        ov = ((st or {}).get("controls") or {}).get("overlay") or {}
+        vals.update({k: v for k, v in ov.items() if k in vals or k in WARN_SETTINGS + BUDGET_KEYS + ("LOOP_TZ",)})
+        return vals
+
+    def _git_dirty(self, plat):
+        r = subprocess.run(["git", "-C", plat.root, "status", "--porcelain", "--untracked-files=normal"],
+                           capture_output=True, text=True, errors="replace", timeout=5, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+        if r.returncode != 0:
+            return None
+        out = []
+        for line in r.stdout.splitlines():
+            p = line[3:].split(" -> ")[-1].strip().strip('"')
+            if p:
+                out.append(p)
+        return out
+
+    @staticmethod
+    def _lines(path):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                return [l.strip() for l in f.read().splitlines() if l.strip()]
+        except OSError:
+            return None
+
+    def _budgets(self, plat, program, vals, now):
+        lm = model.lm
+        p_tok, p_cost = lm.parse_count(vals.get("LOOP_PROGRAM_TOKEN_BUDGET")), lm._num(vals.get("LOOP_PROGRAM_COST_BUDGET"))
+        d_tok, d_cost = lm.parse_count(vals.get("LOOP_DAY_TOKEN_CAP")), lm._num(vals.get("LOOP_DAY_COST_CAP"))
+        out = []
+        if (p_tok or p_cost) and program:   # the same sums as loop_metrics.guard_check
+            mine = [r for r in lm.load_records([os.path.join(plat.loop, "metrics.jsonl")]) if r.get("program") == program]
+            if p_tok:
+                out.append({"key": "LOOP_PROGRAM_TOKEN_BUDGET", "used": sum(lm._tok(r) for r in mine), "limit": p_tok})
+            if p_cost:
+                out.append({"key": "LOOP_PROGRAM_COST_BUDGET", "used": sum(lm._cost(r) for r in mine), "limit": p_cost})
+        if d_tok or d_cost:
+            day = [r for r in lm.load_records(lm.history_files(plat.loop))
+                   if isinstance(r.get("ended"), int) and now - lm.DAY < r["ended"] <= now]
+            if d_tok:
+                out.append({"key": "LOOP_DAY_TOKEN_CAP", "used": sum(lm._tok(r) for r in day), "limit": d_tok})
+            if d_cost:
+                out.append({"key": "LOOP_DAY_COST_CAP", "used": sum(lm._cost(r) for r in day), "limit": d_cost})
+        return out
+
+    def _lint_codes(self, path, ladder):
+        try:
+            s = os.stat(path)
+        except OSError:
+            return None
+        fp = (s.st_mtime_ns, s.st_size)
+        hit = self._lint.get(path)
+        if hit and hit[0] == fp:
+            return hit[1]
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                res = _engine("plan_lint").lint(f.read(), ladder=ladder)
+            codes = [w.get("id") for w in res.get("warnings") or () if str(w.get("id", "")).startswith("W")]
+        except Exception:  # noqa: BLE001
+            codes = None
+        self._lint[path] = (fp, codes)
+        return codes
+
+    def _knowledge(self, plat):
+        k = _engine("knowledge")
+        kn = k.load(plat.root)
+        if kn is None:
+            return None
+        rows = k.stale_rows(plat.root, kn.entries)
+        return {"count": len(rows), "anchors": [r["anchor"] for r in rows]}
+
+    def project_facts(self, plat, now, kit_installed, seen):
+        """(P facts, S facts, R facts) of one monitored project."""
+        L, sd = plat.loop, os.path.join(plat.loop, ".state")
+        active = plat.runner_active()
+        st = plat.status(active, now=now) or {}
+        proj = {"id": plat.id, "name": plat.name}
+        vals = self._values(plat, st)
+        sets = {k: vals[k] for k in WARN_SETTINGS if k in vals}
+        tz = vals.get("LOOP_TZ") or ""
+        archived = bool(st.get("archived")) or not st
+        pending = 0 if archived else st.get("remaining_steps")
+        running = [c for c in (st.get("running") or []) if c.get("id")]
+        hold = S.read_kv(os.path.join(sd, "owner_hold"))
+        qdir = os.path.join(L, "queue")
+        queue = None
+        if os.path.isdir(qdir):
+            queue = [{"slug": n[:-3], "held": False} for n in sorted(os.listdir(qdir)) if n.endswith(".md")]
+            hdir = os.path.join(qdir, "held")
+            if os.path.isdir(hdir):
+                queue += [{"slug": n[:-3], "held": True} for n in sorted(os.listdir(hdir)) if n.endswith(".md")]
+        try:
+            rules = [r for r in _engine("scheduled").read(L).get("rules") or [] if r.get("state") == "pending"]
+        except Exception:  # noqa: BLE001 — no or broken schedule file: no P6
+            rules = None
+        w = S.read_kv(os.path.join(sd, "wait")) if active else None
+        pf = {"project": proj, "monitored": True, "pending": pending, "alive": active,
+              "step": running[0]["id"] if running else None, "wait": (w or {}).get("kind"),
+              "stop_flag": self._mtime(os.path.join(plat.git_dir(), "loop-stop")),
+              "hold": dict(hold, t=self._mtime(os.path.join(sd, "owner_hold"))) if hold is not None else None,
+              "stop_after": self._mtime(os.path.join(sd, "owner_stop_after_program")),
+              "queue": queue, "last_line_t": self._mtime(os.path.join(L, "loop.log")),
+              "autostart": st.get("autostart"), "kit_version": kit_gate(L)[0], "kit_installed": kit_installed,
+              "schedule": rules, "running": bool(running),
+              "dirty": self._slow_fact(plat.id, "git", lambda: self._git_dirty(plat)),
+              "baseline_dirty": self._lines(os.path.join(sd, "baseline.dirty")) if running else None,
+              "budgets": self._budgets(plat, None if archived else st.get("program"), vals, now),
+              "settings": sets, "tz": tz}
+        if pf["queue"] is None:
+            pf.pop("queue")
+        # the step kinds: tags straight from TASKS.md (a step without `est:`/`tok:` gets no S1/S2)
+        steps = {}
+        try:
+            steps = {s["id"]: s for s in S.parse_tasks(os.path.join(L, "TASKS.md"))[1]}
+        except (OSError, ValueError, TypeError):
+            pass
+        lm = model.lm
+        rows = []
+        for c in running:
+            tag = (steps.get(c["id"]) or {}).get("tag") or {}
+            rows.append({"id": c["id"], "attempt": c.get("attempt"), "started": c.get("started"),
+                         "est_secs": lm.parse_duration(tag.get("est")) if tag.get("est") else None,
+                         "est_tokens": lm.parse_tokens(tag.get("tok")) if tag.get("tok") else None,
+                         "tokens": c.get("tokens_so_far"), "rung": c.get("rung"),
+                         "tag_rung": tag.get("rung") or c.get("base_rung"), "fallback": c.get("fallback")})
+        done_tok = done_exp = 0
+        for s in steps.values():
+            tag = s.get("tag") or {}
+            if s.get("done") and tag.get("tok"):
+                row = next((d for d in st.get("done_steps") or [] if d.get("id") == s["id"]), None)
+                if row and row.get("tokens"):
+                    done_tok += row["tokens"]
+                    done_exp += lm.parse_tokens(tag["tok"]) or 0
+        sf = {"project": proj, "settings": sets, "ladder": S.ladder(L), "running": rows,
+              "done": {"tokens": done_tok, "expected": done_exp} if done_exp and not archived else None}
+        # plan and records
+        brief = os.path.join(sd, "brief-stale")
+        btext = None
+        try:
+            with open(brief, encoding="utf-8", errors="replace") as f:
+                btext = f.read(20000)
+        except OSError:
+            pass
+        lint = []
+        ladder = S.ladder(L)
+        progs = [("active", os.path.join(L, "TASKS.md"))] if not archived else []
+        if os.path.isdir(qdir):
+            progs += [(re.sub(r"^\d{8,}-", "", n[:-3]), os.path.join(qdir, n))  # <stamp>-<slug>.md
+                      for n in sorted(os.listdir(qdir)) if n.endswith(".md")]
+        for name, path in progs:
+            codes = self._lint_codes(path, ladder)
+            if codes:
+                lint.append({"program": (st.get("program") or name) if name == "active" else name, "codes": codes})
+        oq = model.owner_queue(L)
+        rf = {"project": proj,
+              "brief_stale": {"text": btext, "t": self._mtime(brief)} if btext is not None else None,
+              "knowledge_stale": self._slow_fact(plat.id, "knowledge", lambda: self._knowledge(plat)),
+              "lint": lint, "owner_queue": {"lines": oq, "seen": seen.get(plat.id)}}
+        return pf, sf, rf
+
+    def account_facts(self, plats, now):
+        facts = {"plan": D.read_plan_usage(), "tz": loop_config.display_tz(warn=False),
+                 "warn_usage_pct": warn_usage_pct()}   # A1/A3: the machine policy's level (4.5 S009t)
+        try:
+            acc = accounts_mod()
+            r = acc.read()
+            facts["accounts"] = [{"label": a["label"], "usage": acc.plan_usage(a["label"], acc.kit_home())}
+                                 for a in r["accounts"] if not a.get("default")]
+            facts["account_errors"] = [str(e) for e in r["errors"]]
+        except Exception:  # noqa: BLE001 — no accounts module or file: no A3
+            pass
+        poller = getattr(self.server, "hub_poller", None)
+        if poller is not None:  # the poller's cache only: never a poll from here
+            try:
+                facts["hosts"] = [{"name": k[0], "error": e.get("error"), "error_at": None, "fails": e.get("fails")}
+                                  for k, e in sorted(dict(poller.cache).items()) if k[1] == "summary"]
+            except Exception:  # noqa: BLE001
+                pass
+        auth = getattr(self.server, "auth", None)
+        if auth is not None and auth.store is not None:
+            try:
+                facts["tokens"] = [{"id": t.get("id"), "label": t.get("label"), "expires": t.get("expires"),
+                                    "revoked": t.get("revoked")} for t in auth.store.list(now)]
+            except Exception:  # noqa: BLE001
+                pass
+        disks = {}
+        for p in plats:
+            try:
+                u = shutil_disk_usage(p.root)
+                dev = os.stat(p.root).st_dev
+            except OSError:
+                continue
+            mn = model.lm._num(S._conf(p.loop, "LOOP_MIN_FREE_MB")) or 2048
+            d = disks.setdefault(dev, {"mount": _mount_of(p.root), "free_mb": u.free // (1 << 20),
+                                       "min_free_mb": mn, "projects": []})
+            d["min_free_mb"] = max(d["min_free_mb"], mn)
+            d["projects"].append(p.name)
+        facts["disks"] = list(disks.values())
+        return facts
+
+    # ---- records -----------------------------------------------------------------------------------------
+    def _since(self, recs, now):
+        with self._lock:
+            for r in recs:
+                first = self._first.setdefault(r["id"], now)
+                if r.get("since") is None:
+                    r["since"] = first
+        return recs
+
+    def project(self, plat, now, kit_installed, seen):
+        key = (plat.tree_version(), "|".join(sorted("%s=%s" % kv for kv in plat.controls_keys().items())),
+               kit_installed, _json(seen.get(plat.id)), _stat_key(os.path.join(plat.loop, ".state", "brief-stale")),
+               _stat_key(os.path.join(plat.loop, "queue")))
+        hit = self._proj.get(plat.id)
+        if hit and hit[0] == key and now - hit[1] < WARN_TTL:
+            return hit[2]
+        W = warns_mod()
+        try:
+            pf, sf, rf = self.project_facts(plat, now, kit_installed, seen)
+            recs = W.project_kinds(pf, now) + W.step_kinds(sf, now) + W.record_kinds(rf, now)
+        except Exception as e:  # noqa: BLE001 — a damaged loop never fails the list
+            sys.stderr.write("loop web: warnings of %s could not be built: %s\n" % (plat.name, type(e).__name__))
+            recs = []
+        self._proj[plat.id] = (key, now, recs)
+        return recs
+
+    def account(self, plats, now):
+        t, recs, lvl = self._acct
+        level = warn_usage_pct()          # a changed machine level rebuilds at once (4.5 S009t)
+        if recs is not None and now - t < WARN_TTL and lvl == level:
+            return recs
+        try:
+            recs = warns_mod().account_kinds(self.account_facts(plats, now), now)
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write("loop web: account warnings could not be built: %s\n" % type(e).__name__)
+            recs = []
+        self._acct = (now, recs, level)
+        return recs
+
+    def build(self, pid=None, principal=None, now=None):
+        """Every warning (or PID's plus the account and machine kinds), ordered, with the read rules of
+        § 6k.2 applied for PRINCIPAL (None = no token)."""
+        now = int(time.time()) if now is None else int(now)
+        W = warns_mod()
+        reg = self.registry
+        allp = reg.refresh()
+        off = reg.monitor.off()
+        mon = {k: p for k, p in allp.items() if k not in off}
+        if pid is not None:
+            if pid not in allp:
+                raise NotFound("unknown platform")
+            if pid in off:
+                return self._since(W.unmonitored({pid: off[pid]}, {pid: allp[pid].name}, now), now)
+        names = {k: p.name for k, p in allp.items()}
+        recs = list(self.account(list(mon.values()), now))
+        recs += W.unmonitored({k: v for k, v in off.items() if k in allp and (pid is None or k == pid)}, names, now)
+        kit_installed = dump_kit_version()
+        seen = self.seen.read()
+        for k, p in sorted(mon.items()):
+            if pid is None or k == pid:
+                recs += self.project(p, now, kit_installed, seen)
+        recs = [dict(r) for r in self._since(recs, now)]
+        return W.order(visible(recs, principal), selected=pid)
+
+    def summary(self, pid=None, principal=None, own=False):
+        """{"warn", "info", "sig"}; OWN: only the rows of project PID (the /api/platforms row)."""
+        try:
+            recs = self.build(pid, principal)
+            if own:
+                recs = [r for r in recs if (r.get("project") or {}).get("id") == pid]
+            return warns_mod().summary(recs)
+        except NotFound:
+            raise
+        except Exception:  # noqa: BLE001
+            return {"warn": 0, "info": 0, "sig": ""}
+
+
+def visible(recs, principal):
+    """§ 6k.2 read rules: A3 rows only with sessions.view, A4 only with hub.view, A5 only for the admin."""
+    def ok(r):
+        k = r.get("kind")
+        if k == "A3":
+            return principal is not None and principal.holds("sessions.view")
+        if k == "A4":
+            return principal is not None and principal.holds("hub.view")
+        if k == "A5":
+            return principal is not None and principal.admin
+        return True
+    return [r for r in recs if ok(r)]
+
+
+def shutil_disk_usage(path):
+    import shutil
+    return shutil.disk_usage(path)
+
+
+def _mount_of(path):
+    p = os.path.realpath(path)
+    while not os.path.ismount(p):
+        parent = os.path.dirname(p)
+        if parent == p:
+            break
+        p = parent
+    return p
 
 
 def write_token(path, token):
@@ -2314,7 +2794,7 @@ class Handler(BaseHTTPRequestHandler):
             raise field_error("set must be a non-empty object", "set")
         C = kit_controls()
         for k, v in changes.items():
-            if k not in ("max_active_workers", "priority", "plan_guard", "remote_control", "channel"):
+            if k not in C.POLICY_KEYS:
                 raise field_error("unknown policy key %s" % str(k)[:40], "set")
         text = json.dumps(changes)
         if len(text) > CTL_VALUE_MAX * 8:
@@ -3046,6 +3526,8 @@ class Handler(BaseHTTPRequestHandler):
             if route is None:
                 return self.error(404, "not found")
             if ROUTE_PERMS.get("GET " + path) not in ("none", "outside"):
+                if path in WORK_ROUTES and self.given_token() is None:
+                    return self.deny(403, "the work view needs the write token")
                 if not self.authenticate() or \
                         not self.authorize("GET", path, {k: v[0] for k, v in q.items() if v}):
                     return
@@ -3106,10 +3588,13 @@ class Handler(BaseHTTPRequestHandler):
     def api_config(self, q):
         """Machine display settings for the page (GENERALIZE § 2.5): the display zone, the Loopster version
         shown next to the page title, the account-wide plan usage (OWNER-UX § 6c.2 A: the logo of pages without
-        a snapshot) and whether the server is read-only (§ 6c.2 D: the monitoring switch hides); nothing secret."""
+        a snapshot) with its Usage rows (OWNER-UX § 1) and whether the server is read-only (§ 6c.2 D: the
+        monitoring switch hides); nothing secret."""
+        plan = D.read_plan_usage()
         self.send_json({"display_tz": loop_config.display_tz(warn=False),
                         "hub": getattr(self.server, "hub_poller", None) is not None,
-                        "version": dump_kit_version(), "plan": D.read_plan_usage(),
+                        "version": dump_kit_version(), "plan": plan, "usage": D.usage_view(plan),
+                        "warn_usage_pct": warn_usage_pct(),
                         "read_only": getattr(self.server, "auth", None) is None})
 
     def api_snapshot(self, q):
@@ -3192,6 +3677,27 @@ class Handler(BaseHTTPRequestHandler):
     def api_problems(self, q):
         self.send_json(self.platform(q).problems())
 
+    def api_warnings(self, q):
+        """GET /api/warnings[?p=<id>] (OWNER-UX § 6k.2): every monitored project's warnings, a P2 row per
+        unmonitored one and the account and machine kinds; `p` narrows to that project plus the account and
+        machine kinds (an unmonitored `p`: only its P2 row, nothing of its loop read)."""
+        pid = one(q, "p")
+        recs = self.server.registry.warnings.build(pid, self.optional_principal())
+        s = warns_mod().summary(recs)
+        self.send_json({"version": 1, "generated": int(time.time()), "counts": {"warn": s["warn"], "info": s["info"]},
+                        "sig": s["sig"], "warnings": recs})
+
+    def api_owner_queue_seen(self, data):
+        """POST /api/owner-queue/seen {p} (OWNER-UX § 6k.2, permission queue.seen): mark every current
+        owner-queue line of the project seen (R3); the mark lives in the web state directory, never in a loop."""
+        pid = data.get("p")
+        if not isinstance(pid, str):
+            raise field_error("missing p", "p")
+        plat = self.server.registry.get(pid)
+        lines = model.owner_queue(plat.loop)[-200:]
+        mark = self.server.registry.warnings.seen.mark(pid, lines)
+        self.send_json({"ok": True, "p": pid, "seen": mark})
+
     def api_deps(self, q):
         plat = self.platform(q)
         program = one(q, "program")
@@ -3228,6 +3734,148 @@ class Handler(BaseHTTPRequestHandler):
         if not program or not re.match(r"^(a|q|active):[A-Za-z0-9._-]{1,200}$", program):
             raise BadRequest("bad program")
         self.send_json(plat.step(program, step))
+
+    # ---- Step work view (OWNER-UX § 6f, 4.5 S008): token-only routes (view.work), credentials masked ----------
+    def work_target(self, q):
+        """(platform, program row of the tree, step id) of a Work view request; the program key must name a
+        program of the tree (its slug, never the request, names the activity folder)."""
+        plat = self.platform(q)
+        program, step = one(q, "program"), one(q, "step")
+        if not step or not STEP_RE.match(step):
+            raise BadRequest("bad step")
+        if not program or not re.match(r"^(a|q|active):[A-Za-z0-9._-]{1,200}$", program):
+            raise BadRequest("bad program")
+        _, tree, _ = plat.tree()
+        prog = next((p for p in tree["programs"] if p["key"] == program), None)
+        if prog is None:
+            raise NotFound("unknown program")
+        return plat, prog, step
+
+    def work_secrets(self):
+        """Exact strings masked in every Work view answer: the server's write token and the token of the request."""
+        auth = getattr(self.server, "auth", None)
+        return tuple(s for s in (getattr(auth, "_token", None), self.given_token()) if isinstance(s, str) and s)
+
+    def api_activity(self, q):
+        """GET /api/activity?p=&program=&step=[&attempt=][&since=][&limit=] (view.work): one attempt's events (the
+        running one, else the latest), from index `since` (the live feed polls with the answer's `next`), and the
+        step's attempts. engine/activity.py events; every string masked."""
+        plat, prog, step = self.work_target(q)
+        act = activity_mod()
+
+        def num(name, lo, hi, default):
+            v = one(q, name)
+            if v is None or v == "":
+                return default
+            if not re.match(r"^[0-9]{1,9}$", v) or not lo <= int(v) <= hi:
+                raise BadRequest("bad " + name)
+            return int(v)
+        attempt = num("attempt", 1, 9999, None)
+        since = num("since", 0, 10 ** 9, 0)
+        limit = num("limit", 1, act.LIMIT_MAX, act.LIMIT_DEFAULT)
+        try:
+            out = act.events(plat.loop, prog.get("slug") or "", step, attempt, since, limit,
+                             secrets=self.work_secrets())
+        except ValueError as e:
+            raise BadRequest(str(e))
+        out.update({"program": prog["key"], "slug": prog.get("slug")})
+        self.send_json(out)
+
+    # ---- Live screen (OWNER-UX § 6f.2, 4.5 S009e): token-only routes (view.live), only with LOOP_LIVE_VIEW=on --------
+    def live_gate(self, q):
+        """The platform of a Live screen request; NotFound (404) unless its LOOP_LIVE_VIEW is `on` (models.conf, then
+        the controls overlay), before anything of its activity is read."""
+        plat = self.platform(q)
+        if not plat.live_view():
+            raise NotFound("the live screen is off (LOOP_LIVE_VIEW)")
+        return plat
+
+    def live_num(self, q, name, lo, hi, default):
+        v = one(q, name)
+        if v is None or v == "":
+            return default
+        if not re.match(r"^[0-9]{1,9}$", v) or not lo <= int(v) <= hi:
+            raise BadRequest("bad " + name)
+        return int(v)
+
+    def api_live(self, q):
+        """GET /api/live?p=&program=&step=[&attempt=][&since=][&limit=] (view.live): one attempt's events (the running
+        one, else the latest) from `since`, a provisional `partial` event last (`next` points at it), the running
+        call with its start time and the tail of the detached job it started or waits on (engine/activity.py live)."""
+        self.live_gate(q)
+        plat, prog, step = self.work_target(q)
+        act = activity_mod()
+        attempt = self.live_num(q, "attempt", 1, 9999, None)
+        since = self.live_num(q, "since", 0, 10 ** 9, 0)
+        limit = self.live_num(q, "limit", 1, act.LIMIT_MAX, act.LIMIT_DEFAULT)
+        try:
+            out = act.live(plat.loop, prog.get("slug") or "", step, attempt, since, limit, secrets=self.work_secrets())
+        except ValueError as e:
+            raise BadRequest(str(e))
+        out.update({"program": prog["key"], "slug": prog.get("slug")})
+        self.send_json(out)
+
+    def api_live_history(self, q):
+        """GET /api/live-history?p=&program=&step=[&from=][&limit=] (view.live): the step's whole session history,
+        every attempt in order, paged from the start (`from` = the answer's `next`); each attempt with rung, model,
+        outcome and why it ended (the step report's attempts, OWNER-UX § 6f.1)."""
+        self.live_gate(q)
+        plat, prog, step = self.work_target(q)
+        act, slug = activity_mod(), prog.get("slug") or ""
+        start = self.live_num(q, "from", 0, 10 ** 9, 0)
+        limit = self.live_num(q, "limit", 1, act.LIMIT_MAX, act.LIMIT_DEFAULT)
+        ends = {}
+        try:
+            r = step_report_mod().report(plat.loop, slug, step, secrets=self.work_secrets(),
+                                         arch=plat.archive_of(prog["key"]))
+            atts = r.get("attempts") or []
+            for k, a in enumerate(atts):
+                why = atts[k + 1].get("why") if k + 1 < len(atts) else ""
+                ends[a.get("attempt")] = {"outcome": a.get("outcome") or "", "why": why or ""}
+        except Exception:  # noqa: BLE001 — no report (no metrics yet): the attempts still show, outcome from the stream
+            ends = {}
+        try:
+            out = act.history(plat.loop, slug, step, start, limit, secrets=self.work_secrets(), ends=ends)
+        except ValueError as e:
+            raise BadRequest(str(e))
+        out.update({"program": prog["key"], "slug": slug})
+        self.send_json(out)
+
+    def api_live_follow(self, q):
+        """GET /api/live-follow?p= (view.live): what follow mode shows now: the running steps, or between steps the
+        next step (or next program) and what the runner waits for (engine/activity.py follow)."""
+        plat = self.live_gate(q)
+        self.send_json(dict(activity_mod().follow(plat.loop, plat.runner_active()), project=plat.id))
+
+    def api_step_reports(self, q):
+        """GET /api/step-reports?p= (OWNER-UX § 6f.1, no token): the Finished steps table's "How it went" cell of
+        every finished step, keyed by step key: verdict, its text, the top reason, the marks and the first
+        reasons (sentences only, never a command)."""
+        plat = self.platform(q)
+        self.send_json({"version": 1, "reports": plat.step_reports()})
+
+    def api_step_report(self, q):
+        """GET /api/step-report?p=&program=&step= (OWNER-UX § 6f.1): one step's whole report. Without a token
+        that holds view.work the longest calls and the repeated commands are left out (`locked`); verdict,
+        reasons, kinds and minutes always show."""
+        plat, prog, step = self.work_target(q)
+        who = self.optional_principal()
+        unlocked = who is not None and who.holds("view.work") and who.in_scope("view.work", plat.id)[0]
+        SR = step_report_mod()
+        r = SR.report(plat.loop, prog.get("slug") or "", step, secrets=self.work_secrets(),
+                      arch=plat.archive_of(prog["key"]))
+        r = dict(r, locked=False) if unlocked else SR.locked(r)
+        r.update({"program": prog["key"], "slug": prog.get("slug")})
+        self.send_json(r)
+
+    def api_diff(self, q):
+        """GET /api/diff?p=&program=&step= (view.work): the per-file diffs of the step's commits (those the Step
+        dialog lists), masked, each file and the whole answer capped (engine/activity.py diffs)."""
+        plat, prog, step = self.work_target(q)
+        commits = plat.step(prog["key"], step)["commits"]
+        out = activity_mod().diffs(plat.root, commits, secrets=self.work_secrets())
+        out.update({"program": prog["key"], "step": step})
+        self.send_json(out)
 
     # ---- chart series (CHARTS § 5) -----------------------------------------------------------------------
     def send_answer(self, version, args, body):
@@ -3688,7 +4336,7 @@ def old_kit_view(plat):
 
 ROUTES = {"/api/notify": Handler.api_notify, "/api/platforms": Handler.api_platforms, "/api/config": Handler.api_config, "/api/snapshot": Handler.api_snapshot,
           "/api/tree": Handler.api_tree, "/api/log": Handler.api_log, "/api/step": Handler.api_step,
-          "/api/problems": Handler.api_problems, "/api/deps": Handler.api_deps, "/api/brief": Handler.api_brief,
+          "/api/problems": Handler.api_problems, "/api/warnings": Handler.api_warnings, "/api/deps": Handler.api_deps, "/api/brief": Handler.api_brief,
           "/events": Handler.events, "/api/controls": Handler.api_controls, "/api/policy": Handler.api_policy,
           "/api/series": Handler.api_series, "/api/series/projects": Handler.api_series_projects,
           "/api/timeline": Handler.api_timeline, "/api/undo-plan": Handler.api_undo_plan,
@@ -3700,7 +4348,11 @@ ROUTES = {"/api/notify": Handler.api_notify, "/api/platforms": Handler.api_platf
           "/api/schedule": Handler.api_schedule, "/api/channels": Handler.api_channels,
           "/api/channel/poll": Handler.api_channel_poll, "/api/chat": Handler.api_chat,
           "/api/tokens": Handler.api_tokens, "/api/token/me": Handler.api_token_me,
-          "/api/permissions": Handler.api_permissions}
+          "/api/permissions": Handler.api_permissions,
+          "/api/activity": Handler.api_activity, "/api/diff": Handler.api_diff,
+          "/api/step-reports": Handler.api_step_reports, "/api/step-report": Handler.api_step_report,
+          "/api/live": Handler.api_live, "/api/live-history": Handler.api_live_history,
+          "/api/live-follow": Handler.api_live_follow}
 # POST routes (CONTROLS § 6.6.1); POST_NO_TOKEN routes skip only the X-Loop-Token check (§ 9: what-if)
 POST_ROUTES = {"/api/token/rotate": Handler.api_token_rotate, "/api/control": Handler.api_control,
                "/api/action": Handler.api_action, "/api/policy": Handler.api_policy_post,
@@ -3708,12 +4360,16 @@ POST_ROUTES = {"/api/token/rotate": Handler.api_token_rotate, "/api/control": Ha
                "/api/draft/check": Handler.api_draft_check, "/api/draft/submit": Handler.api_draft_submit,
                "/api/cloud": Handler.api_cloud_post, "/api/hub/action": Handler.api_hub_action,
                "/api/chat": Handler.api_chat_post, "/api/tokens": Handler.api_tokens_post,
-               "/api/monitor": Handler.api_monitor}
+               "/api/monitor": Handler.api_monitor, "/api/owner-queue/seen": Handler.api_owner_queue_seen}
 POST_NO_TOKEN = frozenset({"/api/whatif", "/api/draft/check"})
+# OWNER-UX § 6f (4.5 S008): the Work view routes answer a request without any token with 403 (nothing streamed)
+# § 6f.2 (4.5 S009e): so do the Live screen routes (view.live), and they answer 404 while LOOP_LIVE_VIEW is off
+WORK_ROUTES = frozenset({"/api/activity", "/api/diff", "/api/live", "/api/live-history", "/api/live-follow"})
 DRAFT_ROUTES = frozenset({"/api/draft", "/api/draft/check", "/api/draft/submit"})
 # OWNER-UX § 6c.2 D: routes whose `p` is not a project of this server's monitoring (the switch itself; the hub's
 # remote ids, while its local platform goes through Registry.get)
-MONITOR_FREE = frozenset({"/api/monitor", "/api/hub/action", "/api/hub/platform"})
+MONITOR_FREE = frozenset({"/api/monitor", "/api/hub/action", "/api/hub/platform",
+                          "/api/warnings"})  # § 6k.2: an unmonitored `p` gives its P2 row, nothing read
 HUB_ACTION_ROUTE = "/api/hub/action"  # FEATURES § 12.7: body up to DRAFT_POST_MAX (a draft can ride in it)
 # Claude Code http hooks (FEATURES § 12.3): own checks (loopback peer, account secret), no write token or Origin
 HOOK_ROUTE = "/api/hooks/event"
@@ -3728,18 +4384,23 @@ ROUTE_PERMS = {
     "GET /api/timeline": "none", "GET /api/notify": "none", "GET /api/controls": "none", "GET /api/policy": "none",
     "GET /api/schedule": "none", "GET /api/undo-plan": "none", "GET /events": "none", "GET /api/drafts": "none",
     "GET /api/draft": "none", "GET /api/draft/base": "none", "GET /api/templates": "none",
-    "GET /api/template": "none", "GET /api/permissions": "none", "GET /api/problems": "none", "GET /api/deps": "none", "GET /api/brief": "none",
+    "GET /api/template": "none", "GET /api/permissions": "none", "GET /api/problems": "none", "GET /api/warnings": "none", "GET /api/deps": "none", "GET /api/brief": "none",
     "GET /api/hub/hosts": "none", "GET /api/hub/platform": "none",  # accounts/sessions parts: sessions.view
     "GET /api/accounts": "sessions.view", "GET /api/sessions": "sessions.view",
     "GET /api/sessions/events": "sessions.view", "GET /api/cloud": "sessions.view",
     "GET /api/chat": "chat.view", "GET /api/channels": "chat.channel",
     "GET /api/tokens": "admin.tokens", "GET /api/token/me": "any",
+    "GET /api/activity": "view.work", "GET /api/diff": "view.work",  # OWNER-UX § 6f: no token → 403
+    "GET /api/live": "view.live", "GET /api/live-history": "view.live",  # § 6f.2: no token → 403, off → 404
+    "GET /api/live-follow": "view.live",
+    "GET /api/step-reports": "none", "GET /api/step-report": "none",  # § 6f.1: commands only with view.work
     "GET /api/channel/poll": "outside", "POST /api/channel/reply": "outside", "POST /api/hooks/event": "outside",
     "POST /api/whatif": "none", "POST /api/draft/check": "none",
     "POST /api/action": "by action", "POST /api/control": "by op", "POST /api/policy": "by set",
     "POST /api/draft": "editor.drafts", "POST /api/draft/submit": "by target", "POST /api/cloud": "by action",
     "POST /api/chat": "by target", "POST /api/hub/action": "by verb", "POST /api/token/rotate": "admin.rotate",
     "POST /api/tokens": "admin.tokens", "POST /api/monitor": "view.monitor",
+    "POST /api/owner-queue/seen": "queue.seen",  # OWNER-UX § 6k.2 R3
 }
 
 
@@ -3845,6 +4506,7 @@ def make_server(port=DEFAULT_PORT, roots=None, token=None, token_path=None, read
     httpd.auth = None if read_only or not token else Auth(token, token_path, clock,
                                                           store=tokens_mod().Store(tokens_path))
     httpd.registry = Registry(roots)
+    httpd.registry.warnings.server = httpd
     httpd.registry.refresh(force=True)
     httpd.hub = Hub(httpd.registry)
     httpd.hook_events = hookevents_mod().EventStore()  # live session events, memory only (FEATURES § 12.3)
@@ -3883,6 +4545,14 @@ def channels_mod():
 
 def chat_mod():
     return _engine("chat")
+
+
+def activity_mod():
+    return _engine("activity")
+
+
+def step_report_mod():
+    return _engine("step_report")
 
 
 def cloud_mod():

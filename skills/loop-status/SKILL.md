@@ -1,6 +1,6 @@
 ---
 name: loop-status
-description: Show the autonomous loop's progress for this repository's loop, in two views, each once or after every step in THIS session only. Short view ("steps status", "steps watch"): steps finished, the running step, the remaining steps. Detailed view ("loop status", "/loop-status", "watch the loop", "/loop-status watch", "update me after every step"): the full status table (steps done and %, actual vs expected time, pace, tokens, % per model · effort, current step, remaining steps). Stop with "steps stop", "stop loop updates" or "/loop-status stop". Also the browser dashboard of every loop on this machine ("loop web", "loop web token", "loop web --read-only", "loop web stop", "loop web status") and loop controls ("loop controls": show or change a loop's settings, pause, resume, kill, queue) and scoped web tokens ("create a token for …", "list tokens", "revoke token …"). Not for loop worker sessions.
+description: Show the autonomous loop's progress for this repository's loop, in two views, each once or after every step in THIS session only. Short view ("steps status", "steps watch"): steps finished, the running step, the remaining steps. Detailed view ("loop status", "/loop-status", "watch the loop", "/loop-status watch", "update me after every step"): the full status table (steps done and %, actual vs expected time, pace, tokens, % per model · effort, current step, remaining steps). Stop with "steps stop", "stop loop updates" or "/loop-status stop". Also the browser dashboard of every loop on this machine ("loop web", "loop web token", "loop web --read-only", "loop web stop", "loop web status") and loop controls ("loop controls": show or change a loop's settings, pause, resume, kill, queue) and scoped web tokens ("create a token for …", "list tokens", "revoke token …"); and how a finished step went ("why was S003 late", "why did S005 retry", "how did S011 go"). Not for loop worker sessions.
 ---
 
 # Loop status (opt-in)
@@ -21,6 +21,7 @@ Two views, both only on command:
 | `loop web --read-only` | start it with no write route and no token |
 | `loop web token` | print the token URL of the running server again |
 | `loop web stop` / `loop web status` | stop it / say whether it runs |
+| "why was S003 late", "why did S005 retry", "how did S011 go" (`/loop-status report S011`) | that step's "How it went" report (§ How a step went, below) |
 | `loop controls`, or a request to change how a loop runs (pause, model ceiling, budget, queue …) | show or change this repository's loop controls (below) |
 | `create a token for …`, `list tokens`, `revoke token …` | scoped tokens for the web dashboard (§ Tokens, below) |
 
@@ -40,6 +41,7 @@ Every `loop/` holds both script sets (`.sh` and `.ps1`). Commands below are writ
 |---|---|---|
 | Short view | `python3 "$LOOP/status.py" --steps` or `$LOOP/start.sh --steps` | `py -3 "$LOOP/status.py" --steps` or `pwsh -NoProfile -File "$LOOP/start.ps1" -Steps` |
 | Detailed table | `python3 "$LOOP/status.py"` (`--program <slug>`, `--all-steps`, `--json`) or `$LOOP/start.sh --table` | `py -3 "$LOOP/status.py"` (same options) or `pwsh -NoProfile -File "$LOOP/start.ps1" -Table` |
+| How a step went (kit 4.5) | `python3 "$LOOP/status.py" --report <id>` (`--program <slug>`, `--json`) | `py -3 "$LOOP/status.py" --report <id>` (same options) |
 | Status (runner, stop flag, waits, deferred, owner queue) | `$LOOP/start.sh --status` | `pwsh -NoProfile -File "$LOOP/start.ps1" -Status` |
 | Stop after the current step | `<repo>/loop/start.sh --stop` | `pwsh -NoProfile -File <repo>/loop/start.ps1 -Stop` |
 | Resume | `<repo>/loop/start.sh` | `pwsh -NoProfile -File <repo>/loop/start.ps1` |
@@ -143,6 +145,21 @@ Scoped tokens let someone else use the web dashboard with only some permissions 
 2. Post its Markdown output as it is: tables, notes and all. Its first line is the report header with the compact Loopster text logo (`` `}=(o)={ LOOPSTER` **status · <program>** ``): keep it as the first line. Do not round, re-compute or drop rows. Add nothing in front except, when relevant, one line naming the last finished step and its commit subject (`git -C <repo> log -1 --format=%s --grep='\[<step id>\]'`).
 3. End with `Next: <step id> — <what it does>` (the first unchecked step of `$LOOP/TASKS.md`, its text shortened), or `No further updates` when the runner has stopped with nothing left.
 
+## How a step went (kit 4.5)
+
+Every finished step has a "How it went" report, built from the loop's own records (metrics, the runner log, the kept session streams, PROGRESS, the owner queue); nothing is guessed and no model is asked. Use it to answer "why was S003 late", "why did S005 retry", "how did S011 go", "what slowed S007 down".
+
+1. Find the loop ("Find the loop"). Run `python3 "$LOOP/status.py" --report <id>` (an archived program: `--program <slug>`; `--json` for the raw report). Exit 1 = no such step in that program: say so, and name the program you looked in.
+2. `--report` unknown (kit older than 4.5: `grep -q -- '--report' "$LOOP/status.py"` fails): say the report needs kit 4.5 and answer from the Done steps row and the step's PROGRESS entries instead.
+3. Answer the question asked from the report, in a few sentences, with its own figures; do not re-compute them:
+   - first line: the verdict (`early`, `on time` within 25 % of the expected time, `late ×n`, or `no estimate`) with actual and expected minutes;
+   - "late" or "how did it go": the `Why:` lines, biggest first (each says how many minutes it cost); `Where the time went` (thinking against tool time by kind) and `Repeated commands` when they explain it;
+   - "retry", "escalate", "upgrade": the `Attempts:` lines (each attempt's rung, outcome, minutes, why it ended and what changed for the next one);
+   - waits (usage limit, environment fault) are under `Not counted as work`: say they did not count against the step;
+   - `Good to know` (decisions Claude took, owner-queue lines, skipped suites, leftovers) when the user should act on it.
+4. Say what the report cannot know: a `Note:` line (for example no session stream kept) means the reasons come from the metrics, the log and PROGRESS only.
+5. Never paste the report's command lines into a file, commit or memory.
+
 ## Watch
 
 1. One watch per repository per session. A detailed watch is already on: say so. A steps watch is on: stop it (TaskStop), then go on, and say the view changed.
@@ -170,7 +187,7 @@ Sections, in this order:
 - **Build** (only when the build has more than one program): the archived programs sharing the active slug's prefix (up to its first `-`), the active program and every queued program; programs and steps done, expected and projected time and tokens left, projected finish, one row per program. `--build <prefix>` picks other archived programs, `--build ''` none. Steps inserted at run time make the totals grow.
 - **Done**: steps done and % by steps, % by expected time, actual vs expected time, pace, tokens vs expected, cost-eq., retries · escalations · Fable fallbacks, usage-limit waits, environment-fault waits, deferred steps, stop flag, autostart, owner queue, and a current wait or interrupted step.
 - **Done by model · effort**: every rung of the platform's ladder (zero rows too): attempts, steps done, time, tokens, cost-eq.
-- **Done steps**: one row per done or deferred step, the last 15; `--all-steps` prints every row.
+- **Done steps**: one row per done or deferred step, the last 15; `--all-steps` prints every row. Its last column, **How it went** (kit 4.5), gives the verdict against the expected time and the top reason, cut to fit; `--report <id>` prints the whole report. `--json` carries each row's `how` (that cell's data) and `report` (the whole report).
 - **Current step**: topic, title, rung and attempt, elapsed vs expected time, tokens so far vs expected, rungs tried, models, projected time, tokens and end.
 - **Remaining**: steps left, expected and projected time and tokens (also as % of the whole program), projected finish, the next steps.
 - **Remaining by model · effort**: every ladder rung. It counts the current step in full; the Remaining totals count only its rest.

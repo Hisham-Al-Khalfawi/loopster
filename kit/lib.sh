@@ -448,6 +448,12 @@ archive_active_program() {
       git -C "$REPO_ROOT" add -- "$rel_dest/metrics.jsonl" 2>/dev/null || true
     fi
   fi
+  # Kit 4.5 (OWNER-UX § 6f): a small summary per kept attempt stream travels with it; the raw streams stay local.
+  if command -v python3 >/dev/null 2>&1 && [ -f "$LOOP_DIR/engine/activity.py" ] && [ -d "$STATE_DIR/activity/$slug" ]; then
+    if [ "$(python3 -B "$LOOP_DIR/engine/activity.py" archive --loop "$LOOP_DIR" --program "$slug" --dest "$dest" 2>/dev/null)" = "1" ]; then
+      git -C "$REPO_ROOT" add -- "$rel_dest/activity.json" 2>/dev/null || true
+    fi
+  fi
   if git -C "$REPO_ROOT" commit -q -m "$msg" -- \
     "loop/TASKS.md" "loop/PROGRESS.md" "$rel_dest" ${bpath[@]+"${bpath[@]}"} 2>/dev/null \
     || git -C "$REPO_ROOT" commit -q -m "$msg" -- "loop/TASKS.md" "$rel_dest" ${bpath[@]+"${bpath[@]}"}; then

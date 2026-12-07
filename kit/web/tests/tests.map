@@ -16,6 +16,10 @@
 kit/web/tests/run.py            test_run_tool
 kit/web/tests/tests.map         test_run_tool
 kit/web/tests/*.mjs             -
+kit/web/tests/nesting_cases.json test_nesting
+kit/web/tests/worktime_cases.json test_worktime
+kit/web/tests/stepstate_cases.json test_stepstate
+kit/web/tests/activity_stream.jsonl test_activity
 kit/web/tests/*                 all
 
 # Shared by nearly every module
@@ -38,11 +42,12 @@ kit/engine/plan_lint.py         @inst,test_plan_lint,test_templates
 kit/engine/plan_review.py       @inst
 
 # Installed, read by their own tests
-kit/run_loop.sh                 test_agents,test_controls,test_live,test_loop_os,test_loop_web_win,test_sandbox,test_series_api,test_server,test_t3_integration
-kit/dashboard.py                test_agent_views,test_dashboard_term,test_problems_cli,test_limit_time,test_loop_kit_cli,test_parallel_views,test_server,test_status_controls,test_verify_runner,test_verify_totals,test_scheduled,test_brief_views
-kit/loop_metrics.py             test_agents,test_parallel_views,test_verify_runner,test_verify_totals,test_readwork,test_rw_views
+kit/run_loop.sh                 test_attempt_end,test_agents,test_controls,test_live,test_loop_os,test_loop_web_win,test_sandbox,test_series_api,test_server,test_t3_integration
+kit/dashboard.py                test_agent_views,test_dashboard_term,test_warnings_cli,test_problems_cli,test_limit_time,test_loop_kit_cli,test_parallel_views,test_server,test_status_controls,test_verify_runner,test_verify_totals,test_scheduled,test_brief_views
+kit/loop_metrics.py             test_attempt_end,test_agents,test_parallel_views,test_verify_runner,test_verify_totals,test_readwork,test_rw_views
 kit/autostart.sh                test_controls_api,test_loop_os
-kit/PROMPT.md                   test_agents,test_sandbox,test_verify
+kit/PROGRESS.template.md        test_attempt_end
+kit/PROMPT.md                   test_attempt_end,test_agents,test_sandbox,test_verify
 kit/VERIFY_PROMPT.md            test_sandbox,test_verify
 kit/statusline.py               test_dashboard_term,test_accounts
 kit/detach.sh                   -
@@ -57,6 +62,12 @@ kit/engine/notify.py            test_notify,test_notify_web,test_loop_kit_cli
 kit/engine/sandbox.py           test_sandbox,test_loop_kit_cli
 kit/engine/container/*          test_sandbox
 kit/engine/schedule.py          test_schedule,test_deps
+kit/engine/nesting.py           test_nesting,test_model,test_server,test_worktime
+kit/engine/worktime.py          test_worktime,test_model,test_server
+kit/engine/stepstate.py         test_stepstate
+kit/engine/activity.py          test_activity,test_step_report,test_live_screen
+kit/engine/step_report.py       test_step_report,test_step_report_web,test_status_report
+kit/engine/warns.py             test_warnings,test_warnings_api,test_warnings_cli
 kit/engine/deps.py              test_deps,test_schedule,test_problems_cli,test_problems_web
 kit/engine/connectivity.py      test_connectivity
 kit/engine/blocked.py           test_blocked
@@ -81,12 +92,12 @@ kit/engine/channels.py          test_channel,test_chat,test_win_acl
 kit/engine/channel/*            test_channel
 kit/engine/scheduled.py         test_scheduled,test_scheduler,test_loop_kit_cli,test_schedule_api,test_win_acl,test_t3_integration
 kit/engine/scheduler.py         test_scheduler,test_loop_kit_cli,test_win_acl,test_t3_integration
-kit/engine/permissions.py       test_monitor,test_permissions,test_tokens,test_doctor,test_token_auth,test_token_cli,test_t4_integration,test_problems_web
+kit/engine/permissions.py       test_monitor,test_permissions,test_tokens,test_doctor,test_token_auth,test_token_cli,test_t4_integration,test_problems_web,test_warnings_api
 kit/engine/tokens.py            test_tokens,test_doctor,test_token_auth,test_token_cli,test_t4_integration
 kit/engine/*                    @inst
 
 # The web page
-kit/web/model.py                @inst,test_agent_views,test_aggregates,test_chart_series,test_logs,test_model,test_parallel_views,test_series,test_timeline,test_verify_runner,test_verify_totals,test_status_controls,test_server,test_scheduled,test_problems_web,test_brief_views,test_rw_views
+kit/web/model.py                @inst,test_worktime,test_agent_views,test_aggregates,test_chart_series,test_logs,test_model,test_parallel_views,test_series,test_timeline,test_verify_runner,test_verify_totals,test_status_controls,test_server,test_scheduled,test_problems_web,test_brief_views,test_rw_views
 kit/web/hub.js                  test_hub_page
 kit/web/hub.html                test_hub_page,test_sessions_web
 kit/web/sessions.js             test_sessions_web,test_cloud
@@ -100,7 +111,11 @@ kit/web/view.js                 test_server
 kit/web/explain.js              test_server
 kit/web/cardlog.js              test_server
 kit/web/filters.js              test_server
+kit/web/nest.js                 test_server
+kit/web/worktime.js             test_server
+kit/web/stepstate.js            test_server
 kit/web/panel.js                test_server
+kit/web/live.js                 test_server,test_live_screen
 kit/web/monitor.js              test_server
 kit/web/brand.js                test_server
 kit/web/brand/*                 test_server
@@ -119,7 +134,7 @@ kit/agents.conf.example         test_agents_custom
 kit/config.env.example          test_config
 
 # Windows
-kit/win/run_loop.ps1            test_agents,test_loop_web_win,test_t3_integration
+kit/win/run_loop.ps1            test_attempt_end,test_agents,test_loop_web_win,test_t3_integration
 kit/win/start.ps1               test_loop_kit_cli,test_loop_os,test_sandbox
 kit/win/new_program.ps1         test_controls_win
 kit/win/autostart.ps1           test_loop_os
@@ -138,6 +153,7 @@ tools/screenshots/README.md     test_sandbox
 tools/*                         -
 docs/*                          -
 loop/*                          -
+skills/loop-status/*            test_status_report
 skills/*                        -
 claude-md/*                     -
 .github/*                       -

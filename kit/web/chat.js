@@ -170,7 +170,7 @@
     var h = hint(kindOf(P.target), d, running() && !!(cur && cur.default)); // the default note = the next or running step
     if (h) box.appendChild(el("p", "muted small chat-hint", h));
     if (!d.channel) box.appendChild(el("p", "muted small chat-hint",
-      "Terminal sessions are not offered: the preview channel is off (Controls → Machine policy)."));
+      "Terminal sessions are not offered: the preview channel is off (⚙ Settings › Machine)."));
   }
   function renderForm(box) {
     var f = el("form", "chat-form"), ta = el("textarea", "chat-text"), kind = kindOf(P.target);

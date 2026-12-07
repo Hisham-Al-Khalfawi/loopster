@@ -120,3 +120,28 @@ test("slug, note line, submit target and base text", () => {
   assert.equal(E.target({ base: "running" }), "running");
   assert.equal(E.baseText("queued:002-x.md"), "queued 002-x.md");
 });
+
+test("nestInfo: sub-steps under their parent, read-only (OWNER-UX § 6h, 4.5 S005)", () => {
+  const N = require("../nest.js");
+  const d = E.blankDraft();
+  d.sections.shift();
+  d.sections[0].title = "T1 — First";
+  d.sections[0].steps = ["S001", "S002", "S002a", "S002a1", "S0021"].map(E.newStep);
+  d.sections.push({ title: "T2 — Second", context: "", blank_before: true, steps: ["S003", "S002b"].map(E.newStep) });
+  const n = E.nestInfo(d, N);
+  assert.deepEqual([n.S001.depth, n.S002.depth, n.S002a.depth, n.S002a1.depth, n.S0021.depth, n.S002b.depth], [0, 0, 1, 2, 0, 1]);
+  assert.equal(n.S002a1.path, "S002 › S002a › S002a1");
+  assert.equal(n.S002a1.parent, "S002a");
+  assert.equal(n.S0021.parent, null);
+  assert.deepEqual(n.S002.kids, ["S002a", "S002b"]);
+  assert.equal(n.S002.desc, 3);
+  assert.equal(n.S002b.away, "T1"); // shown in the tree under its parent in T1
+  assert.equal(n.S002a.away, null);
+  assert.equal(E.nestText(n.S002b), "sub-step of S002 › S002b · its parent is in T1");
+  assert.equal(E.nestText(n.S002), "3 sub-steps");
+  assert.equal(E.nestText(n.S002a), "sub-step of S002 › S002a · 1 sub-step");
+  assert.equal(E.nestText(n.S001), "");
+  assert.deepEqual(E.nestInfo(d, null), {}); // nest.js not loaded: no nesting, nothing breaks
+  // the draft is unchanged: nesting is display only
+  assert.equal(ids(d), "S001,S002,S002a,S002a1,S0021|S003,S002b");
+});

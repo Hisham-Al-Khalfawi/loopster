@@ -71,6 +71,7 @@ def _known_keys():
     try:
         import controls  # the runner keys; lazy, so controls.py may import this module
         keys.update(controls.CATALOGUE)
+        keys.update(getattr(controls, "RETIRED", ()))    # read once by controls.migrate_warn_usage, no warning
     except Exception:
         return None     # no catalogue here: every well-formed key is accepted
     return keys

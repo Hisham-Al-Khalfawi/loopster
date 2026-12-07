@@ -294,7 +294,7 @@ PLAN_FILE = loop_config.get("LOOP_PLAN_USAGE")
 
 
 def read_plan_usage():
-    """Plan limits as last seen by Claude Code (written by loop-kit's status-line hook), or None.
+    """Plan usage limits as last seen by Claude Code (written by loop-kit's status-line hook), or None.
 
     Format: {"updated": <epoch>, "five_hour": {"used_percentage": n, "resets_at": <epoch>},
              "seven_day": {...}}. Plans state limits as percentages and reset times, not tokens.
@@ -304,6 +304,55 @@ def read_plan_usage():
             return json.load(f)
     except (OSError, ValueError):
         return None
+
+
+USAGE_STALE_S = 30 * 60
+USAGE_HINT = ("Plan usage is not available: set Claude Code's status line to "
+              "\"python3 ~/.claude/loop-kit/statusline.py\" (claude.ai Pro, Max or Ultra plans; "
+              "figures appear after a session's first reply).")
+USAGE_STALE_NOTE = ("No Claude Code session has refreshed the status line for over 30 minutes, "
+                    "so these figures may be out of date.")
+USAGE_LABELS = {"five_hour": ("Current session", None), "seven_day": ("Weekly limits", "All models"),
+                "spend_limit": ("Spend limit", None)}
+USAGE_PERIODS = {"daily": "today", "weekly": "this week", "monthly": "this month"}
+
+
+def usage_view(rec, now=None):
+    """The Usage rows (OWNER-UX § 1) from a plan-usage record, for the web card and the terminal views.
+
+    Returns {"available", "updated", "age", "stale", "stale_note", "hint", "rows": [{"key", "label", "sub",
+    "used_percentage", "resets_at", "expired", ...extra fields}]}. Rows: five_hour, seven_day, spend_limit,
+    then any other window by name. A window whose reset has passed is `expired` and loses its percentage.
+    Records written before 4.5 (no `rate_limits`) use their top-level five_hour/seven_day."""
+    now = time.time() if now is None else now
+    rec = rec if isinstance(rec, dict) else {}
+    windows = rec.get("rate_limits")
+    if not isinstance(windows, dict):
+        windows = {k: rec[k] for k in ("five_hour", "seven_day") if isinstance(rec.get(k), dict)}
+    order = [k for k in USAGE_LABELS if k in windows] + sorted(k for k in windows if k not in USAGE_LABELS)
+    rows = []
+    for key in order:
+        w = windows[key]
+        if not isinstance(w, dict):
+            continue
+        label, sub = USAGE_LABELS.get(key) or (str(key).replace("_", " ").capitalize(), None)
+        resets = w.get("resets_at") if isinstance(w.get("resets_at"), (int, float)) else None
+        expired = resets is not None and resets <= now
+        pct = w.get("used_percentage") if isinstance(w.get("used_percentage"), (int, float)) else None
+        if key == "spend_limit" and isinstance(w.get("used_usd"), (int, float)) \
+                and isinstance(w.get("limit_usd"), (int, float)):
+            sub = "$%.2f of $%.2f%s" % (w["used_usd"], w["limit_usd"],
+                                         " " + USAGE_PERIODS[w.get("period")] if w.get("period") in USAGE_PERIODS
+                                         else "")
+        row = {k: v for k, v in w.items() if k not in ("used_percentage", "resets_at")}
+        row.update(key=key, label=label, sub=sub, used_percentage=None if expired else pct, resets_at=resets,
+                   expired=expired)
+        rows.append(row)
+    updated = rec.get("updated") if isinstance(rec.get("updated"), (int, float)) else None
+    age = max(0, int(now - updated)) if updated is not None else None
+    stale = bool(rows) and age is not None and age > USAGE_STALE_S
+    return {"available": bool(rows), "updated": updated, "age": age, "stale": stale,
+            "stale_note": USAGE_STALE_NOTE if stale else None, "hint": None if rows else USAGE_HINT, "rows": rows}
 
 
 RUNG_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "minimal")  # engine/common.py LABEL_EFFORTS
@@ -371,7 +420,7 @@ def token_lines(st, rows, all_rows, plan, now, lab, vrows=(), all_vrows=()):
     w_cost = sum((r.get("cost_usd") or 0) for r in in_week)
     out.append(lab("13 Spent this week") + paint(tok(w_tok), C["tok_week"]) + dim("   cost-eq. $%.2f   %s" % (w_cost, w_label)))
 
-    # Plan limits: percentages and reset times only (no plan publishes a token cap).
+    # Plan usage limits: percentages and reset times only (no plan publishes a token cap).
     def limit_line(label, key):
         lim = (plan or {}).get(key) or {}
         if lim.get("used_percentage") is None:
@@ -598,6 +647,21 @@ def problems_line(st, width):
     return paint(text, BAD if any(p.get("severity") == "red" for p in ps) else WARN)
 
 
+def warnings_line(st, width):
+    """§ 6k.2: one line under the problems line while the project, the account or the machine has a warning
+    (`status.py --json` `warnings`, already ordered): amber when any is `warn`, muted when only `info`; else None."""
+    ws = [w for w in (st.get("warnings") or []) if isinstance(w, dict)]
+    if not ws:
+        return None
+    text = "Warnings: %d — %s" % (len(ws), ws[0].get("reason") or ws[0].get("label") or "")
+    if len(ws) > 1:
+        text += "; +%d more" % (len(ws) - 1)
+    width = max(30, min(width, 160))
+    if len(text) > width:
+        text = text[:width - 1] + "…"
+    return paint(text, WARN) if any(w.get("severity") == "warn" for w in ws) else dim(text)
+
+
 class Data:
     """Latest snapshot of the loop, refreshed by a background thread so the clock never stutters."""
 
@@ -743,6 +807,9 @@ def render(data, now, width, height=None, view="main", skip=0):
     pline = problems_line(st, width)
     if pline:
         lines.append(pline)
+    wline = warnings_line(st, width)
+    if wline:
+        lines.append(wline)
 
     b = st.get("build") or {}
     slug = st.get("program") or "?"

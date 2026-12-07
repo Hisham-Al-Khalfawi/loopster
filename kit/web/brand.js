@@ -1,11 +1,12 @@
 "use strict";
 /* Brand (OWNER-UX § 6c): the Loopster name, the author credit and the About popover of the header lockup.
-   The lockup itself is static HTML (three CSS-masked layers: body, claws in a glow wrapper, word; app.css), so it
+   The lockup itself is static HTML (CSS-masked layers: the body, the upper and the lower claw, each
+   claw in a glow wrapper, the word; app.css), so it
    shows before any script runs. This file builds the About popover behind the lockup button #about-open:
    version (read from #brand-ver, filled by the page script from /api/config), author, licence and, once the
    repository is public, its link (REPO stays empty until then). Text only (textContent), no inline style (CSP).
-   Browser: window.LoopBrand {NAME, AUTHOR, aboutRows(version), logoState(view), paintLogo(res), paintParts(el, body,
-   claws)}; Node tests: module.exports (pure parts). */
+   Browser: window.LoopBrand {NAME, AUTHOR, aboutRows(version), logoState(view), paintLogo(res), paintParts(el, upper,
+   lower)}; Node tests: module.exports (pure parts). */
 (function (root, factory) {
   var api = factory();
   if (typeof module !== "undefined" && module.exports) module.exports = api;
@@ -21,17 +22,20 @@
     return rows;
   }
 
-  // ---- logo state (OWNER-UX § 6c; per project, with the paused state: § 6c.2 A–C, 4.4 S020) ----
-  // logoState(view) → {body: {state, reason}, claws: {state, reason}, reason: "Body: …. Claws: …."}; state is
-  // none|running|paused|warn|stopped. view = {platforms: [/api/platforms rows: id, name, monitored, runner_active, step,
-  // steps_done, steps_total, stop_flag, hold, stop_after, wait {kind}], plan: the plan-usage record {five_hour,
+  // ---- logo state (OWNER-UX § 6c; per project, with the paused state: § 6c.2 A–C, 4.4 S020; claws split 2026-12-07) ----
+  // logoState(view) → {upper: {state, reason}, lower: {state, reason}, reason: "Upper claw: …. Lower claw: …."}; state is
+  // none|running|paused|stopping|warn|stopped. view = {platforms: [/api/platforms rows: id, name, monitored, runner_active, step,
+  // steps_done, steps_total, stop_flag, hold, stop_after, stop_pending {kind: upgrade, at}, wait {kind}], plan: the plan-usage record {five_hour,
   // seven_day: {used_percentage, resets_at}}, conn: live|reconnecting|lost, now: epoch s, selected: the platform id the
-  // page shows or null (hub, sessions), toggles: view.logo.watch {body: {running, paused, warn, stopped}, claws: {…}}}.
-  // The body shows the selected project, the claws the worst over the OTHER monitored projects (no other: the body's
-  // facts with the claws' own switches); without a selected project both show every monitored project. Account-wide
-  // conditions (plan usage, a lost connection) count on both parts. Worst first: LOGO_ORDER, then none.
-  var LOGO_WORDS = { none: "No glow", running: "Purple", paused: "Grey", warn: "Amber", stopped: "Red" };
-  var LOGO_ORDER = ["stopped", "warn", "paused", "running"];
+  // page shows or null (hub, sessions), toggles: view.logo.watch {upper: {running, paused, warn, stopped}, lower: {…}},
+  // warnPct: the machine's plan-usage warning level (/api/config warn_usage_pct; missing → 90)}; the result also
+  // carries warnPct (the level used, for the ⓘ tip).
+  // The body keeps the brand colours (no state, no glow). The upper claw shows the selected project, the lower claw the
+  // worst over the OTHER monitored projects (no other: the upper claw's facts with the lower claw's own switches);
+  // without a selected project both claws show every monitored project. Account-wide conditions (plan usage, a lost
+  // connection) count on both claws. Worst first: LOGO_ORDER, then none.
+  var LOGO_WORDS = { none: "No glow", running: "Purple", paused: "Grey", stopping: "Pink", warn: "Amber", stopped: "Red" };
+  var LOGO_ORDER = ["stopped", "warn", "stopping", "paused", "running"];
   var RED_WAITS = { usage: "waiting out a usage limit", env: "environment fault back-off", budget: "budget reached",
     guard: "waiting at the plan-usage guard", blocked: "waiting on blocked steps", gate: "waiting for your answers at a stage gate" };
   var WINDOWS = [["five_hour", "5-hour session"], ["seven_day", "weekly"]];
@@ -59,7 +63,17 @@
     var kind = alive && p.wait && typeof p.wait === "object" ? String(p.wait.kind || "") : "";
     if (alive && pend && RED_WAITS[kind]) return { state: "stopped", why: name + " stopped (" + RED_WAITS[kind] + ")" };
     if (alive && !pend && kind === "usage") return { state: "stopped", why: name + " stopped (" + RED_WAITS.usage + ")" };
-    var userStop = p.stop_flag ? "stop flag" : (p.hold || kind === "hold") ? "owner hold" : (!alive && p.stop_after) ? "stopped after its program" : "";
+    var held = !!(p.hold || kind === "hold");
+    // Running but set to stop (kit 4.5, pink): the runner is alive, not held, and a stop flag (start.sh --stop,
+    // kill --mode stop) or a stop after the program is set; it stops on its own once the step or program ends.
+    // 4.5 S009z: a pending kit upgrade stop (/api/platforms stop_pending {kind: "upgrade", at: step|program}) too.
+    var sp = p.stop_pending && typeof p.stop_pending === "object" && p.stop_pending.kind === "upgrade" ? p.stop_pending : null;
+    if (alive && !held && (p.stop_flag || p.stop_after || sp)) {
+      return { state: "stopping", why: name + " running but set to stop (" + (p.stop_flag
+        ? "stop flag: stops after " + (p.step || "its step") : p.stop_after ? "stops after its program"
+        : "kit upgrade after " + (sp.at === "program" ? "its program" : p.step || "its step")) + ")" };
+    }
+    var userStop = p.stop_flag ? "stop flag" : held ? "owner hold" : (!alive && p.stop_after) ? "stopped after its program" : "";
     if (pend && !alive && !userStop) {
       return { state: "stopped", why: name + " stopped (runner not running with " + pend + " step" + (pend === 1 ? "" : "s") +
         " pending: crashed or killed?)" };
@@ -71,14 +85,22 @@
     if (alive) return { state: "running", why: name + " running" + (p.step ? " " + p.step : "") };
     return null;
   }
+  // The plan-usage warning level (4.5 S009t): ONE machine value, the policy key warn_usage_pct (/api/config
+  // warn_usage_pct), a whole number 50–99; anything else → the default.
+  var WARN_PCT_DEFAULT = 90, WARN_PCT_MIN = 50, WARN_PCT_MAX = 99;
+  function warnPct(v) {
+    var n = typeof v === "string" && /^\s*\d+\s*$/.test(v) ? parseInt(v, 10) : v;
+    return typeof n === "number" && isFinite(n) && Math.floor(n) === n && n >= WARN_PCT_MIN && n <= WARN_PCT_MAX
+      ? n : WARN_PCT_DEFAULT;
+  }
   function accountWide(view, now) { // machine facts, not read from any project's loop
-    var out = [];
+    var out = [], lvl = warnPct(view.warnPct);
     if (view.conn === "lost") out.push({ state: "stopped", why: "connection to the server lost" });
     WINDOWS.forEach(function (w) {
       var p = pctOf(view.plan, w[0], now);
       if (p === null) return;
       if (p >= 100) out.push({ state: "stopped", why: "usage limit reached (" + w[1] + " at " + Math.round(p) + "%)" });
-      else if (p >= 90) out.push({ state: "warn", why: w[1] + " at " + Math.round(p) + "% of the plan" });
+      else if (p >= lvl) out.push({ state: "warn", why: w[1] + " at " + Math.round(p) + "% (warning at " + lvl + "%)" });
     });
     return out;
   }
@@ -107,32 +129,83 @@
     var states = function (list) {
       return list.map(projectState).filter(function (x) { return x; });
     };
-    var body, claws;
-    if (!hasSel) { // hub and sessions pages: every monitored project of this machine on both parts
+    var upper, lower;
+    if (!hasSel) { // hub and sessions pages: every monitored project of this machine on both claws
       var all = acct.concat(states(mon)), idle = "no loop running and no steps pending";
-      body = pickPart(all, tg.body, "body", idle);
-      claws = pickPart(all, tg.claws, "claws", idle);
+      upper = pickPart(all, tg.upper, "upper claw", idle);
+      lower = pickPart(all, tg.lower, "lower claw", idle);
     } else {
       var selRow = rows.filter(function (p) { return p.id === view.selected; })[0];
-      var bodyRows = selRow && selRow.monitored !== false ? [selRow] : [];
-      var bodyIdle = !selRow ? "no project selected" : selRow.monitored === false ? nameOf(selRow) + " is not monitored"
+      var selRows = selRow && selRow.monitored !== false ? [selRow] : [];
+      var selIdle = !selRow ? "no project selected" : selRow.monitored === false ? nameOf(selRow) + " is not monitored"
         : nameOf(selRow) + " not running and no steps pending";
-      var bodyCands = acct.concat(states(bodyRows));
-      body = pickPart(bodyCands, tg.body, "body", bodyIdle);
+      var selCands = acct.concat(states(selRows));
+      upper = pickPart(selCands, tg.upper, "upper claw", selIdle);
       var others = mon.filter(function (p) { return p.id !== view.selected; });
       if (others.length) {
-        claws = pickPart(acct.concat(states(others)), tg.claws, "claws", "no other project running and no steps pending");
-      } else { // no other monitored project: the body's facts with the claws' own switches
-        claws = pickPart(bodyCands, tg.claws, "claws", bodyIdle);
-        claws.reason = claws.state === body.state && claws.reason === body.reason
-          ? "same as the body (no other monitored project)" : claws.reason + " (no other monitored project)";
+        lower = pickPart(acct.concat(states(others)), tg.lower, "lower claw", "no other project running and no steps pending");
+      } else { // no other monitored project: the upper claw's facts with the lower claw's own switches
+        lower = pickPart(selCands, tg.lower, "lower claw", selIdle);
+        lower.reason = lower.state === upper.state && lower.reason === upper.reason
+          ? "same as the upper claw (no other monitored project)" : lower.reason + " (no other monitored project)";
       }
     }
-    return { body: body, claws: claws, reason: "Body: " + body.reason + ". Claws: " + claws.reason + "." };
+    return { upper: upper, lower: lower, reason: "Upper claw: " + upper.reason + ". Lower claw: " + lower.reason + ".",
+      warnPct: warnPct(view.warnPct) };
+  }
+
+  // ---- project status dots (OWNER-UX § 6k.3 5, 4.5 S009r) ----
+  // projectDot(row, id?) → {state, colourVar, words} for one /api/platforms row: the real state from projectState (the
+  // logo's per-state switches never apply), in the logo's state colours (app.css .pdot[data-state]). A project is never
+  // warn (plan usage is account-wide, § 6c.2 B). Monitoring off → "off", a hollow grey ring; no row → none, "state not
+  // known" (named after id when given).
+  var DOT_VARS = { none: "--body-none", running: "--claw-running", paused: "--claw-paused", stopping: "--claw-stopping", stopped: "--claw-stopped", off: "--dot-off" };
+  function projectDot(row, id) {
+    if (!row || typeof row !== "object") {
+      return { state: "none", colourVar: DOT_VARS.none, words: (id ? String(id) + " — " : "") + "state not known" };
+    }
+    var name = nameOf(row);
+    if (row.monitored === false) return { state: "off", colourVar: DOT_VARS.off, words: name + " — monitoring off" };
+    var ps = projectState(row);
+    if (!ps || !DOT_VARS[ps.state]) return { state: "none", colourVar: DOT_VARS.none, words: name + " — not running, no steps pending" };
+    var rest = ps.why.indexOf(name) === 0 ? ps.why.slice(name.length).trim() : ps.why;
+    if (ps.state === "stopped") rest = rest.replace(/^stopped \((.*)\)$/, "stopped: $1");
+    return { state: ps.state, colourVar: DOT_VARS[ps.state], words: name + " — " + rest };
+  }
+  // The picker's keyboard model (listbox, § 6k.3 5): key, the active index and the option count → {index, action};
+  // action move (index changed or kept at an end), choose (Enter, Space), close (Escape, Tab) or none.
+  function pickerKey(key, cur, n) {
+    if (!(n > 0)) return { index: -1, action: "none" };
+    var i = cur >= 0 && cur < n ? cur : -1, last = n - 1;
+    switch (key) {
+      case "ArrowDown": return { index: i < 0 ? 0 : Math.min(i + 1, last), action: "move" };
+      case "ArrowUp": return { index: i < 0 ? last : Math.max(i - 1, 0), action: "move" };
+      case "Home": case "PageUp": return { index: 0, action: "move" };
+      case "End": case "PageDown": return { index: last, action: "move" };
+      case "Enter": case " ": return { index: i, action: "choose" };
+      case "Escape": case "Tab": return { index: i, action: "close" };
+      default: return { index: i, action: "none" };
+    }
+  }
+  // Type-ahead: the typed prefix buf (case-insensitive) → the index of the first name that starts with it, searched
+  // from the active one (from the next one when buf is one letter, or the same letter repeated: it cycles); -1 = none.
+  function typeAhead(buf, names, cur) {
+    var b = String(buf || "").toLowerCase(), n = names.length;
+    if (!b || !n) return -1;
+    var same = b.split("").every(function (c) { return c === b[0]; });
+    if (same) b = b[0];
+    var start = (cur >= 0 ? cur : -1) + (same ? 1 : 0);
+    for (var k = 0; k < n; k++) {
+      var j = ((start + k) % n + n) % n;
+      if (String(names[j] || "").toLowerCase().indexOf(b) === 0) return j;
+    }
+    return -1;
   }
 
   var api = { NAME: NAME, AUTHOR: AUTHOR, LICENSE: LICENSE, REPO: REPO, aboutRows: aboutRows,
-    LOGO_WORDS: LOGO_WORDS, LOGO_ORDER: LOGO_ORDER, logoState: logoState, projectState: projectState };
+    projectDot: projectDot, DOT_VARS: DOT_VARS, pickerKey: pickerKey, typeAhead: typeAhead,
+    LOGO_WORDS: LOGO_WORDS, LOGO_ORDER: LOGO_ORDER, logoState: logoState, projectState: projectState,
+    WARN_PCT_DEFAULT: WARN_PCT_DEFAULT, warnPct: warnPct, tipLines: tipLines };
 
   api.boot = function (win) {
     var doc = win.document, btn = null, pop = null, list = null;
@@ -189,8 +262,8 @@
     }
     if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", build); else build();
 
-    // Logo state (§ 6c, § 6c.2): the page script calls paintLogo(logoState(view)) whenever its data changes. The body
-    // and claws wrappers glow through [data-state] (app.css); the reason goes to the logo tooltip, the lockup button's
+    // Logo state (§ 6c, § 6c.2): the page script calls paintLogo(logoState(view)) whenever its data changes. The upper
+    // and lower claw wrappers glow through [data-state] (app.css); the reason goes to the logo tooltip, the lockup button's
     // aria-label and an ⓘ tip button beside the lockup (made on the first call, so pages without loop data
     // keep a plain logo).
     var tipBtn = null, tip = null, last = "";
@@ -218,39 +291,40 @@
         if (!tip.hidden && !tip.contains(e.target) && !tipBtn.contains(e.target)) tipClose(false);
       });
     }
-    // paintLogo(res): data-state on the body and claws layers and their glow wrappers (app.css paints and glows them),
+    // paintLogo(res): data-state on the upper and lower claw layers and their glow wrappers (app.css paints and glows them),
     // the reasons in words on the tooltip, the lockup button's aria-label and the ⓘ tip (§ 6c.2 "Words").
     api.paintLogo = function (res) {
       var logo = doc.getElementById("logo"), about = doc.getElementById("about-open");
-      if (!logo || !res || !res.body || !res.claws || !LOGO_WORDS[res.body.state] || !LOGO_WORDS[res.claws.state]) return;
-      var key = res.body.state + "|" + res.claws.state + "|" + res.reason;
+      if (!logo || !res || !res.upper || !res.lower || !LOGO_WORDS[res.upper.state] || !LOGO_WORDS[res.lower.state]) return;
+      var key = res.upper.state + "|" + res.lower.state + "|" + res.reason + "|" + warnPct(res.warnPct);
       if (key === last) return;
       last = key;
-      paintParts(logo, res.body.state, res.claws.state);
+      paintParts(logo, res.upper.state, res.lower.state, doc.getElementById("logo-word"));
       logo.title = res.reason;
       if (about) about.setAttribute("aria-label", "About " + NAME + ". Logo: " + res.reason);
       if (!tipBtn) tipBuild(about || logo);
       while (tip.firstChild) tip.removeChild(tip.firstChild);
-      tip.appendChild(el("strong", null, "Logo: body " + LOGO_WORDS[res.body.state].toLowerCase() + ", claws " +
-        LOGO_WORDS[res.claws.state].toLowerCase()));
-      tip.appendChild(el("p", null, "Body: " + res.body.reason + "."));
-      tip.appendChild(el("p", null, "Claws: " + res.claws.reason + "."));
-      TIP_LINES.forEach(function (t) { tip.appendChild(el("p", "muted", t)); });
-      tip.appendChild(el("p", "muted", "The body shows the project on screen; the claws show your other projects."));
+      tip.appendChild(el("strong", null, "Logo: upper claw " + LOGO_WORDS[res.upper.state].toLowerCase() + ", lower claw " +
+        LOGO_WORDS[res.lower.state].toLowerCase()));
+      tip.appendChild(el("p", null, "Upper claw: " + res.upper.reason + "."));
+      tip.appendChild(el("p", null, "Lower claw: " + res.lower.reason + "."));
+      tipLines(res.warnPct).forEach(function (t) { tip.appendChild(el("p", "muted", t)); });
+      tip.appendChild(el("p", "muted", "The upper claw and the left o show the project on screen; the lower claw and the right o show your other projects."));
     };
     // watchLogo(get): the logo of pages without a selected project (hub, sessions; § 6c.2 A): every 20 s
-    // /api/platforms and /api/config (plan usage), both parts over every monitored project of this machine.
+    // /api/platforms and /api/config (plan usage), both claws over every monitored project of this machine.
     // get(path) → a promise of the JSON (the page's own reader, with its token). A request that never reached the
     // server counts as a lost connection; an HTTP error (no token, …) only leaves the projects out.
     api.watchLogo = function (get, every) {
-      var plats = null, plan = null, conn = "live";
+      var plats = null, plan = null, lvl = null, conn = "live";
       function toggles() {
         var V = win.LoopView, v = V && V.get ? V.get() : null;
         return v && v.logo ? v.logo.watch : null;
       }
       function paint() {
         if (plats === null) return;
-        api.paintLogo(logoState({ platforms: plats, plan: plan, conn: conn, now: Date.now() / 1000, selected: null, toggles: toggles() }));
+        api.paintLogo(logoState({ platforms: plats, plan: plan, conn: conn, now: Date.now() / 1000, selected: null, toggles: toggles(),
+          warnPct: lvl }));
       }
       function failed(e) { return !(e && (e.http || e.status)); }
       function load() {
@@ -258,7 +332,7 @@
         Promise.all([
           get("/api/platforms").then(function (l) { plats = Array.isArray(l) ? l : []; conn = "live"; },
             function (e) { if (failed(e)) conn = "lost"; if (plats === null) plats = []; }),
-          get("/api/config").then(function (c) { plan = (c && c.plan) || null; }, function () {})
+          get("/api/config").then(function (c) { plan = (c && c.plan) || null; lvl = c ? c.warn_usage_pct : null; }, function () {})
         ]).then(paint);
       }
       load();
@@ -267,19 +341,28 @@
       doc.addEventListener("visibilitychange", function () { if (doc.visibilityState === "visible") load(); });
     };
   };
-  // Sets data-state on a logo element's two parts (layers and glow wrappers); the View menu's preview uses it too.
-  function paintParts(logo, bodyState, clawsState) {
-    logo.setAttribute("data-state", bodyState);
-    var set = function (sel, s) {
-      var list = logo.querySelectorAll(sel);
+  // Sets data-state on a logo element's two claws (layers and glow wrappers) and, given the word element, on its two
+  // o's (left o = upper claw, right o = lower claw); the View menu's preview uses it too.
+  function paintParts(logo, upperState, lowerState, word) {
+    logo.setAttribute("data-state", upperState);
+    var set = function (root, sel, s) {
+      var list = root.querySelectorAll(sel);
       for (var i = 0; i < list.length; i++) list[i].setAttribute("data-state", s);
     };
-    set(".logo-glow-body, .logo-body", bodyState);
-    set(".logo-glow-claws, .logo-claws", clawsState);
+    set(logo, ".logo-glow-upper, .logo-claw-upper", upperState);
+    set(logo, ".logo-glow-lower, .logo-claw-lower", lowerState);
+    if (word) {
+      set(word, ".logo-glow-o1, .logo-word-o1", upperState);
+      set(word, ".logo-glow-o2, .logo-word-o2", lowerState);
+    }
   }
-  var TIP_LINES = ["Red (stopped): a loop stopped with steps left (crash, a fault, a limit, a gate), a usage limit reached or the connection lost.",
-    "Amber: plan usage at 90% or more.", "Grey (paused): you stopped or paused a loop that still has steps left.",
-    "Purple glow: a loop is running.", "No glow: nothing running and nothing pending."];
+  // The ⓘ tip's colour key; lvl = the machine's plan-usage warning level (warnPct).
+  function tipLines(lvl) {
+    return ["Red (stopped): a loop stopped with steps left (crash, a fault, a limit, a gate), a usage limit reached or the connection lost.",
+      "Amber: plan usage at " + warnPct(lvl) + "% or more.", "Grey (paused): you stopped or paused a loop that still has steps left.",
+      "Pink (stopping): a loop is running but set to stop (stop flag, stop after its program, or a pending kit upgrade).", "Purple glow: a loop is running.", "No glow: nothing running and nothing pending."];
+  }
+  var TIP_LINES = tipLines(WARN_PCT_DEFAULT);
   api.paintParts = paintParts;
   api.TIP_LINES = TIP_LINES;
 

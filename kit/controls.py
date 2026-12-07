@@ -76,6 +76,65 @@ CATALOGUE = {
     "LOOP_RUN_WINDOWS": _k("Time", "windows", "", "3.7", "wait", "pre_attempt_gate #3"),
     "LOOP_RUN_TZ": _k("Time", "tz", "", "3.7", "wait", "pre_attempt_gate #3"),
     "MAX_ITERATIONS": _k("Runner", "int", "0", "≤3.0", "next", "pre_attempt_gate #1", lo=0, hi=100000),
+    # OWNER-UX § 6f (4.5 S008): the step work view keeps each attempt's stream (engine/activity.py keep, after the attempt)
+    "LOOP_ACTIVITY_MAX_MB": _k("Runner", "int", "20", "4.5", "next", "activity_keep", lo=1, hi=500, help=dict(
+        what="The most stream data kept for one attempt (megabytes before compression) for the step work view.",
+        when="Raise it when long steps lose the end of their work feed; lower it to save disk space.",
+        effect="From the next attempt on: a longer stream keeps its beginning and its final message, with a note "
+               "of what was left out. Streams are kept compressed under loop/.state/activity/ on this computer only.",
+        default="20", range="1-500",
+        example="LOOP_ACTIVITY_MAX_MB=50",
+        caution="")),
+    "LOOP_ACTIVITY_KEEP_DAYS": _k("Runner", "int", "30", "4.5", "next", "activity_keep", lo=0, hi=3650, help=dict(
+        what="How many days the kept work stream of each attempt stays for the step work view and the Live screen; "
+             "0 keeps every stream.",
+        when="Lower it to save disk space; raise it, or set 0, to replay older steps.",
+        effect="Checked after every attempt: older streams are removed, a short summary of each and the date it was "
+               "removed stay. The running program's streams are always kept. 0 removes nothing.",
+        default="30", range="0-3650 (0 = keep every stream)",
+        example="LOOP_ACTIVITY_KEEP_DAYS=7",
+        caution="A removed stream cannot be replayed again; its summary and the step's commits stay. With 0 the "
+                "streams grow without limit (each one capped by LOOP_ACTIVITY_MAX_MB).")),
+    # OWNER-UX § 6f.2 (4.5 S009e): the Live screen, watch-only; its routes are token only (view.live)
+    "LOOP_LIVE_VIEW": _k("Runner", "enum", "off", "4.5", "next", "loop_web live_gate", choices=("off", "on"),
+                         help=dict(
+        what="Whether the web page offers the Live screen: the running step's session as it happens, and a screen "
+             "button on every step that shows its whole session.",
+        when="Turn it on to watch steps work in the browser; leave it off when nobody watches.",
+        effect="At once, on the next page refresh: on shows the Live button and the screen buttons; off hides them "
+               "and the Live screen's routes answer 404. It only shows; it never sends anything to a step.",
+        default="off", range="off, on",
+        example="LOOP_LIVE_VIEW=on",
+        caution="The screen needs a token that holds the Live screen permission; secrets in the stream are masked.")),
+    "LOOP_LIVE_PARTIAL": _k("Runner", "enum", "off", "4.5", "attempt start", "run_worker", choices=("off", "on"),
+                            help=dict(
+        what="Whether workers send their text word by word (partial messages), so the Live screen shows it as it is "
+             "written.",
+        when="Turn it on for a smoother Live screen; leave it off to keep the kept streams small.",
+        effect="From the next attempt on, the runner starts Claude Code workers with --include-partial-messages. "
+               "The streams grow, and the growth counts toward LOOP_ACTIVITY_MAX_MB.",
+        default="off", range="off, on",
+        example="LOOP_LIVE_PARTIAL=on",
+        caution="Other agents ignore it.")),
+    # OWNER-UX § 6k.2 (4.5 S009j): thresholds of the Warnings list (engine/warns.py); shown only, never stop a loop.
+    # The plan-usage level is one machine value since 4.5 S009t: the policy key warn_usage_pct (RETIRED below).
+    "LOOP_WARN_TIME_PCT": _k("Warnings", "int", "150", "4.5", "next", "warns", lo=100, hi=1000, help=dict(
+        what="How long a running step may take, in percent of its expected time (`est:`), before the Warnings "
+             "list says it is running long.",
+        when="Raise it when steps often run a little over their estimate; lower it to notice slow steps sooner.",
+        effect="A step without an expected time gets no such warning. Nothing is stopped.",
+        default="150", range="100-1000",
+        example="LOOP_WARN_TIME_PCT=200",
+        caution="")),
+    "LOOP_WARN_TOKENS_PCT": _k("Warnings", "int", "150", "4.5", "next", "warns", lo=100, hi=1000, help=dict(
+        what="How many tokens a step may use, in percent of its expected tokens (`tok:`), before the Warnings "
+             "list says it uses many tokens.",
+        when="Raise it when steps often use a little more than expected; lower it to notice costly steps sooner.",
+        effect="Checked for the running step and for the program's finished steps together. A step without "
+               "expected tokens gets no such warning. Nothing is stopped.",
+        default="150", range="100-1000",
+        example="LOOP_WARN_TOKENS_PCT=200",
+        caution="")),
     "LOOP_LADDER": _k("Models", "ladder", DEFAULT_LADDER, "≤3.0", "next", "choose_rung, top_rung"),
     "LOOP_DEFAULT_RUNG": _k("Models", "rung", "opus-medium", "≤3.0", "next", "choose_rung 1"),
     "LOOP_FLOOR_RUNG": _k("Models", "rung", "", "≤3.0", "next", "choose_rung 5", empty_ok=True),
@@ -372,6 +431,10 @@ def _check_ere(value):
         raise ControlError(f"cannot check the pattern: {e}") from None
     if r.returncode == 2:
         raise ControlError(f"invalid extended regex: {r.stderr.strip()[:200]}")
+
+
+# Settings that left the catalogue: an old overlay value is ignored without an error (the key says where it went).
+RETIRED = {"LOOP_WARN_USAGE_PCT": "machine policy warn_usage_pct (4.5 S009t)"}
 
 
 def validate_value(key, value, ladder=None):
@@ -705,7 +768,7 @@ def _merge(layers, overlay_values):
             errors.append(f"overlay key dropped: {e}")
     ladder = eff["LOOP_LADDER"][0].split()
     for k, v in overlay_values.items():
-        if k == "LOOP_LADDER":
+        if k == "LOOP_LADDER" or k in RETIRED:
             continue
         try:
             eff[k] = (validate_value(k, v, ladder), "overlay")
@@ -2908,6 +2971,11 @@ POLICY_GUARD_KEYS = ("weekly", "five_hour")
 # FEATURES § 12.7: this machine's cap on remote control from a hub (set only here, never by a remote action)
 POLICY_REMOTE_CONTROL = ("off", "actions", "full")
 POLICY_CHANNEL = ("off", "on")    # FEATURES § 12.9: the preview channel into terminal sessions (default off)
+# 4.5 S009t (OWNER-UX § 6c, § 6k.2): the plan-usage % at which the logo turns amber and the Warnings section warns.
+# Plan usage belongs to the account, so this is one machine value (it replaced the per-project LOOP_WARN_USAGE_PCT).
+WARN_USAGE_DEFAULT = 90
+WARN_USAGE_RANGE = (50, 99)
+POLICY_KEYS = ("max_active_workers", "priority", "plan_guard", "remote_control", "channel", "warn_usage_pct")
 
 
 def policy_path():
@@ -2982,9 +3050,11 @@ def validate_policy(data):
             if v not in POLICY_CHANNEL:
                 raise ControlError("channel: one of " + ", ".join(POLICY_CHANNEL))
             out[k] = v
+        elif k == "warn_usage_pct":
+            out[k] = _policy_int(v, k, *WARN_USAGE_RANGE)
         else:
             raise ControlError(f"unknown policy key {k!r} (max_active_workers, priority, plan_guard, "
-                               "remote_control, channel)")
+                               "remote_control, channel, warn_usage_pct)")
     return out
 
 
@@ -3049,7 +3119,7 @@ def read_policy_log(n=20):
     return out[-n:] if n else out
 
 
-def policy_set(changes, src=None):
+def policy_set(changes, src=None, result="ok"):
     """Apply a partial change ({key: value}; None removes; plan_guard merges per key, None removes one)
     under flock policy.json.lock; validate the whole result, write atomically, audit each changed key.
     Returns (old policy, new policy, warnings)."""
@@ -3088,7 +3158,7 @@ def policy_set(changes, src=None):
             _atomic_write(p, dict(new, version=POLICY_VERSION))
             for k in sorted(set(old) | set(new)):
                 if old.get(k) != new.get(k):
-                    policy_audit(k, old.get(k), new.get(k), src=src)
+                    policy_audit(k, old.get(k), new.get(k), result=result, src=src)
             if err and new == old:
                 policy_audit("*", err, new, result="invalid file replaced", src=src)
         if old.get("channel") == "on" and new.get("channel") != "on":
@@ -3128,8 +3198,89 @@ def policy_cli_changes(key, values):
         if len(values) != 1 or values[0] not in POLICY_CHANNEL:
             raise ControlError("channel takes one of " + ", ".join(POLICY_CHANNEL))
         return {key: values[0]}
+    if key == "warn_usage_pct":
+        if len(values) != 1:
+            raise ControlError("warn_usage_pct takes one value")
+        return {key: _policy_int(values[0], key, *WARN_USAGE_RANGE)}
     raise ControlError(f"unknown policy key {key!r} (max_active_workers, priority, plan_guard.weekly, "
-                       "plan_guard.five_hour, remote_control, channel)")
+                       "plan_guard.five_hour, remote_control, channel, warn_usage_pct)")
+
+
+def warn_usage_pct(pol=None):
+    """The machine's plan-usage warning level: the policy's warn_usage_pct, else WARN_USAGE_DEFAULT (also when the
+    policy file is unreadable or invalid)."""
+    if pol is None:
+        pol = read_policy()[0]
+    v = pol.get("warn_usage_pct") if isinstance(pol, dict) else None
+    lo, hi = WARN_USAGE_RANGE
+    return v if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi else WARN_USAGE_DEFAULT
+
+
+def _warn_usage_marker():
+    return policy_path().parent / "warn_usage_pct.migrated"
+
+
+def _legacy_warn_usage(loop_dir=None):
+    """(value, where) of a LOOP_WARN_USAGE_PCT set before 4.5 S009t, first found: the loop's controls overlay, its
+    models.conf, the machine config.env; (None, None) when none is set."""
+    key = "LOOP_WARN_USAGE_PCT"
+    if loop_dir:
+        ov, _ = read_overlay(loop_dir)
+        v = (ov.get("values") or {}).get(key)
+        if v not in (None, ""):
+            return str(v), "controls overlay of " + str(Path(loop_dir).resolve().parent.name)
+        conf = Path(loop_dir) / "models.conf"
+        if conf.is_file():
+            v = loop_os.read_models_conf(conf, keys={key}).get(key)
+            if v not in (None, ""):
+                return str(v), "models.conf of " + str(Path(loop_dir).resolve().parent.name)
+    try:
+        import loop_config
+        v = loop_config.load(warn=False).get(key)
+    except ImportError:
+        v = None
+    if v not in (None, ""):
+        return str(v), "machine config.env"
+    return None, None
+
+
+def migrate_warn_usage(loop_dir=None):
+    """Once per machine (4.5 S009t): a LOOP_WARN_USAGE_PCT set before becomes the policy's warn_usage_pct, only
+    while the policy is valid and has none. The policy log gets the line (src "migrate", where it came from); a
+    marker next to the policy file keeps it from running again. Returns the line, or None when nothing moved."""
+    try:
+        if _warn_usage_marker().exists():
+            return None
+        pol, err, _ = read_policy()
+        if err:
+            return None
+        if "warn_usage_pct" in pol:
+            _mark_warn_usage("policy already set")
+            return None
+        raw, where = _legacy_warn_usage(loop_dir)
+        if raw is None:
+            return None
+        lo, hi = WARN_USAGE_RANGE
+        try:
+            n = int(raw.strip())
+        except ValueError:
+            return None
+        n = min(max(n, lo), hi)          # the old range was 50-100: 100 becomes the highest level, 99
+        line = f"warn_usage_pct={n} read once from LOOP_WARN_USAGE_PCT={raw.strip()} ({where})"
+        policy_set({"warn_usage_pct": n}, src="migrate", result=line)
+        _mark_warn_usage(line)
+        return line
+    except (OSError, ControlError):
+        return None
+
+
+def _mark_warn_usage(text):
+    p = _warn_usage_marker()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text + "\n", encoding="utf-8")
+    except OSError:
+        pass
 
 
 def policy_runner_lines(pid):
@@ -3592,7 +3743,8 @@ def main(argv=None):
                                       "show | set KEY VALUE… | set --object JSON | unset KEY | log | runner")
     p.add_argument("op", choices=("show", "set", "unset", "log", "runner"))
     p.add_argument("key", nargs="?", help="max_active_workers | priority | plan_guard.weekly | plan_guard.five_hour | "
-                                          "remote_control (off|actions|full) | channel (off|on)")
+                                          "remote_control (off|actions|full) | channel (off|on) | "
+                                          "warn_usage_pct (50-99, default 90)")
     p.add_argument("values", nargs="*", help="set: the value (priority: platform ids, best first; none = empty)")
     p.add_argument("--object", help="set: a partial policy object; null removes a key")
     p.add_argument("--platform", default="", help="runner: this platform's id (<basename>-<path hash>)")
@@ -3828,7 +3980,10 @@ def main(argv=None):
 
 def _policy_main(a):
     if a.op == "runner":
+        moved = migrate_warn_usage(getattr(a, "loop_dir", None) or default_loop_dir())   # once (4.5 S009t)
         print("\n".join(policy_runner_lines(a.platform)))
+        if moved:   # the runners read only their whitelisted keys; the policy log has the line
+            print("migrated=" + moved.replace("\n", " ")[:200])
         return 0
     if a.op == "log":
         rows = read_policy_log(max(a.n, 1))
@@ -3844,7 +3999,8 @@ def _policy_main(a):
         pol, err, exists = read_policy()
         if a.json:
             print(json.dumps({"policy": pol, "valid": err is None, "error": err, "exists": exists,
-                              "path": str(policy_path()), "slots": str(slots_dir())}, indent=1))
+                              "path": str(policy_path()), "slots": str(slots_dir()),
+                              "warn_usage_pct": warn_usage_pct(pol)}, indent=1))
         else:
             print(f"policy: {policy_path()} ({'invalid: no limits' if err else 'set' if exists else 'none: no limits'})")
             if err:
@@ -3853,6 +4009,7 @@ def _policy_main(a):
             print("priority=" + " ".join(pol.get("priority") or []))
             for gk in POLICY_GUARD_KEYS:
                 print(f"plan_guard.{gk}={(pol.get('plan_guard') or {}).get(gk, 0)}")
+            print(f"warn_usage_pct={warn_usage_pct(pol)}" + ("" if "warn_usage_pct" in pol else " (default)"))
         return 0
     if a.op == "set":
         if a.object is not None:
@@ -3873,7 +4030,7 @@ def _policy_main(a):
             raise ControlError("policy unset takes one KEY")
         if a.key.startswith("plan_guard.") and a.key.split(".", 1)[1] in POLICY_GUARD_KEYS:
             changes = {"plan_guard": {a.key.split(".", 1)[1]: None}}
-        elif a.key in ("max_active_workers", "priority", "plan_guard", "remote_control", "channel"):
+        elif a.key in POLICY_KEYS:
             changes = {a.key: None}
         else:
             raise ControlError(f"unknown policy key {a.key!r}")

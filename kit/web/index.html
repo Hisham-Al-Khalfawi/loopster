@@ -23,32 +23,41 @@
 <script src="/brand.js" defer></script>
 <script src="/cardlog.js" defer></script>
 <script src="/filters.js" defer></script>
+<script src="/nest.js" defer></script>
+<script src="/worktime.js" defer></script>
+<script src="/stepstate.js" defer></script>
 <script src="/monitor.js" defer></script>
 <script src="/panel.js" defer></script>
+<script src="/warnlist.js" defer></script>
+<script src="/live.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
-<nav id="left-panel" class="lp" aria-label="Sections"></nav>
 <header class="top">
-  <button id="lp-open" class="chip lp-open" type="button" aria-controls="left-panel" aria-expanded="false" aria-label="Open the Sections panel" title="Sections: open a section as a dialog or pin it to the home page">☰</button>
-  <h1 class="brand"><button id="about-open" class="brand-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="About Loopster"><span class="logo" id="logo" data-state="none" aria-hidden="true"><span class="logo-glow logo-glow-body" data-state="none"><span class="logo-layer logo-body" data-state="none"></span></span><span class="logo-glow logo-glow-claws" data-state="none"><span class="logo-layer logo-claws" data-state="none"></span></span></span><span class="logo-word" aria-hidden="true"><span class="logo-layer"></span></span><span class="sr-only">Loopster</span></button><span class="brand-meta"><span class="brand-ver" id="brand-ver" title="Loopster version — the kit that serves this page"></span><span class="brand-by">by Hisham Al-Khalfawi</span></span></h1>
-  <label class="field"><span class="field-label">Project</span>
-    <select id="platform" aria-label="Project"></select></label>
-  <span id="runner-dot" class="dot" aria-hidden="true"></span>
-  <label class="field"><span class="field-label">Time zone</span>
-    <select id="tz" aria-label="Display time zone"></select></label>
-  <span class="conn"><span id="conn-dot" class="dot dot-amber" aria-hidden="true"></span><span id="conn-text">connecting</span></span>
-  <span id="updated" class="muted">not updated yet</span>
-  <button id="alert-sound" class="chip alert-sound" type="button" hidden>🔈 Click to enable sound</button>
-  <button id="alert-mute" class="chip alert-mute" type="button" aria-pressed="false" aria-label="Mute alert sounds and pop-ups">🔔</button>
-  <button id="deps-open" class="chip deps-open" type="button" hidden aria-haspopup="dialog">Dependencies</button>
-  <button id="logs-open" class="chip logs-open" type="button" aria-haspopup="dialog" title="Logs: the loop's events, live (opens a dialog); the badge counts new problems since you last looked">Logs<span id="logs-badge" class="badge logs-badge" hidden></span></button>
-  <a id="hub-link" class="chip" href="/hub" hidden>🖧 Hosts</a>
-  <a id="sessions-link" class="chip" href="/sessions">Accounts and sessions</a>
-  <span id="lock" class="lock"></span>
-  <span class="top-end"><span class="view-wrap"><button id="view-open" class="chip view-open" type="button" aria-haspopup="dialog" aria-expanded="false" title="View settings: theme, text size, density, clock, motion, colours and logo (saved in this browser)">View</button></span>
-  <button id="ctl-open" class="chip ctl-open" type="button" aria-controls="ctl-drawer" aria-expanded="false">⚙ Controls<span id="ctl-badge" class="badge ctl-badge" hidden></span></button></span>
+  <button id="lp-open" class="chip lp-open" type="button" aria-controls="left-panel" aria-expanded="false" aria-label="Open the panel: Page and Sections" title="Page settings and links, and the Sections: open a section as a dialog or pin it to the home page">☰</button>
+  <h1 class="brand"><button id="about-open" class="brand-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="About Loopster"><span class="logo" id="logo" data-state="none" aria-hidden="true"><span class="logo-layer logo-body"></span><span class="logo-glow logo-glow-upper" data-state="none"><span class="logo-layer logo-claws logo-claw-upper" data-state="none"></span></span><span class="logo-glow logo-glow-lower" data-state="none"><span class="logo-layer logo-claws logo-claw-lower" data-state="none"></span></span></span><span class="logo-word" id="logo-word" aria-hidden="true"><span class="logo-layer logo-word-base"></span><span class="logo-glow logo-glow-o1" data-state="none"><span class="logo-layer logo-word-o logo-word-o1" data-state="none"></span></span><span class="logo-glow logo-glow-o2" data-state="none"><span class="logo-layer logo-word-o logo-word-o2" data-state="none"></span></span></span><span class="sr-only">Loopster</span></button><span class="brand-meta"><span class="brand-ver" id="brand-ver" title="Loopster version — the kit that serves this page"></span><span class="brand-by">by Hisham Al-Khalfawi</span></span></h1>
+  <span class="top-end"><span class="field"><span class="field-label" aria-hidden="true">Project</span>
+    <button id="platform-btn" class="pf-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="platform-list" aria-label="Project"><span id="runner-dot" class="dot pdot" data-state="none" aria-hidden="true"></span><span id="platform-name" class="pf-name"></span></button>
+    <select id="platform" aria-label="Project" hidden tabindex="-1"></select></span>
+  <span id="platform-list" class="pf-list" role="listbox" aria-label="Projects" tabindex="-1" hidden></span></span>
 </header>
+<nav id="left-panel" class="lp" aria-label="Page and sections">
+  <div id="lp-page" class="lp-page" role="group" aria-labelledby="lp-page-h">
+    <h2 id="lp-page-h" class="lp-group-h">Page</h2>
+    <ul class="lp-plist">
+      <li class="lp-pitem lp-conn" data-item="conn"><span class="conn"><span id="conn-dot" class="dot dot-amber" aria-hidden="true"></span><span class="lp-pwords"><span id="conn-text">connecting</span> <span id="updated" class="muted">not updated yet</span></span></span></li>
+      <li class="lp-pitem" data-item="monitor"><span id="mon-slot" class="mon-slot"></span></li>
+      <li class="lp-pitem" data-item="lock"><span id="lock" class="lock"></span></li>
+      <li class="lp-pitem" data-item="settings"><button id="settings-open" class="chip settings-open" type="button" aria-haspopup="dialog" aria-controls="settings-dlg" aria-expanded="false" title="Settings: display, time zone, logo, notifications, warnings, this project, this machine and access">⚙ Settings</button></li>
+      <li class="lp-pitem" data-item="controls"><button id="ctl-open" class="chip ctl-open" type="button" aria-controls="ctl-drawer" aria-expanded="false" title="Controls: actions on this loop now (stop, pause, resume, queue, requests)">🎛 Controls<span id="ctl-badge" class="badge ctl-badge" hidden></span></button></li>
+      <li class="lp-pitem" data-item="live" hidden><button id="live-open" class="chip live-open" type="button" aria-haspopup="dialog" aria-controls="live-screen" aria-expanded="false" title="Live screen: the running step's session as in a terminal, watch only">⏵ Live</button></li>
+      <li class="lp-pitem lp-alerts" data-item="alerts"><button id="alert-mute" class="chip alert-mute" type="button" aria-pressed="false" aria-label="Mute alert sounds and pop-ups">🔔</button>
+        <button id="alert-sound" class="chip alert-sound" type="button" hidden>🔈 Click to enable sound</button></li>
+      <li class="lp-pitem" data-item="sessions"><a id="sessions-link" class="chip" href="/sessions" title="Goes to the page of Claude accounts, their plan usage and their sessions">👥 Accounts and sessions</a></li>
+      <li class="lp-pitem" data-item="hosts"><a id="hub-link" class="chip" href="/hub" hidden title="Goes to the page of other machines' loops, read over SSH">🖧 Hosts</a></li>
+    </ul>
+  </div>
+</nav>
 <main>
   <div id="pb-banner" class="pb-banner" role="status" aria-live="off" aria-label="Problems" hidden></div>
   <p id="pb-announce" class="sr-only" aria-live="polite"></p>
@@ -79,6 +88,23 @@
 </aside>
 <dialog id="card-dlg" class="card-dlg" aria-labelledby="card-dlg-title"></dialog>
 <dialog id="ctl-dialog" class="ctl-dialog" aria-labelledby="ctl-dialog-title"></dialog>
+<dialog id="settings-dlg" class="card-dlg settings-dlg" aria-labelledby="settings-title">
+  <div class="card-dlg-head settings-head">
+    <h2 id="settings-title" class="card-dlg-title">Settings <span id="settings-plat" class="muted"></span></h2>
+    <input id="settings-q" class="settings-q" type="search" placeholder="Search settings" aria-label="Search every setting (label, key or words of its tip)" autocomplete="off">
+    <button id="settings-close" class="chip card-dlg-close" type="button" aria-label="Close Settings">✕</button>
+  </div>
+  <div class="settings-main">
+    <div id="settings-tabs" class="settings-tabs" role="tablist" aria-label="Settings tabs" aria-orientation="vertical"></div>
+    <div id="settings-body" class="settings-body">
+      <section id="settings-p-time" class="settings-panel" hidden>
+        <div class="settings-item settings-tz"><label class="field"><span class="field-label">Time zone</span>
+          <select id="tz" aria-label="Display time zone" title="Chooses the time zone every time on this page is shown in"></select></label>
+          <p class="view-hint muted">Every time on this page is shown in this zone. The first time, it is the machine's display zone (<code>LOOP_TZ</code>).</p></div>
+      </section>
+    </div>
+  </div>
+</dialog>
 <footer class="foot muted">Viewing needs no token. A change needs the write token that <code>loop web</code> prints.</footer>
 </body>
 </html>

@@ -362,3 +362,35 @@ test("problemSource names where a reason came from; problemsSig changes with sin
   assert.notEqual(D.problemsSig([Object.assign({}, PB[0], { next_check: 5 })].concat(PB.slice(1))), a);
   assert.equal(D.problemsSig(null), "");
 });
+
+// OWNER-UX § 6k.4 5–6 (4.5 S009w): the drawer keeps the actions; the settings panels render in the Settings tabs.
+test("layout: drawer panels are actions only, settings go to their tab", () => {
+  assert.deepEqual(D.layout("drawer").panels, ["runner", "schedule", "tasks", "requests", "overrides"]);
+  assert.deepEqual(D.layout("drawer").forms, []);
+  // 4.5 S009x: browser alerts, outside channels and the Notifications form group share the Notifications tab
+  assert.deepEqual(D.layout("notifications").panels, ["alerts", "notify", "form-Notifications"]);
+  assert.deepEqual(D.layout("notifications").forms, ["Notifications"]);
+  for (const p of ["alerts", "notify", "form-Notifications"]) assert.equal(D.panelPlace(p), "notifications", p);
+  assert.deepEqual(D.layout("project").forms, ["Time", "Models", "Budget", "Retries", "Worker"]);
+  assert.deepEqual(D.layout("project").panels, ["form-Time", "form-Models", "form-Budget", "form-Retries", "form-Worker", "presets", "history", "all"]);
+  assert.deepEqual(D.layout("warnings").forms, ["Warnings"]);
+  assert.deepEqual(D.layout("warnings").panels, ["warn-level", "form-Warnings"]);
+  assert.deepEqual(D.layout("machine").panels, ["policy"]);
+  assert.deepEqual(D.layout("access").panels, ["access-lock", "token", "tokens"]);
+  assert.equal(D.layout("nowhere"), null);
+  for (const p of ["policy", "token", "tokens", "presets", "history", "all", "form-Time", "form-Models"])
+    assert.notEqual(D.panelPlace(p), "drawer", p);
+  for (const p of ["runner", "schedule", "tasks", "requests", "overrides"]) assert.equal(D.panelPlace(p), "drawer", p);
+  assert.equal(D.panelPlace("policy"), "machine");
+  assert.equal(D.panelPlace("tokens"), "access");
+  assert.equal(D.panelPlace("form-Warnings"), "warnings");
+  assert.equal(D.panelPlace("nope"), null);
+});
+
+test("layout: an old kit's gated panels split between the drawer (actions) and This project (settings)", () => {
+  const ids = (w) => D.gatedPanels(w).map((g) => g[0]);
+  assert.deepEqual(ids("drawer"), ["overrides", "tasks", "requests"]);
+  assert.deepEqual(ids("project"), ["form-Time", "form-Models", "form-Budget", "form-Retries", "form-Worker", "presets", "history"]);
+  assert.deepEqual(ids("machine"), []);
+  for (const g of D.gatedPanels("project")) assert.ok(typeof g[1] === "string" && g[1].length > 0, g[0]);
+});

@@ -72,6 +72,8 @@ $runnerDefaults = [ordered]@{
     LOOP_NOTIFY = 'off'
     # Blocked steps and skip-ahead (kit 4.2, FEATURES 14.2-14.5): 0 = off, the 4.1 waits and step order.
     LOOP_BLOCK_AFTER = '5m'
+    # Step work view (kit 4.5, OWNER-UX 6f): each attempt's stream kept under loop/.state/activity/ (engine/activity.py).
+    LOOP_ACTIVITY_MAX_MB = '20'; LOOP_ACTIVITY_KEEP_DAYS = '30'; LOOP_LIVE_PARTIAL = 'off'
 }
 # run_loop.sh takes the ladder keys from its own defaults (not the environment) before models.conf.
 $ladderKeys = 'LOOP_LADDER', 'LOOP_DEFAULT_RUNG', 'LOOP_FLOOR_RUNG', 'LOOP_ESCALATE', 'LOOP_FABLE_FALLBACK', 'LOOP_MODEL_SELECTION'
@@ -663,6 +665,8 @@ function run_worker {
         $promptBytes = $script:Utf8NoBom.GetBytes($script:Utf8NoBom.GetString($promptBytes).TrimEnd("`n", "`r") + $script:PAR_PROMPT + $script:SKIP_PROMPT + $script:BRIEF_PROMPT + "`n")
     }
     if ($script:HAVE_PY) { $a.Add('--output-format'); $a.Add('stream-json'); $a.Add('--verbose') }
+    # OWNER-UX § 6f.2 (4.5 S009e): partial messages (text word by word) for the Live screen
+    if ($script:HAVE_PY -and "$($script:LOOP_LIVE_PARTIAL)" -eq 'on') { $a.Add('--include-partial-messages') }
     Add-LoopText $script:CURRENT_FILE "out=$Out`n"
     if ($script:LOOP_MODEL_SELECTION -eq '1' -and $Model) {
         $a.Add('--model'); $a.Add($Model)
@@ -1052,6 +1056,22 @@ function New-RawFile {
         try { $fs = [System.IO.FileStream]::new($p, 'CreateNew', 'Write'); $fs.Dispose(); return $p } catch [System.IO.IOException] { }
     }
     die 'cannot create a temp file for the worker output'
+}
+function activity_keep {
+    # activity_keep <raw> <program> <step> <attempt> [rung] (kit 4.5, OWNER-UX 6f; run_loop.sh activity_keep): the
+    # attempt's stream kept as loop/.state/activity/<program>/<step>-a<n>.jsonl.gz (gzip, LOOP_ACTIVITY_MAX_MB cap, a
+    # summary beside it); streams older than LOOP_ACTIVITY_KEEP_DAYS removed (never the running program's). Best
+    # effort: a failure never changes the attempt's outcome. Only the runner's own temp files, before drop_raw.
+    param([string]$Raw, [string]$Program, [string]$Step, [string]$Attempt, [string]$Rung = '')
+    if (-not $Raw -or -not [System.IO.Path]::GetFileName($Raw).StartsWith('claude-loop-iter.')) { return }
+    if (-not $script:HAVE_PY -or -not $Step -or -not [System.IO.File]::Exists($Raw) -or (Get-Item -LiteralPath $Raw).Length -eq 0) { return }
+    $eng = [System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'activity.py')
+    if (-not [System.IO.File]::Exists($eng)) { return }
+    if (-not $Rung) { $Rung = "$($script:RUNG)" }
+    if (-not $Attempt) { $Attempt = '1' }
+    $r = Invoke-Py $eng @('keep', '--loop', $script:LOOP_DIR, '--raw', $Raw, '--program', $Program, '--step', $Step, '--attempt', $Attempt,
+        '--rung', $Rung, '--max-mb', "$($script:LOOP_ACTIVITY_MAX_MB)", '--keep-days', "$($script:LOOP_ACTIVITY_KEEP_DAYS)")
+    if ($r.Code -ne 0) { loop_log "could not keep the stream of $Step attempt $Attempt (engine/activity.py keep)" }
 }
 function drop_raw {
     param([string]$Raw)
@@ -2100,6 +2120,7 @@ function recover_interrupted {
     if (head_has_tick $cStep) {
         loop_log "interrupted attempt of $cStep had finished"
         record_attempt_of $cur 'done_orphan'
+        activity_keep (kv 'out' $cur) (kv 'program' $cur) (kv 'step' $cur) (kv 'attempt' $cur) (kv 'rung' $cur)
         drop_raw (kv 'out' $cur)
         attempt_put $cProg $cStep 0 '-'; interrupts_put $cProg $cStep 0
         Remove-Item -LiteralPath $script:RESUME_NOTE, $cur -Force -ErrorAction SilentlyContinue
@@ -2132,6 +2153,7 @@ function recover_interrupted {
                 if ($why) { step_stuck $cStep $why }
             } finally { $script:program = $saveProg }
         }
+        activity_keep (kv 'out' $cur) (kv 'program' $cur) (kv 'step' $cur) (kv 'attempt' $cur) (kv 'rung' $cur)
         drop_raw (kv 'out' $cur)
     }
     if (-not (step_line_is $cStep ' ')) {
@@ -2921,6 +2943,7 @@ function par_finish { # <worker id>: its session ended; record the attempt, merg
     $kl = @(Read-LoopLines "$f.kill"); $killReason = if ($kl.Count) { $kl[0] } else { '' }
     $extracted = $false
     if ($script:HAVE_PY -and $out) { $extracted = (Invoke-Py $script:LOOP_METRICS @('extract', $out, $txt, $script:info)).Code -eq 0 }
+    activity_keep $out $script:program $id "$($script:ATTEMPT)" $script:RUNG
     if (-not $extracted -and $out) {
         if ([System.IO.File]::Exists($out)) { Copy-Item -LiteralPath $out -Destination $txt -Force } else { [System.IO.File]::WriteAllBytes($txt, [byte[]]@()) }
         [System.IO.File]::WriteAllBytes($script:info, [byte[]]@())
@@ -3009,14 +3032,16 @@ function par_finish { # <worker id>: its session ended; record the attempt, merg
             $ds = if ($id.EndsWith('dx')) { $id.Substring(0, $id.Length - 2) } else { $id }
             defer_step $ds 'deferred by the owner (killed)' 'owner kill, mode defer' "its commits, if any, stay on a loop/stale/$id-<epoch> branch"
         } else {
-            record_attempt $outcome (@(if ($killReason) { "kill_mode=$($killReason -replace '^owner_kill ', '')" }) + @($wx) + @($script:VERIFY_REC))
             $cnt++; $noprog = if ($ahead) { 0 } else { $a.NoProg + 1 }
             attempt_put $script:program $id $cnt $script:RUNG $noprog $waits $a.Conts
             $why = stuck_reason 'counted' $id $script:PLANNED_RUNG $cnt $noprog $waits '0'
+            $escTo = ''   # the record's escalate_to (kit 4.5): the rung the next attempt runs on, when it escalates
             if (-not $why -and $script:LOOP_ESCALATE -eq '1' -and $script:LOOP_MODEL_SELECTION -eq '1') {
                 $up = policy_up $script:RUNG
-                if ($up -ne $script:RUNG) { loop_log "step $id not finished on $($script:RUNG); next attempt escalates to $up.$($script:WSFX)" }
+                if ($up -ne $script:RUNG) { $escTo = $up }
             }
+            record_attempt $outcome (@(if ($killReason) { "kill_mode=$($killReason -replace '^owner_kill ', '')" }) + @($wx) + @($script:VERIFY_REC) + @("entry_status=$status", "escalate_to=$escTo"))
+            if ($escTo) { loop_log "step $id not finished on $($script:RUNG); next attempt escalates to $escTo.$($script:WSFX)" }
         }
         # the worktree goes; commits it made stay on loop/stale/<id>-<epoch> (engine/worktrees.py recover); a blocked
         # step's, or one whose block clock runs, stays (par_keep)
@@ -3247,6 +3272,7 @@ try {
             if ($script:HAVE_PY) { $extracted = (Invoke-Py $script:LOOP_METRICS @('extract', $out, $txt, $script:info)).Code -eq 0 }
         }
         if (-not $extracted) { Copy-Item -LiteralPath $out -Destination $txt -Force; [System.IO.File]::WriteAllBytes($script:info, [byte[]]@()) }
+        activity_keep $out $script:program $script:next_step "$($script:ATTEMPT)" $script:RUNG
         $sessionId = kv_text ([string]::Join("`n", @(Read-LoopLines $script:info))) 'session_id'
         $failed = ($script:rc -ne 0) -or ((kv_text ([string]::Join("`n", @(Read-LoopLines $script:info))) 'is_error') -eq '1')
         $txtText = [System.IO.File]::ReadAllText($txt, $script:Utf8NoBom)
@@ -3486,20 +3512,26 @@ try {
             } else {
                 if ($contTold) { loop_log "continue: $($script:next_step) limit LOOP_MAX_CONTINUES=$($script:LOOP_MAX_CONTINUES) reached; counted as INCOMPLETE" }
                 elseif ($contClaim) { loop_log "continue: $($script:next_step) claimed without a turn-budget message; counted as INCOMPLETE" }
-                if ($script:VERIFY_REOPENED) { record_attempt 'verify_failed' $script:VERIFY_REC }
-                elseif ($killOutcome) { record_attempt $killOutcome @(if ($killMode) { "kill_mode=$killMode" }) }
-                elseif ($script:rc -eq 124) { record_attempt 'killed' }
-                elseif ($legacyBlocked) { record_attempt 'blocked' }
-                elseif ((head_sha) -ne $beforeSha) { record_attempt 'handoff' }
-                else { record_attempt 'no_progress' }
                 $cnt = $a.Counted + 1
                 $noprog = if ((head_sha) -ne $beforeSha) { 0 } else { $a.NoProg + 1 }
                 attempt_put $script:program $script:next_step $cnt $script:RUNG $noprog $a.Waits $a.Conts
                 $why = stuck_reason 'counted' $script:next_step $script:PLANNED_RUNG $cnt $noprog $a.Waits $stuckMark
+                $escTo = ''   # the record's escalate_to (kit 4.5): the rung the next attempt runs on, when it escalates
                 if (-not $why -and $script:LOOP_ESCALATE -eq '1' -and $script:LOOP_MODEL_SELECTION -eq '1') {
                     $up = policy_up $script:RUNG
-                    if ($up -ne $script:RUNG) { loop_log "step $stepTxt not finished on $($script:RUNG); next attempt escalates to $up." }
+                    if ($up -ne $script:RUNG) { $escTo = $up }
                 }
+                # entry_status: the status of the step's latest PROGRESS entry (loop_metrics.end_of tells handoff,
+                # INCOMPLETE, FAILED and STUCK apart)
+                $entSt = ''; if ($latest -cmatch "^### \S+ $($script:EM) ([A-Z_]+) $($script:EM) ") { $entSt = $Matches[1] }
+                $ex = @("escalate_to=$escTo")
+                if ($script:VERIFY_REOPENED) { record_attempt 'verify_failed' (@($script:VERIFY_REC) + $ex) }
+                elseif ($killOutcome) { record_attempt $killOutcome (@(if ($killMode) { "kill_mode=$killMode" }) + $ex) }
+                elseif ($script:rc -eq 124) { record_attempt 'killed' $ex }
+                elseif ($legacyBlocked) { record_attempt 'blocked' $ex }
+                elseif ((head_sha) -ne $beforeSha) { record_attempt 'handoff' (@("entry_status=$entSt") + $ex) }
+                else { record_attempt 'no_progress' $ex }
+                if ($escTo) { loop_log "step $stepTxt not finished on $($script:RUNG); next attempt escalates to $escTo." }
             }
             if ($why) { step_stuck $script:next_step $why }
         }

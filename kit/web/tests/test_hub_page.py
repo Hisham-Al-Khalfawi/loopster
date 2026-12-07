@@ -47,7 +47,7 @@ class HubPageTest(unittest.TestCase):
         self.assertEqual(sorted(set(re.findall(r'"(/api/[a-z/]+)', js))),
                          ["/api/config", "/api/draft", "/api/draft/base", "/api/draft/check", "/api/draft/submit", "/api/drafts",
                           "/api/hub/action", "/api/hub/hosts", "/api/hub/platform", "/api/template", "/api/templates",
-                          "/api/whatif"])
+                          "/api/warnings", "/api/whatif"])  # /api/warnings: the Warnings list (4.5 S009l), GET only
         self.assertEqual(sorted(re.findall(r'fetch\((\S+?)[,)]', js)), ['"/api/hub/action"', "path"])
         self.assertIn('<script src="/editor.js" defer></script>', html)
         self.assertIn("get: function (path)", js)  # every editor read goes through the hub too
@@ -64,7 +64,7 @@ class HubPageTest(unittest.TestCase):
 
     def test_dashboard_link_hidden_by_default(self):
         html = read("index.html")
-        self.assertIn('<a id="hub-link" class="chip" href="/hub" hidden>', html)
+        self.assertRegex(html, r'<a id="hub-link" class="chip" href="/hub" hidden[ >]')  # 4.5 S009q: in the Page group
         self.assertIn('cfg.hub === true', read("app.js"))
 
 

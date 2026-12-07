@@ -185,12 +185,16 @@
     thead.appendChild(hr); t.appendChild(thead);
     var tb = el("tbody");
     e.sessions.forEach(function (s) { tb.appendChild(sessionRow(s, opts)); });
-    t.appendChild(tb); c.appendChild(t);
+    t.appendChild(tb); c.appendChild(el("div", "tscroll")).appendChild(t); // sticky header scroller (4.5 S009h)
     if (e.truncated) c.appendChild(el("p", "muted", "More than 500 sessions: the rest are not shown."));
     return c;
   }
   // The cards into CONTAINER; ACCOUNTS / SESSIONS as GET /api/accounts|sessions give them (or a dump's keys).
   function render(container, accounts, sessions, opts) {
+    var LV = typeof window !== "undefined" && window.LoopView, back = LV && LV.keepTableScroll && container.querySelectorAll ? LV.keepTableScroll(container) : null;
+    try { renderNow(container, accounts, sessions, opts); } finally { if (back) back(); } // tables keep their place (4.5 S009h)
+  }
+  function renderNow(container, accounts, sessions, opts) {
     clear(container);
     var list = join(accounts, sessions);
     if (!list.length) { container.appendChild(el("p", "muted", (opts && opts.emptyText) || "No account.")); return; }
@@ -344,6 +348,7 @@
   }
   function drawCloud() {
     var d = CL.data || {}, box = $("cloud-list"), rows = Array.isArray(d.sessions) ? d.sessions : [];
+    var LV = window.LoopView, back = LV && LV.keepTableScroll ? LV.keepTableScroll(box) : null;
     clear(box);
     if (d.error) box.appendChild(el("p", "hub-err", d.error));
     if (!rows.length) box.appendChild(el("p", "muted", "No cloud session registered."));
@@ -353,8 +358,9 @@
       thead.appendChild(hr); t.appendChild(thead);
       var tb = el("tbody");
       rows.forEach(function (e) { if (cloudLink(e.id)) tb.appendChild(cloudRow(e)); });
-      t.appendChild(tb); box.appendChild(t);
+      t.appendChild(tb); box.appendChild(el("div", "tscroll")).appendChild(t);
     }
+    if (back) back();
     $("cloud-statement").textContent = str(d.statement);
     var projects = (Array.isArray(d.projects) ? d.projects : []).map(function (p) { return { value: str(p.id), text: str(p.name) + " (" + str(p.id) + ")" }; });
     fillSelect($("cloud-new-project"), projects, true);
@@ -406,6 +412,9 @@
     get("/api/config").then(function (cfg) { // the Loopster version next to the title
       var v = $("brand-ver"); if (v && cfg && cfg.version) v.textContent = "v" + cfg.version;
     }).catch(function () {});
+    var hl = $("hub-link"); // 🖧 Hosts in the Page group, only on a hub server (as on the dashboard)
+    get("/api/config").then(function (cfg) { if (hl && cfg && cfg.hub === true) hl.hidden = false; }).catch(function () {});
+    if (win.LoopPanel) win.LoopPanel.mount({ page: "sessions", pageOnly: true }); // the Page group (OWNER-UX § 6k.3 4)
     var all = $("sess-all");
     all.addEventListener("change", function () { P.all = all.checked; load(); });
     startCloud();

@@ -182,6 +182,85 @@ class StatuslineTest(unittest.TestCase):
         self.assertIn("_replace(tmp, OUT)", src)
 
 
+class UsageDataTest(unittest.TestCase):
+    """OWNER-UX § 1 (4.5 S001): the status line stores every rate-limit window; usage_view builds the Usage rows."""
+
+    def run_statusline(self, data):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "plan-usage.json")
+            env = dict(os.environ, LOOP_PLAN_USAGE=out, LOOP_CONFIG=os.path.join(d, "none.env"))
+            subprocess.run([sys.executable, "-B", str(KIT / "statusline.py")], input=json.dumps(data),
+                           capture_output=True, text=True, encoding="utf-8", env=env, check=True)
+            if not os.path.exists(out):
+                return None
+            with open(out, encoding="utf-8") as f:
+                return json.load(f)
+
+    def test_every_window_is_stored_sanitised(self):
+        rec = self.run_statusline({"rate_limits": {
+            "five_hour": {"used_percentage": 37, "resets_at": 2000000000},
+            "seven_day": {"used_percentage": 22, "resets_at": 2000300000},
+            "spend_limit": {"used_percentage": 104.5, "resets_at": 2000600000, "used_usd": 52.1,
+                            "limit_usd": 50, "period": "monthly", "note": "x" * 41, "nested": {"a": 1},
+                            "flag": True},
+            "seven_day_opus": {"used_percentage": 5},
+            "junk": "not a window"}})
+        self.assertEqual(rec["five_hour"], {"used_percentage": 37, "resets_at": 2000000000})  # old readers
+        self.assertEqual(rec["seven_day"]["used_percentage"], 22)
+        self.assertIsInstance(rec["updated"], int)
+        rl = rec["rate_limits"]
+        self.assertEqual(sorted(rl), ["five_hour", "seven_day", "seven_day_opus", "spend_limit"])
+        self.assertEqual(rl["spend_limit"], {"used_percentage": 104.5, "resets_at": 2000600000, "used_usd": 52.1,
+                                             "limit_usd": 50, "period": "monthly"})
+
+    def test_spend_limit_alone_is_stored(self):
+        rec = self.run_statusline({"rate_limits": {"spend_limit": {"used_percentage": 3}}})
+        self.assertEqual(rec["rate_limits"], {"spend_limit": {"used_percentage": 3}})
+        self.assertNotIn("five_hour", rec)
+
+    def test_no_rate_limits_writes_nothing(self):
+        self.assertIsNone(self.run_statusline({"model": {"display_name": "M"}}))
+
+    def test_usage_view_rows_labels_and_order(self):
+        now = 1000000
+        rec = {"updated": now - 180, "rate_limits": {
+            "seven_day_opus": {"used_percentage": 5, "resets_at": now + 50},
+            "spend_limit": {"used_percentage": 24.8, "resets_at": now + 90, "used_usd": 12.4, "limit_usd": 50,
+                            "period": "monthly"},
+            "seven_day": {"used_percentage": 22, "resets_at": now + 70},
+            "five_hour": {"used_percentage": 37, "resets_at": now + 60}}}
+        u = dashboard.usage_view(rec, now)
+        self.assertTrue(u["available"])
+        self.assertEqual(u["age"], 180)
+        self.assertFalse(u["stale"])
+        self.assertEqual([r["key"] for r in u["rows"]], ["five_hour", "seven_day", "spend_limit", "seven_day_opus"])
+        labels = [(r["label"], r["sub"]) for r in u["rows"]]
+        self.assertEqual(labels, [("Current session", None), ("Weekly limits", "All models"),
+                                  ("Spend limit", "$12.40 of $50.00 this month"), ("Seven day opus", None)])
+        self.assertEqual(u["rows"][0]["used_percentage"], 37)
+        self.assertFalse(any(r["expired"] for r in u["rows"]))
+
+    def test_usage_view_expired_stale_and_legacy_record(self):
+        now = 1000000
+        u = dashboard.usage_view({"updated": now - 31 * 60, "five_hour": {"used_percentage": 90, "resets_at": now - 1},
+                                  "seven_day": {"used_percentage": 40, "resets_at": now + 10}}, now)
+        self.assertTrue(u["stale"])
+        self.assertIn("status line", u["stale_note"])
+        first = u["rows"][0]
+        self.assertTrue(first["expired"])
+        self.assertIsNone(first["used_percentage"])  # the old figure is not shown
+        self.assertEqual(u["rows"][1]["used_percentage"], 40)
+
+    def test_usage_view_not_available(self):
+        for rec in (None, {}, {"updated": 5, "rate_limits": {}}):
+            u = dashboard.usage_view(rec, 1000)
+            self.assertFalse(u["available"])
+            self.assertEqual(u["rows"], [])
+            self.assertIn("statusline.py", u["hint"])
+
+
 class BrandTest(unittest.TestCase):
     """4.3 S004 (OWNER-UX § 6c): the compact text logo heads the screen; `?` shows the logo, version, author."""
 

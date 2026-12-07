@@ -350,6 +350,8 @@ Loop status table (kit 3.0). Prints Markdown for the active program of this plat
                                          (first 10; with --all-steps every one)
   python3 loop/status.py --calibration   measured minutes, tokens and turns per finished step by rung (median,
                                          75th percentile) over this loop's whole history; with --json a list
+  python3 loop/status.py --report ID     how step ID went (OWNER-UX § 6f.1): verdict, reasons, attempts, waits, where
+                                         the time went; with --json the report as JSON
   python3 loop/status.py --loop DIR      read the loop folder DIR instead of this script's own folder (read-only)
 ```
 
@@ -674,7 +676,8 @@ usage: controls.py policy [-h] [--object OBJECT] [--platform PLATFORM] [--n N]
 positional arguments:
   {show,set,unset,log,runner}
   key                   max_active_workers | priority | plan_guard.weekly | plan_guard.five_hour |
-                        remote_control (off|actions|full) | channel (off|on)
+                        remote_control (off|actions|full) | channel (off|on) | warn_usage_pct
+                        (50-99, default 90)
   values                set: the value (priority: platform ids, best first; none = empty)
 
 options:

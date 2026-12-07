@@ -4,7 +4,8 @@
   loop_metrics.py extract RAW TXT INFO       worker output -> plain text (TXT) + key=value facts (INFO)
   loop_metrics.py live RAW                   tokens so far of a running (or killed) attempt: "<tokens> <models|->"
   loop_metrics.py estimate LOOPDIR RUNG [TAG] expected "<secs> <tokens> <source>" for one step
-  loop_metrics.py record LOOPDIR INFO k=v...  append one attempt record to LOOPDIR/metrics.jsonl
+  loop_metrics.py record LOOPDIR INFO k=v...  append one attempt record to LOOPDIR/metrics.jsonl (`end` = why the
+                                             attempt ended, from outcome= and entry_status=; escalate_to= kept)
   loop_metrics.py archive LOOPDIR PROGRAM DEST  move PROGRAM's records into DEST/metrics.jsonl
   loop_metrics.py trial-check LOOPDIR [MODE]  "stop <why>" when the rung trial crosses its safety threshold
                                              (MODE: alternate | all; default LOOP_RUNG_TRIAL from env < models.conf)
@@ -927,6 +928,25 @@ BOOL_KEYS = {"worktree", "fallback"}   # parallel steps (FEATURES § 5.7), limit
 # program with a brief carry (a program without one has no such field).
 
 
+# Why an attempt ended (kit 4.5, OWNER-UX § 6f.1): the runner's outcome -> the record's `end`. A handoff (the
+# worker committed without ticking) is refined by the status of its PROGRESS entry (runner pair entry_status=).
+END_OF = {"done": "ticked", "done_orphan": "ticked", "handoff": "handoff", "no_progress": "no-progress",
+          "limit": "limit", "limit_fable": "fable-limit", "env_fault": "env-fault", "killed": "safety-cap",
+          "owner_kill": "owner-kill", "merge_conflict": "merge-conflict", "waiting": "waiting",
+          "continue": "continue", "verify_failed": "verify-failed", "interrupted": "interrupted",
+          "blocked": "blocked", "fallback_failed": "fallback-failed"}
+END_OF_ENTRY = {"INCOMPLETE": "incomplete", "FAILED": "failed", "STUCK": "stuck"}
+
+
+def end_of(outcome, entry_status=""):
+    """The `end` value of an attempt record: why it ended (ticked, handoff, incomplete, failed, no-progress, limit,
+    fable-limit, env-fault, safety-cap, owner-kill, merge-conflict, …)."""
+    outcome = str(outcome or "")
+    if outcome == "handoff":
+        return END_OF_ENTRY.get(str(entry_status or "").strip().upper(), "handoff")
+    return END_OF.get(outcome, outcome.replace("_", "-")) or None
+
+
 def cmd_record(loop_dir, info_path, pairs):
     rec = {}
     for p in pairs:
@@ -941,6 +961,11 @@ def cmd_record(loop_dir, info_path, pairs):
         elif k in BOOL_KEYS:
             v = v in ("1", "true", "yes")
         rec[k] = v
+    entry_status = rec.pop("entry_status", "")
+    if not rec.get("kind") and rec.get("outcome") and not rec.get("end"):
+        rec["end"] = end_of(rec["outcome"], entry_status)
+    if not rec.get("escalate_to"):
+        rec.pop("escalate_to", None)
     if rec.get("kind"):  # a non-attempt record (kind=verify: the verifier session, FEATURES § 2.5): fields as given
         for k in ("cost_usd", "secs"):
             try:

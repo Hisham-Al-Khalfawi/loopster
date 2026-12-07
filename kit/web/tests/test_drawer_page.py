@@ -36,9 +36,11 @@ class DrawerPageTest(unittest.TestCase):
         self.assertIsNotNone(m)
         self.assertIn('aria-controls="ctl-drawer"', m.group(0))
         self.assertIn('aria-expanded="false"', m.group(0))
-        top = self.html[self.html.index('<header class="top">'):self.html.index("</header>")]
-        self.assertIn('id="ctl-open"', top)
-        self.assertIn("⚙ Controls", top)
+        # 4.5 S009q (OWNER-UX § 6k.3 4): the button moved from the top bar into the left panel's Page group
+        page = self.html[self.html.index('<div id="lp-page"'):self.html.index("</nav>")]
+        self.assertIn('id="ctl-open"', page)
+        self.assertIn("🎛 Controls", page)  # 4.5 S009v (OWNER-UX § 6k.4 2): renamed; ⚙ is Settings now
+        self.assertNotIn('id="ctl-open"', self.html[self.html.index('<header class="top">'):self.html.index("</header>")])
 
     def test_drawer_outside_main(self):
         self.assertGreater(self.html.index('id="ctl-drawer"'), self.html.index("</main>"))
@@ -52,9 +54,9 @@ class DrawerPageTest(unittest.TestCase):
         self.assertEqual(loop_web.STATIC["/alerts.js"][0], "alerts.js")
         self.assertTrue(os.path.isfile(os.path.join(WEB, "alerts.js")))
         self.assertLess(self.html.index('src="/alerts.js"'), self.html.index('src="/app.js"'))
-        top = self.html[self.html.index('<header class="top">'):self.html.index("</header>")]
-        self.assertRegex(top, r'<button id="alert-mute"[^>]*aria-pressed="false"')
-        self.assertRegex(top, r'<button id="alert-sound"[^>]*hidden')
+        page = self.html[self.html.index('<div id="lp-page"'):self.html.index("</nav>")]  # 4.5 S009q: Page group
+        self.assertRegex(page, r'<button id="alert-mute"[^>]*aria-pressed="false"')
+        self.assertRegex(page, r'<button id="alert-sound"[^>]*hidden')
         self.assertNotIn("https:", loop_web.CSP)  # tones are made in the page; nothing loaded from outside
 
     def test_editor_js_route_and_safe_dom(self):  # 4.1 S021: program editor script before app.js; textContent only

@@ -30,6 +30,7 @@ if KIT not in sys.path:
     sys.path.insert(0, KIT)
 import loop_metrics as lm  # noqa: E402
 from engine.common import split_log_suffixes, rung_agent  # noqa: E402
+from engine import nesting, worktime  # noqa: E402
 import status as S  # noqa: E402
 from dashboard import title_of  # noqa: E402
 
@@ -61,7 +62,7 @@ def phases_of(path):
     return [tuple(p) for p in out if p is not None]
 
 
-def _step_row(key, st, recs, running):
+def _step_row(key, st, recs, running, times=None, run_started=None):
     rs = [r for r in recs if r.get("step") == st["id"]]
     tag = st["tag"]
     if st["done"]:
@@ -74,6 +75,7 @@ def _step_row(key, st, recs, running):
         state = "pending"
     starts = [S.to_int(r.get("started")) for r in rs if S.to_int(r.get("started"))]
     ends = [S.to_int(r.get("ended")) for r in rs if S.to_int(r.get("ended"))]
+    started, finished = run_times(times, st["done"], starts)   # OWNER-UX § 2: the page formats both
     return {
         "key": "%s/%s" % (key, st["id"]), "id": st["id"], "title": st["title"], "full_title": st["full_title"],
         "name": st["name"], "state": state,
@@ -82,12 +84,20 @@ def _step_row(key, st, recs, running):
         "attempts": st["attempts"], "rungs_tried": list(st["rungs_tried"]), "final_rung": st["final_rung"],
         "secs": st["secs"], "tokens": st["tokens"], "cost": st["cost"], "tracked": st["tracked"],
         "outcome": rs[-1].get("outcome") if rs else None, "base_context_median": st["base_context_median"],
-        "continues": st["continues"], "verify": lm.verify_marks(rs), "started": min(starts) if starts else None, "ended": max(ends) if ends else None,
+        "continues": st["continues"], "verify": lm.verify_marks(rs), "started": started, "ended": max(ends) if ends else None,
+        "finished": finished,
+        # OWNER-UX § 6i: the running attempt's start (the page adds now - start to this step and its ancestors)
+        # and each attempt's [start, end] that counted as work (the wall-clock span of parallel steps)
+        "run_started": run_started if running else None,
+        "spans": [[S.to_int(r.get("started")), S.to_int(r.get("ended"))] for r in rs
+                  if S.to_int(r.get("started")) and S.work_secs(r)] +
+                 ([[run_started, None]] if running and run_started else []),
         "rw": st.get("rw"),
     }
 
 
-def _program(loop_dir, key, slug, state, tasks_path, recs, cal, drung, prefix, current=None, vrecs=(), rw=None, rw_pending=False):
+def _program(loop_dir, key, slug, state, tasks_path, recs, cal, drung, prefix, current=None, vrecs=(), rw=None, rw_pending=False,
+             times=None):
     """One program: phases with annotated steps and its figures. `current` = (step id, rung) of the running
     attempt, or a list of them in parallel mode (active program, runner active), else None. `vrecs` = its verifier-session records (kind: verify,
     FEATURES § 2.5): in tokens_total and cost only, never in attempts, pace or the token ratio. `rw` = the
@@ -97,7 +107,8 @@ def _program(loop_dir, key, slug, state, tasks_path, recs, cal, drung, prefix, c
     S.annotate(loop_dir, steps, recs, cal, drung, rw, rw_pending)
     runs = list(current) if isinstance(current, list) else ([current] if current else [])
     run_ids = {c[0] for c in runs}
-    for sid, rung in runs:
+    run_start = {c[0]: c[2] for c in runs if len(c) > 2 and c[2]}
+    for sid, rung in (c[:2] for c in runs):
         for st in steps:
             if rung and st["id"] == sid and rung not in st["rungs_tried"]:
                 st["rungs_tried"].append(rung)
@@ -110,12 +121,16 @@ def _program(loop_dir, key, slug, state, tasks_path, recs, cal, drung, prefix, c
         if j is None:
             if loose is None:
                 loose = {"key": "%s#-" % key, "name": st["section"] or "", "context": None, "steps": []}
-            loose["steps"].append(_step_row(key, st, recs, False))
+            loose["steps"].append(_step_row(key, st, recs, False, (times or {}).get((slug, st["id"]))))
             continue
         i = j
-        phases[j]["steps"].append(_step_row(key, st, recs, st["id"] in run_ids and not st["done"]))
+        phases[j]["steps"].append(_step_row(key, st, recs, st["id"] in run_ids and not st["done"],
+                                            (times or {}).get((slug, st["id"])), run_start.get(st["id"])))
     phases = ([loose] if loose else []) + [p for p in phases if p["steps"]]
+    par = nesting.parents(st["id"] for st in steps)   # OWNER-UX § 6h: display nesting, same rule as nest.js
     for ph in phases:
+        for row in ph["steps"]:
+            row["parent"] = par.get(row["id"])
         ph["rw"] = lm.rw_merge(s["rw"] for s in ph["steps"])
     e_s, a_s, e_t, a_t = S.pace_of(steps)
     left = [s for s in steps if not s["done"] and not s.get("deferred")]
@@ -134,6 +149,10 @@ def _program(loop_dir, key, slug, state, tasks_path, recs, cal, drung, prefix, c
         "pace": (e_s / a_s) if a_s else None, "token_ratio": (a_t / e_t) if e_t else None,
         "rw": lm.rw_merge(ph["rw"] for ph in phases),
     }
+    # OWNER-UX § 6i: finished work by the one rule (engine/worktime.py; no live part) and its wall-clock span
+    rows = [r for ph in phases for r in ph["steps"]]
+    figures["work_secs"] = worktime.program([{"id": r["id"], "topic": 0, "secs": r["secs"]} for r in rows])["program"]
+    figures["wall_secs"] = worktime.wall([sp for r in rows for sp in r["spans"] if sp[1]])
     out = {"key": key, "slug": slug, "state": state, "title": title_of(slug or "", prefix),
            "figures": figures, "phases": phases}
     if _has_brief(loop_dir, slug, state, tasks_path):   # FEATURES § 15.5: the panel's "Brief" button
@@ -180,6 +199,7 @@ def build_tree(loop_dir, runner_active=None, now=None, rw=None):
     has_active = bool(active_steps)
     prefix = active_slug.split("-", 1)[0] + "-" if has_active and active_slug and "-" in active_slug else ""
     programs = []
+    times = step_times(loop_dir)   # OWNER-UX § 2: finish and run-start times from loop.log
 
     arch = os.path.join(loop_dir, "archive")
     for name in sorted(os.listdir(arch)) if os.path.isdir(arch) else []:
@@ -189,15 +209,16 @@ def build_tree(loop_dir, runner_active=None, now=None, rw=None):
         tp = os.path.join(d, "TASKS.md")
         slug = S.archive_slug(d, S.parse_tasks(tp)[0])
         recs, vrecs = _program_records(os.path.join(d, "metrics.jsonl"), slug)
-        programs.append(_program(loop_dir, "a:" + name, slug, "done", tp, recs, cal, drung, prefix, vrecs=vrecs, rw=rw, rw_pending=rwp))
+        programs.append(_program(loop_dir, "a:" + name, slug, "done", tp, recs, cal, drung, prefix, vrecs=vrecs, rw=rw, rw_pending=rwp,
+                                 times=times))
 
     if has_active:
         active = bool(runner_active) if runner_active is not None else S.runner_active(loop_dir)
-        current = [(k.get("step"), k.get("rung")) for k in (S.running_kvs(loop_dir) if active else [])
+        current = [(k.get("step"), k.get("rung"), S.to_int(k.get("started"))) for k in (S.running_kvs(loop_dir) if active else [])
                    if k.get("program") == active_slug] or None
         recs, vrecs = _program_records(os.path.join(loop_dir, "metrics.jsonl"), active_slug)
         programs.append(_program(loop_dir, "active:%s" % active_slug, active_slug, "active",
-                                 os.path.join(loop_dir, "TASKS.md"), recs, cal, drung, prefix, current, vrecs, rw, rwp))
+                                 os.path.join(loop_dir, "TASKS.md"), recs, cal, drung, prefix, current, vrecs, rw, rwp, times=times))
 
     qdir = os.path.join(loop_dir, "queue")
     for name in sorted(os.listdir(qdir)) if os.path.isdir(qdir) else []:
@@ -507,6 +528,61 @@ def read_log(path, offset=0):
     t = LogTail(path, offset)
     ev = t.poll()
     return ev, t.offset
+
+
+_GATE_DONE_RE = re.compile(r"^gate (?:answered|default taken): (" + _SID + r")\b")
+_TIMES_CACHE = {}
+
+
+def step_times(loop_dir):
+    """OWNER-UX § 2: {(program, step id): {"finished", "reset"}} from loop/loop.log. `finished` = the time of
+    the step's last `step done:` line (a runner-ticked gate step: `gate answered:` / `gate default taken:`);
+    `reset` = where the step's current run begins: its last `unblocked:` line or an earlier `step done:` (the step
+    was done, then undone), whichever is later; None when neither. Cached by the log's size and mtime."""
+    path = os.path.join(loop_dir, "loop.log")
+    try:
+        st = os.stat(path)
+    except OSError:
+        return {}
+    key = (st.st_size, st.st_mtime_ns)
+    hit = _TIMES_CACHE.get(path)
+    if hit and hit[0] == key:
+        return hit[1]
+    done, unb = {}, {}
+    for ev in read_log(path)[0]:
+        typ, sid, prog = ev["type"], ev.get("step"), ev.get("program")
+        if typ == "other":
+            g = _GATE_DONE_RE.match(ev.get("text") or "")
+            typ, sid = ("step_done", g.group(1)) if g else (typ, sid)
+        if not sid or not prog:
+            continue
+        if typ == "step_done":
+            done.setdefault((prog, sid), []).append(ev["t"])
+        elif typ == "unblocked":
+            unb[(prog, sid)] = ev["t"]
+    out = {}
+    for k in set(done) | set(unb):
+        d = done.get(k) or []
+        out[k] = {"finished": d[-1] if d else None, "done": d, "unblocked": unb.get(k)}
+    if len(_TIMES_CACHE) > 64:
+        _TIMES_CACHE.clear()
+    _TIMES_CACHE[path] = (key, out)
+    return out
+
+
+def run_times(times, done, starts):
+    """(started, finished) of one step from its step_times entry (or None), whether it is ticked, and its
+    attempts' start epochs: started = the first attempt of the current run (after the last unblock, or after the
+    previous `step done:` when the step was done before), finished only for a ticked step with a log line."""
+    t = times or {}
+    d = list(t.get("done") or [])
+    finished = d[-1] if done and d else None
+    prev = d[-2] if done and len(d) > 1 else (d[-1] if not done and d else None)
+    bounds = [x for x in (prev, t.get("unblocked")) if x is not None and (finished is None or x <= finished)]
+    reset = max(bounds) if bounds else None
+    s = sorted(x for x in starts if x)
+    cur = [x for x in s if reset is None or x >= reset]
+    return (cur[0] if cur else (s[0] if s and reset is None else None)), finished
 
 
 def last_events(path, n, chunk=256 << 10, keep=None, since=None):

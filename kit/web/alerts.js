@@ -179,7 +179,54 @@
     return [{ f: 660, d: 0.12, w: "sine" }, { f: 990, d: 0.2, w: "sine" }];
   }
 
-  return { TYPES: TYPES, isUrgent: isUrgent, label: label, parseCfg: parseCfg, inQuiet: inQuiet, minuteOfDay: minuteOfDay,
+  // ---- the Notifications tab (OWNER-UX § 6k.4 5, 4.5 S009x) ----
+  // Outside channels in the order of kit/engine/notify.py CHANNELS; per channel the prompts of
+  // `loop-kit notify setup <channel>` (notify.py SETUP_FIELDS: [prompt, typed hidden]). Names only: secrets never
+  // reach the page.
+  var NOTIFY_CHANNELS = [
+    ["ntfy", "ntfy", [["ntfy topic or URL", false], ["access token (optional)", true]]],
+    ["telegram", "Telegram", [["bot token", true], ["chat id", false]]],
+    ["email", "E-mail", [["SMTP host", false], ["port (587 STARTTLS, 465 TLS)", false], ["user", false], ["password", true],
+      ["from address", false], ["to address", false]]],
+    ["desktop", "Desktop", []],
+    ["webhook", "Webhook", [["webhook URL (https)", false], ["HMAC secret (optional)", true]]]];
+  function setupInfo(channel) { // {command, asks: [prompt], text: the line under the copy button}; null = unknown
+    for (var i = 0; i < NOTIFY_CHANNELS.length; i++) {
+      var c = NOTIFY_CHANNELS[i];
+      if (c[0] !== channel) continue;
+      var asks = c[2].map(function (a) { return a[0]; });
+      var text = asks.length ? "Asks for: " + c[2].map(function (a) { return a[0] + (a[1] ? " (typed hidden)" : ""); }).join(", ") + "."
+        : "Asks nothing: it turns on desktop notifications of the machine that runs the loop.";
+      return { command: "loop-kit notify setup " + channel, asks: asks, text: text };
+    }
+    return null;
+  }
+  function plural(n, one) { return n + " " + one + (n === 1 ? "" : "s"); }
+  // "Browser alerts: on, 3 events with pop-ups · Outside messages: off". cfg = parseCfg output (null = defaults);
+  // notify = the /api/notify answer, {error} when unavailable, null/undefined before it arrived.
+  function notifyStatus(cfg, notify) {
+    var c = cfg && cfg.types ? cfg : parseCfg(null), pop = 0, snd = 0, b;
+    TYPES.forEach(function (t) { var s = c.types[t[0]] || {}; if (s.popup) pop++; if (s.sound) snd++; });
+    if (c.mute) b = "muted (the list still fills)";
+    else {
+      var parts = [];
+      if (pop) parts.push(plural(pop, "event") + " with pop-ups" + (c.desktop ? "" : " (desktop pop-ups off)"));
+      if (snd) parts.push((pop ? snd : plural(snd, "event")) + " with sound");
+      b = "on, " + (parts.length ? parts.join(", ") : "list only");
+    }
+    var o;
+    if (!notify) o = "not known yet";
+    else if (notify.error) o = "not available";
+    else if (!notify.on) o = "off";
+    else {
+      var ch = notify.channels || {}, n = 0;
+      NOTIFY_CHANNELS.forEach(function (x) { if (ch[x[0]] === "configured") n++; });
+      o = "on, " + (n ? plural(n, "channel") + " configured" : "no channel configured");
+    }
+    return "Browser alerts: " + b + " · Outside messages: " + o;
+  }
+
+  return { TYPES: TYPES, isUrgent: isUrgent, NOTIFY_CHANNELS: NOTIFY_CHANNELS, setupInfo: setupInfo, notifyStatus: notifyStatus, label: label, parseCfg: parseCfg, inQuiet: inQuiet, minuteOfDay: minuteOfDay,
     channels: channels, anySound: anySound, repeatDue: repeatDue, logAlert: logAlert, snapAlerts: snapAlerts,
     claim: claim, tone: tone, REPEAT_MIN: REPEAT_MIN, REPEAT_MAX: REPEAT_MAX };
 });

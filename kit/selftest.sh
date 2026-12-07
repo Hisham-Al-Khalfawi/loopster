@@ -418,6 +418,9 @@ printf '# Loop tasks — slow\n\n## Context loading\n- none\n\n- [ ] **S001** x.
 loop/new_program.sh slow "$T/slow.md" --no-start >/dev/null
 LOOP_CLAUDE_BIN="$T/bin/slow-claude" ITERATION_TIMEOUT=2s STALL_LIMIT=1 loop/run_loop.sh >/dev/null 2>&1
 check "a session over the time limit is killed" grep -q 'hit the 2s limit' loop/loop.log
+check "the killed attempt's metrics record ends safety-cap (kit 4.5 end)" python3 -c "
+import json,glob; r=[json.loads(l) for f in glob.glob('loop/archive/*-slow/metrics.jsonl')+glob.glob('loop/metrics.jsonl') for l in open(f) if l.strip()]
+assert any(x.get('program')=='slow' and x.get('outcome')=='killed' and x.get('end')=='safety-cap' for x in r), [x for x in r if x.get('program')=='slow']"
 program soft; loop/new_program.sh soft "$T/soft.md" --no-start >/dev/null
 FAKE_SLEEP=3 SOFT_LIMIT=1s ITERATION_TIMEOUT=60s loop/run_loop.sh >/dev/null 2>&1; rc=$?
 check "a session past the soft limit is not killed and finishes (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'still running after 1s; letting it finish' loop/loop.log && ! grep -q 'hit the 60s limit' loop/loop.log"
@@ -481,6 +484,9 @@ LOOP_CLAUDE_BIN="$T/bin/limited-claude" FAKE_CLAUDE="$T/bin/fake-claude" FAKE_LI
   STALL_LIMIT=1 LIMIT_FALLBACK_WAIT=1s loop/run_loop.sh >/dev/null 2>&1; rc=$?
 check "usage limit: runner waits, retries and finishes (rc=$rc)" test "$rc" -eq 0
 check "usage limit: waits are logged, no stall counted" bash -c "sed -n '/started program lim /,\$p' loop/loop.log >'$T/lim.log'; [ \"\$(grep -c 'account usage limit reached' '$T/lim.log')\" -ge 3 ] && ! grep -q 'no progress' '$T/lim.log'"
+check "usage limit: S000's metrics records end limit, limit, limit, then ticked (kit 4.5 end)" python3 -c "
+import json,glob; r=[json.loads(l) for l in open(glob.glob('loop/archive/*-lim/metrics.jsonl')[0])]
+e=[x.get('end') for x in r if not x.get('kind') and x.get('step')=='S000']; assert e[-1]=='ticked' and e[:-1] and set(e[:-1])=={'limit'}, r"
 program lim2; loop/new_program.sh lim2 "$T/lim2.md" --no-start >/dev/null; rm -f "$T/limit.count"
 LOOP_CLAUDE_BIN="$T/bin/limited-claude" FAKE_CLAUDE="$T/bin/fake-claude" FAKE_LIMIT_COUNT="$T/limit.count" \
   LIMIT_FALLBACK_WAIT=0s LIMIT_MAX_WAITS=2 loop/run_loop.sh >/dev/null 2>&1; rc=$?
@@ -511,9 +517,22 @@ check "new_program accepts tagged and untagged steps" loop/new_program.sh ladder
 check "ladder program runs to the end (rc=$rc)" test "$rc" -eq 0
 check "tagged step runs on its rung (--model haiku --effort low)" bash -c "sed -n 1p '$FAKE_ARGS' | grep -q -- '--output-format stream-json --verbose --model haiku --effort low'"
 check "untagged step runs on the default rung (opus-medium)" bash -c "sed -n 2p '$FAKE_ARGS' | grep -q -- '--model opus --effort medium'"
+check "Live screen: no partial messages by default (LOOP_LIVE_PARTIAL=off) (4.5 S009e)" bash -c "[ -s '$FAKE_ARGS' ] && ! grep -q -- '--include-partial-messages' '$FAKE_ARGS'"
 check "worker stream-json is reduced to the result text for markers and the log" bash -c "grep -q '^did it$' loop/loop.log && ! grep -qE '\"type\":\"(result|system|assistant|user)\"' loop/loop.log"
 am="$(ls -d loop/archive/*-ladder)/metrics.jsonl"
 check "attempt metrics archived with the program (committed)" bash -c "[ \"\$(wc -l <'$am' | tr -d ' ')\" -eq 2 ] && git ls-files --error-unmatch '$am' && [ ! -s loop/metrics.jsonl ]"
+check "work view: each attempt's stream kept gzipped with a summary; the archive carries activity.json (committed) (4.5 S008)" python3 -c "
+import gzip, json, os, subprocess, sys
+d = 'loop/.state/activity/ladder'
+for s in ('S001', 'S002'):
+    body = gzip.decompress(open(os.path.join(d, s + '-a1.jsonl.gz'), 'rb').read()).decode()
+    assert '\"type\":\"result\"' in body.replace(' ', ''), (s, body[:200])
+    m = json.load(open(os.path.join(d, s + '-a1.json')))
+    assert m['step'] == s and m['attempt'] == 1 and m['program'] == 'ladder' and m['tools'] == {'Bash': 1} and m['outcome'] == 'ok', m
+assert json.load(open(os.path.join(d, 'S001-a1.json')))['rung'] == 'haiku-low'
+a = json.load(open(sys.argv[1]))
+assert a['program'] == 'ladder' and [r['step'] for r in a['attempts']] == ['S001', 'S002'], a
+subprocess.check_call(['git', 'ls-files', '--error-unmatch', sys.argv[1]], stdout=subprocess.DEVNULL)" "$(dirname "$am")/activity.json"
 check "metrics: every attempt line the runner wrote carries the reading and working fields (4.2 S044)" python3 -c "
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
@@ -535,7 +554,8 @@ assert d['steps_done']==2 and d['done_tokens']==220 and d['done_tokens_expected'
 printf '#!/usr/bin/env bash\necho "ARGS: ${*:3}" >>"$FAKE_ARGS"\nn=$(( $(cat "$FAKE_N" 2>/dev/null || echo 0) + 1 )); echo $n >"$FAKE_N"\nif [ $n -eq 1 ]; then echo STEP_INCOMPLETE; exit 0; fi\nFAKE_ARGS=/dev/null exec "$T/bin/json-claude" "$@"\n' | sed "s|\$T|$T|" >"$T/bin/esc-claude"; chmod +x "$T/bin/esc-claude"
 printf '# Loop tasks — esc\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:opus-high} Hard step. Verify: true\n' >"$T/esc.md"
 loop/new_program.sh esc "$T/esc.md" --no-start >/dev/null 2>&1
-: >"$FAKE_ARGS"; rm -f "$T/esc.n"; LOOP_CLAUDE_BIN="$T/bin/esc-claude" FAKE_N="$T/esc.n" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+: >"$FAKE_ARGS"; rm -f "$T/esc.n"; LOOP_LIVE_PARTIAL=on LOOP_CLAUDE_BIN="$T/bin/esc-claude" FAKE_N="$T/esc.n" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+check "Live screen: LOOP_LIVE_PARTIAL=on adds --include-partial-messages to every attempt (4.5 S009e)" bash -c "[ \"\$(grep -c -- '--output-format stream-json --verbose --include-partial-messages' '$FAKE_ARGS')\" -eq 2 ]"
 check "escalation: retry runs one rung higher (opus-high, then opus-xhigh) (rc=$rc)" bash -c "[ $rc -eq 0 ] && sed -n 1p '$FAKE_ARGS' | grep -q -- '--model opus --effort high' && sed -n 2p '$FAKE_ARGS' | grep -q -- '--model opus --effort xhigh' && grep -q 'next attempt escalates to opus-xhigh' loop/loop.log"
 check "escalation: both attempts recorded (no_progress, then done)" python3 -c "
 import json,glob; r=[json.loads(l) for l in open(glob.glob('loop/archive/*-esc/metrics.jsonl')[0])]
@@ -649,6 +669,14 @@ check "continue: LOOP_MAX_CONTINUES=1, second continue logs the limit and escala
 check "continue: metrics outcomes continue, handoff, done" python3 -c "
 import json,glob; r=[json.loads(l) for l in open(glob.glob('loop/archive/*-cont3/metrics.jsonl')[0])]
 assert [x['outcome'] for x in r]==['continue','handoff','done'], r"
+check "attempt end: an unexplained CONTINUE handoff ends handoff with its escalation target, then ticked (kit 4.5)" python3 -c "
+import json,glob; r=[json.loads(l) for l in open(glob.glob('loop/archive/*-cont2/metrics.jsonl')[0])]
+assert [x['end'] for x in r]==['handoff','ticked'] and r[0]['escalate_to']=='sonnet-xhigh' and 'escalate_to' not in r[1], r"
+cont_run cont6 "$T/cont6.log" FAKE_TOLD=0 FAKE_STATUS=INCOMPLETE
+check "attempt end: an INCOMPLETE entry ends incomplete and escalates to sonnet-xhigh (rc=$rc)" python3 -c "
+import json,glob; r=[json.loads(l) for l in open(glob.glob('loop/archive/*-cont6/metrics.jsonl')[0])]
+assert [x['outcome'] for x in r]==['handoff','done'] and [x['end'] for x in r]==['incomplete','ticked'], r
+assert r[0]['escalate_to']=='sonnet-xhigh' and 'entry_status' not in r[0], r"
 cont_run cont4 "$T/cont4.log" FAKE_ISERR=true FAKE_RC=1
 check "continue: a told CONTINUE from a failed session (exit 1, is_error) is counted and escalates (rc=$rc)" bash -c "[ $rc -eq 0 ] && ! grep -q 'continue: S001 after' '$T/cont4.log' && grep -q 'next attempt escalates to sonnet-xhigh' '$T/cont4.log' && sed -n 2p '$FAKE_ARGS' | grep -q -- '--model sonnet --effort xhigh'"
 cont_run cont5 "$T/cont5.log" FAKE_STATUS=WAITING
@@ -2198,6 +2226,7 @@ import status as S
 for args, build in (([], None), (["--build", "fx-"], "fx-"), (["--program", "fx-a"], None)):
     for cmd in ([kit + "/status.py", "--loop", loop], [loop + "/status.py"]):
         cli = json.loads(subprocess.run([sys.executable] + cmd + ["--json"] + args, capture_output=True, text=True).stdout)
+        cli.pop("warnings", None)   # § 6k.2: the CLI's own field (main() adds it; collect() stays cheap for the server)
         prog = args[1] if args[:1] == ["--program"] else None
         d = json.loads(json.dumps(S.collect(loop, prog, build, now=cli["generated"]), indent=1, default=str))
         assert d == cli, (cmd, args, [k for k in cli if d.get(k) != cli[k]])

@@ -1708,6 +1708,10 @@
     opts = opts || {};
     var lanes = [], atts = [], waits = [], workers = [], now = null, zoom = null, h, sc = null, drag = null, dragged = false, sel = null, resetBtn = null;
     var minSpan = opts.minSpan || 300;
+    function stepLab(a) { // opts.stepLabel(id, lane): the step's path (OWNER-UX § 6h, "S013 › S013y › S013y1")
+      var s = String(a[6] || "");
+      return opts.stepLabel ? opts.stepLabel(s, lanes[a[0]] || {}) || s : s;
+    }
     function prepare(d) {
       d = d || {};
       lanes = d.lanes || []; waits = d.waits || []; workers = Array.isArray(d.workers) ? d.workers : []; now = num(d.now) ? d.now : num(opts.now) ? opts.now : Math.floor(Date.now() / 1000);
@@ -1750,7 +1754,7 @@
       atts.forEach(function (a, i) { prev[i] = seen[a[6]] || null; seen[a[6]] = a; });
       h.drawTable(["Step", "Lane", "Model · effort", "Start", "End", "Duration", "Attempt", "Outcome"], atts.map(function (a) {
         var o = ganttOutcome(a[4]);
-        return [String(a[6] || ""), ((lanes[a[0]] || {}).name || "") + (a[7] ? " · " + a[7] : ""), a[3] || "", formatTime(a[1], tz), num(a[2]) ? formatTime(a[2], tz) : "running",
+        return [stepLab(a), ((lanes[a[0]] || {}).name || "") + (a[7] ? " · " + a[7] : ""), a[3] || "", formatTime(a[1], tz), num(a[2]) ? formatTime(a[2], tz) : "running",
           fmtDuration((num(a[2]) ? a[2] : now) - a[1]), String(a[5] || 1), o.word];
       }));
       var fd = opts.xDomain || full();
@@ -1783,7 +1787,7 @@
           if (f.escalated) node.appendChild(svg("text", { x: r2(x0 - 1), y: r2(by + 9), "text-anchor": "end" }, "ch-glyph warn", "↑"));
           node.appendChild(svg("text", { x: r2(x1 + 2), y: r2(by + 9) }, "ch-glyph " + o.cls, o.glyph));
           bars.appendChild(node);
-          var p = prev[i], lines = [String(a[6] || "") + " · " + ((lanes[li] || {}).name || "") + (a[7] ? " · worker " + a[7] : ""), (a[3] || "unknown rung") + " · attempt " + (a[5] || 1),
+          var p = prev[i], lines = [stepLab(a) + " · " + ((lanes[li] || {}).name || "") + (a[7] ? " · worker " + a[7] : ""), (a[3] || "unknown rung") + " · attempt " + (a[5] || 1),
             formatTime(a[1], tz) + " → " + (num(a[2]) ? formatTime(a[2], tz) : "now"), fmtDuration(end - a[1]) + " · " + o.glyph + " " + o.word];
           if (f.escalated && p) lines.push("↑ escalated from " + p[3]);
           else if (f.retry) lines.push("↻ retry");

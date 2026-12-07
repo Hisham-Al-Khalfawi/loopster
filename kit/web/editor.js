@@ -158,6 +158,29 @@
     var dir = ev.key === "ArrowUp" ? -1 : ev.key === "ArrowDown" ? 1 : 0;
     return dir ? { kind: ev.shiftKey ? "section" : "step", dir: dir } : null;
   }
+  // OWNER-UX § 6h (4.5 S005): the nesting of the draft's steps, display only (nothing in the draft changes).
+  // N = LoopNest (nest.js); without it → {}. {id: {parent, depth, path, kids, desc, away}}: `away` = the topic ("T1")
+  // of a sub-step's top-most ancestor when that is not the step's own section (the tree shows it there).
+  function topicName(title) { var m = /^(T\d{1,3}[a-z]?)\b/.exec(String(title || "")); return m ? m[1] : String(title || "another topic"); }
+  function nestInfo(d, N) {
+    var out = {}; if (!N || !N.parents) return out;
+    var all = steps(d), par = N.parents(all.map(function (x) { return x.st.id; })), kids = N.children(par), sec = {};
+    all.forEach(function (x) { sec[x.st.id] = x.si; });
+    all.forEach(function (x) {
+      var id = x.st.id, pth = N.path(id, par), top = pth[0];
+      out[id] = { parent: par[id] || null, depth: pth.length - 1, path: pth.join(N.SEP), kids: kids[id] || [],
+        desc: N.descendants(id, kids).length,
+        away: par[id] && sec[top] !== x.si ? topicName(((d.sections || [])[sec[top]] || {}).title) : null };
+    });
+    return out;
+  }
+  function nestText(n) { // the read-only line on a step card
+    if (!n) return "";
+    var w = [];
+    if (n.parent) w.push("sub-step of " + n.path + (n.away ? " · its parent is in " + n.away : ""));
+    if (n.desc) w.push(n.desc + (n.desc === 1 ? " sub-step" : " sub-steps"));
+    return w.join(" · ");
+  }
   function target(d) { return d.base === "new" ? "queue" : d.base; }
   function baseText(base) {
     return base === "new" ? "new phase" : base === "running" ? "running phase (notes and appended steps only)" : "queued " + String(base).slice(7);
@@ -166,7 +189,8 @@
   var api = { newStep: newStep, blankDraft: blankDraft, steps: steps, nextId: nextId, slugify: slugify, validSlug: validSlug,
     tagWords: tagWords, stepLine: stepLine, render: render, setField: setField, moveStep: moveStep, moveSection: moveSection,
     moveTo: moveTo, renumber: renumber, afterChoices: afterChoices, issuesByStep: issuesByStep, estTotals: estTotals,
-    estFor: estFor, fmtMin: fmtMin, fmtTok: fmtTok, noteLine: noteLine, keyMove: keyMove, target: target, baseText: baseText };
+    estFor: estFor, fmtMin: fmtMin, fmtTok: fmtTok, noteLine: noteLine, keyMove: keyMove, target: target, baseText: baseText,
+    nestInfo: nestInfo, nestText: nestText };
   if (!win) return api;
 
   // ---------- the page (browser only) ----------
@@ -347,6 +371,7 @@
     var box = doc.getElementById("editor"); if (!box || !E.d) return;
     var top = (doc.getElementById("ed-main") || {}).scrollTop || 0;
     clear(box); E.cards = [];
+    E.nest = nestInfo(E.d, win.LoopNest); // § 6h: read-only nesting, recomputed on every draw
     var head = el("div", "ed-head");
     var h = el("h2", null, "Program editor"); h.id = "ed-title"; head.appendChild(h);
     head.appendChild(el("span", "badge", baseText(E.d.base)));
@@ -476,6 +501,9 @@
       changed(); draw();
     }, "Delete " + st.id);
     li.appendChild(hd);
+    var nst = (E.nest || {})[st.id], ntx = nestText(nst);
+    if (nst && nst.depth) { li.classList.add("ed-sub", "ed-d" + Math.min(nst.depth, 4)); li.setAttribute("data-depth", String(nst.depth)); }
+    if (ntx) li.appendChild(el("p", "muted small ed-nest", (nst.depth ? "↳ " : "") + ntx));
     if (st.tag_raw && can) li.appendChild(el("p", "muted small", "Tag kept as written: " + st.tag_raw + " (editing a tag field replaces it)."));
     if (ro) {
       li.appendChild(el("p", "ed-ro-line", stepLine(st)));

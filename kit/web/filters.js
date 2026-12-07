@@ -14,10 +14,12 @@
 
   // filter sets: their keys (also the deep-link item names) and the localStorage key
   var SETS = {
-    finished: { store: "loopweb.filter.finished", keys: ["phase", "topic", "rung", "outcome", "from", "to", "dmin", "dmax", "pace", "tmin", "tmax", "q"] },
+    finished: { store: "loopweb.filter.finished", keys: ["phase", "topic", "rung", "outcome", "from", "to", "dmin", "dmax", "pace", "tmin", "tmax", "q", "hlate", "hretry", "hup"] },
     logs: { store: "loopweb.filter.logs", keys: ["kind", "phase", "sid", "from", "to", "q"] },
     step: { store: "loopweb.filter.step", keys: ["st", "att", "path"] },
-    tree: { store: "loopweb.filter.tree", keys: ["tq", "tstate", "trung", "ttopic", "tattn"] }
+    tree: { store: "loopweb.filter.tree", keys: ["tq", "tstate", "trung", "ttopic", "tattn"] },
+    // 4.5 S009l (OWNER-UX § 6k.2): the Warnings dialog, pin and hub list (warnlist.js view)
+    warnings: { store: "loopweb.filter.warnings", keys: ["wproj", "wkind", "wsev", "wseen"] }
   };
   function set(name) { return SETS[name] || { keys: [] }; }
   function empty(name) { var o = {}; set(name).keys.forEach(function (k) { o[k] = ""; }); return o; }
@@ -95,6 +97,10 @@
     if (f.topic && o.phase !== f.topic) return false;
     if (f.rung && (o.final_rung || o.rung) !== f.rung && o.rung !== f.rung) return false;
     if (f.outcome && outcome(o) !== f.outcome) return false;
+    // 4.5 S009c (OWNER-UX § 6f.1): the "How it went" chips read the step's report (o.how, step_report.summary)
+    if (f.hlate && !(o.how && o.how.verdict === "late")) return false;
+    if (f.hretry && !(o.how && o.how.retried)) return false;
+    if (f.hup && !(o.how && o.how.upgraded)) return false;
     if ((f.from || f.to) && !inRange(localStamp(o.ended, tzMin), f.from, f.to)) return false;
     var mins = num(o.secs) ? o.secs / 60 : null, a = amount(f.dmin), b = amount(f.dmax);
     if ((a !== null || b !== null) && mins === null) return false;

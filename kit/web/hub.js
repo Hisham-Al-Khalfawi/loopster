@@ -350,9 +350,10 @@
     return e;
   }
   function nowS() { return Date.now() / 1000; }
-  function get(path, signal) {
+  function get(path, signal, token) { // token: send the write token (the Warnings list's A3–A5 rows, § 6k.2)
     var o = { headers: { "Accept": "application/json" } };
     if (signal) o.signal = signal;
+    if (token) o.headers["X-Loop-Token"] = token;
     return win.fetch(path, o).then(function (r) {
       return r.json().catch(function () { return null; }).then(function (d) {
         if (!r.ok) { var e = new Error((d && d.error) || path.split("?")[0] + ": HTTP " + r.status); e.http = r.status; throw e; }
@@ -427,8 +428,9 @@
   function renderOverview() {
     var hosts = (H.data && H.data.hosts) || [];
     renderChart(hosts);
-    var root = $("hub-hosts"); clear(root);
+    var root = $("hub-hosts"), LV = win.LoopView, back = LV && LV.keepTableScroll ? LV.keepTableScroll(root) : null; clear(root);
     hosts.forEach(function (h) { root.appendChild(hostCard(h)); });
+    if (back) back();
     tickUpdated();
   }
   function renderChart(hosts) {
@@ -510,7 +512,7 @@
       if (mon) tr.appendChild(monCell(p));
       tb.appendChild(tr);
     });
-    t.appendChild(tb); c.appendChild(t);
+    t.appendChild(tb); c.appendChild(el("div", "tscroll")).appendChild(t); // sticky header scroller (4.5 S009h)
     return withSessions(c, h);
   }
   // This machine's monitoring switch per project (OWNER-UX § 6c.2 D; monitor.js): POST /api/monitor on this server.
@@ -562,6 +564,7 @@
     H.mem = t || "";
     H.ctl.key = null; H.ctl.view = null; H.ctl.sched = null; H.ctl.err = null; // read again under the new token
     try { if (t) win.sessionStorage.setItem(SS_TOKEN, t); else win.sessionStorage.removeItem(SS_TOKEN); } catch (e) { /* memory only */ }
+    if (typeof loadWarnings === "function") loadWarnings(); // A3–A5 rows come and go with the token (§ 6k.2)
   }
   function unlocked() { return !!tokenGet(); }
   function renderLock() {
@@ -1288,7 +1291,11 @@
   function hostOf(name) {
     return ((H.data && H.data.hosts) || []).filter(function (h) { return h.name === name; })[0] || { name: name };
   }
-  function renderDetail() {
+  function renderDetail() { // a live re-render keeps the steps table's place (4.5 S009h)
+    var root = $("hub-detail"), LV = win.LoopView, back = root && LV && LV.keepTableScroll ? LV.keepTableScroll(root) : null;
+    try { renderDetailNow(); } finally { if (back) back(); }
+  }
+  function renderDetailNow() {
     var root = $("hub-detail"), v = H.view; clear(root);
     if (!v) return;
     var h = hostOf(v.h), d = H.plat;
@@ -1383,7 +1390,7 @@
       tr.appendChild(el("td", "num", num(s.attempts) ? s.attempts : "–"));
       tb.appendChild(tr);
     });
-    t.appendChild(tb); sec.appendChild(t);
+    t.appendChild(tb); sec.appendChild(el("div", "tscroll")).appendChild(t);
     return sec;
   }
   function logView(log) {
@@ -1401,7 +1408,50 @@
     return sec;
   }
 
+  // ---------- Warnings of every project of this machine (OWNER-UX § 6k.2, 4.5 S009l; warnlist.js) ----------
+  // The dashboard's list (same render, filters, seen set and deep-link items); links open the dashboard there.
+  var HW = { data: null, err: null, seq: 0, f: null };
+  function hwFilters() {
+    var LF = win.LoopFilters, W = win.LoopWarnings;
+    if (!HW.f) HW.f = LF && W ? LF.restore("warnings", W.get(LF.SETS.warnings.store), win.location.hash) : {};
+    return HW.f;
+  }
+  function loadWarnings() {
+    var W = win.LoopWarnings; if (!W || !$("hub-warnings")) return;
+    var seq = ++HW.seq;
+    get("/api/warnings", null, tokenGet() || null).then(function (d) {
+      if (seq !== HW.seq) return;
+      HW.data = d; HW.err = null;
+      W.saveSeen(W.pruneSeen(W.loadSeen(), d && d.warnings));
+      renderWarnings();
+    }).catch(function (e) { if (seq === HW.seq) { HW.err = e.message || "network error"; renderWarnings(); } });
+  }
+  function renderWarnings() {
+    var W = win.LoopWarnings, LF = win.LoopFilters, box = $("hub-warnings-list"); if (!W || !box) return;
+    var list = (HW.data && Array.isArray(HW.data.warnings)) ? HW.data.warnings : [];
+    var b = W.badge(list, W.loadSeen()), cnt = $("hub-warnings-count");
+    if (cnt) { cnt.textContent = b.text; cnt.hidden = !b.n; if (b.tone) cnt.setAttribute("data-tone", b.tone); cnt.title = b.label; }
+    W.render(doc, box, { list: list, seen: W.loadSeen(), filters: hwFilters(), selected: null,
+      now: Date.now() / 1000, fmtFull: whenTz, idPrefix: "hwn", error: HW.err, loading: !HW.data,
+      onFilter: function (f) {
+        HW.f = f;
+        if (LF) {
+          W.put(LF.SETS.warnings.store, JSON.stringify(LF.items("warnings", f)));
+          var hh = LF.withHash(win.location.hash, "warnings", f);
+          if (hh !== (win.location.hash || "")) try { win.history.replaceState(null, "", win.location.pathname + win.location.search + hh); } catch (e) { /* still filters */ }
+        }
+        renderWarnings();
+      },
+      onSeen: function (w) { W.saveSeen(W.markSeen(W.loadSeen(), w)); renderWarnings(); },
+      onUnsee: function (id) { W.saveSeen(W.unsee(W.loadSeen(), id)); renderWarnings(); },
+      onLink: function (l, w) { // the dashboard of that project, its Warnings dialog narrowed to it
+        var pid = w.project && w.project.id;
+        win.location.assign("/" + (pid ? "?p=" + encodeURIComponent(pid) : "") + "#dlg=warnings" + (pid ? "&wproj=" + encodeURIComponent(pid) : ""));
+      } });
+  }
+
   function start() {
+    if (win.LoopPanel) win.LoopPanel.mount({ page: "hub", pageOnly: true }); // the Page group (OWNER-UX § 6k.3 4)
     $("hub-ro").textContent = RO_ALL;
     get("/api/config").then(function (cfg) { // the Loopster version next to the title
       var v = $("brand-ver"); if (v && cfg && cfg.version) v.textContent = "v" + cfg.version;
@@ -1417,6 +1467,7 @@
     win.addEventListener("hashchange", route);
     route();
     loadHosts();
+    loadWarnings(); win.setInterval(function () { if (doc.visibilityState !== "hidden") loadWarnings(); }, 60000); // § 6k.2
     win.setInterval(tickUpdated, 1000);
     // the logo (§ 6c.2 A): no selected project, every monitored project of this machine; remote hosts do not count
     if (win.LoopBrand && win.LoopBrand.watchLogo) win.LoopBrand.watchLogo(get);

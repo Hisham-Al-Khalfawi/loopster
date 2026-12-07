@@ -179,7 +179,7 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 
 ## Settings
 
-74 settings in 9 groups. **Applies** says when a change takes effect; **Web** names the panel of the Controls drawer that edits the key (every key is also in the drawer's **All settings** table).
+80 settings in 10 groups. **Applies** says when a change takes effect; **Web** names the panel of the Controls drawer that edits the key (every key is also in the drawer's **All settings** table).
 
 ### Time
 
@@ -198,6 +198,10 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 | Key | Meaning | Type | Range or choices | Default | Since | Applies | Web |
 |---|---|---|---|---|---|---|---|
 | `MAX_ITERATIONS` | Stop the runner (exit code 3) after this many attempts. `0` = no cap. | int | 0–100000 | `0` | ≤3.0 | next attempt | Runner |
+| `LOOP_ACTIVITY_MAX_MB` | The most stream data (MB before compression) kept per attempt for the step work view; a longer stream keeps its start and its final message. | int | 1–500 | `20` | 4.5 | next attempt | All settings (read only) |
+| `LOOP_ACTIVITY_KEEP_DAYS` | Days a kept attempt stream stays (`loop/.state/activity/`, local only); older ones are removed, their summary and the removal date stay. The running program's are always kept. `0` = keep every stream. | int | 0–3650 | `30` | 4.5 | next attempt | All settings (read only) |
+| `LOOP_LIVE_VIEW` | `on` = the web page offers the Live screen and a screen button on every step (token with `view.live`); `off` = none of them, and their routes answer 404. | enum | `off`, `on` | `off` | 4.5 | next attempt | All settings (read only) |
+| `LOOP_LIVE_PARTIAL` | `on` = Claude Code workers run with `--include-partial-messages`, so the Live screen shows text word by word; bigger streams, counted in `LOOP_ACTIVITY_MAX_MB`. | enum | `off`, `on` | `off` | 4.5 | attempt start | All settings (read only) |
 
 ### Models
 
@@ -300,6 +304,13 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 | `LOOP_NOTIFY_QUIET` | Quiet hours `HH:MM-HH:MM` in `LOOP_TZ`: events are held and sent as one digest at the end; empty = none. | clockrange | — | empty | 4.1 | next attempt | Notifications settings |
 | `LOOP_NOTIFY_LABEL` | Name shown for this platform in messages; empty = the repository folder name. | label | — | empty | 4.1 | next attempt | Notifications settings |
 
+### Warnings
+
+| Key | Meaning | Type | Range or choices | Default | Since | Applies | Web |
+|---|---|---|---|---|---|---|---|
+| `LOOP_WARN_TIME_PCT` | Elapsed time of the running step, in % of its `est:`, at which the Warnings list says it runs long. No `est:`, no warning. | int | 100–1000 | `150` | 4.5 | next attempt | All settings (read only) |
+| `LOOP_WARN_TOKENS_PCT` | Tokens of the running step (or of the program's done steps), in % of their `tok:`, at which the Warnings list says they use many tokens. | int | 100–1000 | `150` | 4.5 | next attempt | All settings (read only) |
+
 ## Value types
 
 Every value is stored as text. No value may hold a line break, `"`, `` ` ``, `$` or `\` (regular-expression keys may hold `\`).
@@ -351,6 +362,7 @@ Limits shared by every loop on this machine, in `<kit home>/policy.json` (`LOOP_
 | `priority` | list of project ids | at most 64, no duplicates | empty | Which loops get a free slot first (project id = `<folder name>-<hash>`, as the web page shows it); unlisted loops come last. |
 | `plan_guard.weekly` | percent | 0–100 | `0` (off) | Like `LOOP_GUARD_WEEKLY` for every loop; the stricter of the two wins. |
 | `plan_guard.five_hour` | percent | 0–100 | `0` (off) | Like `LOOP_GUARD_5H` for every loop; the stricter of the two wins. |
+| `warn_usage_pct` | percent | 50–99 | `90` | Plan usage (% of a session or weekly window) at which the logo turns amber, the Usage rows turn amber and the Warnings list warns that the plan is near its limit. One value for the machine (plan usage belongs to the account). Shown only; loops wait at 100 %. |
 
 ## Runner actions
 

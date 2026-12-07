@@ -360,7 +360,35 @@
     return PB_SRC[p.reason_source] || "from " + p.reason_source;
   }
 
-  return { BREAK: BREAK, W_DEF: W_DEF, drawerMode: drawerMode, clampWidth: clampWidth, parseState: parseState,
+  // ---------- where each panel renders (OWNER-UX § 6k.4 5–6, 4.5 S009w) ----------
+  // The 🎛 Controls drawer keeps the actions; the settings render into the ⚙ Settings tabs (view.js, BUILT_TABS).
+  // Browser alerts, outside channels and the Notifications form group share the Notifications tab (4.5 S009x).
+  // forms = the catalogue groups whose form a place shows; gated = the panels an old-kit project shows there
+  // closed and disabled (CONTROLS § 1.7).
+  var GATED = [["form-Time", "Time settings"], ["form-Models", "Models settings"], ["form-Budget", "Budget settings"],
+    ["form-Retries", "Retries settings"], ["form-Worker", "Worker settings"], ["overrides", "Rung overrides"],
+    ["tasks", "Tasks and queue"], ["requests", "Requests"], ["presets", "Presets"], ["history", "History"]];
+  var LAYOUT = {
+    drawer: { panels: ["runner", "schedule", "tasks", "requests", "overrides"], forms: [] },
+    notifications: { panels: ["alerts", "notify", "form-Notifications"], forms: ["Notifications"] },
+    warnings: { panels: ["warn-level", "form-Warnings"], forms: ["Warnings"] },
+    project: { panels: ["form-Time", "form-Models", "form-Budget", "form-Retries", "form-Worker", "presets", "history", "all"],
+      forms: ["Time", "Models", "Budget", "Retries", "Worker"] },
+    machine: { panels: ["policy"], forms: [] },
+    access: { panels: ["access-lock", "token", "tokens"], forms: [] } };
+  function layout(where) {
+    var l = Object.prototype.hasOwnProperty.call(LAYOUT, where) ? LAYOUT[where] : null;
+    return l ? { panels: l.panels.slice(), forms: l.forms.slice() } : null;
+  }
+  function panelPlace(panel) { // "drawer", a Settings tab slug, or null for an unknown panel
+    for (var w in LAYOUT) if (Object.prototype.hasOwnProperty.call(LAYOUT, w) && LAYOUT[w].panels.indexOf(panel) >= 0) return w;
+    return null;
+  }
+  function gatedPanels(where) {
+    return GATED.filter(function (g) { return panelPlace(g[0]) === where; }).map(function (g) { return g.slice(); });
+  }
+
+  return { BREAK: BREAK, W_DEF: W_DEF, layout: layout, panelPlace: panelPlace, gatedPanels: gatedPanels, drawerMode: drawerMode, clampWidth: clampWidth, parseState: parseState,
     serializeState: serializeState, parseHash: parseHash, stripControlsHash: stripControlsHash,
     badgeCount: badgeCount, formKeys: formKeys, undoView: undoView, undoCanSubmit: undoCanSubmit,
     schedText: schedText, schedSteps: schedSteps, schedPrograms: schedPrograms, schedRequest: schedRequest,

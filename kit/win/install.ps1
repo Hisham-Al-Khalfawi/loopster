@@ -73,7 +73,7 @@ try {
         'PROGRESS.template.md', 'TASKS.template.md', 'models.conf.template',
         'lib.ps1', 'run_loop.ps1', 'start.ps1', 'new_program.ps1', 'detach.ps1', 'waitpid.ps1', 'turn_budget.ps1', 'autostart.ps1',
         'watchdog.ps1', 'upgrade_helper.ps1', 'engine/__init__.py', 'engine/common.py', 'engine/sandbox.py', 'engine/verify.py', 'engine/plan_lint.py', 'engine/plan_review.py', 'engine/schedule.py', 'engine/deps.py', 'engine/connectivity.py', 'engine/blocked.py', 'engine/parking.py', 'engine/problems.py',
-        'engine/worktrees.py', 'engine/fallback.py', 'engine/notify.py', 'engine/scheduled.py', 'engine/brief.py', 'engine/knowledge.py', 'engine/readwork.py', 'engine/agents/__init__.py', 'engine/agents/base.py', 'engine/agents/claude.py',
+        'engine/worktrees.py', 'engine/fallback.py', 'engine/notify.py', 'engine/scheduled.py', 'engine/brief.py', 'engine/knowledge.py', 'engine/readwork.py', 'engine/activity.py', 'engine/warns.py', 'engine/step_report.py', 'engine/agents/__init__.py', 'engine/agents/base.py', 'engine/agents/claude.py',
         'engine/agents/cli.py', 'engine/agents/codex.py', 'engine/agents/gemini.py', 'engine/agents/custom.py', 'VERIFY_PROMPT.md')
     $execs = @($files | Where-Object { ($_ -like '*.sh' -or $_ -like '*.py') -and $_ -notlike 'engine/*' })
     $src = @{}

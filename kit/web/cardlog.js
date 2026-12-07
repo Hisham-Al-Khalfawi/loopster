@@ -6,7 +6,7 @@
    returns to the card (found again by its key, since live updates rebuild the cards), Tab stays inside while it
    is open, and refresh() re-renders it on a live update without moving its scroll position; "as of <time>".
    Pure helpers (opens, inner, trapNext, title, asOf, runnerRows, currentRows, stepLog, cardInfo, phaseRows,
-   buildRows, tokensRows, usageRows) are exported for the
+   buildRows, tokensRows, usageView, inText, agoText, howCell, howBar, howAttempts, howLists) are exported for the
    node tests; open/refresh/close/isOpen drive the DOM. CSP rules: textContent only, no innerHTML, no style
    attribute. Browser: window.LoopCardDialog. Node tests: module.exports. */
 (function (root, factory) {
@@ -104,7 +104,7 @@
   // The Current step dialog: [label, value, class] rows of one running step (snapshot `current` or a `running` row).
   function currentRows(cur, f) {
     if (!cur) return [];
-    var t = f.now, rows = [["Step", String(cur.id || "–")]];
+    var t = f.now, rows = [["Step", cur.id && f.path ? String(f.path(cur.id)) : String(cur.id || "–")]]; // f.path: § 6h path
     var name = cur.name || cur.title;
     if (name) rows.push(["Title", String(name)]);
     rows.push(["Model · effort", f.rung ? f.rung(cur.rung) : String(cur.rung || "–")]);
@@ -197,24 +197,65 @@
     ms.forEach(function (m) { rows.push(["Tokens · " + m[0], f.tok(m[1] || 0) + " (" + pctTxt(mt ? (m[1] || 0) / mt : null) + ")"]); });
     return rows;
   }
-  var WINDOWS = [["seven_day", "This week"], ["five_hour", "5-hour session"]];
-  function usageRows(plan, guard, f) {
-    var p = plan || {}, rows = [];
-    WINDOWS.forEach(function (w) {
-      var l = p[w[0]] || {};
-      if (!num(l.used_percentage)) { rows.push([w[1], "not available yet (needs the status-line hook)"]); return; }
-      var used = l.used_percentage, left = Math.max(0, 100 - used);
-      rows.push([w[1], left.toFixed(0) + " % left (" + used.toFixed(0) + " % used)" + (num(l.resets_at) ? " · resets " + f.at(l.resets_at) : ""),
-        left < 10 ? "st-bad" : left < 25 ? "st-warn" : ""]);
+  // 4.5 S002 (OWNER-UX § 1): the Usage block (status card, its dialog, the Tokens detail). `usage` is the
+  // snapshot's `usage` (kit/dashboard.py usage_view); `tokens` its `tokens` (week spend, projection); `guard` the
+  // machine policy's plan_guard. f: {now, tok, at(t) full date, hm(t) clock time, wday(t) weekday} in the page's zone,
+  // warnPct: the machine's plan-usage warning level (missing → 90).
+  var USAGE_HINT = "Plan usage is not available: set Claude Code's status line to the Loopster status-line hook " +
+    "(claude.ai Pro, Max or Ultra plans; figures appear after a session's first reply).";
+  var USAGE_STALE = "No Claude Code session has refreshed the status line for over 30 minutes, so these figures may be out of date.";
+  function plural(n, w) { return n + " " + w + (n === 1 || w === "hr" || w === "min" ? "" : "s"); }
+  function inText(secs) { // 8040 → "2 hr 14 min"; under a minute counts as 1 min
+    var m = Math.max(1, Math.ceil(secs / 60)), d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
+    if (d) return plural(d, "day") + (h ? " " + plural(h, "hr") : "");
+    return h ? plural(h, "hr") + (mm ? " " + plural(mm, "min") : "") : plural(mm, "min");
+  }
+  function agoText(secs) {
+    if (!num(secs) || secs < 60) return "just now";
+    var m = Math.floor(secs / 60);
+    if (m < 60) return plural(m, "min") + " ago";
+    if (m < 1440) return plural(Math.floor(m / 60), "hr") + " ago";
+    return plural(Math.floor(m / 1440), "day") + " ago";
+  }
+  function resetsText(ts, now, f) {
+    if (!num(ts)) return "";
+    var left = ts - now;
+    if (left < 86400) return "Resets in " + inText(left);
+    return "Resets " + (left < 6 * 86400 ? f.wday(ts) + " " + f.hm(ts) : f.at(ts));
+  }
+  function usageView(usage, tokens, guard, f) {
+    var u = usage || {}, now = f.now, t = tokens || {}, rows = [], extras = [];
+    // the machine's plan-usage warning level (4.5 S009t, policy warn_usage_pct): amber from it, red at 100 %
+    var B = typeof window !== "undefined" && window.LoopBrand, lvl = B && B.warnPct ? B.warnPct(f.warnPct)
+      : (num(f.warnPct) && f.warnPct >= 50 && f.warnPct <= 99 ? f.warnPct : 90);
+    (Array.isArray(u.rows) ? u.rows : []).forEach(function (r) {
+      if (!r) return;
+      var pct = num(r.used_percentage) && !r.expired ? r.used_percentage : null;
+      var expired = r.expired || (num(r.resets_at) && r.resets_at <= now);
+      rows.push({ key: r.key, label: String(r.label || r.key || "?"), sub: r.sub || null,
+        resets: expired ? "" : resetsText(r.resets_at, now, f),
+        expired: expired ? "Reset at " + (num(r.resets_at) ? f.hm(r.resets_at) : "an unknown time") + "; no newer figure yet" : null,
+        used: expired || pct === null ? null : pct.toFixed(0) + "% used",
+        frac: expired || pct === null ? null : Math.max(0, Math.min(1, pct / 100)),
+        cls: expired || pct === null ? "" : pct >= 100 ? "st-bad" : pct >= lvl ? "st-warn" : "" });
     });
+    var available = rows.length > 0, age = num(u.updated) ? Math.max(0, now - u.updated) : (num(u.age) ? u.age : null);
+    if (num(t.week_tokens))
+      extras.push([t.week_known === false ? "Spent in the last 7 days by the loop" : "Spent this week by the loop",
+        f.tok(t.week_tokens) + " · cost-eq. $" + (num(t.week_cost) ? t.week_cost : 0).toFixed(2)]);
     if (guard) {
       var g = [];
       if (guard.weekly) g.push(guard.weekly + " % weekly");
       if (guard.five_hour) g.push(guard.five_hour + " % 5-hour");
-      rows.push(["Guard", g.length ? "pause at " + g.join(" · ") : "off"]);
-    } else rows.push(["Guard", "set in Controls → Machine policy (and per project)"]);
-    if (num(p.updated)) rows.push(["Updated", f.at(p.updated)]);
-    return rows;
+      extras.push(["Guard", g.length ? "pause at " + g.join(" · ") : "off"]);
+    } else extras.push(["Guard", "set in ⚙ Settings › Machine (and per project in This project)"]);
+    if (num(t.projected_left) || num(t.expected_left))
+      extras.push(["Projected to the end of the build", (num(t.projected_left) ? f.tok(t.projected_left) + " at pace · " : "") +
+        (num(t.expected_left) ? f.tok(t.expected_left) + " expected" : "no expected figure")]);
+    return { title: "Plan usage limits", available: available, rows: rows,
+      hint: available ? null : String(u.hint || USAGE_HINT),
+      updated: available && age !== null ? "Last updated " + agoText(age) : null,
+      stale: available && age !== null && age > 1800 ? String(u.stale_note || USAGE_STALE) : null, extras: extras };
   }
   function stepLog(events, id, n) {
     if (!id || !Array.isArray(events)) return [];
@@ -226,8 +267,10 @@
   // Deep link: #dlg=step&prog=<program key>&step=<id>&tab=<tab> | #dlg=finished | #dlg=logs, next to the other
   // hash items (token, deps=…, controls), which stay as they are.
   // 4.4 S009: the dialog's filters ride along (filters.js SETS finished, logs, step), so changing dialog drops them
-  var DLGS = { step: 1, finished: 1, logs: 1 }, DLG_KEYS = ["dlg", "prog", "step", "tab",
-    "phase", "topic", "rung", "outcome", "from", "to", "dmin", "dmax", "pace", "tmin", "tmax", "q", "kind", "sid", "st", "att", "path"];
+  // 4.5 S009l: #dlg=warnings with its filter items wproj, wkind, wsev, wseen (OWNER-UX § 6k.2)
+  var DLGS = { step: 1, finished: 1, logs: 1, warnings: 1 }, DLG_KEYS = ["dlg", "prog", "step", "tab",
+    "phase", "topic", "rung", "outcome", "from", "to", "dmin", "dmax", "pace", "tmin", "tmax", "q", "kind", "sid", "st", "att", "path",
+    "wproj", "wkind", "wsev", "wseen", "hlate", "hretry", "hup"]; // 4.5 S009c: the How it went chips
   function hashItems(h) { return String(h || "").replace(/^#/, "").split("&").filter(function (x) { return x; }); }
   function dec(v) { try { return decodeURIComponent(v); } catch (e) { return v; } }
   function dlgHash(h) {
@@ -321,7 +364,8 @@
     return dl;
   }
   function fill(keep) {
-    var o = D.o, body = D.body, top = body.scrollTop, left = body.scrollLeft;
+    var o = D.o, body = D.body, top = body.scrollTop, left = body.scrollLeft, LV = root && root.LoopView;
+    var tback = keep && LV && LV.keepTableScroll ? LV.keepTableScroll(body) : null; // tables keep their place (4.5 S009h)
     D.head.textContent = typeof o.title === "function" ? o.title() : String(o.title || "");
     D.stamp.textContent = o.stamp ? o.stamp() : "";
     var prev = D.stack[D.stack.length - 1];
@@ -332,7 +376,7 @@
     D.pin.title = "Pin: show this on the home page below the Charts panel (remembered in this browser)";
     while (body.firstChild) body.removeChild(body.firstChild);
     try { o.render(body); } catch (e) { body.appendChild(mk("p", "st-bad", "Could not show this card: " + e.message)); }
-    if (keep) { body.scrollTop = top; body.scrollLeft = left; }
+    if (keep) { body.scrollTop = top; body.scrollLeft = left; if (tback) tback(); }
   }
   // o = {key, title: text | () → text, render(body), stamp() → "as of …", refocus() → the element to focus after close}
   // A dialog opened while another one is open replaces its content and keeps it on the back stack (§ 6j).
@@ -389,13 +433,118 @@
     body.appendChild(bar); body.appendChild(panel);
     return panel;
   }
+  // ---------- Step details Work tab (OWNER-UX § 6f, 4.5 S009): pure helpers over /api/activity and /api/diff ----------
+  var EDIT_TOOLS = { Edit: 1, Write: 1, MultiEdit: 1, NotebookEdit: 1 };
+  function workLine(e) { // one feed line {cls, text} of a normalised event (engine/activity.py normalise)
+    e = e || {};
+    var s = function (x) { return x === undefined || x === null ? "" : String(x); };
+    var k = s(e.kind), sum = s(e.summary), st = s(e.status);
+    if (k === "tool_call") return { cls: "call", text: "● " + s(e.tool) + "(" + s(e.target) + ")" };
+    if (k === "tool_result") return { cls: st && st !== "ok" ? "bad" : "ok", text: "└ " + (sum || s(e.tool) + " " + st) };
+    if (k === "message") return { cls: "msg", text: sum };
+    if (k === "thinking") return { cls: "think", text: "∴ " + (sum || "thinking") };
+    if (k === "todo") return { cls: "todo", text: "☐ " + sum };
+    if (k === "error") return { cls: "bad", text: "✗ " + (sum || "error") };
+    if (k === "end") return { cls: st === "error" ? "bad" : "end", text: "■ " + (sum || "session ended (" + (st || "ok") + ")") };
+    if (k === "segment") return { cls: "seg", text: "── resumed ──" };
+    if (k === "start" || k === "truncated") return { cls: "seg", text: sum || k };
+    return { cls: "", text: sum || k };
+  }
+  function workFiles(evs, summary) { // the files an attempt edited so far: its edit calls, then the summary's list
+    var out = [];
+    var add = function (f) { if (f && out.indexOf(f) < 0) out.push(String(f)); };
+    (evs || []).forEach(function (e) { if (e && e.kind === "tool_call" && EDIT_TOOLS[e.tool]) add(e.target); });
+    ((summary && summary.files) || []).forEach(add);
+    return out;
+  }
+  function workMeter(secs, estSecs, tokens, estTokens, fmt) { // "elapsed 10m of 13m expected · tokens 1.2M of 3.2M expected"
+    var ok = function (n) { return typeof n === "number" && isFinite(n) && n >= 0; };
+    var part = function (n, est, f) {
+      return (ok(n) ? f(n) : "–") + (ok(est) && est > 0 ? " of " + f(est) + " expected" : "");
+    };
+    return "elapsed " + part(secs, estSecs, fmt.span) + " · tokens " + (ok(tokens) && tokens > 0 ? part(tokens, estTokens, fmt.tok) : "–");
+  }
+  var PROG_FIELDS = /^(Did|Verified|Decision[^:]*|Handoff)$/;
+  function progressFields(text) { // [[label, value]] of a PROGRESS entry's "What it did" lines
+    var out = [], cur = null;
+    String(text || "").split("\n").forEach(function (ln) {
+      var m = /^- ([^:]{1,60}):\s*(.*)$/.exec(ln);
+      if (m) { cur = PROG_FIELDS.test(m[1]) ? [m[1], m[2]] : null; if (cur) out.push(cur); return; }
+      if (/^\s+\S/.test(ln) && cur) { cur[1] = (cur[1] + " " + ln.trim()).trim(); return; }
+      cur = null;
+    });
+    return out;
+  }
+  function diffCls(line) {
+    var l = String(line || "");
+    if (/^(\+\+\+|---)( |$)/.test(l)) return "meta";
+    if (l.charAt(0) === "+") return "add";
+    if (l.charAt(0) === "-") return "del";
+    if (l.slice(0, 2) === "@@") return "hunk";
+    return "";
+  }
+  function workMerge(have, add) { // a poll answer's events appended after the ones already shown (by index)
+    var out = (have || []).slice(), top = out.length ? out[out.length - 1].i : -1;
+    (add || []).forEach(function (e) { if (e && e.i > top) { out.push(e); top = e.i; } });
+    return out;
+  }
+  function workView(state, open) { // which Work view a step gets; "locked" never asks the server for activity
+    if (!open) return "locked";
+    var s = String(state || "");
+    if (s === "running" || s === "finishing") return "live";
+    if (s === "done" || s === "failed" || s === "stuck") return "done";
+    if (/^(waiting|blocked|parked|deferred|env_fault)$/.test(s)) return "waiting";
+    return "none";
+  }
+  // ---------- "How it went" (OWNER-UX § 6f.1, 4.5 S009c): the Finished steps cell and the Step dialog tab ----------
+  var HOW_MARKS = [["retried", "↻", "retried"], ["upgraded", "⇧", "model or effort upgraded"],
+    ["waited", "⏸", "waited"], ["fault", "⚠", "environment fault"]];
+  function howCell(s) { // a step_report.summary → {chip, cls, marks [{key, sym, label}], top, tip}; null: no report yet
+    if (!s) return { chip: "–", cls: "how-none", marks: [], top: "", tip: "" };
+    var kind = String(s.verdict || "unknown"), chip = String(s.text || (kind === "unknown" ? "no estimate" : kind.replace("_", " ")));
+    var marks = HOW_MARKS.filter(function (m) { return s[m[0]]; }).map(function (m) { return { key: m[0], sym: m[1], label: m[2] }; });
+    var tip = [chip].concat(marks.map(function (m) { return m.label; })).join(" · ");
+    (s.reasons || []).forEach(function (x) { if (x) tip += "\n- " + x; });
+    return { chip: chip, cls: "how-" + kind, marks: marks, top: String(s.top || ""), tip: tip };
+  }
+  var HOW_BAR = [["thinking", "thinking"], ["tests", "tests"], ["builds", "builds and installs"], ["waits", "waits and sleeps"], ["other", "other"]];
+  function howBar(t, notCounted) { // the tab's time bar: [{key, label, secs, pct}], segments of 0 s left out
+    var tools = (t && t.tools) || {}, other = 0;
+    ["reads", "edits", "network", "other"].forEach(function (k) { other += num(tools[k]) ? tools[k] : 0; });
+    var segs = t ? HOW_BAR.map(function (x) {
+      var v = x[0] === "thinking" ? t.thinking : x[0] === "other" ? other : tools[x[0]];
+      return { key: x[0], label: x[1], secs: num(v) ? v : 0 };
+    }) : [];
+    if (num(notCounted) && notCounted > 0) segs.push({ key: "not_counted", label: "not counted (waits)", secs: notCounted });
+    segs = segs.filter(function (x) { return x.secs > 0; });
+    var tot = segs.reduce(function (a, x) { return a + x.secs; }, 0);
+    segs.forEach(function (x) { x.pct = tot ? 100 * x.secs / tot : 0; });
+    return segs;
+  }
+  function howAttempts(r, span) { // [[n, rung, outcome, time, why, what changed]] of a report's attempts
+    return ((r && r.attempts) || []).map(function (a) {
+      return [String(a.attempt), String(a.rung || "–"), String(a.outcome || "–"), num(a.secs) ? span(a.secs) : "–",
+        a.why ? String(a.why) : "–", a.changed ? String(a.changed) : "–"];
+    });
+  }
+  function howLists(r, span) { // the command lists, only for an unlocked report (OWNER-UX § 6f access rule)
+    var locked = !r || r.locked !== false;
+    return { locked: locked,
+      longest: locked ? [] : (r.longest || []).map(function (c) { return span(c.secs) + " · " + c.kind + " · " + String(c.command || ""); }),
+      repeats: locked ? [] : (r.repeats || []).map(function (x) {
+        return String(x.label || "") + " ×" + x.runs + (x.failed_runs ? " (" + x.failed_runs + " failed)" : "") + " · " + span(x.secs);
+      }) };
+  }
+
   function onNav(f) { D.onNav = f; }
   function onPin(f) { D.onPin = f; } // f(o): the 📌 in the header; o.pin === false hides it
   function current() { return isOpen() ? D.o : null; }
 
-  return { opens: opens, inner: inner, trapNext: trapNext, title: title, asOf: asOf, runnerRows: runnerRows,
+  return { howCell: howCell, howBar: howBar, howAttempts: howAttempts, howLists: howLists, opens: opens, inner: inner, trapNext: trapNext, title: title, asOf: asOf, runnerRows: runnerRows,
     currentRows: currentRows, stepLog: stepLog, cardInfo: cardInfo, phaseRows: phaseRows, buildRows: buildRows,
-    tokensRows: tokensRows, usageRows: usageRows, open: open, refresh: refresh, close: close, isOpen: isOpen, key: key,
+    tokensRows: tokensRows, usageView: usageView, inText: inText, agoText: agoText, open: open, refresh: refresh, close: close, isOpen: isOpen, key: key,
     dlgHash: dlgHash, withDlg: withDlg, tabNext: tabNext, PROBLEM_KINDS: PROBLEM_KINDS, newProblems: newProblems, logStep: logStep,
-    navPush: navPush, back: back, tabs: tabs, onNav: onNav, onPin: onPin, current: current };
+    navPush: navPush, back: back, tabs: tabs, onNav: onNav, onPin: onPin, current: current,
+    workLine: workLine, workFiles: workFiles, workMeter: workMeter, progressFields: progressFields, diffCls: diffCls,
+    workMerge: workMerge, workView: workView };
 });

@@ -48,6 +48,9 @@ kit/engine/notify.py        install,notify   install,notify   -
 kit/engine/brief.py         install,brief    install,brief    -
 kit/engine/knowledge.py     install,brief    install,brief    -
 kit/engine/readwork.py      install    install    -
+kit/engine/activity.py      install,escalation    install,detach    -
+kit/engine/warns.py         install               install           -
+kit/engine/step_report.py   install,status        install           -
 kit/engine/loopkit.py       tokens   tokens   -
 kit/engine/doctor.py        -   -   -
 kit/engine/init_wizard.py   -   -   -

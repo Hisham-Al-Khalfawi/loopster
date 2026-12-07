@@ -39,7 +39,7 @@ class Catalogue(unittest.TestCase):
             self.assertEqual(e["admin_only"], e["risk"] == "admin only")
             for i in e["implies"]:
                 self.assertIn(i, self.ids)
-        self.assertEqual(len(self.cat), 65)  # FEATURES § 13.4 table + request.retry-now/resolve/skip (§ 14.7) + view.monitor (OWNER-UX § 6c.2 D)
+        self.assertEqual(len(self.cat), 68)  # FEATURES § 13.4 table + request.retry-now/resolve/skip (§ 14.7) + view.monitor (OWNER-UX § 6c.2 D) + settings.warnings, queue.seen (§ 6k.2) + policy.warn-usage-pct (S009t)
 
     def test_admin_only(self):
         self.assertEqual(sorted(e["id"] for e in self.cat if e["admin_only"]), ["admin.rotate", "admin.tokens"])
@@ -83,8 +83,9 @@ class Catalogue(unittest.TestCase):
 
     def test_policy_keys(self):
         src = inspect.getsource(loop_web.Handler.api_policy_post)
-        keys = re.search(r'k not in \(([^)]*)\)', src).group(1)
-        self.assertEqual(set(re.findall(r'"([a-z_]+)"', keys)), set(permissions.POLICY_PERM))
+        self.assertIn("k not in C.POLICY_KEYS", src)      # the route takes exactly the controls policy keys
+        import controls
+        self.assertEqual(set(controls.POLICY_KEYS), set(permissions.POLICY_PERM))
         for p in permissions.POLICY_PERM.values():
             self.assertEqual(self.ids[p]["scope"], "machine")
 

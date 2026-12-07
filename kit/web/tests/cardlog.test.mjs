@@ -149,6 +149,12 @@ test("Current step rows: id, title, rung, attempt, started, elapsed against expe
   D.currentRows({ id: "S001" }, fmt).forEach((r) => assert.doesNotMatch(r.join(" "), bad, r[0]));
 });
 
+test("Current step rows: a sub-step shows its path (OWNER-UX § 6h)", () => {
+  const f2 = Object.assign({}, fmt, { path: (id) => (id === "S013y1" ? "S013 › S013y › S013y1" : id) });
+  assert.equal(D.currentRows({ id: "S013y1" }, f2)[0][1], "S013 › S013y › S013y1");
+  assert.equal(D.currentRows({ id: "S014" }, f2)[0][1], "S014");
+});
+
 test("a step's last log lines: its own events only, newest last, at most n", () => {
   const ev = [{ t: NOW - 50, type: "iteration_start", text: "start S006 on opus-high", step: "S006" },
     { t: NOW - 40, type: "step_done", text: "step done: S0061" },
@@ -220,13 +226,70 @@ test("Build, Tokens and Usage rows", () => {
   assert.equal(val(t, "Tokens · opus"), "1.5M (75 %)");
   assert.equal(val(t, "vs expected"), "1.1× expected");
   assert.equal(val(t, "Burn rate"), "1.0M per working hour");
-  const u = D.usageRows({ seven_day: { used_percentage: 80, resets_at: NOW + 100 }, five_hour: {}, updated: NOW - 5 },
-    { weekly: 90, five_hour: 95 }, fmt);
-  assert.equal(val(u, "This week"), "20 % left (80 % used) · resets @100");
-  assert.match(val(u, "5-hour session"), /not available/);
-  assert.equal(val(u, "Guard"), "pause at 90 % weekly · 95 % 5-hour");
-  assert.equal(val(u, "Updated"), "@-5");
-  assert.match(val(D.usageRows(null, null, fmt), "Guard"), /Controls/);
+});
+
+// 4.5 S002 (OWNER-UX § 1): the Usage block of the status card, its dialog and the Tokens detail.
+test("usage view: rows, bars, resets, last updated, extra windows and loop extras", () => {
+  const f = Object.assign({}, fmt, { hm: (t) => "hm" + (t - NOW), wday: () => "Thu" });
+  const usage = { available: true, updated: NOW - 180, age: 180, stale: false, hint: null, rows: [
+    { key: "five_hour", label: "Current session", sub: null, used_percentage: 37.4, resets_at: NOW + 2 * 3600 + 14 * 60, expired: false },
+    { key: "seven_day", label: "Weekly limits", sub: "All models", used_percentage: 22, resets_at: NOW + 3 * 86400, expired: false },
+    { key: "spend_limit", label: "Spend limit", sub: "$12.40 of $50.00 this month", used_percentage: 130, resets_at: NOW + 9 * 86400, expired: false },
+    { key: "seven_day_opus", label: "Seven day opus", sub: null, used_percentage: null, resets_at: NOW - 60, expired: true }] };
+  const v = D.usageView(usage, { week_tokens: 3e6, week_cost: 4.5, week_known: true, projected_left: 5e6, expected_left: 4e6 },
+    { weekly: 90, five_hour: 95 }, f);
+  assert.equal(v.title, "Plan usage limits");
+  assert.equal(v.available, true);
+  assert.deepEqual(v.rows.map((r) => r.label), ["Current session", "Weekly limits", "Spend limit", "Seven day opus"]);
+  const [a, b, c, x] = v.rows;
+  assert.equal(a.resets, "Resets in 2 hr 14 min");
+  assert.equal(a.used, "37% used");
+  assert.ok(Math.abs(a.frac - 0.374) < 1e-9);
+  assert.equal(a.cls, "");
+  assert.equal(b.sub, "All models");
+  assert.equal(b.resets, "Resets Thu hm" + 3 * 86400);
+  assert.equal(c.sub, "$12.40 of $50.00 this month");
+  assert.equal(c.resets, "Resets @" + 9 * 86400); // more than six days away: the full date
+  assert.equal(c.used, "130% used");
+  assert.equal(c.frac, 1);
+  assert.equal(c.cls, "st-bad");
+  assert.equal(x.used, null);
+  assert.equal(x.frac, null);
+  assert.equal(x.expired, "Reset at hm-60; no newer figure yet");
+  assert.equal(v.updated, "Last updated 3 min ago");
+  assert.equal(v.stale, null);
+  assert.deepEqual(v.extras, [
+    ["Spent this week by the loop", "3.0M · cost-eq. $4.50"],
+    ["Guard", "pause at 90 % weekly · 95 % 5-hour"],
+    ["Projected to the end of the build", "5.0M at pace · 4.0M expected"]]);
+  for (const r of v.rows) for (const k of ["label", "resets"]) assert.doesNotMatch(String(r[k]), bad);
+});
+
+test("usage view: stale, not available, no guard, the wording of times", () => {
+  const f = Object.assign({}, fmt, { hm: (t) => "hm" + (t - NOW), wday: () => "Thu" });
+  const one = (u) => ({ available: true, updated: u, rows: [{ key: "five_hour", label: "Current session", used_percentage: 5, resets_at: NOW + 45 }] });
+  const s = D.usageView(one(NOW - 3600), null, null, f);
+  assert.equal(s.updated, "Last updated 1 hr ago");
+  assert.match(s.stale, /status line/);
+  assert.equal(s.rows[0].resets, "Resets in 1 min");
+  assert.equal(D.usageView(one(NOW - 20), null, null, f).updated, "Last updated just now");
+  assert.equal(D.usageView(one(NOW - 2 * 86400), null, null, f).updated, "Last updated 2 days ago");
+  const na = D.usageView({ available: false, rows: [], hint: "Set the status line." }, null, null, f);
+  assert.equal(na.available, false);
+  assert.equal(na.hint, "Set the status line.");
+  assert.deepEqual(na.rows, []);
+  const none = D.usageView(null, null, null, f);
+  assert.equal(none.available, false);
+  assert.match(none.hint, /status line/);
+  assert.equal(none.updated, null);
+  assert.match(none.extras.filter((e) => e[0] === "Guard")[0][1], /Settings › Machine/); // 4.5 S009w: the machine policy is in ⚙ Settings
+  assert.equal(none.extras.filter((e) => e[0] === "Spent this week by the loop").length, 0); // no figures: no row
+  const wk = D.usageView(null, { week_tokens: 1e6, week_cost: 0, week_known: false }, null, f);
+  assert.deepEqual(wk.extras[0], ["Spent in the last 7 days by the loop", "1.0M · cost-eq. $0.00"]);
+  assert.equal(D.inText(2 * 3600 + 14 * 60), "2 hr 14 min");
+  assert.equal(D.inText(3600), "1 hr");
+  assert.equal(D.inText(90000), "1 day 1 hr");
+  assert.equal(D.inText(10), "1 min");
 });
 
 // 4.4 S008 (OWNER-UX § 6j): the Step, Finished steps and Logs dialogs — deep links, tab keys, the Logs badge,
@@ -286,4 +349,15 @@ test("the back stack: a new dialog opened inside another keeps the old one, the 
   for (let i = 0; i < 30; i++) D.navPush(st, { key: "k" + i }, { key: "n" + i });
   assert.equal(st.length, 20, "the stack is capped");
   assert.equal(st[0].key, "k10");
+});
+
+// 4.5 S009t: the Usage rows mark the machine's usage warning level (f.warnPct, default 90): amber at or above it,
+// red at 100 % (the level where loops wait).
+test("usage view: rows marked amber at the set warning level, red at 100 %", () => {
+  const rowsAt = (pcts, warnPct) => D.usageView({ available: true, updated: NOW, rows: pcts.map((p, i) =>
+    ({ key: "k" + i, label: "L" + i, used_percentage: p, resets_at: NOW + 3600 })) }, null, null,
+  Object.assign({}, fmt, { hm: () => "", wday: () => "", warnPct })).rows.map((r) => r.cls);
+  assert.deepEqual(rowsAt([89, 90, 99, 100, 130]), ["", "st-warn", "st-warn", "st-bad", "st-bad"]);
+  assert.deepEqual(rowsAt([69, 70, 95], 70), ["", "st-warn", "st-warn"]);
+  assert.deepEqual(rowsAt([89, 90], "bad"), ["", "st-warn"]);
 });

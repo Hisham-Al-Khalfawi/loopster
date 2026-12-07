@@ -42,45 +42,114 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
 body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+/* OWNER-UX § 6k.3 (4.5 S009p): the top bar is fixed, one line, --topbar-h tall (scaled with the View menu's text size);
+   the left panel, the Controls drawer, their backdrops and the page body start under it. The gutter stays reserved
+   so a scroll lock (overlay drawer) never changes the bar's width; anchor jumps stop below the bar. */
+/* 4.5 S009y: the bar's height follows ⚙ Settings › Logo › Logo size (--logo-scale, 0.5–1.5, set by view.js) so the logo
+   always fits: the logo (80 px, phones 60 px, times the scale) plus 12 px (10 px small text, 16 px large text). */
+:root { --logo-scale: 1; --logo-px: calc(80px * var(--logo-scale)); --topbar-h: calc(var(--logo-px) + 12px); }
+:root[data-text="s"] { --topbar-h: calc(var(--logo-px) + 10px); }
+:root[data-text="l"] { --topbar-h: calc(var(--logo-px) + 16px); }
+/* phones: 60 px, and a scale above 1× stays 1× there (the bar has no room for a bigger word and the project picker) */
+@media (max-width: 600px) { :root, :root[data-text="s"], :root[data-text="l"] { --logo-px: calc(60px * min(var(--logo-scale), 1)); --topbar-h: calc(var(--logo-px) + 12px); } }
+html { scrollbar-gutter: stable; scroll-padding-top: var(--topbar-h); }
+body { padding-top: var(--topbar-h); }
 main { padding: var(--gap); max-width: 1400px; margin: 0 auto; }
 .muted { color: var(--muted); }
 .num, .clock, .card-value, #updated { font-variant-numeric: tabular-nums; }
 
 /* Header */
 .top {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
-  padding: 10px var(--gap); border-bottom: 1px solid var(--border); background: var(--surface);
-  position: sticky; top: 0; z-index: 2;
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 8px 14px; white-space: nowrap;
+  padding: 0 var(--gap); border-bottom: 1px solid var(--border); background: var(--surface);
+  position: fixed; top: 0; left: 0; right: 0; z-index: 30; height: var(--topbar-h);
+  overflow-x: clip; overflow-y: visible; /* never wraps; popovers still drop below it */
 }
+.top > * { flex: none; }
+/* OWNER-UX § 6k.3 3 (4.5 S009q): the bar keeps ☰ (narrow), the brand and, at its right end, the project selector
+   with its dot; the selector shrinks and truncates the name (the full name in its tooltip). */
+.top > .top-end { flex: 0 1 auto; min-width: 0; }
+.top-end .field { min-width: 0; }
+.top-end .pf-btn { min-width: 6em; max-width: 22rem; }
+/* The project picker (§ 6k.3 5, 4.5 S009r; app.js renderPicker): a button with the selected project's dot, name and
+   state words (truncated, the full words in its tooltip), and a listbox below the top bar at its right edge. The
+   native #platform select stays hidden for its value and change event. */
+.pf-btn { display: inline-flex; align-items: center; gap: 6px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font: inherit; cursor: pointer; min-width: 0; }
+.pf-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pf-btn::after { content: "▾"; color: var(--muted); flex: none; }
+.pf-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.pf-list { position: fixed; top: var(--topbar-h); right: 0; z-index: 31; display: block; margin: 0; padding: 4px 0;
+  width: 26rem; max-width: 100vw; max-height: calc(100vh - var(--topbar-h) - 8px); overflow-y: auto; list-style: none;
+  background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 0 0 0 var(--radius);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .18); font-size: 13px; font-weight: normal; }
+.pf-list[hidden] { display: none; }
+.pf-list:focus { outline: none; }
+.pf-opt { display: grid; grid-template-columns: auto 1fr; column-gap: 8px; align-items: center; padding: 6px 12px; cursor: pointer; }
+.pf-opt .pdot { grid-row: 1 / span 2; }
+.pf-opt-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pf-opt-meta { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pf-opt[aria-selected="true"] .pf-opt-name::after { content: " ✓"; color: var(--accent); }
+.pf-opt.pf-active, .pf-opt:hover { background: var(--surface); }
+.pf-list:focus-visible .pf-opt.pf-active { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pf-opt.pf-off .pf-opt-name, .pf-opt.pf-off .pf-opt-meta { color: var(--muted); font-weight: normal; }
+/* The status dot: the logo's state colours (Settings › Logo sets --claw-<state> and --body-none), never amber;
+   monitoring off is a hollow grey ring. */
+:root { --dot-off: #8b95a1; }
+:root[data-theme="dark"] { --dot-off: #9aa3ad; }
+.pdot { width: 10px; height: 10px; box-sizing: border-box; }
+.pdot[data-state="none"] { background: var(--body-none, var(--logo-body)); }
+.pdot[data-state="running"] { background: var(--claw-running); }
+.pdot[data-state="paused"] { background: var(--claw-paused); }
+.pdot[data-state="stopping"] { background: var(--claw-stopping); }
+.pdot[data-state="stopped"] { background: var(--claw-stopped); }
+.pdot[data-state="off"] { background: transparent; border: 2px solid var(--dot-off); }
+@media (max-width: 1024px) { .top-end .field-label { display: none; } }
+@media (max-width: 600px) { .top .brand-ver, .top .brand-by { display: none; } .top { gap: 6px; } .top-end .pf-btn { max-width: 44vw; } .pf-list { left: 0; width: auto; border-radius: 0; } }
 .brand { font-size: 16px; margin: 0 8px 0 0; display: inline-flex; align-items: center; gap: 8px; position: relative; }
 .brand-ver { font-size: 12px; font-weight: normal; opacity: .65; margin-left: 2px; }
-/* Brand lockup (OWNER-UX § 6c, as the owner's preview.html): three masked layers from web/brand/. Since 4.4 (§ 6c.2)
-   the body and the claws each sit in a glow wrapper .logo-glow carrying data-state (a filter on the masked element
-   itself would be clipped): the body shows the selected project, the claws the other projects. The word never
-   changes colour and never glows. */
+/* Brand lockup (OWNER-UX § 6c, as the owner's preview.html): masked layers from web/brand/. Since 2026-12-07 (§ 6c.2)
+   the body keeps the brand colours and never glows; the claws image is cut in two halves (clip-path at 50 %, the
+   empty rows 252–261 of the 512 px image), each claw in a glow wrapper .logo-glow carrying data-state (a filter on the
+   masked element itself would be clipped): the upper claw shows the selected project, the lower claw the other
+   projects. The moustache belongs to the body image (teal, never a state). The word's two o's are cut out of the
+   word (clip-path at the letter gaps of the 1024 px wordmark: 135, 275 and 423 px) into their own glow wrappers: the
+   left o follows the upper claw, the right o the lower claw; the rest of the word never changes colour or glows.
+   Where both glow, the lower claw and the right o run half a cycle out of step (--phase), so one dims while the
+   other brightens, each on its own state's clock (no part waits for another). */
 :root { --logo-body: #08b3a3; --logo-word: #0b7f77; --claw: #9d52ec; }
 :root[data-theme="dark"] { --logo-body: #0ae6d1; --logo-word: #0ae6d1; }
 .brand-btn { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; margin: 0; border: 0; border-radius: var(--radius);
   background: none; color: inherit; font: inherit; cursor: pointer; }
 .brand-btn:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
 .brand-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.logo { position: relative; display: inline-block; width: 40px; height: 40px; flex: none; }
-.logo-word { position: relative; display: inline-block; width: 102px; height: 24px; flex: none; }
+.logo { position: relative; display: inline-block; width: var(--logo-px); height: var(--logo-px); flex: none; }
+.logo-word { position: relative; display: inline-block; width: calc(var(--logo-px) * 2.55); height: calc(var(--logo-px) * 0.6); flex: none; }
+/* Kit 4.5: the logo twice as big (was 40 px + 102 × 24 px); phones get 1.5×. */
+/* phones: --logo-px is 60 px × the scale (the --topbar-h rule above), so the logo and word follow it */
 .logo-layer, .logo-glow { position: absolute; inset: 0; }
 .logo-layer { -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }
 .logo-body { --m: url("/brand/lobster-body.png"); background: var(--body-none, var(--logo-body)); }
-.logo-glow-body[data-state]:not([data-state="none"]) > .logo-body { background: var(--claw); }
 .logo-claws { --m: url("/brand/lobster-claws.png"); background: var(--claw); }
+.logo-claw-upper { clip-path: inset(0 0 50% 0); }
+.logo-claw-lower { clip-path: inset(50% 0 0 0); }
 .logo-word .logo-layer { --m: url("/brand/wordmark.png"); background: var(--logo-word); }
+.logo-word .logo-word-base { clip-path: polygon(0 0, 13.18% 0, 13.18% 100%, 41.31% 100%, 41.31% 0, 100% 0, 100% 100%, 0 100%); }
+.logo-word .logo-word-o { background: var(--claw); }
+.logo-word-o1 { clip-path: inset(0 73.14% 0 13.18%); }
+.logo-word-o2 { clip-path: inset(0 58.69% 0 26.86%); }
+.logo-glow-lower, .logo-glow-o2 { --phase: calc((var(--fade-in) + var(--fade-out)) / -2); }
 /* Logo state (§ 6c, § 6c.2; brand.js logoState): per part a colour and a dimming glow per state; the glow fades in over
    --fade-in and out over --fade-out (2 s + 2 s, ease-in-out, endless). Reduced motion: a steady glow at about half
-   strength. Per-state variables (--claw-<state> paints both parts, --glow-<state>, --fade-in-<state>,
-   --fade-out-<state>; --body-none the body in state none, empty = the theme's teal) are the defaults the View menu's
-   "Logo" section overrides. */
+   strength. Per-state variables (--claw-<state> paints a claw, --glow-<state>, --fade-in-<state>,
+   --fade-out-<state>; --body-none the body's colour, empty = the theme's teal) are the defaults the View menu's
+   "Logo" section overrides. --glow-width scales the glow's spread (1 = 3 px + 6 px core, 16 px halo) and --glow-intensity its strength (1 = full core, 90 % halo; kit 4.5: wider, then more intense). */
 :root { --claw-none: #9d52ec; --glow-none: #9d52ec; --claw-running: #9d52ec; --glow-running: #9d52ec;
   --claw-paused: #8b95a1; --glow-paused: #9aa3ad;
+  --claw-stopping: #e8489a; --glow-stopping: #ff5fb4;
   --claw-warn: #e39a00; --glow-warn: #f0a500; --claw-stopped: #e0313c; --glow-stopped: #ff3b47;
   --fade-in-none: 2s; --fade-out-none: 2s; --fade-in-running: 2s; --fade-out-running: 2s; --fade-in-paused: 2s; --fade-out-paused: 2s;
+  --fade-in-stopping: 2s; --fade-out-stopping: 2s;
   --fade-in-warn: 2s; --fade-out-warn: 2s; --fade-in-stopped: 2s; --fade-out-stopped: 2s; }
 /* --anim-<state>: the keyframes of that state (view.js adds a logo-glow-s<split> rule when fade-in ≠ fade-out);
    <html data-logo-glow-<state>="off|on"> turns a state's glow off or on (default: "none" and "paused" off, the others on). */
@@ -88,24 +157,27 @@ main { padding: var(--gap); max-width: 1400px; margin: 0 auto; }
 .logo-glow[data-state="none"] { --claw: var(--claw-none); --glow: var(--glow-none); --fade-in: var(--fade-in-none); --fade-out: var(--fade-out-none); --anim: var(--anim-none, logo-glow); }
 .logo-glow[data-state="running"] { --claw: var(--claw-running); --glow: var(--glow-running); --fade-in: var(--fade-in-running); --fade-out: var(--fade-out-running); --anim: var(--anim-running, logo-glow); }
 .logo-glow[data-state="paused"] { --claw: var(--claw-paused); --glow: var(--glow-paused); --fade-in: var(--fade-in-paused); --fade-out: var(--fade-out-paused); --anim: var(--anim-paused, logo-glow); }
+.logo-glow[data-state="stopping"] { --claw: var(--claw-stopping); --glow: var(--glow-stopping); --fade-in: var(--fade-in-stopping); --fade-out: var(--fade-out-stopping); --anim: var(--anim-stopping, logo-glow); }
 .logo-glow[data-state="warn"] { --claw: var(--claw-warn); --glow: var(--glow-warn); --fade-in: var(--fade-in-warn); --fade-out: var(--fade-out-warn); --anim: var(--anim-warn, logo-glow); }
 .logo-glow[data-state="stopped"] { --claw: var(--claw-stopped); --glow: var(--glow-stopped); --fade-in: var(--fade-in-stopped); --fade-out: var(--fade-out-stopped); --anim: var(--anim-stopped, logo-glow); }
 :root[data-logo-glow-none="on"] .logo-glow[data-state="none"],
 :root:not([data-logo-glow-running="off"]) .logo-glow[data-state="running"],
 :root[data-logo-glow-paused="on"] .logo-glow[data-state="paused"],
+:root:not([data-logo-glow-stopping="off"]) .logo-glow[data-state="stopping"],
 :root:not([data-logo-glow-warn="off"]) .logo-glow[data-state="warn"],
 :root:not([data-logo-glow-stopped="off"]) .logo-glow[data-state="stopped"] {
-  animation: var(--anim) calc(var(--fade-in) + var(--fade-out)) ease-in-out infinite; }
+  animation: var(--anim) calc(var(--fade-in) + var(--fade-out)) ease-in-out var(--phase, 0s) infinite; }
 @keyframes logo-glow {
-  0%, 100% { filter: drop-shadow(0 0 0 transparent) drop-shadow(0 0 0 transparent); }
-  50% { filter: drop-shadow(0 0 3px var(--glow)) drop-shadow(0 0 8px color-mix(in srgb, var(--glow) 60%, transparent)); }
+  0%, 100% { filter: drop-shadow(0 0 0 color-mix(in srgb, var(--glow) 0%, transparent)) drop-shadow(0 0 0 color-mix(in srgb, var(--glow) 0%, transparent)) drop-shadow(0 0 0 color-mix(in srgb, var(--glow) 0%, transparent)); }
+  50% { filter: drop-shadow(0 0 calc(3px * var(--glow-width, 1)) color-mix(in srgb, var(--glow) min(100%, calc(100% * var(--glow-intensity, 1))), transparent)) drop-shadow(0 0 calc(6px * var(--glow-width, 1)) color-mix(in srgb, var(--glow) min(100%, calc(100% * var(--glow-intensity, 1))), transparent)) drop-shadow(0 0 calc(16px * var(--glow-width, 1)) color-mix(in srgb, var(--glow) min(100%, calc(90% * var(--glow-intensity, 1))), transparent)); }
 }
 :root[data-motion="reduced"][data-logo-glow-none="on"] .logo-glow[data-state="none"],
 :root[data-motion="reduced"]:not([data-logo-glow-running="off"]) .logo-glow[data-state="running"],
 :root[data-motion="reduced"][data-logo-glow-paused="on"] .logo-glow[data-state="paused"],
+:root[data-motion="reduced"]:not([data-logo-glow-stopping="off"]) .logo-glow[data-state="stopping"],
 :root[data-motion="reduced"]:not([data-logo-glow-warn="off"]) .logo-glow[data-state="warn"],
 :root[data-motion="reduced"]:not([data-logo-glow-stopped="off"]) .logo-glow[data-state="stopped"] { animation: none !important;
-  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--glow) 70%, transparent)) drop-shadow(0 0 6px color-mix(in srgb, var(--glow) 30%, transparent)); }
+  filter: drop-shadow(0 0 calc(3px * var(--glow-width, 1)) color-mix(in srgb, var(--glow) min(100%, calc(80% * var(--glow-intensity, 1))), transparent)) drop-shadow(0 0 calc(5px * var(--glow-width, 1)) color-mix(in srgb, var(--glow) min(100%, calc(70% * var(--glow-intensity, 1))), transparent)) drop-shadow(0 0 calc(12px * var(--glow-width, 1)) color-mix(in srgb, var(--glow) min(100%, calc(55% * var(--glow-intensity, 1))), transparent)); }
 .logo-tip-btn { box-sizing: border-box; width: 15px; height: 15px; padding: 0; margin: 2px 0 0 -6px; border: 1.5px solid currentColor;
   border-radius: 50%; background: none; color: var(--muted); font: bold 10px/12px Georgia, serif; text-align: center; cursor: pointer;
   align-self: flex-start; flex: none; }
@@ -115,7 +187,12 @@ main { padding: var(--gap); max-width: 1400px; margin: 0 auto; }
   padding: 8px 10px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius);
   box-shadow: 0 6px 24px rgba(0, 0, 0, .18); font-size: 13px; font-weight: normal; line-height: 1.4; }
 .logo-tip p { margin: 4px 0 0; }
-.brand-meta { display: inline-flex; flex-direction: column; line-height: 1.2; }
+/* Kit 4.5: the credit sits under the word "Loopster" (left edge = the word's: button padding 4 px + logo + 6 px
+   gap; the word sits 7 px above centre to make room); the version stays next to the logo, level with the word. */
+.brand-btn .logo-word { margin-bottom: 14px; }
+.brand-meta { display: inline-flex; align-self: center; margin-bottom: 14px; line-height: 1.2; }
+.brand-meta .brand-by { position: absolute; left: calc(var(--logo-px) + 10px); bottom: 4px; white-space: nowrap; }
+@media (max-width: 600px) { .brand-btn .logo-word, .brand-meta { margin-bottom: 12px; } .brand-meta .brand-by { bottom: 2px; } }
 .brand-by { font-size: 11px; font-weight: normal; color: var(--muted); }
 .about-pop { position: absolute; left: 0; top: calc(100% + 6px); z-index: 25; width: 17rem; max-width: calc(100vw - 16px);
   padding: 10px 12px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius);
@@ -202,6 +279,37 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .sx-retry { color: var(--st-retry); }
 .sx-halt { color: var(--st-halt); }
 
+/* 4.5 S007 (OWNER-UX § 6l): step state dots and parent triangles (stepstate.js). A dot is a 10 px bullet (12 px on
+   touch screens) in a 24 px click area; not started = hollow and muted. Running and retry pulse between 100 % and
+   30 % opacity, 1 s each way, all on one clock (app.js sets every sblink animation's startTime to 0). Reduced
+   motion: steady colours. */
+.sdot { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0;
+  margin: 0 2px 0 0; border: 0; background: none; cursor: pointer; vertical-align: middle; flex: none; color: var(--muted); }
+.sdot::before { content: ""; display: block; width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
+@media (pointer: coarse) { .sdot::before { width: 12px; height: 12px; } }
+.sdot.sd-todo::before { background: transparent; border: 1.5px solid currentColor; }
+.sdot:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 50%; }
+.sd-done { color: var(--st-done); }
+.sd-run { color: var(--st-run); }
+.sd-retry { color: var(--st-retry); }
+.sd-halt { color: var(--st-halt); }
+.sd-todo { color: var(--muted); }
+.sdot.sd-run, .sdot.sd-retry, .tog.sd-run, .tog.sd-retry { animation: sblink 2s ease-in-out infinite; }
+.step-state-line { display: flex; align-items: center; gap: 4px; margin: 0 0 6px; }
+.step-state-line .sdot { cursor: default; }
+@keyframes sblink { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+:root[data-motion="reduced"] .sdot, :root[data-motion="reduced"] .tog { animation: none !important; opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .sdot, .tog { animation: none !important; opacity: 1; } }
+
+/* 4.5 S002 (OWNER-UX § 1): the Usage block (status card, its dialog, the Tokens detail). */
+.usage-head { font-weight: 600; margin: 2px 0 4px; }
+.usage-row { margin: 6px 0 4px; }
+.usage-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; min-width: 0; }
+.usage-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.usage-sub { color: var(--muted); font-size: 12px; }
+.usage-used { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
+.usage-row .bar { margin: 3px 0 1px; }
+.usage-divider { border: 0; border-top: 1px solid var(--border); margin: 8px 0 4px; }
 .bar { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; margin: 6px 0 2px; }
 .bar-fill { display: block; height: 100%; width: 0; background: var(--accent); transition: width .4s ease; }
 .bar-fill.over { background: var(--warn); }
@@ -214,7 +322,6 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 @media (max-width: 480px) {
   .cards { grid-template-columns: 1fr; }
-  .brand { width: 100%; }
   .field { flex: 1 1 100%; }
   .field select { flex: 1 1 auto; width: 100%; max-width: none; }
 }
@@ -257,11 +364,18 @@ input[type="search"] {
   background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
   padding: 4px 6px; font: inherit; width: 14em; max-width: 60vw; min-width: 0;
 }
-.tablewrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+/* Sticky table headers (kit 4.5): every table's header row(s) stay in place while its rows scroll
+   inside the nearest scroll container: a table scroller on the page (.tablewrap; .tscroll on the hub and sessions
+   pages), the dialog body, a pinned section's body. Collapsed borders scroll away with the rows, so the header draws
+   its bottom line as an inset shadow; a second header row sits below the first (--thead-r1, the first row's height). */
+.tablewrap, .tscroll { overflow: auto; max-height: min(70vh, 720px); }
+.tablewrap { border: 1px solid var(--border); border-radius: var(--radius); }
+thead th { position: sticky; top: var(--thead-top, 0); z-index: 2; background: var(--surface); background-clip: padding-box; box-shadow: inset 0 -1px 0 var(--border); }
+thead tr + tr th { --thead-top: var(--thead-r1, 2em); }
 table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px; }
 .tree th, .fin th {
   text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; background: var(--surface);
-  padding: 4px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; position: sticky; top: 0;
+  padding: 4px 8px; border-bottom: 1px solid var(--border); white-space: nowrap;
 }
 .tree td, .fin td { padding: 3px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .tree td.num, .fin td.num, .tree th.num, .fin th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -269,6 +383,9 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 .tree td.name, .fin td.name { min-width: 14em; max-width: 46em; }
 .tree .lbl { font-weight: 600; }
 .tree tr.step .lbl { font-weight: 500; font-variant-numeric: tabular-nums; }
+.tree .step-when { margin-left: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: help; }
+.tree .wt-wall { display: block; white-space: nowrap; } /* OWNER-UX § 6i: wall-clock span beside the work time when parallel steps overlapped */
+.tree td.c-actual { font-variant-numeric: tabular-nums; }
 .sub { display: block; overflow-wrap: anywhere; }
 .tree td.name > .sub { padding-left: 0; }
 .ind { display: inline-block; }
@@ -278,7 +395,21 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 .tog {
   font: inherit; width: 18px; background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0;
 }
+/* § 6l: the expand/collapse triangle of a phase, topic or parent step, 1.5x larger (at least 14 px) in a 24 px area */
+.tree .tog { font-size: max(14px, 1.5em); line-height: 1; width: 24px; height: 24px; vertical-align: middle;
+  display: inline-flex; align-items: center; justify-content: center; }
+.tree .tog.sd-done { color: var(--st-done); } .tree .tog.sd-run { color: var(--st-run); }
+.tree .tog.sd-retry { color: var(--st-retry); } .tree .tog.sd-halt { color: var(--st-halt); }
+.tree .tog.sd-todo { color: var(--muted); }
 .tree tr.prog { background: var(--surface); }
+/* OWNER-UX § 6h: sub-steps sit under their parent step, 18 px per level (--nest set by app.js treeRow) */
+.tree tr.nested .ind { padding-left: calc(var(--nest, 1) * 18px); }
+.tree tr.nested .sub { padding-left: calc(var(--nest, 1) * 18px); }
+.tree .runs-in { margin-left: 6px; font-weight: 400; padding: 0 6px; }
+.tree .sub.rollup { font-variant-numeric: tabular-nums; }
+.step-path { font-variant-numeric: tabular-nums; }
+.step-kids { margin: 4px 0 0; padding-left: 18px; }
+.step-kids li { margin: 2px 0; }
 .tree tr.sel, .fin tr.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tree tr.step:hover, .fin tbody tr:hover { background: var(--surface); }
 .th-sort, .sort { color: var(--muted); font-weight: 600; font-size: 12px; }
@@ -614,18 +745,60 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 
 /* Controls drawer (3.9, DRAWER §§ 2.1–2.2, 3.4): docked ≥ 1200 px, overlay below, full width ≤ 480 px.
    Width through the --drawer-w / --drawer-w-eff custom properties set by CSSOM; colours from the tokens only. */
-.ctl-open { margin-left: auto; white-space: nowrap; }
-/* View menu (OWNER-UX § 5, view.js): button beside ⚙ Controls, popover below it */
+.ctl-open { white-space: nowrap; }
 .top-end { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; position: relative; }
-.top-end .ctl-open { margin-left: 0; }
-.view-wrap { display: inline-flex; } /* the popover anchors to .top-end, the right edge of the bar */
-.view-open { white-space: nowrap; }
-.view-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 25; width: 18rem; max-width: calc(100vw - 16px);
-  background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, .22); padding: 10px 12px; max-height: calc(100vh - 80px); overflow-y: auto; }
-.view-pop[hidden] { display: none; }
-/* Narrow screens: the top bar wraps tall, so the menu is a fixed sheet that always fits (and scrolls) on screen. */
-@media (max-width: 480px) { .view-pop { position: fixed; left: 8px; right: 8px; top: 8px; bottom: 8px; width: auto; max-width: none; max-height: none; } }
+/* Settings dialog (OWNER-UX § 6k.4, 4.5 S009v; view.js): the card dialog's look, about 920 px wide, tabs on the left;
+   full screen with a scrolling row of tabs at 768 px and narrower. The Display/Time/Logo controls keep the .view-* rules. */
+.settings-open { white-space: nowrap; }
+.settings-dlg { width: min(920px, calc(100vw - 32px)); max-width: 920px; height: min(720px, 85vh); }
+.settings-head { flex-wrap: wrap; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.settings-head .card-dlg-title { flex: 1 1 auto; }
+.settings-q { flex: 0 1 16rem; min-width: 8rem; box-sizing: border-box; }
+.settings-main { display: flex; flex: 1; min-height: 0; }
+.settings-tabs { display: flex; flex-direction: column; gap: 2px; flex: none; width: 11rem; padding: 8px; border-right: 1px solid var(--border); overflow-y: auto; }
+.settings-tab { display: flex; align-items: center; justify-content: space-between; gap: 6px; text-align: left; padding: 6px 8px;
+  border: 1px solid transparent; border-radius: 6px; background: none; color: var(--text); font: inherit; cursor: pointer; }
+.settings-tab:hover { background: var(--surface); }
+.settings-tab[aria-selected="true"] { border-color: var(--accent); font-weight: 600; background: var(--surface); }
+.settings-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.settings-count[hidden] { display: none; }
+.settings-body { flex: 1; min-width: 0; overflow-y: auto; padding: 8px 12px 12px; }
+.settings-panel[hidden] { display: none; }
+.settings-panel:focus { outline: none; }
+.settings-ph { display: none; font-size: 13px; margin: 10px 0 4px; }
+.settings-dlg.searching .settings-ph { display: block; }
+.settings-item[hidden] { display: none; }
+.settings-item.view-group { margin-bottom: 8px; }
+.settings-where { font-size: 11px; margin: 4px 0 0; }
+.settings-tz { border: 1px solid var(--border); border-radius: 6px; margin: 0 0 8px; padding: 6px 10px; }
+.settings-tz .field { display: flex; align-items: center; gap: 8px; }
+.settings-sample { font-variant-numeric: tabular-nums; margin: 4px 0 8px; }
+.settings-line { font-size: 12px; margin: 8px 0; }
+/* 4.5 S009w: the tabs app.js draws from the controls data (Warnings, This project, Machine, Access) */
+/* 4.5 S009x: the Notifications tab (status line, browser alerts, outside channels with their setup command) */
+.notify-status { font-weight: 600; margin-top: 0; }
+.settings-box > h4.ctl-sub { margin: 14px 0 6px; }
+.ctl-notify-setup { margin: 0 0 8px 12px; font-size: 12px; overflow-wrap: anywhere; }
+.notify-cmd { font-family: ui-monospace, monospace; padding: 1px 4px; border-radius: 4px; background: var(--surface); border: 1px solid var(--border); }
+.settings-box > .ctl-state { margin-top: 0; }
+.settings-locked { margin: 0 0 8px; }
+.settings-access-lock .lock-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.settings-box .ctl-field .settings-where { margin-top: 2px; }
+.ctl-settings-link { margin: 12px 0 4px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12px; }
+.settings-foot { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.settings-none { margin: 12px 0; }
+.settings-toast { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); margin: 0; padding: 6px 10px;
+  display: flex; align-items: center; gap: 8px; background: var(--surface); color: var(--text); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: 0 6px 18px rgba(0, 0, 0, .22); }
+.settings-toast[hidden] { display: none; }
+.settings-dlg[open] { position: fixed; }
+@media (max-width: 768px) {
+  .settings-dlg { width: 100vw; max-width: 100vw; height: 100vh; max-height: 100vh; margin: 0; border-radius: 0; border: 0; }
+  .settings-main { flex-direction: column; }
+  .settings-tabs { flex-direction: row; width: auto; overflow-x: auto; overflow-y: hidden; border-right: 0; border-bottom: 1px solid var(--border); padding: 6px 8px; }
+  .settings-tab { flex: none; white-space: nowrap; }
+  .settings-q { flex: 1 1 100%; order: 3; }
+}
 .view-h { font-size: 14px; margin: 0; }
 .view-sub { font-size: 12px; margin: 2px 0 8px; }
 .view-group { border: 1px solid var(--border); border-radius: 6px; margin: 0 0 8px; padding: 4px 10px 6px; }
@@ -634,10 +807,13 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 .view-hint { font-size: 12px; margin: 4px 0 0; }
 .view-colour input[type="color"] { width: 28px; height: 22px; padding: 0; border: 1px solid var(--border); border-radius: 4px; background: none; cursor: pointer; }
 .view-status-reset { display: block; margin-top: 4px; }
-/* View menu "Logo" section (4.3 S006): live four-state preview, one row per state, ⓘ tips under each control. */
+/* Settings › Logo (was the View menu "Logo" section, 4.3 S006): live four-state preview, one row per state, ⓘ tips under each control. */
 .view-logo-preview { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0 6px; }
 .view-logo-prev { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; color: var(--muted); }
-.view-logo-prev .logo { width: 32px; height: 32px; }
+.view-logo-prev .logo { width: calc(32px * var(--logo-scale, 1)); height: calc(32px * var(--logo-scale, 1)); }
+.view-logo-scale .view-ctl strong { min-width: 7.5em; font-size: 12px; }
+.view-logo-scale input[type="range"] { width: 10em; }
+.view-logo-scale input[type="number"] { width: 4.2em; }
 .view-logo-row { border-top: 1px solid var(--border); padding: 4px 0 2px; }
 .view-logo-row > strong { display: block; font-size: 12px; }
 .view-logo-row input[type="number"] { width: 3.6em; }
@@ -652,7 +828,7 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 .ctl-badge { margin-left: 6px; color: var(--accent); border-color: var(--accent); font-variant-numeric: tabular-nums; }
 .ctl-badge[hidden], .ctl-backdrop[hidden] { display: none; }
 .ctl-drawer {
-  position: fixed; top: 0; right: 0; bottom: 0; z-index: 20;
+  position: fixed; top: var(--topbar-h); right: 0; bottom: 0; z-index: 20;
   width: min(var(--drawer-w-eff, var(--drawer-w, 460px)), 100vw);
   display: flex; flex-direction: column; background: var(--bg); color: var(--text);
   border-left: 1px solid var(--border); box-shadow: -4px 0 16px rgba(0, 0, 0, .18);
@@ -684,7 +860,7 @@ body.drawer-docked { padding-right: var(--drawer-w-eff, var(--drawer-w, 460px));
 body.drawer-overlay { overflow: hidden; }
 body.drawer-resizing { user-select: none; cursor: col-resize; }
 body.drawer-resizing .ctl-drawer { transition: none; }
-.ctl-backdrop { position: fixed; inset: 0; z-index: 19; background: rgba(0, 0, 0, .45); }
+.ctl-backdrop { position: fixed; inset: var(--topbar-h) 0 0 0; z-index: 19; background: rgba(0, 0, 0, .45); }
 @media (max-width: 480px) {
   .ctl-drawer { width: 100vw; }
   .drawer-handle { display: none; }
@@ -716,6 +892,10 @@ body.drawer-resizing .ctl-drawer { transition: none; }
 .ed-step { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; background: var(--surface); }
 .ed-step:focus { outline: 2px solid var(--accent, #3b82f6); outline-offset: 1px; }
 .ed-step.ed-has-err { border-color: var(--bad); }
+/* OWNER-UX § 6h (4.5 S005): sub-steps indented under their parent in the program editor, read-only */
+.ed-step.ed-sub { border-left-width: 3px; }
+.ed-step.ed-d1 { margin-left: 18px; } .ed-step.ed-d2 { margin-left: 36px; } .ed-step.ed-d3 { margin-left: 54px; } .ed-step.ed-d4 { margin-left: 72px; }
+.ed-nest { margin: 2px 0 0; }
 .ed-step.ed-over, .ed-drop-end.ed-over { box-shadow: inset 0 3px 0 var(--accent, #3b82f6); }
 .ed-ticked { opacity: .7; }
 .ed-grip { cursor: grab; color: var(--muted); }
@@ -896,7 +1076,7 @@ a.chip { text-decoration: none; }
 .dm-svg.dm-panning { cursor: grabbing; }
 .dm-list { flex: 1; min-width: 0; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); }
 .dm-table { border-collapse: collapse; width: 100%; font-size: 13px; }
-.dm-table th { position: sticky; top: 0; background: var(--surface); text-align: left; font-size: 12px; color: var(--muted); padding: 4px 8px;
+.dm-table th { background: var(--surface); text-align: left; font-size: 12px; color: var(--muted); padding: 4px 8px;
   border-bottom: 1px solid var(--border); }
 .dm-table td { padding: 3px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .dm-table tr.dm-row-sel td { background: var(--surface); }
@@ -998,7 +1178,7 @@ a.chip { text-decoration: none; }
 /* 4.4 S011 (OWNER-UX § 6k): the left Sections panel (panel.js) — expanded 220 px, an icon rail of 52 px, an
    off-canvas drawer at 768 px and narrower (☰ in the top bar). --lp-w (set by CSSOM) is its width, so the page
    moves right and the Controls drawer never grows over it. Pinned sections sit below the Charts panel. */
-.lp { position: fixed; top: 0; left: 0; bottom: 0; z-index: 3; width: var(--lp-w, 220px); display: flex; flex-direction: column;
+.lp { position: fixed; top: var(--topbar-h); left: 0; bottom: 0; z-index: 3; width: var(--lp-w, 220px); display: flex; flex-direction: column;
   background: var(--surface); color: var(--text); border-right: 1px solid var(--border); overflow-x: hidden; overflow-y: auto; }
 body.lp-expanded, body.lp-rail { padding-left: var(--lp-w, 0px); }
 .ctl-drawer { max-width: calc(100vw - var(--lp-w, 0px)); }
@@ -1018,6 +1198,23 @@ body.lp-expanded, body.lp-rail { padding-left: var(--lp-w, 0px); }
 .lp-badge { flex: none; min-width: 16px; padding: 0 4px; border-radius: 8px; font-size: 11px; text-align: center;
   background: var(--accent); color: var(--bg); font-variant-numeric: tabular-nums; }
 .lp-badge[hidden] { display: none; }
+/* 4.5 S009l (OWNER-UX § 6k.2): the Warnings badge is amber when any unseen warning is warn, muted when only info */
+.lp-badge[data-tone="warn"] { background: var(--warn); color: var(--bg); }
+.lp-badge[data-tone="info"] { background: var(--muted); color: var(--bg); }
+/* the Warnings list (warnlist.js render): dialog, pinned section and the hub page */
+.wn-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.wn-card { border: 1px solid var(--border); border-left: 4px solid var(--muted); border-radius: 6px; padding: 8px 10px; background: var(--surface); }
+.wn-card[data-sev="warn"] { border-left-color: var(--warn); }
+.wn-card.wn-seen { opacity: .6; }
+.wn-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.wn-sev { font-size: 12px; white-space: nowrap; }
+.wn-card[data-sev="warn"] .wn-sev { color: var(--warn); }
+.wn-where, .wn-step { font-size: 12px; color: var(--muted); }
+.wn-reason { margin: 4px 0 2px; overflow-wrap: anywhere; }
+.wn-todo { margin: 0 0 4px; font-size: 13px; overflow-wrap: anywhere; }
+.wn-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.wn-seen-btn { margin-left: auto; }
+.wn-count { margin: 4px 0 0; }
 .lp[data-mode="rail"] .lp-head { flex-direction: column; padding: 8px 4px; }
 .lp[data-mode="rail"] .lp-title, .lp[data-mode="rail"] .lp-tip, .lp[data-mode="rail"] .lp-tip-text,
 .lp[data-mode="rail"] .lp-label, .lp[data-mode="rail"] .lp-pinmark { display: none; }
@@ -1025,7 +1222,7 @@ body.lp-expanded, body.lp-rail { padding-left: var(--lp-w, 0px); }
 .lp[data-mode="rail"] .lp-btn { justify-content: center; padding: 4px; }
 .lp[data-mode="rail"] .lp-badge { position: absolute; top: 0; right: 0; min-width: 12px; padding: 0 3px; font-size: 10px; }
 .lp-open { display: none; }
-.lp-backdrop { position: fixed; inset: 0; z-index: 14; background: rgba(0, 0, 0, .45); }
+.lp-backdrop { position: fixed; inset: var(--topbar-h) 0 0 0; z-index: 14; background: rgba(0, 0, 0, .45); }
 .lp-backdrop[hidden] { display: none; }
 @media (max-width: 768px) {
   .lp-open { display: inline-flex; }
@@ -1049,6 +1246,33 @@ body.lp-expanded, body.lp-rail { padding-left: var(--lp-w, 0px); }
 .pin-body > .panel > .panel-title, .card-dlg-body > .panel > .panel-title, .pin-body > .chat > .card-title, .card-dlg-body > .chat > .card-title { display: none; }
 .card-dlg-pin { font-size: 12px; }
 .lp:empty { display: none; }
+/* OWNER-UX § 6k.3 4 (4.5 S009q): the Page group above the sections — the items that left the top bar, the same
+   elements (ids) as before. Expanded and off-canvas: one row per item, the select's label above it. Icon rail: each
+   row is cut to its first glyph (the control stays the one you click; its tooltip says what it does); the group
+   heading becomes a thin divider. The View menu opens beside the panel at its button (view.js sets --view-*). */
+.lp-page { padding: 0 6px 6px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+.lp-group-h { margin: 0 4px 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.lp-plist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.lp-pitem { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 28px; padding: 0 2px; min-width: 0; }
+.lp-pitem:has(> [hidden]:only-child) { display: none; }
+.lp-pitem .chip, .lp-pitem .mon-switch { max-width: 100%; }
+.lp-conn .conn { min-width: 0; font-size: 12px; }
+.lp-pwords { display: inline-flex; flex-wrap: wrap; gap: 0 6px; min-width: 0; }
+.lp-select .field { flex-direction: column; align-items: stretch; gap: 2px; width: 100%; }
+.lp-select select { width: 100%; }
+.lp-pitem .lock { min-width: 0; }
+.lp-pitem .lock-form input { width: 9em; }
+.lp[data-mode="rail"] .lp-page { padding: 4px 4px 6px; }
+.lp-page-only .lp-group-h, .lp[data-mode="rail"] .lp-group-h { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.lp[data-mode="rail"] .lp-pitem { width: 42px; overflow: hidden; flex-wrap: nowrap; justify-content: flex-start; padding: 0; }
+.lp[data-mode="rail"] .lp-pwords, .lp[data-mode="rail"] .lp-select .field-label, .lp[data-mode="rail"] .lock-msg,
+.lp[data-mode="rail"] .lock-form, .lp[data-mode="rail"] .lock-me { display: none; }
+.lp[data-mode="rail"] .lp-conn { justify-content: center; }
+.lp[data-mode="rail"] .lp-pitem .chip, .lp[data-mode="rail"] .lp-pitem .mon-switch { flex: none; width: 38px; max-width: 38px;
+  overflow: hidden; white-space: nowrap; text-overflow: clip; justify-content: flex-start; padding-left: 9px; padding-right: 0; }
+.lp[data-mode="rail"] .lp-select select { width: 40px; padding-left: 2px; padding-right: 0; font-size: 10px; }
+.page-title { font-size: 18px; margin: 0 0 8px; }
+.sess-opts { margin: 0 0 8px; }
 
 /* Project monitoring (OWNER-UX § 6c.2 D, 4.4 S022): the switch beside each project, unmonitored projects greyed,
    and the "Monitoring is off" panel that takes the project view's place (body.mon-off hides the rest of <main>). */
@@ -1068,3 +1292,96 @@ body.mon-off main > :not(#mon-off) { display: none !important; }
 .projects .mon-off-row > :not(.mon-switch), .hub-plats .mon-off-row > td:not(.mon-cell) { opacity: 0.55; }
 option.mon-off-opt { color: var(--muted); }
 @media (prefers-reduced-motion: reduce) { .mon-knob::after { transition: none; } }
+
+/* "How it went" (OWNER-UX § 6f.1, 4.5 S009c): the Finished steps cell and the Step dialog tab */
+td.how-col { min-width: 12em; max-width: 26em; }
+.how-open { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; text-align: left; }
+.how-chip { display: inline-block; border: 1px solid currentColor; border-radius: 999px; padding: 0 7px; font-size: 12px; white-space: nowrap; }
+.how-early { color: var(--ok); } .how-on_time { color: var(--muted); } .how-late { color: var(--warn); } .how-unknown { color: var(--muted); border-style: dashed; }
+.how-mark { font-size: 12px; color: var(--muted); }
+.how-m-fault { color: var(--bad); } .how-m-upgraded { color: var(--run); }
+.how-top { flex-basis: 100%; max-width: 24em; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.how-verdict { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.how-bar { display: flex; height: 14px; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; margin: 4px 0; }
+.how-seg { display: block; height: 100%; min-width: 2px; }
+.how-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 0; margin: 2px 0 8px; font-size: 12px; }
+.how-sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.how-k-thinking { background: var(--accent); } .how-k-tests { background: var(--ok); } .how-k-builds { background: var(--run); }
+.how-k-waits { background: var(--warn); } .how-k-other { background: var(--muted); }
+.how-k-not_counted { background: repeating-linear-gradient(45deg, var(--border), var(--border) 3px, transparent 3px, transparent 6px); }
+
+/* Live screen (OWNER-UX § 6f.2, 4.5 S009f; live.js): full screen, terminal style, watch only. Dark by default; light
+   only when the View theme is chosen light (data-live-theme). Text size follows the View menu (rem). */
+html.live-open, html.live-open body { overflow: hidden; }
+.live { position: fixed; inset: 0; z-index: 200; display: flex; flex-direction: column; gap: 0.4rem; padding: 0.5rem 0.75rem;
+  font-family: ui-monospace, "DejaVu Sans Mono", "Cascadia Mono", Menlo, Consolas, monospace; font-size: 0.85rem;
+  background: #0d1117; color: #d6dde6; --live-dim: #8b95a1; --live-line: #30363d; --live-add: #3fb950; --live-del: #f85149;
+  --live-call: #79c0ff; --live-todo: #d2a8ff; --live-ok: #8b95a1; --live-chip: #161b22; }
+.live[hidden] { display: none; }
+.live[data-live-theme="light"] { background: #fbfbfc; color: #1f2328; --live-dim: #57606a; --live-line: #d0d7de; --live-add: #1a7f37;
+  --live-del: #cf222e; --live-call: #0550ae; --live-todo: #8250df; --live-ok: #57606a; --live-chip: #eef1f4; }
+.live .chip { font: inherit; background: var(--live-chip); color: inherit; border: 1px solid var(--live-line); border-radius: 6px;
+  padding: 0.15rem 0.5rem; cursor: pointer; min-height: 1.9rem; }
+.live .chip.on { border-color: var(--live-call); }
+.live-head { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; border-bottom: 1px solid var(--live-line); padding-bottom: 0.35rem; }
+.live-title { font-size: 1rem; margin: 0; }
+.live-plat, .live-watch { color: var(--live-dim); }
+.live-watch { border: 1px solid var(--live-line); border-radius: 999px; padding: 0 0.45rem; font-size: 0.75rem; }
+.live-tools { margin-left: auto; display: flex; gap: 0.35rem; flex-wrap: wrap; }
+.live-picker { display: flex; gap: 0.8rem; flex-wrap: wrap; padding: 0.3rem 0.4rem; border: 1px solid var(--live-line); border-radius: 6px; }
+.live-pick { cursor: pointer; }
+.live-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+.live-tabs { display: flex; gap: 0.3rem; flex-wrap: wrap; }
+.live-idle, .live-msg { color: var(--live-dim); margin: 0.3rem 0; }
+.live-msg { font-size: 0.95rem; max-width: 60rem; }
+.live-grid { flex: 1; min-height: 0; display: grid; gap: 0.5rem; grid-template-columns: 1fr; grid-auto-rows: minmax(0, 1fr); }
+.live-cells-2 { grid-template-columns: 1fr 1fr; }
+.live-cells-4 { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+@media (max-width: 720px) { .live-cells-2, .live-cells-4 { grid-template-columns: 1fr; grid-template-rows: none; } }
+.live-pane { position: relative; display: flex; flex-direction: column; min-height: 12rem; min-width: 0;
+  border: 1px solid var(--live-line); border-radius: 6px; }
+.live-pane-head { display: flex; align-items: center; gap: 0.5rem; padding: 0.2rem 0.5rem; border-bottom: 1px solid var(--live-line); }
+.live-pane-step { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-ended .live-pane-step { color: var(--live-dim); }
+.live-feed { flex: 1; min-height: 0; overflow: auto; padding: 0.35rem 0.5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.live-nowrap .live-feed, .live-nowrap .live-feed pre { white-space: pre; overflow-wrap: normal; }
+.live-feed pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.live-ln { margin: 0.1rem 0; }
+.live-ln.call { color: var(--live-call); margin-top: 0.45rem; }
+.live-ln.ok .live-sum, .live-ln.ok { color: var(--live-ok); }
+.live-ln.bad { color: var(--live-del); }
+.live-ln.think, .live-ln.seg { color: var(--live-dim); }
+.live-ln.todo { color: var(--live-todo); }
+.live-ln.end { color: var(--live-add); }
+.live-ln.partial::after { content: "▍"; color: var(--live-dim); }
+.live-out { color: var(--live-dim); padding-left: 1.3rem; }
+.live-diff { padding-left: 1.3rem; }
+.live-add { color: var(--live-add); }
+.live-del { color: var(--live-del); }
+.live-meta { color: var(--live-dim); }
+.live-todo { padding-left: 1.3rem; }
+.live-todo.done { color: var(--live-dim); }
+.live-todo.done .live-todo-text { text-decoration: line-through; }
+.live-todo.now { font-weight: 600; }
+.live .live-more { min-height: 0; padding: 0 0.4rem; margin-left: 1.3rem; font-size: 0.8rem; color: var(--live-dim); }
+.live-runcall { color: var(--live-call); }
+.live-timer { color: var(--live-todo); }
+.live-job { border-left: 2px solid var(--live-line); margin: 0.3rem 0 0.3rem 1.3rem; padding-left: 0.5rem; }
+.live-job-text { color: var(--live-dim); max-height: 14rem; overflow: auto; }
+.live .live-jump { position: absolute; right: 1rem; bottom: 2.6rem; }
+.live-status { border-top: 1px solid var(--live-line); padding: 0.2rem 0.5rem; color: var(--live-dim); font-size: 0.78rem;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 480px) { .live { padding: 0.3rem; } .live-tools { margin-left: 0; } }
+@media (prefers-reduced-motion: no-preference) { :root:not([data-motion="reduced"]) .live-spin { animation: live-blink 1s steps(2) infinite; } }
+@keyframes live-blink { 50% { opacity: 0.3; } }
+/* the screen button on every step and history mode (OWNER-UX § 6f.2, 4.5 S009g) */
+.live-step-btn { margin-left: 0.35rem; white-space: nowrap; }
+.live-step-btn[disabled] { opacity: 0.45; cursor: not-allowed; }
+.live-jumps { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; margin-bottom: 0.4rem; }
+.live-jumps-lab { color: var(--live-dim); }
+.live-histpane { flex: 1; min-height: 0; }
+.live-ln.live-sep { color: var(--live-todo); font-weight: 600; margin-top: 0.6rem; border-top: 1px dashed var(--live-line); padding-top: 0.3rem; }
+.live-ln.live-sep:first-child { margin-top: 0; border-top: 0; }
+.live .live-hist-more { margin: 0.3rem 0.5rem; align-self: flex-start; }
+dialog.live { max-width: none; max-height: none; width: auto; height: auto; margin: 0; border: 0; }
+dialog.live::backdrop { background: transparent; }

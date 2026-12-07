@@ -10,8 +10,14 @@
    4.4 S012: setSections(list) sets the whole list at once (sections come and go with the data); a section with
    open(opener) is its own dialog and has no pin (the dependency map); Step pins are step:<program key>/<id> and
    step:current (follows the running step).
+   4.5 S009q (OWNER-UX § 6k.3 3–4): a "Page" group above the sections holds the items that left the top bar
+   (connection, Monitor, lock, Settings, Controls, alerts, Accounts and sessions, Hosts; on /hub and
+   /sessions their own subset and a Dashboard link). The page's HTML holds the elements themselves in #lp-page (one
+   element per id, never a copy); mount keeps that group, gives each row its tooltip (what it does) and keeps the
+   connection row's tooltip live. mount({page: "hub"|"sessions", pageOnly: true}) = the Page group only, no sections
+   or pins (the remembered pins of the dashboard are kept). A section may name its badge element (badgeId).
    Pure helpers (parsePins, withPins, restore, normPins, togglePin, mode, navNext, badgeText, parseStore,
-   serializeStore, stepPinId, parseStepPin, stepPins) are exported for the node tests. CSP rules: textContent only, no HTML strings, no style attribute
+   serializeStore, stepPinId, parseStepPin, stepPins, pageItems) are exported for the node tests. CSP rules: textContent only, no HTML strings, no style attribute
    (widths through CSS classes and custom properties set by CSSOM). Browser: window.LoopPanel. Node: module.exports. */
 (function (root, factory) {
   var api = factory(root);
@@ -92,8 +98,33 @@
     return String(v);
   }
 
+  // ---------- the Page group (OWNER-UX § 6k.3 4) ----------
+  // key → label, rail icon and tooltip (what the item does); the HTML rows carry data-item="<key>"
+  var PAGE_ITEMS = {
+    conn: { label: "Connection", icon: "●", tip: "Shows whether this page gets live updates and when it last got one" },
+    monitor: { label: "Monitor", icon: "◉", tip: "Turns reading the selected project's loop on or off in this dashboard" },
+    lock: { label: "Write token", icon: "🔒", tip: "Unlocks changes with the write token, or locks them again" },
+    settings: { label: "Settings", icon: "⚙", tip: "Opens Settings: display, time zone, logo, notifications, warnings, this project, this machine and access" },
+    controls: { label: "Controls", icon: "🎛", tip: "Opens the Controls drawer: actions on this loop now (stop, pause, resume, queue, requests)" },
+    live: { label: "Live screen", icon: "⏵", tip: "Opens the Live screen: the running step's session as in a terminal, watch only (needs the token)" },
+    alerts: { label: "Alerts", icon: "🔔", tip: "Mutes or unmutes alert sounds and pop-ups (and enables sound when the browser blocks it)" },
+    sessions: { label: "Accounts and sessions", icon: "👥", tip: "Goes to the page of Claude accounts, their plan usage and their sessions" },
+    hosts: { label: "Hosts", icon: "🖧", tip: "Goes to the page of other machines' loops, read over SSH" },
+    dashboard: { label: "Dashboard", icon: "⌂", tip: "Goes back to this machine's dashboard of loops" }
+  };
+  var PAGE_ORDER = {
+    index: ["conn", "monitor", "lock", "settings", "controls", "live", "alerts", "sessions", "hosts"], // 4.5 S009f: live // 4.5 S009v: § 6k.4 2
+    hub: ["conn", "lock", "settings", "sessions", "dashboard"],
+    sessions: ["conn", "settings", "hosts", "dashboard"]
+  };
+  // the Page group of a page ("index", "hub", "sessions"), in order: [{key, label, icon, tip}]
+  function pageItems(page) {
+    return (PAGE_ORDER[page] || []).map(function (k) { var x = PAGE_ITEMS[k]; return { key: k, label: x.label, icon: x.icon, tip: x.tip }; });
+  }
+
   // ---------- registry ----------
-  // sec = {id, label, icon, tip, badge() → number | text, badgeLabel(n) → words, spec() → the dialog object of
+  // sec = {id, label, icon, tip, badge() → number | text, badgeLabel(n) → words, badgeTone() → "warn" | "info" | null
+  //        (the badge's colour, 4.5 S009l), spec() → the dialog object of
   // cardlog.js open() ({key, title, stamp, render(body), dlg}) — the same render serves dialog and pinned section}
   // Step pins (4.4 S012): step:<program key>/<step id> follows that step, step:current the running one
   var CURRENT_STEP = "step:current";
@@ -143,9 +174,13 @@
     if (tip) b.title = tip;
     return b;
   }
-  function save() { try { root.localStorage.setItem(LS_KEY, serializeStore({ state: P.state, pins: P.pins })); } catch (e) { /* private mode */ } }
+  function save() { // the Page-group-only pages (/hub, /sessions) share the state and keep the dashboard's pins
+    var pins = P.pageOnly ? loadStore().pins : P.pins;
+    try { root.localStorage.setItem(LS_KEY, serializeStore({ state: P.state, pins: pins })); } catch (e) { /* private mode */ }
+  }
   function loadStore() { try { return parseStore(root.localStorage.getItem(LS_KEY)); } catch (e) { return parseStore(null); } }
   function syncHash() {
+    if (P.pageOnly) return;
     var h = withPins(root.location.hash, P.pins);
     if (h === (root.location.hash || "")) return;
     try { root.history.replaceState(null, "", root.location.pathname + root.location.search + h); } catch (e) { /* still works */ }
@@ -166,11 +201,14 @@
     opts = opts || {};
     P.resolve = opts.resolve || null; P.onChange = opts.onChange || null;
     var d = doc(), st = loadStore();
+    P.pageOnly = !!opts.pageOnly;
     P.state = st.state;
-    P.pins = restore(root.location.hash, st.pins);
+    P.pins = P.pageOnly ? [] : restore(root.location.hash, st.pins);
     var nav = d.getElementById("left-panel");
     if (!nav) { nav = mk("nav"); nav.id = "left-panel"; d.body.insertBefore(nav, d.body.firstChild); }
-    nav.className = "lp"; nav.setAttribute("aria-label", "Sections");
+    nav.className = P.pageOnly ? "lp lp-page-only" : "lp"; nav.setAttribute("aria-label", P.pageOnly ? "Page" : "Page and sections");
+    var pg = d.getElementById("lp-page"); // the Page group's elements stay the same nodes (ids, listeners)
+    if (pg && pg.parentNode) pg.parentNode.removeChild(pg);
     while (nav.firstChild) nav.removeChild(nav.firstChild);
     var head = mk("div", "lp-head");
     var tg = btn("chip lp-toggle", "«", null, null);
@@ -179,20 +217,25 @@
       if (P.mode === "drawer") { closeDrawer(); return; }
       P.state = P.state === "rail" ? "expanded" : "rail"; save(); apply();
     });
-    var h = mk("h2", "lp-title", "Sections");
-    var tip = btn("view-tip-btn lp-tip", "i", "About the Sections panel",
-      "Each button opens a section in a dialog. 📌 in a dialog's header pins it to the home page below the Charts panel; 📌 on a pinned section turns it back into a button. « folds the panel to icons. Remembered in this browser.");
+    var h = mk("h2", "lp-title", P.pageOnly ? "Page" : "Sections");
+    var tip = btn("view-tip-btn lp-tip", "i", P.pageOnly ? "About this panel" : "About the Sections panel",
+      P.pageOnly ? "The Page group: connection, the write token, Settings and links to the other pages. « folds the panel to icons. Remembered in this browser." :
+      "Page: this page's settings and links (connection, Monitor, the write token, Settings, Controls, alerts, other pages). Sections: each button opens a section in a dialog. 📌 in a dialog's header pins it to the home page below the Charts panel; 📌 on a pinned section turns it back into a button. « folds the panel to icons. Remembered in this browser.");
     var tipText = mk("p", "view-tip muted lp-tip-text", tip.title); tipText.id = "lp-tip-text"; tipText.hidden = true;
     tip.setAttribute("aria-expanded", "false"); tip.setAttribute("aria-controls", tipText.id);
     tip.addEventListener("click", function () { tipText.hidden = !tipText.hidden; tip.setAttribute("aria-expanded", tipText.hidden ? "false" : "true"); });
     head.appendChild(tg); head.appendChild(h); head.appendChild(tip);
-    var list = mk("ul", "lp-list"); list.id = "lp-list";
-    list.addEventListener("keydown", function (e) {
-      var bs = Array.prototype.slice.call(list.querySelectorAll("button.lp-btn"));
-      var j = navNext(bs.length, bs.indexOf(d.activeElement), e.key); if (j < 0) return;
+    var list = mk("ul", "lp-list"); list.id = "lp-list"; list.setAttribute("aria-label", "Sections");
+    nav.appendChild(head); nav.appendChild(tipText);
+    if (pg) { nav.appendChild(pg); decoratePage(pg, opts.page || "index"); }
+    nav.appendChild(list);
+    nav.addEventListener("keydown", function (e) { // arrow keys: the Page group and the sections as one list
+      var t = e.target, tag = t && t.tagName;
+      if (tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA") return;
+      if (!(pg && pg.contains(t)) && !list.contains(t)) return;
+      var bs = navItems(pg, list), j = navNext(bs.length, bs.indexOf(d.activeElement), e.key); if (j < 0) return;
       e.preventDefault(); bs[j].focus();
     });
-    nav.appendChild(head); nav.appendChild(tipText); nav.appendChild(list);
     nav.addEventListener("keydown", function (e) {
       if (e.key === "Escape" && P.mode === "drawer" && P.open) { e.preventDefault(); closeDrawer(); }
     });
@@ -202,7 +245,8 @@
     var bg = d.getElementById("lp-open");
     if (bg) bg.addEventListener("click", function () { if (P.open) closeDrawer(); else openDrawer(); });
     var host = d.getElementById("pins");
-    if (!host) {
+    if (!host && P.pageOnly) host = mk("div"); // no pins on /hub and /sessions: a detached, empty host
+    else if (!host) {
       host = mk("div"); host.id = "pins";
       var ch = d.getElementById("charts");
       if (ch && ch.parentNode) ch.parentNode.insertBefore(host, ch.nextSibling); else d.body.appendChild(host);
@@ -211,10 +255,33 @@
     P.nav = nav; P.list = list; P.toggle = tg; P.burger = bg; P.backdrop = bd; P.host = host; P.ready = true;
     root.addEventListener("resize", apply);
     root.addEventListener("hashchange", function () {
+      if (P.pageOnly) return;
       var p = parsePins(root.location.hash); if (p === null) { syncHash(); return; }
       if (p.join(",") !== P.pins.join(",")) { P.pins = p; save(); renderAll(); if (P.onChange) P.onChange(); }
     });
     apply(); renderAll(); syncHash();
+  }
+  // the rows' tooltips (what each item does); the connection row's tooltip follows its live words
+  function decoratePage(pg, page) {
+    pageItems(page).forEach(function (it) {
+      var li = pg.querySelector('[data-item="' + it.key + '"]'); if (!li) return;
+      li.title = it.tip;
+      var ic = li.querySelector(".lp-picon"); if (ic && !ic.textContent) ic.textContent = it.icon;
+    });
+    var conn = pg.querySelector('[data-item="conn"]'); if (!conn) return;
+    var words = function () {
+      var t = (conn.textContent || "").replace(/\s+/g, " ").trim();
+      conn.title = (t ? t + " — " : "") + PAGE_ITEMS.conn.tip;
+    };
+    words();
+    if (root.MutationObserver) new root.MutationObserver(words).observe(conn, { subtree: true, childList: true, characterData: true });
+  }
+  // the focusable items of the panel, in order: the Page group's visible controls, then the section buttons
+  function navItems(pg, list) {
+    var q = "button:not([disabled]), a[href], select:not([disabled]), input:not([disabled])";
+    var a = pg ? Array.prototype.slice.call(pg.querySelectorAll(q)) : [];
+    a = a.filter(function (x) { return !x.hidden && !(x.closest && x.closest("[hidden]")) && x.getClientRects().length; });
+    return a.concat(Array.prototype.slice.call(list.querySelectorAll("button.lp-btn")));
   }
   function apply() {
     if (!P.ready) return;
@@ -241,7 +308,7 @@
   function openDrawer() {
     if (!P.ready || P.mode !== "drawer") return;
     P.open = true; apply();
-    var f = P.list.querySelector("button.lp-btn") || P.toggle; if (f) f.focus();
+    var f = navItems(doc().getElementById("lp-page"), P.list)[0] || P.toggle; if (f) f.focus();
   }
   function closeDrawer() {
     if (!P.ready || !P.open) return;
@@ -252,7 +319,7 @@
     if (!P.ready) return;
     var a = doc().activeElement, fid = a && a.getAttribute && P.list.contains(a) ? a.getAttribute("data-sec") : null;
     while (P.list.firstChild) P.list.removeChild(P.list.firstChild);
-    REG.forEach(function (s) {
+    (P.pageOnly ? [] : REG).forEach(function (s) {
       var li = mk("li", "lp-item"), pinned = P.pins.indexOf(s.id) >= 0;
       var n = typeof s.badge === "function" ? s.badge() : null, bt = badgeText(n);
       var words = s.label + (pinned ? " (pinned below the charts)" : "") + (bt && s.badgeLabel ? " — " + s.badgeLabel(n) : (bt ? " — " + bt : ""));
@@ -263,6 +330,9 @@
       b.appendChild(mk("span", "lp-label", s.label)).setAttribute("aria-hidden", "true");
       if (pinned) b.appendChild(mk("span", "lp-pinmark", "📌")).setAttribute("aria-hidden", "true");
       var bg = mk("span", "lp-badge", bt); bg.hidden = !bt; bg.setAttribute("aria-hidden", "true"); b.appendChild(bg);
+      if (s.badgeId) bg.id = s.badgeId; // e.g. #logs-badge on the Logs button (4.5 S009q)
+      var tone = bt && typeof s.badgeTone === "function" ? s.badgeTone() : null; // 4.5 S009l: amber warn, muted info
+      if (tone) bg.setAttribute("data-tone", tone);
       b.addEventListener("click", function () { activate(s.id, b); });
       li.appendChild(b); P.list.appendChild(li);
     });
@@ -343,12 +413,13 @@
     h.textContent = t;
     ex.setAttribute("aria-label", "Open " + t + " as a dialog");
     up.setAttribute("aria-label", "Unpin " + t);
-    var top = body.scrollTop, y = root.scrollY;
+    var top = body.scrollTop, y = root.scrollY, LV = root && root.LoopView;
+    var tback = keep && LV && LV.keepTableScroll ? LV.keepTableScroll(body) : null; // tables keep their place (4.5 S009h)
     while (body.firstChild) body.removeChild(body.firstChild);
     if (D && D.key() === id) { body.appendChild(mk("p", "muted", "Shown in the dialog.")); return; } // one copy on screen
     if (!o) { body.appendChild(mk("p", "muted", "Not available in this project yet.")); return; }
     try { o.render(body); } catch (e) { body.appendChild(mk("p", "st-bad", "Could not show this section: " + e.message)); }
-    if (keep) { body.scrollTop = top; if (root.scrollY !== y) root.scrollTo(root.scrollX, y); }
+    if (keep) { body.scrollTop = top; if (tback) tback(); if (root.scrollY !== y) root.scrollTo(root.scrollX, y); }
   }
   // live updates: re-render one pinned section (or every one) in place
   function refresh(id) {
@@ -361,7 +432,7 @@
 
   return { NARROW: NARROW, LS_KEY: LS_KEY, parsePins: parsePins, withPins: withPins, restore: restore, normPins: normPins,
     togglePin: togglePin, mode: mode, navNext: navNext, badgeText: badgeText, parseStore: parseStore, serializeStore: serializeStore,
-    CURRENT_STEP: CURRENT_STEP, stepPinId: stepPinId, parseStepPin: parseStepPin, stepPins: stepPins, setSections: setSections,
+    PAGE_ITEMS: PAGE_ITEMS, pageItems: pageItems, CURRENT_STEP: CURRENT_STEP, stepPinId: stepPinId, parseStepPin: parseStepPin, stepPins: stepPins, setSections: setSections,
     register: register, sections: sections, get: get, mount: mount, apply: apply, openDrawer: openDrawer, closeDrawer: closeDrawer,
     renderButtons: renderButtons, pin: pin, unpin: unpin, isPinned: isPinned, pins: pins, refresh: refresh,
     dialogChanged: dialogChanged, activate: activate };

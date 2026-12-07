@@ -200,7 +200,7 @@ with open(os.environ["FAKE_LOG"], "a") as f:
     a = sys.argv[1:]
     m = a[a.index("--model") + 1] if "--model" in a else "-"
     e = a[a.index("--effort") + 1] if "--effort" in a else "-"
-    f.write("push_rc=%d model=%s effort=%s\n" % (rc, m, e))
+    f.write("push_rc=%d model=%s effort=%s partial=%d\n" % (rc, m, e, "--include-partial-messages" in a))
 if sys.stdin is not None and not sys.stdin.isatty():
     sys.stdin.read()
 if os.environ.get("FAKE_SLEEP"):
@@ -214,6 +214,13 @@ def out(text):
 once = os.environ.get("FAKE_ONCE")
 if once and not os.path.exists(once):
     open(once, "w").close()
+    st = os.environ.get("FAKE_ONCE_STATUS")   # commit a PROGRESS entry with this status: a handoff (kit 4.5 end)
+    if st:
+        sid = re.search(r"(?m)^- \[ \] \*\*(\w+)\*\*", open(os.path.join("loop", "TASKS.md"), encoding="utf-8").read()).group(1)
+        with open(os.path.join("loop", "PROGRESS.md"), "a", encoding="utf-8", newline="\n") as f:
+            f.write("\n### %s \u2014 %s \u2014 2026-11-29 00:00 UTC\n- Why: stand-in handoff\n" % (sid, st))
+        subprocess.run(["git", "add", "loop/PROGRESS.md"], stdout=DN, check=True)
+        subprocess.run(["git", "commit", "-qm", "chore(loop): handoff"], stdout=DN, check=True)
     out("STEP_INCOMPLETE"); sys.exit(0)
 p = os.path.join("loop", "TASKS.md")
 s = open(p, encoding="utf-8", newline="").read()
@@ -377,6 +384,22 @@ try {
         $m = @(Get-Content $env:FAKE_LOG | Where-Object { $_ })
         ($r.Code -eq 0) -and ((Get-Content -Raw loop/loop.log) -match 'not finished on \S+; next attempt escalates to') -and ($m.Count -ge 2) -and (($m[0] -replace 'push_rc=\d+ ') -ne ($m[1] -replace 'push_rc=\d+ '))
     }
+    # kit 4.5: each attempt record says why it ended (`end`) and where the next attempt escalates (`escalate_to`)
+    function ArchRows { param([string]$Name) $d = @(Get-ChildItem loop/archive -Directory -Filter "*-$Name")[0].FullName
+        @(Get-Content (Join-Path $d 'metrics.jsonl') | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { -not ($_.PSObject.Properties.Name -contains 'kind') -and $_.step -ceq 'S001' }) }
+    Check '3 attempt end: S001 with no commit ends no-progress with its escalation target, then ticked' {
+        $x = ArchRows esc; (($x.end -join ' ') -ceq 'no-progress ticked') -and $x[0].escalate_to -and -not ($x[1].PSObject.Properties.Name -contains 'escalate_to') } { ArchRows esc | ConvertTo-Json -Compress }
+    Check '3 Live screen: no partial messages by default (LOOP_LIVE_PARTIAL=off) (4.5 S009e)' {
+        $m = @(Get-Content $env:FAKE_LOG | Where-Object { $_ }); ($m.Count -ge 2) -and -not ($m -match 'partial=1') } { Get-Content $env:FAKE_LOG }
+    Program esc2; [void](Invoke-KitScript loop/new_program.ps1 esc2 (Join-Path $T 'esc.md') -NoStart)
+    Set-Content -LiteralPath $env:FAKE_LOG -Value $null
+    $env:FAKE_ONCE = Join-Path $T 'esc2-once'; $env:FAKE_ONCE_STATUS = 'FAILED'; $env:LOOP_LIVE_PARTIAL = 'on'
+    $r = Invoke-KitScript loop/run_loop.ps1; $env:FAKE_ONCE = $null; $env:FAKE_ONCE_STATUS = $null; $env:LOOP_LIVE_PARTIAL = $null
+    Check '3 Live screen: LOOP_LIVE_PARTIAL=on adds --include-partial-messages to every attempt (4.5 S009e)' {
+        $m = @(Get-Content $env:FAKE_LOG | Where-Object { $_ }); ($m.Count -ge 2) -and (@($m -match 'partial=1').Count -eq $m.Count) } { Get-Content $env:FAKE_LOG }
+    Check "3 attempt end: S001 with a committed FAILED entry ends failed and escalates (rc=$($r.Code))" {
+        $x = ArchRows esc2; ($r.Code -eq 0) -and (($x.outcome -join ' ') -ceq 'handoff done') -and (($x.end -join ' ') -ceq 'failed ticked') -and $x[0].escalate_to -and
+        -not ($x[0].PSObject.Properties.Name -contains 'entry_status') } { ArchRows esc2 | ConvertTo-Json -Compress; LogTail }
   }
   'limits' {
     BaseRepo -Ready
@@ -388,6 +411,9 @@ try {
     Check '3 a session over the safety cap is killed' { (Get-Content -Raw loop/loop.log) -match 'hit the 2s limit' }
     # leave the slow program behind: archive it by finishing its steps with the normal stand-in
     [void](Invoke-KitScript loop/run_loop.ps1)
+    Check '3 the killed attempt ends safety-cap in its metrics record (kit 4.5 end)' {
+        $d = @(Get-ChildItem loop/archive -Directory -Filter '*-slow')[0].FullName
+        @(Get-Content (Join-Path $d 'metrics.jsonl') | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.outcome -ceq 'killed' -and $_.end -ceq 'safety-cap' }).Count -ge 1 }
     Program soft; [void](Invoke-KitScript loop/new_program.ps1 soft (Join-Path $T 'soft.md') -NoStart)
     $env:FAKE_SLEEP = '3'; $env:SOFT_LIMIT = '1s'; $env:ITERATION_TIMEOUT = '60s'
     $r = Invoke-KitScript loop/run_loop.ps1
@@ -452,6 +478,16 @@ try {
         $mf = @(Get-ChildItem loop/archive -Directory -Filter '*-notes')[0].FullName
         $rows = @(Get-Content (Join-Path $mf 'metrics.jsonl') | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
         ($rows.Count -gt 0) -and (@($rows | Where-Object { $_.rw_source -in @('transcript', 'stream', 'none') -and ($_.PSObject.Properties.Name -contains 'read_secs') }).Count -eq $rows.Count)
+    }
+    Check "5 work view: each attempt's stream kept gzipped with a summary; the archive carries activity.json (committed) (4.5 S008)" {
+        $mf = @(Get-ChildItem loop/archive -Directory -Filter '*-notes')[0].FullName
+        $aj = Join-Path $mf 'activity.json'
+        $okFiles = @('S001', 'S002' | Where-Object { (Test-Path "loop/.state/activity/notes/$_-a1.jsonl.gz") -and (Test-Path "loop/.state/activity/notes/$_-a1.json") }).Count -eq 2
+        $sum = if (Test-Path 'loop/.state/activity/notes/S001-a1.json') { Get-Content -Raw 'loop/.state/activity/notes/S001-a1.json' | ConvertFrom-Json } else { $null }
+        $arc = if (Test-Path $aj) { Get-Content -Raw $aj | ConvertFrom-Json } else { $null }
+        $null = git ls-files --error-unmatch -- $aj 2>&1; $tracked = ($LASTEXITCODE -eq 0)
+        $okFiles -and $sum -and ($sum.step -eq 'S001') -and ($sum.attempt -eq 1) -and ($sum.program -eq 'notes') -and $arc -and
+            ($arc.program -eq 'notes') -and ((@($arc.attempts | ForEach-Object { $_.step }) -join ' ') -eq 'S001 S002') -and $tracked
     }
     Check '5 status.py prints the table for a ps1-run loop' { $s = & $Python -B loop/status.py 2>&1 | Out-String; ($LASTEXITCODE -eq 0) -and ($s -match '\|') }
 
@@ -667,6 +703,7 @@ sys.exit(0 if ok else 1)
     $rc = BkRun @{ LOOP_BLOCK_AFTER = '5s'; BK_MODE = 'limit'; LIMIT_FALLBACK_WAIT = '6s' }; $L = BkLog $n0
     Check "usage limit: no block, no skip; S001 S001 S002 S003 (rc=$rc)" {
         ($rc -eq 0) -and ((BkOrder) -ceq 'S001 S001 S002 S003') -and (BkMatch $L 'account usage limit reached') -and -not (BkMatch $L 'blocked:|skip ahead|unblocked') } { "order: $(BkOrder)"; $L }
+    Check 'usage limit: the attempt records end limit, then ticked (kit 4.5 end)' { ((BkRows bkl S001).end -join ' ') -ceq 'limit ticked' } { BkRows bkl S001 | ConvertTo-Json -Compress }
 
     # J: the step's own WAITING job for longer than LOOP_BLOCK_AFTER: it is progressing, never blocked
     BkProg bkj; BkConn; $n0 = LogLines

@@ -11,9 +11,10 @@
      and the status colour variables --st-done/--st-run/--st-retry/--st-halt (inline style on <html>),
      the logo variables --claw-/--glow-/--fade-in-/--fade-out-/--anim-<state>, --body-none and data-logo-glow-<state>
      on|off (§ 6c "User-adjustable", § 6c.2 C; unequal fade times add a logo-glow-s<split> @keyframes rule through the
-     CSSOM; view.logo.watch = the body/claws "Show on" switches that brand.js logoState reads),
+     CSSOM; view.logo.watch = the upper/lower claw "Show on" switches that brand.js logoState reads),
    and fires `loopweb:view` on window after every change (detail: {view, theme}); charts.js and app.js redraw on it.
-   Browser: window.LoopView {get(), set(patch), reset(part), theme(), clock(), fmtHM(h, m), fmtTime(epoch, zone)};
+   Browser: window.LoopView {get(), set(patch), reset(part), theme(), clock(), fmtHM(h, m), fmtTime(epoch, zone),
+     fmtFull(epoch, zone) and stepWhen(step, zone) (OWNER-UX § 2)};
    Node tests: module.exports (pure parts only).
    Each setting is a row of SPEC (allowed values, default): a later setting adds a row; a bad stored value falls
    back to its default alone, never breaking the rest. */
@@ -44,7 +45,10 @@
       hint: "How much text explains each chart: none, a caption and what it shows right now, or everything." },
     palette: { values: ["default", "cb"], dflt: "default",
       label: "Chart colours", options: { "default": "Default", cb: "Colour-blind safe" },
-      hint: "Colour-blind safe uses colours that people with colour blindness can tell apart." }
+      hint: "Colour-blind safe uses colours that people with colour blindness can tell apart." },
+    live: { values: ["hidden", "button", "open"], dflt: "button", // 4.5 S009f (OWNER-UX § 6f.2)
+      label: "Live screen", options: { hidden: "Hidden", button: "Button", open: "Open for the running step" },
+      hint: "The Live screen shows the running step's session as in a terminal (when the project turns it on). Hidden: no button. Button: a Live item in the panel. Open: it also opens by itself when a step starts." }
   };
   // Status colours (OWNER-UX § 6l): one colour per step state, saved as #rrggbb under view.status.
   var STATUS = {
@@ -59,35 +63,65 @@
   // Logo appearance (OWNER-UX § 6c "User-adjustable"): per logo state (brand.js logoState) the claw colour, the glow
   // colour, whether it glows, and the fade-in / fade-out seconds (0.5–10, step 0.5), saved under view.logo; `same`
   // gives every state the running state's times. Defaults are the S005 look (the "none" state does not glow).
-  // 4.4 (§ 6c.2 C): the colour paints the body and the claws; a paused row (grey, no glow); none.body = the body's
-  // colour in state none ("" = the theme's teal); watch = per part (body, claws) and state the "Show on" switches.
-  var LOGO_STATES = ["none", "running", "paused", "warn", "stopped"];
-  var LOGO_WATCH = ["running", "paused", "warn", "stopped"];
+  // 4.4 (§ 6c.2 C): a paused row (grey, no glow); none.body = the body's colour ("" = the theme's teal). Since
+  // 2026-12-07 the body never changes with the state: the colour paints a claw, watch = per claw (upper: the project
+  // on screen, lower: the other projects) and state the "Show on" switches; saved body/claws switches of 4.4 are read
+  // as upper/lower.
+  // Kit 4.5: a pink "stopping" row (running but set to stop); stored settings without it get
+  // its defaults (sanitize starts from logoDefaults).
+  var LOGO_STATES = ["none", "running", "paused", "stopping", "warn", "stopped"];
+  var LOGO_WATCH = ["running", "paused", "stopping", "warn", "stopped"];
   var LOGO = {
     none: { claw: "#9d52ec", glow: "#9d52ec", on: false, label: "No glow", what: "nothing is running and nothing needs you" },
     running: { claw: "#9d52ec", glow: "#9d52ec", on: true, label: "Running", what: "a loop is running" },
     paused: { claw: "#8b95a1", glow: "#9aa3ad", on: false, label: "Paused", what: "you stopped or paused a loop that still has steps left" },
-    warn: { claw: "#e39a00", glow: "#f0a500", on: true, label: "Usage ≥ 90%", what: "a plan usage window is at 90% or more" },
+    stopping: { claw: "#e8489a", glow: "#ff5fb4", on: true, label: "Stopping", what: "a loop is running but set to stop: stop flag, stop after its program, or a pending kit upgrade stop" },
+    warn: { claw: "#e39a00", glow: "#f0a500", on: true, label: "Usage warning", what: "a plan usage window is at or above the usage warning level" },
     stopped: { claw: "#e0313c", glow: "#ff3b47", on: true, label: "Stopped", what: "a loop stopped with steps left, a limit was reached or the connection was lost" }
   };
+  // 4.5 S009t: the warn row's label names the machine's plan-usage warning level (policy warn_usage_pct, 50–99,
+  // default from brand.js); the page passes it with LoopView.setWarnPct(n) once /api/config answers.
+  var WARN_DFLT = 90;
+  function warnLevel(v) {
+    var n = typeof v === "string" && /^\s*\d+\s*$/.test(v) ? parseInt(v, 10) : v;
+    return typeof n === "number" && isFinite(n) && Math.floor(n) === n && n >= 50 && n <= 99 ? n : WARN_DFLT;
+  }
+  function logoLabel(s, lvl) { return s === "warn" ? "Usage ≥ " + warnLevel(lvl) + "%" : LOGO[s].label; }
   var FADE_MIN = 0.5, FADE_MAX = 10, FADE_DFLT = 2;
   function fadeSec(v) {
     if (typeof v !== "number" || !isFinite(v)) return null;
     return Math.round(Math.min(FADE_MAX, Math.max(FADE_MIN, v)) * 2) / 2;
   }
+  // Kit 4.5: three scales for every glowing part and every state, slider + number field,
+  // step 0.25, default 1×; anything else stored (out of range, text) falls back to 1. css = the :root variable
+  // app.css multiplies (--glow-width: the glow's spread, --glow-intensity: its strength, --logo-scale: the top-bar logo
+  // and, through calc(), the bar's height and the credit line's offset).
+  var LOGO_SCALES = {
+    glowWidth: { min: 0.5, max: 3, step: 0.25, dflt: 1, css: "--glow-width", label: "Glow width", tip: "How far the logo's glow spreads; 1× is the default" },
+    glowIntensity: { min: 0.25, max: 2, step: 0.25, dflt: 1, css: "--glow-intensity", label: "Glow intensity", tip: "How strong the logo's glow is; 1× is the default" },
+    size: { min: 0.5, max: 1.5, step: 0.25, dflt: 1, css: "--logo-scale", label: "Logo size", tip: "How big the logo is in the top bar; 1× is the default" }
+  };
+  var SCALE_KEYS = ["glowWidth", "glowIntensity", "size"];
+  function logoScale(k, v) {
+    var sc = LOGO_SCALES[k];
+    if (typeof v !== "number" || !isFinite(v) || v < sc.min || v > sc.max) return sc.dflt;
+    return Math.min(sc.max, Math.max(sc.min, Math.round(v / sc.step) * sc.step));
+  }
   function logoDefaults() {
     var o = { same: false };
+    SCALE_KEYS.forEach(function (k) { o[k] = LOGO_SCALES[k].dflt; });
     LOGO_STATES.forEach(function (s) {
       o[s] = { claw: LOGO[s].claw, glow: LOGO[s].glow, on: LOGO[s].on, fin: FADE_DFLT, fout: FADE_DFLT };
     });
     o.none.body = "";
-    o.watch = { body: watchDefaults(), claws: watchDefaults() };
+    o.watch = { upper: watchDefaults(), lower: watchDefaults() };
     return o;
   }
   function watchDefaults() { var o = {}; LOGO_WATCH.forEach(function (s) { o[s] = true; }); return o; }
   function sanitizeLogo(src) {
     var l = src && typeof src === "object" && !Array.isArray(src) ? src : {}, o = logoDefaults();
     if (typeof l.same === "boolean") o.same = l.same;
+    SCALE_KEYS.forEach(function (k) { o[k] = logoScale(k, l[k]); });
     LOGO_STATES.forEach(function (s) {
       var x = l[s] && typeof l[s] === "object" ? l[s] : {}, c;
       if ((c = hexColor(x.claw))) o[s].claw = c;
@@ -99,8 +133,8 @@
     var nb = l.none && typeof l.none === "object" ? hexColor(l.none.body) : null;
     if (nb) o.none.body = nb;
     var w = l.watch && typeof l.watch === "object" ? l.watch : {};
-    ["body", "claws"].forEach(function (part) {
-      var x = w[part] && typeof w[part] === "object" ? w[part] : {};
+    [["upper", "body"], ["lower", "claws"]].forEach(function (pp) {
+      var part = pp[0], x = w[part] && typeof w[part] === "object" ? w[part] : w[pp[1]] && typeof w[pp[1]] === "object" ? w[pp[1]] : {};
       LOGO_WATCH.forEach(function (s) { if (typeof x[s] === "boolean") o.watch[part][s] = x[s]; });
     });
     return o;
@@ -115,8 +149,8 @@
     var split = logoSplit(fin, fout);
     if (split === 50) return null;
     var name = "logo-glow-s" + Math.round(split * 100);
-    return { name: name, css: "@keyframes " + name + " { 0%, 100% { filter: drop-shadow(0 0 0 transparent) drop-shadow(0 0 0 transparent); } " + split + "% { filter: drop-shadow(0 0 3px var(--glow)) " +
-      "drop-shadow(0 0 8px color-mix(in srgb, var(--glow) 60%, transparent)); } }" };
+    return { name: name, css: "@keyframes " + name + " { 0%, 100% { filter: drop-shadow(0 0 0 color-mix(in srgb, var(--glow) 0%, transparent)) drop-shadow(0 0 0 color-mix(in srgb, var(--glow) 0%, transparent)) drop-shadow(0 0 0 color-mix(in srgb, var(--glow) 0%, transparent)); } " + split + "% { filter: drop-shadow(0 0 calc(3px * var(--glow-width, 1)) color-mix(in srgb, var(--glow) min(100%, calc(100% * var(--glow-intensity, 1))), transparent)) " +
+      "drop-shadow(0 0 calc(6px * var(--glow-width, 1)) color-mix(in srgb, var(--glow) min(100%, calc(100% * var(--glow-intensity, 1))), transparent)) drop-shadow(0 0 calc(16px * var(--glow-width, 1)) color-mix(in srgb, var(--glow) min(100%, calc(90% * var(--glow-intensity, 1))), transparent)); } }" };
   }
 
   function defaults() {
@@ -152,6 +186,7 @@
     }
     if (patch && patch.logo && typeof patch.logo === "object" && view && view.logo) { // a partial logo patch
       var lg = { same: "same" in patch.logo ? patch.logo.same : view.logo.same };
+      SCALE_KEYS.forEach(function (k) { lg[k] = k in patch.logo ? patch.logo[k] : view.logo[k]; });
       LOGO_STATES.forEach(function (s) {
         var o = {}, a = view.logo[s] || {}, b = patch.logo[s] && typeof patch.logo[s] === "object" ? patch.logo[s] : {};
         for (k in a) o[k] = a[k];
@@ -160,7 +195,7 @@
       });
       var wa = view.logo.watch || {}, wb = patch.logo.watch && typeof patch.logo.watch === "object" ? patch.logo.watch : {};
       lg.watch = {};
-      ["body", "claws"].forEach(function (part) {
+      ["upper", "lower"].forEach(function (part) {
         var o = {}, a = wa[part] || {}, b = wb[part] && typeof wb[part] === "object" ? wb[part] : {};
         for (k in a) o[k] = a[k];
         for (k in b) o[k] = b[k];
@@ -182,12 +217,13 @@
       "data-motion-pref": v.motion, "data-explain": v.explain, "data-palette": v.palette,
       "data-logo-glow-none": v.logo.none.on ? "on" : "off", "data-logo-glow-running": v.logo.running.on ? "on" : "off",
       "data-logo-glow-paused": v.logo.paused.on ? "on" : "off", "data-logo-glow-warn": v.logo.warn.on ? "on" : "off",
-      "data-logo-glow-stopped": v.logo.stopped.on ? "on" : "off" };
+      "data-logo-glow-stopped": v.logo.stopped.on ? "on" : "off", "data-logo-glow-stopping": v.logo.stopping.on ? "on" : "off" };
   }
   // The CSS variables of the status colours (set on <html> with the CSSOM, allowed under the CSP).
   function cssVars(view) {
     var v = sanitize(view), o = {};
     STATUS_KEYS.forEach(function (k) { o["--st-" + k] = v.status[k]; });
+    SCALE_KEYS.forEach(function (k) { o[LOGO_SCALES[k].css] = String(v.logo[k]); });
     o["--body-none"] = v.logo.none.body; // "" removes the variable: the body keeps the theme's teal
     LOGO_STATES.forEach(function (s) { // the logo's per-state variables (app.css maps them through .logo-glow[data-state])
       var t = logoTimes(v.logo, s), kf = logoKeyframes(t.fin, t.fout);
@@ -197,10 +233,86 @@
     });
     return o;
   }
-  function reset(view, part) { // part "status" / "logo" resets that group only; anything else resets everything
+  function reset(view, part) { // part "status" / "logo" / "display" / "time" resets that group only; else everything
     if (part === "status") return merge(view, { status: statusDefaults() });
     if (part === "logo") { var r = merge(view, {}); r.logo = logoDefaults(); return r; }
+    if (part === "display") { // the Settings dialog's Display tab: every SPEC choice and the status colours, not the logo
+      var dp = { status: statusDefaults() };
+      Object.keys(SPEC).forEach(function (k) { dp[k] = SPEC[k].dflt; });
+      return merge(view, dp);
+    }
+    if (part === "time") return merge(view, { clock: SPEC.clock.dflt });
     return defaults();
+  }
+
+  // ---------- the Settings dialog's pure parts (OWNER-UX § 6k.4, 4.5 S009v) ----------
+  // Tabs in order; browser = stored in this browser only (the tabs /hub and /sessions show). BUILT_TABS: the tabs
+  // whose settings are in the dialog already; a moved #controls=<panel> opens its tab only once that tab is built.
+  var SETTINGS_TABS = [
+    { slug: "display", label: "Display", browser: true }, { slug: "time", label: "Time", browser: true },
+    { slug: "logo", label: "Logo", browser: true }, { slug: "notifications", label: "Notifications", browser: false },
+    { slug: "warnings", label: "Warnings", browser: false }, { slug: "project", label: "This project", browser: false },
+    { slug: "machine", label: "Machine", browser: false }, { slug: "access", label: "Access", browser: false }];
+  var BUILT_TABS = ["display", "time", "logo", "notifications", "warnings", "project", "machine", "access"];
+  var MOVED_PANELS = { policy: "machine", token: "access", tokens: "access", alerts: "notifications", notify: "notifications",
+    presets: "project", history: "project", all: "project", "warn-level": "warnings", "form-Warnings": "warnings" };
+  function settingsTab(slug) {
+    for (var i = 0; i < SETTINGS_TABS.length; i++) if (SETTINGS_TABS[i].slug === slug) return slug;
+    return "display";
+  }
+  function movedPanelTab(panel) { // the Settings tab that holds a drawer panel that moved there (null = still in the drawer)
+    panel = String(panel || "");
+    if (Object.prototype.hasOwnProperty.call(MOVED_PANELS, panel)) return MOVED_PANELS[panel];
+    if (panel.indexOf("form-") === 0) return panel === "form-Notifications" ? "notifications" : "project";
+    return null;
+  }
+  function hashParts(hash) { return String(hash || "").replace(/^#/, "").split("&").filter(function (x) { return x; }); }
+  function dec(v) { try { return decodeURIComponent(v); } catch (e) { return null; } }
+  // The address → {open, tab (null = the last tab used), q (search words), moved (the drawer panel redirected)}.
+  function settingsHash(hash, built) {
+    var b = Array.isArray(built) ? built : BUILT_TABS, r = { open: false, tab: null, q: "", moved: null }, q = "";
+    hashParts(hash).forEach(function (it) {
+      if (it === "settings") r.open = true;
+      else if (it.indexOf("settings=") === 0) { r.open = true; r.tab = settingsTab(dec(it.slice(9))); }
+      else if (it === "view") { r.open = true; r.tab = "display"; }
+      else if (it.indexOf("q=") === 0) q = dec(it.slice(2)) || "";
+      else if (it.indexOf("controls=") === 0) {
+        var p = dec(it.slice(9)), t = movedPanelTab(p);
+        if (t && b.indexOf(t) >= 0) { r.open = true; r.tab = t; r.moved = p; }
+      }
+    });
+    if (r.open) r.q = q;
+    return r;
+  }
+  function stripSettingsHash(hash) { // the hash without the dialog's items ("" when nothing is left)
+    var items = hashParts(hash), has = items.some(function (it) { return it === "settings" || it.indexOf("settings=") === 0 || it === "view"; });
+    var rest = items.filter(function (it) {
+      return !(it === "settings" || it.indexOf("settings=") === 0 || it === "view" || (has && it.indexOf("q=") === 0));
+    });
+    return rest.length ? "#" + rest.join("&") : "";
+  }
+  // Search over every item ({tab, label, key, tip}): each word must be in the label, key or tip; blank = all.
+  function searchSettings(items, q) {
+    var words = String(q || "").toLowerCase().split(/\s+/).filter(function (w) { return w; }), counts = {};
+    var matches = (Array.isArray(items) ? items : []).filter(function (it) {
+      var hay = [it.label, it.key, it.tip].join(" ").toLowerCase();
+      return words.every(function (w) { return hay.indexOf(w) >= 0; });
+    });
+    matches.forEach(function (it) { counts[it.tab] = (counts[it.tab] || 0) + 1; });
+    return { matches: matches, counts: counts };
+  }
+  function noMatchText(q) { return "No setting matches '" + String(q || "").trim() + "'"; }
+  // The where-stored line of an item: kind browser | project | machine | secret; applies = the catalogue's field.
+  function whereStored(kind, applies) {
+    if (kind === "project") { // the catalogue's applies: next (attempt) | wait | start
+      return "This project · " + (applies === "start" || applies === "next start" ? "at the next runner start" :
+        applies === "wait" ? "in its next wait" : "from the next step");
+    }
+    if (kind === "machine") return "This machine · every project, at its next attempt";
+    if (kind === "secret") return "This machine, secret file · set in a terminal";
+    if (kind === "tab") return "This browser tab · until it is closed";
+    if (kind === "access") return "This machine's web server · at once";
+    return "This browser · at once";
   }
 
   // ---------- times (clock setting; zone = minutes east of UTC, as the page's time zone selector) ----------
@@ -223,10 +335,53 @@
     return DAYS[d.getUTCDay()] + " " + hm;
   }
 
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function zoneLabel(min) { // 180 → "GMT+3", -330 → "GMT−5:30" (the page's zone selector labels)
+    var m = +min || 0, a = Math.abs(m);
+    return "GMT" + (m < 0 ? "\u2212" : "+") + Math.floor(a / 60) + (a % 60 ? ":" + p2(a % 60) : "");
+  }
+  // tooltips: "Mon 30 Nov 2026 14:32 GMT+3"
+  function fmtFull(epoch, zone, clock) {
+    if (typeof epoch !== "number" || !isFinite(epoch)) return "–";
+    var d = new Date((epoch + (+zone || 0) * 60) * 1000);
+    return DAYS[d.getUTCDay()] + " " + d.getUTCDate() + " " + MONTHS[d.getUTCMonth()] + " " + d.getUTCFullYear() + " " +
+      fmtHM(d.getUTCHours(), d.getUTCMinutes(), clock) + " " + zoneLabel(zone);
+  }
+  // OWNER-UX § 2: the time a step row shows. o = {state, started, finished} (tree fields, epoch s): a done step its
+  // finish time, a running (or finishing) one its start time; no time without the field (never a guess) → null.
+  function stepWhen(o, zone, clock, now) {
+    if (!o) return null;
+    var kind = o.state === "done" ? "finished" : o.state === "running" || o.state === "finishing" ? "started" : null;
+    var t = kind ? o[kind] : null;
+    if (typeof t !== "number" || !isFinite(t) || t <= 0) return null;
+    return { kind: kind, t: t, text: fmtTime(t, zone, clock, now),
+      title: (kind === "finished" ? "Finished " : "Started ") + fmtFull(t, zone, clock) };
+  }
+
+  // Sticky table headers (4.5 S009h): a table's rows scroll inside its scroller (.tablewrap on the page, .tscroll on
+  // the hub and sessions pages) under a sticky header; a live re-render keeps each scroller's place, by position.
+  var TABLE_SCROLLERS = ".tablewrap, .tscroll";
+  function keepTableScroll(root) {
+    var saved = [];
+    if (root && root.querySelectorAll) Array.prototype.forEach.call(root.querySelectorAll(TABLE_SCROLLERS), function (w) { saved.push([w.scrollTop || 0, w.scrollLeft || 0]); });
+    return function () {
+      if (!saved.length || !root || !root.querySelectorAll) return;
+      var now = root.querySelectorAll(TABLE_SCROLLERS);
+      for (var i = 0; i < now.length && i < saved.length; i++) {
+        if (saved[i][0]) now[i].scrollTop = saved[i][0];
+        if (saved[i][1]) now[i].scrollLeft = saved[i][1];
+      }
+    };
+  }
+
   var api = { KEY: KEY, SPEC: SPEC, STATUS: STATUS, defaults: defaults, sanitize: sanitize, parse: parse, merge: merge,
     resolveTheme: resolveTheme, attrs: attrs, cssVars: cssVars, resetView: reset, hexColor: hexColor,
-    LOGO_STATES: LOGO_STATES, LOGO_WATCH: LOGO_WATCH, LOGO: LOGO, logoTimes: logoTimes, logoSplit: logoSplit, logoKeyframes: logoKeyframes,
-    fmtHM: fmtHM, fmtTime: fmtTime };
+    LOGO_STATES: LOGO_STATES, LOGO_WATCH: LOGO_WATCH, LOGO: LOGO, logoLabel: logoLabel, warnLevel: warnLevel, logoTimes: logoTimes, logoSplit: logoSplit, logoKeyframes: logoKeyframes,
+    LOGO_SCALES: LOGO_SCALES, logoScale: logoScale,
+    fmtHM: fmtHM, fmtTime: fmtTime, zoneLabel: zoneLabel, fmtFull: fmtFull, stepWhen: stepWhen,
+    SETTINGS_TABS: SETTINGS_TABS, BUILT_TABS: BUILT_TABS, settingsTab: settingsTab, movedPanelTab: movedPanelTab,
+    settingsHash: settingsHash, stripSettingsHash: stripSettingsHash, searchSettings: searchSettings, noMatchText: noMatchText,
+    whereStored: whereStored, TABLE_SCROLLERS: TABLE_SCROLLERS, keepTableScroll: keepTableScroll };
 
   // ---------- browser part ----------
   api.boot = function (win) {
@@ -273,6 +428,8 @@
     api.clock = function () { return current.clock; };
     api.fmtHM = function (h, m, clock) { return fmtHM(h, m, clock || current.clock); };
     api.fmtTime = function (epoch, zone, clock, now) { return fmtTime(epoch, zone, clock || current.clock, now); };
+    api.fmtFull = function (epoch, zone, clock) { return fmtFull(epoch, zone, clock || current.clock); };
+    api.stepWhen = function (o, zone, clock, now) { return stepWhen(o, zone, clock || current.clock, now); };
 
     current = load();
     apply(false);
@@ -289,8 +446,19 @@
       current = parse(e.newValue); apply(true); syncMenu();
     });
 
-    // ---------- the View menu (top bar button #view-open; popover built here, text only) ----------
-    var btn = null, pop = null, radios = {}, colours = {}, logoIn = {};
+    // ---------- the Display, Time and Logo controls (text only; once the View menu, now in the Settings dialog) ----------
+    var radios = {}, colours = {}, logoIn = {};
+    // the warn row's labels follow the machine's usage warning level (4.5 S009t)
+    var warnLvl = null, warnNodes = [], pctNodes = [];
+    function warnNode(node, s, prefix) { if (s === "warn") warnNodes.push([node, prefix || ""]); return node; }
+    api.setWarnPct = function (n) {
+      var v = warnLevel(n);
+      if (warnLvl !== null && v === warnLvl) return;
+      warnLvl = v;
+      warnNodes.forEach(function (w) { w[0].textContent = w[1] + logoLabel("warn", v); });
+      pctNodes.forEach(function (n) { n.textContent = String(v); });
+    };
+    api.warnPct = function () { return warnLevel(warnLvl); };
     function el(tag, cls, text) {
       var e = doc.createElement(tag);
       if (cls) e.className = cls;
@@ -303,6 +471,12 @@
       });
       Object.keys(colours).forEach(function (k) { colours[k].value = current.status[k]; });
       if (logoIn.same) logoIn.same.checked = current.logo.same;
+      SCALE_KEYS.forEach(function (k) {
+        var c = logoIn["scale-" + k];
+        if (!c) return;
+        if (doc.activeElement !== c.range) c.range.value = String(current.logo[k]);
+        if (doc.activeElement !== c.num) c.num.value = String(current.logo[k]);
+      });
       LOGO_STATES.forEach(function (s) {
         var c = logoIn[s], t = logoTimes(current.logo, s);
         if (!c) return;
@@ -311,7 +485,7 @@
         c.fin.disabled = c.fout.disabled = current.logo.same && s !== "running";
         if (c.body) c.body.value = current.logo.none.body || (api.theme() === "dark" ? "#0ae6d1" : "#08b3a3");
       });
-      ["body", "claws"].forEach(function (pt) {
+      ["upper", "lower"].forEach(function (pt) {
         var w = logoIn["watch-" + pt];
         if (w) LOGO_WATCH.forEach(function (s) { w[s].checked = current.logo.watch[pt][s] !== false; });
       });
@@ -333,26 +507,54 @@
       return t; // the caller places the help line
     }
     function logoSection() {
-      var fs = el("fieldset", "view-group view-logo"), tips = [];
-      fs.appendChild(el("legend", null, "Logo"));
-      fs.appendChild(el("p", "view-hint muted", "How the lobster looks in each state: the body shows the project on screen, " +
-        "the claws your other projects. The tooltip always names the state in words."));
+      var fs = el("div", "view-logo"), tips = [];
+      fs.appendChild(el("p", "view-hint muted", "How the lobster looks in each state: the upper claw (and the word's left o) shows " +
+        "the project on screen, the lower claw (and the right o) your other projects; they glow in turn. The body and the " +
+        "moustache keep their colour. The tooltip always names the state in words."));
       var prev = el("div", "view-logo-preview");
-      prev.setAttribute("aria-label", "Preview of the five logo states on the body and the claws"); prev.setAttribute("role", "img");
+      prev.setAttribute("aria-label", "Preview of the logo states on the claws, with the glow width and intensity"); prev.setAttribute("role", "img");
       LOGO_STATES.forEach(function (s) {
         var item = el("span", "view-logo-prev"), logo = el("span", "logo");
-        var gb = el("span", "logo-glow logo-glow-body"), gc = el("span", "logo-glow logo-glow-claws");
+        var gu = el("span", "logo-glow logo-glow-upper"), gl = el("span", "logo-glow logo-glow-lower");
         logo.setAttribute("data-state", s); logo.setAttribute("aria-hidden", "true");
-        gb.setAttribute("data-state", s); gc.setAttribute("data-state", s);
-        gb.appendChild(el("span", "logo-layer logo-body")); logo.appendChild(gb);
-        gc.appendChild(el("span", "logo-layer logo-claws")); logo.appendChild(gc);
-        item.appendChild(logo); item.appendChild(el("span", null, LOGO[s].label));
+        gu.setAttribute("data-state", s); gl.setAttribute("data-state", s);
+        logo.appendChild(el("span", "logo-layer logo-body"));
+        gu.appendChild(el("span", "logo-layer logo-claws logo-claw-upper")); logo.appendChild(gu);
+        gl.appendChild(el("span", "logo-layer logo-claws logo-claw-lower")); logo.appendChild(gl);
+        item.appendChild(logo); item.appendChild(warnNode(el("span", null, logoLabel(s, warnLvl)), s));
         prev.appendChild(item);
       });
       fs.appendChild(prev);
+      // Glow width, Glow intensity, Logo size (4.5 S009y): one value each for every glowing part and every state;
+      // the slider applies while dragging, the number field on change (clamped to the range).
+      SCALE_KEYS.forEach(function (k) {
+        var sc = LOGO_SCALES[k], row = el("div", "view-logo-row view-logo-scale"), c = {};
+        row.id = "view-logo-" + k;
+        var lab = el("label", "view-ctl"), range = el("input"), num = el("input");
+        range.type = "range"; num.type = "number";
+        [range, num].forEach(function (i) { i.min = String(sc.min); i.max = String(sc.max); i.step = String(sc.step); });
+        range.id = "view-logo-" + k + "-range"; num.id = "view-logo-" + k + "-num";
+        range.setAttribute("aria-label", sc.label); num.setAttribute("aria-label", sc.label + " (×)");
+        range.title = num.title = sc.tip;
+        function put(n) {
+          if (!isFinite(n)) { syncMenu(); return; }
+          var p = {}; p[k] = Math.min(sc.max, Math.max(sc.min, n)); api.set({ logo: p });
+        }
+        range.addEventListener("input", function () { num.value = range.value; put(parseFloat(range.value)); });
+        num.addEventListener("change", function () { put(parseFloat(num.value)); });
+        lab.appendChild(el("strong", null, sc.label));
+        lab.appendChild(range); lab.appendChild(num); lab.appendChild(doc.createTextNode("×"));
+        row.appendChild(lab);
+        row.appendChild(tipAfter(row, sc.label, sc.tip + " (" + sc.min + "× to " + sc.max + "×, in steps of " + sc.step + ")."));
+        markItem(row, "logo", sc.label, "loopweb.view logo." + k, sc.tip + (k === "size" ? " top bar scale" : " glow logo claws o"));
+        c.range = range; c.num = num; logoIn["scale-" + k] = c;
+        fs.appendChild(row);
+      });
       function ctl(parent, label, input, tipText) {
         var lab = el("label", "view-ctl");
-        lab.appendChild(input); lab.appendChild(doc.createTextNode(" " + label));
+        var tn = doc.createTextNode(" " + label);
+        lab.appendChild(input); lab.appendChild(tn);
+        if (label === logoLabel("warn", warnLvl)) warnNode(tn, "warn", " ");
         var wrap = el("span", "view-ctl"); wrap.appendChild(lab);
         var t = tipAfter(wrap, label, tipText);
         parent.appendChild(wrap); tips.push([parent, t]);
@@ -367,11 +569,18 @@
       logoIn.same = ctl(top, "Same timing for every state", same,
         "On: every state fades in and out with the Running state's times; the other states' times are greyed out.");
       flushTips(top);
+      markItem(top, "logo", "Same timing for every state", "loopweb.view logo.same", "Every state fades in and out with the Running state's times");
       fs.appendChild(top);
       LOGO_STATES.forEach(function (s) {
-        var row = el("div", "view-logo-row"), c = {}, name = LOGO[s].label;
+        var row = el("div", "view-logo-row"), c = {};
         row.id = "view-logo-" + s;
-        row.appendChild(el("strong", null, name));
+        row.appendChild(warnNode(el("strong", null, logoLabel(s, warnLvl)), s));
+        if (s === "warn") { // the level itself is one machine value: changed in ⚙ Settings › Warnings
+          var lk = el("a", "view-logo-level", "Change the level");
+          lk.href = "#settings=warnings"; lk.id = "view-logo-warn-level";
+          lk.title = "Settings › Warnings › Usage warning level (write token)";
+          row.appendChild(lk);
+        }
         function colour(field, label, tipText) {
           var i = el("input"); i.type = "color"; i.id = "view-logo-" + s + "-" + field;
           i.addEventListener("input", function () { var p = {}; p[s] = {}; p[s][field] = i.value; api.set({ logo: p }); });
@@ -388,25 +597,27 @@
         }
         if (s === "none") {
           colour("claw", "Claws", "The colour of the claws while " + LOGO[s].what + ".");
-          colour("body", "Body", "The colour of the body while " + LOGO[s].what + ". \"Theme teal\" puts back the theme's teal.");
+          colour("body", "Body", "The colour of the body, in every state (the body never shows a state). \"Theme teal\" puts back the theme's teal.");
           var teal = el("button", "chip view-logo-teal", "Theme teal");
           teal.type = "button"; teal.id = "view-logo-none-teal";
           teal.addEventListener("click", function () { api.set({ logo: { none: { body: "" } } }); });
           row.appendChild(teal); c.teal = teal;
         } else {
-          colour("claw", "Colour", "The colour of the body and the claws while " + LOGO[s].what + ".");
+          colour("claw", "Colour", "The colour of a claw while " + LOGO[s].what + ".");
         }
-        colour("glow", "Glow", "The colour of the glow around the lobster while " + LOGO[s].what + ". It may differ from its colour.");
+        colour("glow", "Glow", "The colour of the glow around a claw while " + LOGO[s].what + ". It may differ from its colour.");
         var on = el("input"); on.type = "checkbox"; on.id = "view-logo-" + s + "-on";
         on.addEventListener("change", function () { var p = {}; p[s] = { on: on.checked }; api.set({ logo: p }); });
-        c.on = ctl(row, "Glows", on, "Off: the lobster keeps its colour while " + LOGO[s].what + ", without a glow.");
+        c.on = ctl(row, "Glows", on, "Off: a claw keeps its colour while " + LOGO[s].what + ", without a glow.");
         seconds("fin", "Fade in (s)", "Seconds the glow takes to brighten, 0.5 to 10 in steps of 0.5 (default 2).");
         seconds("fout", "Fade out (s)", "Seconds the glow takes to dim again, 0.5 to 10 in steps of 0.5 (default 2).");
         flushTips(row);
+        markItem(row, "logo", LOGO[s].label + " state", "loopweb.view logo." + s, "logo claw colour glow glows fade in fade out seconds while " + LOGO[s].what +
+          (s === "warn" ? " usage warning level" : "") + (s === "none" ? " body theme teal" : ""));
         logoIn[s] = c;
         fs.appendChild(row);
       });
-      [["body", "Show on the body", "the body (the project on screen)"], ["claws", "Show on the claws", "the claws (your other projects)"]].forEach(function (pt) {
+      [["upper", "Show on the upper claw", "the upper claw (the project on screen)"], ["lower", "Show on the lower claw", "the lower claw (your other projects)"]].forEach(function (pt) {
         var row = el("div", "view-logo-row view-logo-watch");
         row.id = "view-logo-watch-" + pt[0];
         row.appendChild(el("strong", null, pt[1]));
@@ -416,52 +627,192 @@
           i.addEventListener("change", function () {
             var w = {}; w[pt[0]] = {}; w[pt[0]][s] = i.checked; api.set({ logo: { watch: w } });
           });
-          logoIn["watch-" + pt[0]][s] = ctl(row, LOGO[s].label, i, "Off: " + pt[2] + " ignore the " + LOGO[s].label.toLowerCase() +
+          logoIn["watch-" + pt[0]][s] = ctl(row, logoLabel(s, warnLvl), i, "Off: " + pt[2] + " ignores the " + LOGO[s].label.toLowerCase() +
             " state and show the worst state left that is on, else no glow. On by default.");
         });
         flushTips(row);
+        markItem(row, "logo", pt[1], "loopweb.view logo.watch." + pt[0], "Which states " + pt[2] + " shows");
         fs.appendChild(row);
       });
       var foot = el("div", "view-logo-foot"), lreset = el("button", "chip view-logo-reset", "Reset logo");
       lreset.type = "button";
       lreset.addEventListener("click", function () { api.reset("logo"); });
       foot.appendChild(lreset);
-      foot.appendChild(tipAfter(foot, "Reset logo", "Puts the logo's colours, glows, times and Show on switches back to the defaults; the other view settings stay."));
+      foot.appendChild(tipAfter(foot, "Reset logo", "Puts the logo's colours, glows, times, glow width, glow intensity, size and Show on switches back to the defaults; the other view settings stay."));
       fs.appendChild(foot);
       return fs;
     }
-    function isOpen() { return !!(pop && !pop.hidden); }
-    function close(refocus) {
+    // ---------- the Settings dialog (OWNER-UX § 6k.4, 4.5 S009v; static <dialog id="settings-dlg"> in each page) ----------
+    // Opened by ⚙ Settings #settings-open in the Page group or by #settings[=<tab>][&q=…] / #view; the Display tab holds
+    // the old View menu, Time the zone selector #tz (same element, moved by the HTML) and the clock, Logo the logo group.
+    // The other tabs app.js draws from the controls data (renderSettings). Native modal <dialog>: focus stays inside, Escape closes.
+    var LS_TAB = "loopweb.settingstab", dlg = null, tabsEl = null, bodyEl = null, qEl = null, tabs = [], cur = "display";
+    var items = [], panels = {}, tabBtns = {}, lastFocus = null, sampleEl = null, sampleTimer = null, toastTimer = null;
+    // a setting row: searchable, with its where-stored line (kind/applies: whereStored). dyn = drawn by app.js
+    // into a tab's box (settingsPanel) and drawn again on every controls refetch: its old rows leave the search.
+    function markItem(node, tab, label, key, tip, kind, applies, dyn) {
+      node.classList.add("settings-item");
+      node.setAttribute("data-tab", tab); node.setAttribute("data-key", key);
+      items.push({ tab: tab, label: label, key: key, tip: tip || "", node: node, dyn: !!dyn });
+      node.appendChild(el("p", "settings-where muted", whereStored(kind || "browser", applies)));
+      return node;
+    }
+    // The tabs app.js fills from the controls data (4.5 S009w: Warnings, This project, Machine, Access): the box
+    // of a built tab, emptied, its rows out of the search; null before the dialog is built or on /hub, /sessions.
+    function settingsBox(slug) {
+      var c = doc.getElementById("settings-c-" + slug);
+      if (!c) return null;
+      while (c.firstChild) c.removeChild(c.firstChild);
+      items = items.filter(function (it) { return !(it.dyn && it.tab === slug); });
+      return c;
+    }
+    api.settingsPanel = settingsBox;
+    api.markSetting = function (node, tab, label, key, tip, kind, applies) {
+      return node ? markItem(node, tab, String(label || ""), String(key || ""), String(tip || ""), kind, applies, true) : node;
+    };
+    api.settingsRefresh = function () { if (isOpen() && searching()) filter(); }; // new rows obey a running search
+    api.settingsToast = function (text, undo) { if (doc.getElementById("settings-toast")) toast(String(text), undo); }; // "… reset", Undo 10 s
+    function isOpen() { return !!(dlg && dlg.open); }
+    function zoneNow() { // minutes east of UTC: the page's #tz when it has one, else this computer's zone
+      var z = doc.getElementById("tz"), m = z ? parseInt(z.value, 10) : NaN;
+      return isFinite(m) ? m : -new Date().getTimezoneOffset();
+    }
+    function sample() {
+      if (!sampleEl) return;
+      var z = zoneNow(), d = new Date(Date.now() + z * 60000);
+      sampleEl.textContent = "Now: " + fmtHM(d.getUTCHours(), d.getUTCMinutes(), current.clock) + " " + zoneLabel(z);
+      var b = doc.getElementById("settings-open");
+      if (b) b.title = "Settings: display, time zone (" + zoneLabel(z) + "), logo, notifications, warnings, this project, this machine and access";
+    }
+    function setHash(fn) {
+      var h = win.location.hash || "", next = fn(h);
+      if (next !== h) { try { win.history.replaceState(null, "", win.location.pathname + win.location.search + next); } catch (e) { /* keep */ } }
+    }
+    function select(slug, focus) {
+      cur = settingsTab(slug);
+      if (!tabBtns[cur]) cur = tabs[0].slug;
+      try { win.localStorage.setItem(LS_TAB, cur); } catch (e) { /* private mode */ }
+      tabs.forEach(function (t) {
+        var on = t.slug === cur, b = tabBtns[t.slug];
+        b.setAttribute("aria-selected", on ? "true" : "false"); b.tabIndex = on ? 0 : -1;
+        if (!searching()) panels[t.slug].hidden = !on;
+      });
+      if (focus) tabBtns[cur].focus();
+      if (/(^#|&)settings=/.test(win.location.hash || "")) setHash(function (h) {
+        return h.replace(/((?:^#|&)settings=)[^&]*/, "$1" + cur);
+      });
+    }
+    function searching() { return !!(qEl && qEl.value.trim()); }
+    function filter() {
+      var q = qEl ? qEl.value : "", on = !!q.trim(), r = searchSettings(items, q), hit = [];
+      r.matches.forEach(function (it) { hit.push(it.node); });
+      dlg.classList.toggle("searching", on);
+      items.forEach(function (it) { it.node.hidden = on && hit.indexOf(it.node) < 0; });
+      if (on) hit.forEach(function (n) { // a match inside a closed section (This project's forms) is shown open
+        for (var d = n.parentNode; d && d !== bodyEl; d = d.parentNode) if (d.tagName === "DETAILS") d.open = true;
+      });
+      tabs.forEach(function (t) {
+        var c = tabBtns[t.slug].querySelector(".settings-count"), n = r.counts[t.slug] || 0;
+        c.textContent = on ? String(n) : ""; c.hidden = !on;
+        panels[t.slug].hidden = on ? !n : t.slug !== cur;
+      });
+      var none = doc.getElementById("settings-none");
+      none.textContent = on && !r.matches.length ? noMatchText(q) : ""; none.hidden = !(on && !r.matches.length);
+    }
+    function toast(text, undo) {
+      var t = doc.getElementById("settings-toast");
+      while (t.firstChild) t.removeChild(t.firstChild);
+      t.appendChild(doc.createTextNode(text + " "));
+      var u = el("button", "chip", "Undo"); u.type = "button";
+      u.addEventListener("click", function () { undo(); t.hidden = true; });
+      t.appendChild(u); t.hidden = false;
+      if (toastTimer) win.clearTimeout(toastTimer);
+      toastTimer = win.setTimeout(function () { t.hidden = true; }, 10000);
+    }
+    function resetTab(slug) { // browser tabs reset at once, with Undo for 10 s
+      var before = api.get(), z = doc.getElementById("tz"), zBefore = z ? z.value : null;
+      current = reset(current, slug); save(current); apply(true); syncMenu();
+      if (slug === "time" && typeof win.CustomEvent === "function") win.dispatchEvent(new win.CustomEvent("loopweb:tzreset"));
+      sample();
+      toast(tabLabel(slug) + " reset to the defaults.", function () {
+        current = sanitize(before); save(current); apply(true); syncMenu();
+        if (z && zBefore !== null && z.value !== zBefore) { z.value = zBefore; z.dispatchEvent(new win.Event("change")); }
+        sample();
+      });
+    }
+    function tabLabel(slug) { for (var i = 0; i < SETTINGS_TABS.length; i++) if (SETTINGS_TABS[i].slug === slug) return SETTINGS_TABS[i].label; return slug; }
+    function openDlg(tab, q) {
+      if (!dlg) return;
+      if (!isOpen()) {
+        lastFocus = doc.activeElement;
+        try { dlg.showModal(); } catch (e) { dlg.setAttribute("open", ""); }
+        var b = doc.getElementById("settings-open"); if (b) b.setAttribute("aria-expanded", "true");
+        sample(); sampleTimer = win.setInterval(sample, 30000);
+        var pf = doc.getElementById("platform"), pl = doc.getElementById("settings-plat");
+        var po = pf && pf.selectedIndex >= 0 ? pf.options[pf.selectedIndex] : null; // its words, without the state glyph
+        if (pl) pl.textContent = po ? "· " + String(po.text).replace(/^[^\w]+/, "") : "";
+      }
+      var saved = null; try { saved = win.localStorage.getItem(LS_TAB); } catch (e) { /* none */ }
+      if (typeof q === "string") { qEl.value = q; }
+      select(tab || saved || "display", false);
+      filter();
+      if (q) qEl.focus(); else tabBtns[cur].focus();
+    }
+    function closeDlg() {
       if (!isOpen()) return;
-      pop.hidden = true; btn.setAttribute("aria-expanded", "false");
-      if (refocus) btn.focus();
+      if (sampleTimer) { win.clearInterval(sampleTimer); sampleTimer = null; }
+      try { dlg.close(); } catch (e) { dlg.removeAttribute("open"); }
+      if (searching()) { qEl.value = ""; filter(); } // the next opening starts without the old search
+      var b = doc.getElementById("settings-open"); if (b) b.setAttribute("aria-expanded", "false");
+      setHash(stripSettingsHash);
+      var lf = lastFocus; lastFocus = null;
+      if (lf && lf !== doc.body && doc.contains(lf) && lf.focus) lf.focus(); else if (b) b.focus();
     }
-    function open() {
-      pop.hidden = false; btn.setAttribute("aria-expanded", "true");
-      var first = pop.querySelector("input:checked") || pop.querySelector("input,button");
-      if (first) first.focus();
+    api.openSettings = openDlg; api.closeSettings = closeDlg;
+    // The dialog's items of the address. Its search words leave the address at once: the step and log filters
+    // read q= too, and this runs first (view.js loads before every other script, its listener is the first).
+    function takeHash() {
+      var hs = settingsHash(win.location.hash);
+      if (hs.open && hs.q) setHash(function (h) {
+        var rest = hashParts(h).filter(function (x) { return x.indexOf("q=") !== 0; });
+        return rest.length ? "#" + rest.join("&") : "";
+      });
+      return hs;
     }
-    function build() {
-      btn = doc.getElementById("view-open");
-      if (!btn) return;
-      pop = el("div", "view-pop");
-      pop.id = "view-pop"; pop.hidden = true;
-      pop.setAttribute("role", "dialog"); pop.setAttribute("aria-label", "View settings");
-      pop.appendChild(el("h2", "view-h", "View"));
-      pop.appendChild(el("p", "view-sub muted", "Saved in this browser only."));
+    function panel(slug) {
+      var p = doc.getElementById("settings-p-" + slug);
+      if (!p) { p = el("section", "settings-panel"); p.id = "settings-p-" + slug; bodyEl.appendChild(p); }
+      p.classList.add("settings-panel");
+      p.setAttribute("role", "tabpanel"); p.setAttribute("aria-labelledby", "settings-t-" + slug); p.tabIndex = -1;
+      p.insertBefore(el("h3", "settings-ph", tabLabel(slug)), p.firstChild);
+      panels[slug] = p;
+      return p;
+    }
+    function resetRow(p, slug, what) {
+      var f = el("div", "settings-foot"), r = el("button", "chip settings-reset", "Reset this tab");
+      r.type = "button"; r.id = "settings-reset-" + slug;
+      r.title = "Puts " + what + " back to the defaults (this browser only; Undo for 10 s)";
+      r.addEventListener("click", function () { resetTab(slug); });
+      f.appendChild(r); p.appendChild(f);
+    }
+    function radioGroup(k, prefix) {
+      var s = SPEC[k], fs = el("fieldset", "view-group"), id = prefix + k;
+      fs.appendChild(el("legend", null, s.label));
+      radios[k] = radios[k] || [];
+      s.values.forEach(function (val) {
+        var lab = el("label", "view-opt"), r = el("input");
+        r.type = "radio"; r.name = id; r.value = val; r.id = id + "-" + val;
+        r.addEventListener("change", function () { if (r.checked) { var p = {}; p[k] = val; api.set(p); } });
+        lab.appendChild(r); lab.appendChild(doc.createTextNode(" " + s.options[val]));
+        fs.appendChild(lab); radios[k].push(r);
+      });
+      if (s.hint) fs.appendChild(el("p", "view-hint muted", s.hint));
+      return fs;
+    }
+    function display(p) {
       Object.keys(SPEC).forEach(function (k) {
-        var s = SPEC[k], fs = el("fieldset", "view-group"), id = "view-" + k;
-        fs.appendChild(el("legend", null, s.label));
-        radios[k] = [];
-        s.values.forEach(function (val) {
-          var lab = el("label", "view-opt"), r = el("input");
-          r.type = "radio"; r.name = id; r.value = val; r.id = id + "-" + val;
-          r.addEventListener("change", function () { if (r.checked) { var p = {}; p[k] = val; api.set(p); } });
-          lab.appendChild(r); lab.appendChild(doc.createTextNode(" " + s.options[val]));
-          fs.appendChild(lab); radios[k].push(r);
-        });
-        if (s.hint) fs.appendChild(el("p", "view-hint muted", s.hint));
-        pop.appendChild(fs);
+        var fs = radioGroup(k, "view-");
+        p.appendChild(markItem(fs, "display", SPEC[k].label, "loopweb.view " + k, SPEC[k].hint + " " + SPEC[k].values.map(function (v) { return SPEC[k].options[v]; }).join(" ")));
       });
       var sfs = el("fieldset", "view-group view-status");
       sfs.appendChild(el("legend", null, "Status colours"));
@@ -472,31 +823,96 @@
         lab.appendChild(c); lab.appendChild(doc.createTextNode(" " + STATUS[k].label));
         sfs.appendChild(lab); colours[k] = c;
       });
-      var sreset = el("button", "chip view-status-reset", "Reset");
+      var sreset = el("button", "chip view-status-reset", "Reset colours");
       sreset.type = "button";
       sreset.addEventListener("click", function () { api.reset("status"); });
       sfs.appendChild(sreset);
       sfs.appendChild(el("p", "view-hint muted", "The colours of step states: finished, running, retrying and halted."));
-      pop.appendChild(sfs);
-      pop.appendChild(logoSection());
-      var reset = el("button", "chip view-reset", "Reset view");
-      reset.type = "button";
-      reset.addEventListener("click", function () { api.reset(); var r = pop.querySelector("input:checked"); if (r) r.focus(); });
-      pop.appendChild(reset);
-      btn.parentNode.appendChild(pop);
-      btn.setAttribute("aria-controls", pop.id);
-      btn.addEventListener("click", function () { if (isOpen()) close(false); else open(); });
-      pop.addEventListener("keydown", function (e) {
-        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
-      });
-      doc.addEventListener("click", function (e) {
-        if (isOpen() && !pop.contains(e.target) && e.target !== btn && !btn.contains(e.target)) close(false);
-      });
-      doc.addEventListener("focusin", function (e) {
-        if (isOpen() && !pop.contains(e.target) && e.target !== btn) close(false);
-      });
-      syncMenu();
+      p.appendChild(markItem(sfs, "display", "Status colours", "loopweb.view status", "The colours of step states: finished running retry halted"));
+      resetRow(p, "display", "theme, text size, density, clock, motion, explanations, chart colours and status colours");
     }
+    function time(p) {
+      var tzItem = p.querySelector(".settings-item"); // the static #tz row (the dashboard page only)
+      if (tzItem) {
+        tzItem.classList.remove("settings-item");
+        markItem(tzItem, "time", "Time zone", "loopweb.tz", "Chooses the time zone every time on this page is shown in. display zone GMT UTC offset");
+        doc.getElementById("tz").addEventListener("change", sample);
+        doc.getElementById("tz").addEventListener("loopweb:tzshown", sample);
+      }
+      var fs = radioGroup("clock", "set-time-");
+      p.appendChild(markItem(fs, "time", "Clock", "loopweb.view clock", SPEC.clock.hint + " 24 h 12 h (the same value as in Display)"));
+      sampleEl = el("p", "settings-sample"); sampleEl.id = "settings-now"; sampleEl.setAttribute("aria-live", "off");
+      p.appendChild(sampleEl);
+      resetRow(p, "time", "the clock" + (tzItem ? " and the time zone (to the machine's display zone)" : ""));
+    }
+    function logo(p) {
+      var line = el("p", "settings-line muted"), lk = el("a", null, "Warnings tab"), n = el("span", null, String(warnLevel(warnLvl)));
+      n.id = "settings-warn-pct"; pctNodes.push(n);
+      line.appendChild(doc.createTextNode("The amber usage state starts at ")); line.appendChild(n);
+      lk.href = "#settings=warnings"; line.appendChild(doc.createTextNode(" % (")); line.appendChild(lk); line.appendChild(doc.createTextNode(")."));
+      p.appendChild(logoSection());
+      p.appendChild(line);
+      resetRow(p, "logo", "the logo's colours, glows, times and Show on switches");
+    }
+    function build() {
+      dlg = doc.getElementById("settings-dlg");
+      if (!dlg) return;
+      tabsEl = doc.getElementById("settings-tabs"); bodyEl = doc.getElementById("settings-body"); qEl = doc.getElementById("settings-q");
+      // the dashboard shows every tab; /hub and /sessions (no Controls drawer) only the browser tabs
+      var full = !!doc.getElementById("ctl-drawer");
+      tabs = SETTINGS_TABS.filter(function (t) { return full || t.browser; });
+      tabs.forEach(function (t) {
+        var b = el("button", "settings-tab"); b.type = "button"; b.id = "settings-t-" + t.slug;
+        b.setAttribute("role", "tab"); b.setAttribute("aria-controls", "settings-p-" + t.slug); b.setAttribute("data-tab", t.slug);
+        b.appendChild(el("span", "settings-tab-label", t.label));
+        var c = el("span", "badge settings-count"); c.hidden = true; b.appendChild(c);
+        b.addEventListener("click", function () { // a tab picked while searching ends the search and shows that tab
+          if (searching()) { qEl.value = ""; select(t.slug, false); filter(); } else select(t.slug, false);
+        });
+        tabsEl.appendChild(b); tabBtns[t.slug] = b;
+        var p = panel(t.slug);
+        if (t.slug === "display") display(p);
+        else if (t.slug === "time") time(p);
+        else if (t.slug === "logo") logo(p);
+        else if (BUILT_TABS.indexOf(t.slug) >= 0) { // app.js draws it (renderSettings) once the controls are loaded
+          var bx = el("div", "settings-box"); bx.id = "settings-c-" + t.slug;
+          bx.appendChild(el("p", "muted", "Loading…")); p.appendChild(bx);
+        }
+      });
+      var none = el("p", "settings-none muted"); none.id = "settings-none"; none.hidden = true; bodyEl.appendChild(none);
+      var tst = el("p", "settings-toast"); tst.id = "settings-toast"; tst.hidden = true; tst.setAttribute("role", "status");
+      dlg.appendChild(tst);
+      tabsEl.addEventListener("keydown", function (e) { // arrow keys, Home/End move between tabs (and select them)
+        var i = -1; tabs.forEach(function (t, j) { if (tabBtns[t.slug] === doc.activeElement) i = j; });
+        if (i < 0) return;
+        var n = { ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+        if (n === undefined) { if (e.key === "Enter") { e.preventDefault(); select(tabs[i].slug, false); var pp = panels[tabs[i].slug]; if (pp) pp.focus(); } return; }
+        e.preventDefault(); select(tabs[(n + tabs.length) % tabs.length].slug, true);
+      });
+      qEl.addEventListener("input", filter);
+      qEl.addEventListener("keydown", function (e) {
+        if (e.key === "Escape" && qEl.value) { e.preventDefault(); e.stopPropagation(); qEl.value = ""; filter(); }
+      });
+      doc.getElementById("settings-close").addEventListener("click", closeDlg);
+      dlg.addEventListener("cancel", function (e) { e.preventDefault(); closeDlg(); });
+      dlg.addEventListener("click", function (e) {
+        if (e.target === dlg) { closeDlg(); return; } // a click on the backdrop
+        var a = e.target.closest ? e.target.closest("a[href^='#']") : null;
+        if (a && !/^#(settings|view)\b/.test(a.getAttribute("href"))) { // a link out of the dialog (the drawer, a card)
+          lastFocus = null; closeDlg();
+        }
+      });
+      var ob = doc.getElementById("settings-open");
+      if (ob) ob.addEventListener("click", function () { if (isOpen()) closeDlg(); else openDlg(null); });
+      win.addEventListener("loopweb:view", sample);
+      syncMenu(); sample();
+      if (hs0.open) openDlg(hs0.tab, hs0.q || undefined);
+    }
+    var hs0 = takeHash();
+    win.addEventListener("hashchange", function () {
+      var hs = takeHash();
+      if (dlg && hs.open) openDlg(hs.tab, hs.q || undefined);
+    });
     if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", build); else build();
   };
 
