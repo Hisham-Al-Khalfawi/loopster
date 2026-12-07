@@ -42,7 +42,8 @@ test("attrs: the <html> attributes for a settings object", () => {
   assert.deepEqual(V.attrs({ theme: "system" }, true), { "data-theme": "dark", "data-theme-pref": "system",
     "data-text": "m", "data-density": "comfortable", "data-clock": "24", "data-motion": "full",
     "data-motion-pref": "full", "data-explain": "short", "data-palette": "default",
-    "data-logo-glow-none": "off", "data-logo-glow-running": "on", "data-logo-glow-warn": "on", "data-logo-glow-stopped": "on" });
+    "data-logo-glow-none": "off", "data-logo-glow-running": "on", "data-logo-glow-paused": "off", "data-logo-glow-warn": "on",
+    "data-logo-glow-stopped": "on" });
   const a = V.attrs({ theme: "light", text: "l", density: "compact", clock: "12", motion: "reduced", explain: "off", palette: "cb" }, true);
   assert.equal(a["data-theme"], "light");
   assert.equal(a["data-text"], "l");
@@ -136,9 +137,10 @@ test("merge applies a patch and sanitizes the result", () => {
 // ---------- Logo appearance (OWNER-UX § 6c "User-adjustable", 4.3 S006) ----------
 test("logo defaults: S005 colours, glow on except 'none', 2 s + 2 s, separate timing", () => {
   const l = V.defaults().logo;
-  assert.deepEqual(V.LOGO_STATES, ["none", "running", "warn", "stopped"]);
+  assert.deepEqual(V.LOGO_STATES, ["none", "running", "paused", "warn", "stopped"]);
   assert.equal(l.same, false);
-  assert.deepEqual(l.none, { claw: "#9d52ec", glow: "#9d52ec", on: false, fin: 2, fout: 2 });
+  assert.deepEqual(l.none, { claw: "#9d52ec", glow: "#9d52ec", on: false, fin: 2, fout: 2, body: "" });
+  assert.deepEqual(l.paused, { claw: "#8b95a1", glow: "#9aa3ad", on: false, fin: 2, fout: 2 });
   assert.deepEqual(l.running, { claw: "#9d52ec", glow: "#9d52ec", on: true, fin: 2, fout: 2 });
   assert.deepEqual(l.warn, { claw: "#e39a00", glow: "#f0a500", on: true, fin: 2, fout: 2 });
   assert.deepEqual(l.stopped, { claw: "#e0313c", glow: "#ff3b47", on: true, fin: 2, fout: 2 });
@@ -201,4 +203,51 @@ test("logo CSS variables and attributes: colours, times, animation name, glow on
     assert.equal(cv["--anim-" + s], "logo-glow-s7500");
   }
   assert.deepEqual(V.logoTimes(v.logo, "stopped"), { fin: 3, fout: 1 });
+});
+
+// ---- 4.4 S020 (OWNER-UX § 6c.2 C): paused row, the none row's body colour, the body/claws switches ----
+test("logo watch switches: all on by default, booleans only, per part and state", () => {
+  const all = { running: true, paused: true, warn: true, stopped: true };
+  assert.deepEqual(V.defaults().logo.watch, { body: all, claws: all });
+  assert.deepEqual(V.LOGO_WATCH, ["running", "paused", "warn", "stopped"]);
+  const w = V.sanitize({ logo: { watch: { body: { running: false, paused: "no", none: false }, claws: 7 } } }).logo.watch;
+  assert.deepEqual(w.body, { running: false, paused: true, warn: true, stopped: true });
+  assert.deepEqual(w.claws, all);
+  assert.deepEqual(V.sanitize({ logo: { watch: "junk" } }).logo.watch, { body: all, claws: all });
+});
+
+test("logo: 4.3 settings load unchanged with the new defaults added", () => {
+  const old = { v: 1, theme: "dark", logo: { same: false, none: { claw: "#112233", glow: "#9d52ec", on: true, fin: 2, fout: 2 },
+    running: { claw: "#9d52ec", glow: "#9d52ec", on: true, fin: 2, fout: 2 },
+    warn: { claw: "#e39a00", glow: "#f0a500", on: true, fin: 2, fout: 2 },
+    stopped: { claw: "#e0313c", glow: "#ff3b47", on: false, fin: 1, fout: 3 } } };
+  const l = V.parse(JSON.stringify(old)).logo;
+  assert.equal(l.none.claw, "#112233"); assert.equal(l.none.on, true); assert.equal(l.none.body, "");
+  assert.deepEqual(l.stopped, { claw: "#e0313c", glow: "#ff3b47", on: false, fin: 1, fout: 3 });
+  assert.deepEqual(l.paused, V.defaults().logo.paused);
+  assert.deepEqual(l.watch, V.defaults().logo.watch);
+});
+
+test("logo none.body: a hex colour or empty (the theme's teal); --body-none empty clears the variable", () => {
+  assert.equal(V.sanitize({ logo: { none: { body: "#ABCDEF" } } }).logo.none.body, "#abcdef");
+  assert.equal(V.sanitize({ logo: { none: { body: "teal" } } }).logo.none.body, "");
+  let v = V.merge(V.defaults(), { logo: { none: { body: "#123456" } } });
+  assert.equal(V.cssVars(v)["--body-none"], "#123456");
+  v = V.merge(v, { logo: { none: { body: "" } } });
+  assert.equal(v.logo.none.body, "");
+  assert.equal(V.cssVars(v)["--body-none"], "");
+  assert.equal(V.cssVars(v)["--claw-paused"], "#8b95a1");
+});
+
+test("logo watch patches merge per part and state; paused glow attribute; reset restores the switches", () => {
+  let v = V.merge(V.defaults(), { logo: { watch: { claws: { running: false } } } });
+  v = V.merge(v, { logo: { watch: { body: { stopped: false } } } });
+  assert.equal(v.logo.watch.claws.running, false);
+  assert.equal(v.logo.watch.body.stopped, false);
+  assert.equal(v.logo.watch.body.running, true);
+  v = V.merge(v, { logo: { paused: { on: true } } });
+  assert.equal(V.attrs(v, false, false)["data-logo-glow-paused"], "on");
+  const r = V.resetView(v, "logo");
+  assert.deepEqual(r.logo.watch, V.defaults().logo.watch);
+  assert.equal(r.logo.paused.on, false);
 });

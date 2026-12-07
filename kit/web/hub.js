@@ -238,7 +238,7 @@
       var list = Array.isArray(h && h.platforms) ? h.platforms.slice() : [];
       list.sort(function (a, b) { return str(a && a.name) < str(b && b.name) ? -1 : str(a && a.name) > str(b && b.name) ? 1 : 0; });
       list.forEach(function (p) {
-        if (!p || typeof p !== "object") return;
+        if (!p || typeof p !== "object" || p.monitored === false) return; // § 6c.2 D: not monitored, not charted
         rows.push({ host: hostName(h), hostKey: str(h.name), id: str(p.id), name: str(p.name) || str(p.id),
                     done: num(p.done) ? p.done : 0, total: num(p.total) ? p.total : 0,
                     frac: frac(p.done, p.total), runner: !!p.runner, stale: !h.ok });
@@ -474,13 +474,22 @@
     c.appendChild(levelLine(h));
     var list = Array.isArray(h.platforms) ? h.platforms : [];
     if (!list.length) { c.appendChild(el("p", "muted", h.ok ? "No project with a loop on this host." : "No data yet.")); return withSessions(c, h); }
-    var t = el("table", "hub-plats"), thead = el("thead"), hr = el("tr");
-    ["Project", "Runner", "Progress", "Running", "Wait", "Pace", "Finish"].forEach(function (k) { hr.appendChild(el("th", null, k)); });
+    var t = el("table", "hub-plats"), thead = el("thead"), hr = el("tr"), LM = win.LoopMonitor, mon = !!(h.local && LM);
+    ["Project", "Runner", "Progress", "Running", "Wait", "Pace", "Finish"].concat(mon ? ["Monitor"] : [])
+      .forEach(function (k) { hr.appendChild(el("th", null, k)); });
     thead.appendChild(hr); t.appendChild(thead);
     var tb = el("tbody");
     list.forEach(function (p) {
       if (!p || typeof p !== "object") return;
       var tr = el("tr"), name = el("td");
+      if (p.monitored === false) { // § 6c.2 D: listed, greyed; nothing read from its loop (a remote host's: read only)
+        tr.className = "mon-off-row";
+        name.appendChild(el("span", null, str(p.name) || str(p.id)));
+        tr.appendChild(name);
+        var offTd = el("td", "muted", "○ monitoring off"); offTd.colSpan = 6; tr.appendChild(offTd);
+        if (mon) tr.appendChild(monCell(p));
+        tb.appendChild(tr); return;
+      }
       var b = el("button", "linkish hub-open", str(p.name) || str(p.id)); b.type = "button";
       b.title = "Open " + (str(p.name) || str(p.id)) + " on " + hostName(h) + (canControl(h) ? " (controls: " + levelOf(h) + ")" : " (read-only)");
       b.addEventListener("click", function () { win.location.hash = makeHash(str(h.name), str(p.id)); });
@@ -498,10 +507,27 @@
       tr.appendChild(el("td", p.wait ? "st-warn" : "muted", p.wait ? p.wait : "–"));
       tr.appendChild(el("td", "num", pace(p.pace)));
       tr.appendChild(el("td", "num", when(p.finish)));
+      if (mon) tr.appendChild(monCell(p));
       tb.appendChild(tr);
     });
     t.appendChild(tb); c.appendChild(t);
     return withSessions(c, h);
+  }
+  // This machine's monitoring switch per project (OWNER-UX § 6c.2 D; monitor.js): POST /api/monitor on this server.
+  function monCell(p) {
+    var LM = win.LoopMonitor, td = el("td", "mon-cell");
+    var st = LM.switchState({ readOnly: H.cfgReadOnly === true, token: unlocked(), why: null });
+    td.appendChild(LM.makeSwitch(doc, { on: p.monitored !== false, name: str(p.name) || str(p.id), state: st,
+      onToggle: function (want) {
+        if (H.monBusy) return;
+        H.monBusy = true;
+        LM.request(win.fetch.bind(win), tokenGet(), str(p.id), want).then(function (r) {
+          H.monBusy = false;
+          notice(r.ok ? "" : LM.errorText(r));
+          if (r.ok) { win.clearTimeout(H.timer); loadHosts(); } // the fresh rows show the new state
+        });
+      } }));
+    return td;
   }
   function withSessions(c, h) { // the host's accounts and sessions (4.1 S030, sessions.js), read-only
     var LS = win.LoopSessions;
@@ -544,7 +570,7 @@
     var on = unlocked(), b = el("button", "chip lock-btn", on ? "🔓 Unlocked" : "🔒 Locked"); b.type = "button"; b.id = "hub-lock-btn";
     b.title = on ? "Changes to hosts with control allowed. Click to lock." : "Click to paste the write token";
     b.addEventListener("click", function () {
-      if (unlocked()) { tokenSet(""); H.lockMsg = ""; renderLock(); renderDetail(); }
+      if (unlocked()) { tokenSet(""); H.lockMsg = ""; renderLock(); renderDetail(); if (H.data) renderOverview(); }
       else { H.lockForm = !H.lockForm; renderLock(); var i = $("hub-lock-input"); if (i) i.focus(); }
     });
     root.appendChild(b);
@@ -556,7 +582,7 @@
       f.addEventListener("submit", function (ev) {
         ev.preventDefault();
         var t = tokenFrom(inp.value); if (!t) return;
-        tokenSet(t); H.lockForm = false; H.lockMsg = ""; renderLock(); renderDetail();
+        tokenSet(t); H.lockForm = false; H.lockMsg = ""; renderLock(); renderDetail(); if (H.data) renderOverview();
       });
       root.appendChild(f);
     }
@@ -1381,6 +1407,7 @@
       var v = $("brand-ver"); if (v && cfg && cfg.version) v.textContent = "v" + cfg.version;
       var d = cfg && cfg.display_tz, m = d && d.mode !== "local" ? parseInt(d.offset_min, 10) : NaN;
       if (isFinite(m)) TZ = m;
+      H.cfgReadOnly = !!(cfg && cfg.read_only === true); if (H.data) renderOverview(); // § 6c.2 D: hides the switch
     }).catch(function () {});
     $("stale-reload").addEventListener("click", function () { win.location.reload(); });
     doc.addEventListener("visibilitychange", function () { if (doc.visibilityState === "visible") hostsNow(); });
@@ -1391,6 +1418,8 @@
     route();
     loadHosts();
     win.setInterval(tickUpdated, 1000);
+    // the logo (§ 6c.2 A): no selected project, every monitored project of this machine; remote hosts do not count
+    if (win.LoopBrand && win.LoopBrand.watchLogo) win.LoopBrand.watchLogo(get);
   }
   if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", start); else start();
   return api;

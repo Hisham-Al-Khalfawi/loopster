@@ -644,6 +644,51 @@
     rungName: rungName, rungAgent: rungAgent,
     nearestIndex: nearestIndex, valueAt: valueAt, unionXs: unionXs, lttb: lttb, linePath: linePath, areaPath: areaPath
   };
+  // ---------- chart groups (OWNER-UX § 3, 4.4 S001) ----------
+  // One Charts panel holds every chart, in these groups and this order. A slot fixes one chart's place in its
+  // group: "pg" = the progress graph, "ov-<id>" = an overview chart, "det-<id>" = a chart drawn from the
+  // Details data. Each group follows its view chip (body.hide-<chip>); a slot can follow its own chip.
+  var CHART_GROUPS = [
+    { id: "progress", title: "Progress", chip: "", slots: ["pg", "ov-burndown", "ov-burnup", "ov-completion"] },
+    { id: "time", title: "Time", chip: "time", slots: ["det-done", "det-avg", "det-remaining", "det-current", "ov-pace-time", "ov-pace", "ov-phases"] },
+    { id: "tokens", title: "Tokens and usage", chip: "tokens", slots: ["det-tokens", "ov-tokens-hour", "ov-cost"] },
+    { id: "models", title: "Models", chip: "models", slots: ["det-rungs", "ov-mix", "ov-mix-time"] },
+    { id: "quality", title: "Quality", chip: "quality", slots: ["det-quality", "det-trial", "det-verify"], chips: { "det-trial": "trial" } },
+    { id: "timeline", title: "Timeline", chip: "timeline", slots: [], dom: "timeline" },
+    { id: "activity", title: "Activity", chip: "activity", slots: [], dom: "activity" }
+  ];
+  function chartGroupOf(slot) {
+    for (var i = 0; i < CHART_GROUPS.length; i++) if (CHART_GROUPS[i].slots.indexOf(slot) >= 0) return CHART_GROUPS[i].id;
+    return null;
+  }
+  function chartGroupDom(g) { return g.dom || "cg-" + g.id; }
+  function chartSlotChip(slot) { // the chip that hides this slot: its own, else its group's
+    for (var i = 0; i < CHART_GROUPS.length; i++) {
+      var g = CHART_GROUPS[i];
+      if (g.slots.indexOf(slot) >= 0) return (g.chips && g.chips[slot]) || g.chip;
+    }
+    return "";
+  }
+  // Verify results (OWNER-UX § 3 "new"): runner verification marks of the done steps (✓ pass, ✗ fail, ! error,
+  // ? unchecked; one per verified attempt) counted per rung; [] when no step carries a mark (chart not drawn).
+  function verifyByRung(steps) {
+    var by = {}, order = [];
+    (steps || []).forEach(function (s) {
+      var marks = String((s && s.verify) || "");
+      if (!marks) return;
+      var k = (s && s.rung) || "unknown";
+      if (!by[k]) { by[k] = { rung: k, passed: 0, reopened: 0, unchecked: 0 }; order.push(k); }
+      Array.prototype.forEach.call(marks, function (m) {
+        if (m === "✓") by[k].passed++;
+        else if (m === "✗" || m === "!") by[k].reopened++;
+        else if (m === "?") by[k].unchecked++;
+      });
+    });
+    return order.map(function (k) { return by[k]; });
+  }
+  api.CHART_GROUPS = CHART_GROUPS; api.chartGroupOf = chartGroupOf; api.chartGroupDom = chartGroupDom;
+  api.chartSlotChip = chartSlotChip; api.verifyByRung = verifyByRung;
+
   if (!root || !root.document) return api; // Node: pure functions only
 
   // ================= DOM part (browser only) =================

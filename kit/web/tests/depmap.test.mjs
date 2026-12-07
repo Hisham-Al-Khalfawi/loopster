@@ -115,9 +115,9 @@ test("search by id or title, case-insensitive; arrow keys move along edges and i
 test("list and CSV rows: reduced depends_on, holds_up = closure size, formula-safe through csvText", () => {
   const d = data([step("S1", [], { title: "=cmd()" }), step("S2", ["S1"]), step("S3", ["S2"])]);
   const rows = M.csvRows(d);
-  assert.deepEqual(rows[0], ["id", "title", "section", "state", "kind", "depends_on", "holds_up"]);
-  assert.deepEqual(rows[1].slice(5), ["", 2]);
-  assert.deepEqual(rows[3].slice(5), ["S2", 0]);
+  assert.deepEqual(rows[0], ["id", "title", "section", "state", "kind", "depends_on", "holds_up", "program", "topic"]); // § 14.9a: program,topic at the end
+  assert.deepEqual(rows[1].slice(5, 7), ["", 2]);
+  assert.deepEqual(rows[3].slice(5, 7), ["S2", 0]);
   const text = C.csvText(rows);
   assert.match(text, /^S1,'=cmd\(\)/m);
   assert.equal(M.fileName("loop-kit-5-0-dependencies", "csv"), "deps-loop-kit-5-0-dependencies.csv");
@@ -126,8 +126,8 @@ test("list and CSV rows: reduced depends_on, holds_up = closure size, formula-sa
 test("URL hash deps=<program key>[:<step>] round-trips beside other items", () => {
   const h = M.withHash("#controls=queue", "active:my-prog", "S004");
   assert.equal(h, "#controls=queue&deps=active%3Amy-prog:S004");
-  assert.deepEqual(M.parseHash(h), { key: "active:my-prog", step: "S004" });
-  assert.deepEqual(M.parseHash(M.withHash("", "q:2026-12-06-x", null)), { key: "q:2026-12-06-x", step: null });
+  assert.deepEqual(M.parseHash(h), { key: "active:my-prog", step: "S004", scope: null, topic: null });
+  assert.deepEqual(M.parseHash(M.withHash("", "q:2026-12-06-x", null)), { key: "q:2026-12-06-x", step: null, scope: null, topic: null });
   assert.equal(M.withHash(h, null), "#controls=queue");
   assert.equal(M.parseHash("#controls"), null);
 });

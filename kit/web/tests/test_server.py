@@ -98,7 +98,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.httpd.server_address[0], "127.0.0.1")
 
     def test_static_routes_and_security_headers(self):
-        for path, ctype in (("/", "text/html"), ("/charts.js", "text/javascript"), ("/app.js", "text/javascript"),
+        for path, ctype in (("/", "text/html"), ("/charts.js", "text/javascript"), ("/explain.js", "text/javascript"), ("/cardlog.js", "text/javascript"), ("/filters.js", "text/javascript"), ("/panel.js", "text/javascript"), ("/monitor.js", "text/javascript"), ("/app.js", "text/javascript"),
                             ("/view.js", "text/javascript"), ("/brand.js", "text/javascript"),
                             ("/brand/icon-32.png", "image/png"), ("/brand/lobster-claws.png", "image/png"),
                             ("/app.css", "text/css")):
@@ -179,6 +179,20 @@ class ServerTest(unittest.TestCase):
             cfg = self.get_json("/api/config")
         self.assertEqual(cfg["display_tz"], {"mode": "fixed", "offset_min": 330, "label": "GMT+5:30"})
 
+    def test_config_gives_the_plan_usage(self):
+        """OWNER-UX § 6c.2 A (4.4 S020): pages without a snapshot take the account-wide plan usage from /api/config."""
+        rec = {"updated": 1, "five_hour": {"used_percentage": 91, "resets_at": 2}}
+        with mock.patch.object(loop_web.D, "read_plan_usage", return_value=rec):
+            self.assertEqual(self.get_json("/api/config")["plan"], rec)
+        with mock.patch.object(loop_web.D, "read_plan_usage", return_value=None):
+            self.assertIsNone(self.get_json("/api/config")["plan"])
+
+    def test_config_says_read_only(self):
+        """OWNER-UX § 6c.2 D (4.4 S022): a read-only server (no token) hides the monitoring switch."""
+        self.assertIs(self.get_json("/api/config")["read_only"], True)
+        with mock.patch.object(self.httpd, "auth", object()):
+            self.assertIs(self.get_json("/api/config")["read_only"], False)
+
     def test_platforms(self):
         plats = self.get_json("/api/platforms")
         self.assertEqual(len(plats), 1)
@@ -189,11 +203,13 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((p["steps_done"], p["steps_total"]), (1, 4))
         self.assertIs(p["runner_active"], False)
         self.assertEqual((p["stop_flag"], p["hold"], p["wait"]), (False, False, None))
+        self.assertIs(p["stop_after"], False)
 
     def test_platforms_logo_facts(self):
         """OWNER-UX § 6c (4.3 S005): the logo state reads the stop flag, a live owner hold and the wait kind."""
         st = os.path.join(self.root, "loop", ".state")
         stop, hold, wait = (os.path.join(self.root, ".git", "loop-stop"), os.path.join(st, "owner_hold"), os.path.join(st, "wait"))
+        after = os.path.join(st, "owner_stop_after_program")
         try:
             write(stop, "")
             write(hold, "until=0\nreason=lunch\n")
@@ -206,8 +222,12 @@ class ServerTest(unittest.TestCase):
             self.assertIs(self.get_json("/api/platforms")[0]["hold"], False)  # an expired hold
             plat = self.httpd.registry.platforms[self.pid]
             self.assertEqual(plat.logo_facts(True)["wait"], {"kind": "usage"})
+            # 4.4 S020 (§ 6c.2 B): a stop after program the owner asked for
+            self.assertIs(self.get_json("/api/platforms")[0]["stop_after"], False)
+            write(after, "")
+            self.assertIs(self.get_json("/api/platforms")[0]["stop_after"], True)
         finally:
-            for f in (stop, hold, wait):
+            for f in (stop, hold, wait, after):
                 if os.path.exists(f):
                     os.remove(f)
 
@@ -279,6 +299,19 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(d["offset"], os.path.getsize(os.path.join(self.root, "loop", "loop.log")))
         d = self.get_json("/api/log?p=%s&n=1" % self.pid)
         self.assertEqual([e["type"] for e in d["events"]], ["step_done"])
+
+    def test_log_filters(self):
+        """4.4 S009 (OWNER-UX § 6j): older events for the Logs filters: since / until (epoch s) and kind (types)."""
+        t9 = 1793610000  # 2026-11-02 09:00:00 UTC
+        types = lambda q: [e["type"] for e in self.get_json("/api/log?p=%s%s" % (self.pid, q))["events"]]
+        self.assertEqual(types("&until=%d" % (t9 + 3600)), ["iteration_start"])
+        self.assertEqual(types("&since=%d" % (t9 + 1)), ["step_done"])
+        self.assertEqual(types("&kind=step_done,stuck"), ["step_done"])
+        self.assertEqual(types("&kind=stuck"), [])
+        self.assertEqual(types("&since=%d&until=%d&kind=iteration_start" % (t9, t9 + 1)), ["iteration_start"])
+        for bad in ("&since=x", "&until=1.5e", "&kind=" + "a" * 300, "&kind=Bad-Type"):
+            r, _ = self.req("GET", "/api/log?p=%s%s" % (self.pid, bad))
+            self.assertEqual(r.status, 400, bad)
 
     def test_tree_has_owner_queue_lines(self):
         d = self.get_json("/api/tree?p=%s" % self.pid)

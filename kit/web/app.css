@@ -54,9 +54,10 @@ main { padding: var(--gap); max-width: 1400px; margin: 0 auto; }
 }
 .brand { font-size: 16px; margin: 0 8px 0 0; display: inline-flex; align-items: center; gap: 8px; position: relative; }
 .brand-ver { font-size: 12px; font-weight: normal; opacity: .65; margin-left: 2px; }
-/* Brand lockup (OWNER-UX § 6c, as the owner's preview.html): three masked layers from web/brand/. Only the claws
-   layer has a state colour (--claw) and, on its wrapper .logo-glow, a glow (a filter on the masked element itself
-   would be clipped); the body and the word never change colour and never glow. */
+/* Brand lockup (OWNER-UX § 6c, as the owner's preview.html): three masked layers from web/brand/. Since 4.4 (§ 6c.2)
+   the body and the claws each sit in a glow wrapper .logo-glow carrying data-state (a filter on the masked element
+   itself would be clipped): the body shows the selected project, the claws the other projects. The word never
+   changes colour and never glows. */
 :root { --logo-body: #08b3a3; --logo-word: #0b7f77; --claw: #9d52ec; }
 :root[data-theme="dark"] { --logo-body: #0ae6d1; --logo-word: #0ae6d1; }
 .brand-btn { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; margin: 0; border: 0; border-radius: var(--radius);
@@ -67,37 +68,43 @@ main { padding: var(--gap); max-width: 1400px; margin: 0 auto; }
 .logo-word { position: relative; display: inline-block; width: 102px; height: 24px; flex: none; }
 .logo-layer, .logo-glow { position: absolute; inset: 0; }
 .logo-layer { -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }
-.logo-body { --m: url("/brand/lobster-body.png"); background: var(--logo-body); }
+.logo-body { --m: url("/brand/lobster-body.png"); background: var(--body-none, var(--logo-body)); }
+.logo-glow-body[data-state]:not([data-state="none"]) > .logo-body { background: var(--claw); }
 .logo-claws { --m: url("/brand/lobster-claws.png"); background: var(--claw); }
 .logo-word .logo-layer { --m: url("/brand/wordmark.png"); background: var(--logo-word); }
-/* Logo state (§ 6c, brand.js logoState): claw colour and a dimming glow per state, on the claws only; the glow fades
-   in over --fade-in and out over --fade-out (2 s + 2 s, ease-in-out, endless). Reduced motion: a steady glow at about
-   half strength. Per-state variables (--claw-<state>, --glow-<state>, --fade-in-<state>, --fade-out-<state>) are the
-   defaults the View menu's "Logo" section overrides (4.3 S006). */
+/* Logo state (§ 6c, § 6c.2; brand.js logoState): per part a colour and a dimming glow per state; the glow fades in over
+   --fade-in and out over --fade-out (2 s + 2 s, ease-in-out, endless). Reduced motion: a steady glow at about half
+   strength. Per-state variables (--claw-<state> paints both parts, --glow-<state>, --fade-in-<state>,
+   --fade-out-<state>; --body-none the body in state none, empty = the theme's teal) are the defaults the View menu's
+   "Logo" section overrides. */
 :root { --claw-none: #9d52ec; --glow-none: #9d52ec; --claw-running: #9d52ec; --glow-running: #9d52ec;
+  --claw-paused: #8b95a1; --glow-paused: #9aa3ad;
   --claw-warn: #e39a00; --glow-warn: #f0a500; --claw-stopped: #e0313c; --glow-stopped: #ff3b47;
-  --fade-in-none: 2s; --fade-out-none: 2s; --fade-in-running: 2s; --fade-out-running: 2s; --fade-in-warn: 2s; --fade-out-warn: 2s;
-  --fade-in-stopped: 2s; --fade-out-stopped: 2s; }
+  --fade-in-none: 2s; --fade-out-none: 2s; --fade-in-running: 2s; --fade-out-running: 2s; --fade-in-paused: 2s; --fade-out-paused: 2s;
+  --fade-in-warn: 2s; --fade-out-warn: 2s; --fade-in-stopped: 2s; --fade-out-stopped: 2s; }
 /* --anim-<state>: the keyframes of that state (view.js adds a logo-glow-s<split> rule when fade-in ≠ fade-out);
-   <html data-logo-glow-<state>="off|on"> turns a state's glow off or on (default: "none" off, the others on). */
-.logo { --glow: transparent; --fade-in: 2s; --fade-out: 2s; --anim: logo-glow; }
-.logo[data-state="none"] { --claw: var(--claw-none); --glow: var(--glow-none); --fade-in: var(--fade-in-none); --fade-out: var(--fade-out-none); --anim: var(--anim-none, logo-glow); }
-.logo[data-state="running"] { --claw: var(--claw-running); --glow: var(--glow-running); --fade-in: var(--fade-in-running); --fade-out: var(--fade-out-running); --anim: var(--anim-running, logo-glow); }
-.logo[data-state="warn"] { --claw: var(--claw-warn); --glow: var(--glow-warn); --fade-in: var(--fade-in-warn); --fade-out: var(--fade-out-warn); --anim: var(--anim-warn, logo-glow); }
-.logo[data-state="stopped"] { --claw: var(--claw-stopped); --glow: var(--glow-stopped); --fade-in: var(--fade-in-stopped); --fade-out: var(--fade-out-stopped); --anim: var(--anim-stopped, logo-glow); }
-:root[data-logo-glow-none="on"] .logo[data-state="none"] .logo-glow,
-:root:not([data-logo-glow-running="off"]) .logo[data-state="running"] .logo-glow,
-:root:not([data-logo-glow-warn="off"]) .logo[data-state="warn"] .logo-glow,
-:root:not([data-logo-glow-stopped="off"]) .logo[data-state="stopped"] .logo-glow {
+   <html data-logo-glow-<state>="off|on"> turns a state's glow off or on (default: "none" and "paused" off, the others on). */
+.logo-glow { --glow: transparent; --fade-in: 2s; --fade-out: 2s; --anim: logo-glow; }
+.logo-glow[data-state="none"] { --claw: var(--claw-none); --glow: var(--glow-none); --fade-in: var(--fade-in-none); --fade-out: var(--fade-out-none); --anim: var(--anim-none, logo-glow); }
+.logo-glow[data-state="running"] { --claw: var(--claw-running); --glow: var(--glow-running); --fade-in: var(--fade-in-running); --fade-out: var(--fade-out-running); --anim: var(--anim-running, logo-glow); }
+.logo-glow[data-state="paused"] { --claw: var(--claw-paused); --glow: var(--glow-paused); --fade-in: var(--fade-in-paused); --fade-out: var(--fade-out-paused); --anim: var(--anim-paused, logo-glow); }
+.logo-glow[data-state="warn"] { --claw: var(--claw-warn); --glow: var(--glow-warn); --fade-in: var(--fade-in-warn); --fade-out: var(--fade-out-warn); --anim: var(--anim-warn, logo-glow); }
+.logo-glow[data-state="stopped"] { --claw: var(--claw-stopped); --glow: var(--glow-stopped); --fade-in: var(--fade-in-stopped); --fade-out: var(--fade-out-stopped); --anim: var(--anim-stopped, logo-glow); }
+:root[data-logo-glow-none="on"] .logo-glow[data-state="none"],
+:root:not([data-logo-glow-running="off"]) .logo-glow[data-state="running"],
+:root[data-logo-glow-paused="on"] .logo-glow[data-state="paused"],
+:root:not([data-logo-glow-warn="off"]) .logo-glow[data-state="warn"],
+:root:not([data-logo-glow-stopped="off"]) .logo-glow[data-state="stopped"] {
   animation: var(--anim) calc(var(--fade-in) + var(--fade-out)) ease-in-out infinite; }
 @keyframes logo-glow {
   0%, 100% { filter: drop-shadow(0 0 0 transparent) drop-shadow(0 0 0 transparent); }
   50% { filter: drop-shadow(0 0 3px var(--glow)) drop-shadow(0 0 8px color-mix(in srgb, var(--glow) 60%, transparent)); }
 }
-:root[data-motion="reduced"][data-logo-glow-none="on"] .logo[data-state="none"] .logo-glow,
-:root[data-motion="reduced"]:not([data-logo-glow-running="off"]) .logo[data-state="running"] .logo-glow,
-:root[data-motion="reduced"]:not([data-logo-glow-warn="off"]) .logo[data-state="warn"] .logo-glow,
-:root[data-motion="reduced"]:not([data-logo-glow-stopped="off"]) .logo[data-state="stopped"] .logo-glow { animation: none !important;
+:root[data-motion="reduced"][data-logo-glow-none="on"] .logo-glow[data-state="none"],
+:root[data-motion="reduced"]:not([data-logo-glow-running="off"]) .logo-glow[data-state="running"],
+:root[data-motion="reduced"][data-logo-glow-paused="on"] .logo-glow[data-state="paused"],
+:root[data-motion="reduced"]:not([data-logo-glow-warn="off"]) .logo-glow[data-state="warn"],
+:root[data-motion="reduced"]:not([data-logo-glow-stopped="off"]) .logo-glow[data-state="stopped"] { animation: none !important;
   filter: drop-shadow(0 0 2px color-mix(in srgb, var(--glow) 70%, transparent)) drop-shadow(0 0 6px color-mix(in srgb, var(--glow) 30%, transparent)); }
 .logo-tip-btn { box-sizing: border-box; width: 15px; height: 15px; padding: 0; margin: 2px 0 0 -6px; border: 1.5px solid currentColor;
   border-radius: 50%; background: none; color: var(--muted); font: bold 10px/12px Georgia, serif; text-align: center; cursor: pointer;
@@ -156,6 +163,33 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .card-value { font-size: 20px; font-weight: 600; overflow-wrap: anywhere; }
 .card-line { margin-top: 2px; overflow-wrap: anywhere; }
 .card-sub { color: var(--muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+/* 4.4 S006 (OWNER-UX § 6e): a status card is one control that opens its details dialog; no line overflows
+   (one line each, an ellipsis, the full text in title); cards in a row keep one height; "Details ⤢" on hover and focus. */
+.cards .card.card-open, .det-tiles .card.card-open { position: relative; cursor: pointer; display: flex; flex-direction: column; padding-bottom: 18px; }
+.cards .card.card-open:hover, .det-tiles .card.card-open:hover { border-color: var(--accent, var(--border)); }
+.cards .card.card-open:focus-visible, .det-tiles .card.card-open:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 2px; }
+.cards .card .card-value, .cards .card .card-line, .cards .card .card-sub, .cards .card .card-title,
+.det-tiles .card .card-line, .det-tiles .card .card-title {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+.card-hint { position: absolute; right: 10px; bottom: 3px; font-size: 11px; color: var(--muted); opacity: 0; transition: opacity .15s; pointer-events: none; }
+.card-open:hover .card-hint, .card-open:focus-visible .card-hint, .card-open:focus-within .card-hint { opacity: 1; }
+/* the shared card details dialog (cardlog.js): about 720 px wide, up to 85 % of the viewport, body scrolls inside */
+.card-dlg { width: min(720px, calc(100vw - 32px)); max-width: 720px; max-height: 85vh; padding: 0; color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); border-radius: var(--radius); flex-direction: column; overflow: hidden; }
+.card-dlg[open] { display: flex; }
+.card-dlg::backdrop { background: rgba(0, 0, 0, .45); }
+.card-dlg-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 0; }
+.card-dlg-title { flex: 1; margin: 0; font-size: 16px; min-width: 0; overflow-wrap: anywhere; }
+.card-dlg-asof { margin: 2px 12px 6px; font-size: 12px; }
+.card-dlg-body { overflow: auto; padding: 0 12px 12px; min-height: 0; }
+.card-dlg-body:focus { outline: none; }
+.card-dlg-body h3 { font-size: 13px; margin: 12px 0 4px; }
+.card-dlg-log { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+.card-dlg-log li { padding: 2px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.card-dlg-clone .card-value, .card-dlg-clone .card-line, .card-dlg-clone .card-sub { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .card-dlg { width: 100vw; max-width: 100vw; height: 100vh; max-height: 100vh; margin: 0; border-radius: 0; border: 0; }
+}
 .st-ok { color: var(--ok); }
 .st-warn { color: var(--warn); }
 .st-bad { color: var(--bad); }
@@ -213,6 +247,12 @@ body.hide-reading .g-rw { display: none; }
 .linkish:hover { text-decoration: underline; }
 .tree-acts { display: flex; gap: 10px; }
 .filters { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin: 4px 0 8px; }
+/* 4.4 S009 (OWNER-UX § 6j): filter bars of the tree and the Finished steps, Logs and Step dialogs */
+.flt-field { display: inline-flex; align-items: center; gap: 4px; }
+.flt-field input[type="search"] { width: 11em; }
+.flt-check { flex-direction: row; align-items: center; }
+.flt-help { margin: 0 0 6px; }
+.flt-count { margin: 0 0 6px; }
 input[type="search"] {
   background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
   padding: 4px 6px; font: inherit; width: 14em; max-width: 60vw; min-width: 0;
@@ -245,27 +285,38 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 .projects { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .project { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; }
 .project.sel { border-color: var(--accent); }
-#finished > .linkish, #tree > .linkish { margin-top: 6px; }
+#tree > .linkish, .card-dlg-body > .linkish { margin-top: 6px; }
 
 @media (max-width: 480px) {
   .tree td.name, .fin td.name { min-width: 10em; }
   input[type="search"] { width: 100%; max-width: none; }
   .filters .field { flex: 1 1 100%; }
+  .flt-field { flex: 1 1 100%; } .flt-field .field { flex: 1 1 auto; }
 }
 
-/* Details panels (S013): collapsible status.py tables */
-.det { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); margin: 0 0 8px; padding: 0 10px; }
-.det[open] { padding-bottom: 8px; }
-.det-title { cursor: pointer; padding: 8px 0; font-weight: 600; }
-.det-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.det .tablewrap { margin: 4px 0 6px; background: var(--bg); }
+/* Details (4.4 S008, OWNER-UX § 6j): compact summary tiles; each opens its card dialog with the full tables */
+.det-tiles { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+.det-tiles .det-tile { padding-top: 8px; padding-bottom: 18px; min-width: 0; }
+.det-tile-sum { font-size: 13px; }
+.card-dlg-clone .tablewrap { margin: 4px 0 6px; }
 .det-sub { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 10px 0 4px; }
 .det-table td.num, .det-table th.num { text-align: right; white-space: nowrap; }
-.det p.muted { margin: 4px 0; }
+.card-dlg-clone p.muted { margin: 4px 0; }
 
 /* Charts (S014): inline SVG; colours from the tokens above, so dark mode follows */
 .chart-grid { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr)); }
 .ov-note { color: var(--muted); font-size: 12px; margin: 4px 0 0; }
+/* Charts panel groups (4.4 S001, OWNER-UX § 3): nav, one box per group, slots flow in the group's grid */
+.cg-nav { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 var(--gap); }
+.cg { margin-top: var(--gap); scroll-margin-top: var(--gap); min-width: 0; }
+.cg:focus { outline: none; }
+.cg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cg-title { font-size: 13px; font-weight: 600; margin: 0 0 6px; }
+.cg-body { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr)); }
+.cg-slot { display: contents; }
+.cg-body .pg, .cg-body .det-card, .cg-body > .cg-slot > .chart-empty { grid-column: 1 / -1; min-width: 0; }
+.cg-body .pg { margin-bottom: 0; }
+.see-chart { display: inline-block; margin: 2px 0 6px; font-size: 13px; }
 .chart-empty { color: var(--muted); font-size: 13px; margin: 24px 0; text-align: center; }
 .chart-svg { display: block; max-width: 100%; height: auto; overflow: visible; font-variant-numeric: tabular-nums; }
 /* charts.js (S008, CHARTS §§ 6–7): every chart is scoped to .lc (the 3.6 charts moved onto it in S015). Series slot
@@ -365,6 +416,13 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 .lc-title { font-weight: 600; margin-right: 8px; }
 .lc-sub { color: var(--muted); font-size: 12px; }
 .lc-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+/* chart explanations (OWNER-UX § 4, 4.4 S003): caption, How to read, Right now; full width under the title row */
+.lc-explain { flex: 1 1 100%; font-size: 12px; color: var(--muted); }
+.lc-explain p { margin: 2px 0; }
+.lc-explain .lc-now { color: var(--text); }
+.lc-explain .lc-context { font-size: 11px; }
+.lc-how summary { cursor: pointer; width: max-content; }
+.lc-how ul { margin: 2px 0 4px; padding-left: 18px; }
 .lc-btn { min-height: 32px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
 .lc-btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .lc-btn:disabled { color: var(--muted); cursor: default; }
@@ -401,8 +459,6 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 }
 
 /* Logs and step details (S015) */
-#stepinfo { scroll-margin-top: 80px; } /* clear of the sticky header */
-@media (max-width: 480px) { #stepinfo { scroll-margin-top: 180px; } }
 .log { list-style: none; margin: 0 0 8px; padding: 0; max-height: 420px; overflow-y: auto; font-size: 13px;
   border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .log:empty { display: none; }
@@ -541,7 +597,6 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 .alert-mute.on { opacity: 0.85; }
 
 /* Per-panel charts (S016, CHARTS § 8.3): chart first, the panel's tables behind "numbers" */
-.det .lc-card { margin: 4px 0 8px; }
 .det-charts { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
 .det-charts > .lc-state { grid-column: 1 / -1; }
 .det-chart { min-width: 0; }
@@ -793,7 +848,7 @@ a.chip { text-decoration: none; }
   text-align: center; color: #fff; background: var(--warn); }
 .pb-dot.pb-red { background: var(--bad); }
 .pb-deps .pb-badge { margin-left: 4px; }
-#stepinfo .pb-card { margin: 0 0 var(--gap); }
+#card-dlg .pb-card { margin: 0 0 var(--gap); }
 @media (max-width: 700px) {
   .pb-line { flex-wrap: wrap; }
   .pb-line .pb-text { flex: 1 1 calc(100% - 3em); white-space: normal; overflow: visible; }
@@ -853,6 +908,13 @@ a.chip { text-decoration: none; }
 .dm-held-text { color: var(--warn); }
 .dm-link { margin-right: 2px; }
 .dm-band-bg { fill: var(--dm-band); }
+.dm-scope { display: inline-flex; gap: 2px; }
+.dm-sc[aria-checked="true"] { font-weight: 700; }
+.dm-lane-bg { fill: none; stroke: var(--border); }
+.dm-lane-active .dm-lane-bg { stroke: var(--accent); }
+.dm-lane-label { fill: var(--text); font-size: 13px; }
+.dm-lane-toggle { cursor: pointer; }
+.dm-lane-toggle:focus-visible { outline: 2px solid var(--accent); }
 .dm-band-label { fill: var(--muted); font-size: 11px; }
 .dm-edge { fill: none; stroke: var(--muted); stroke-width: 1.2; opacity: .75; }
 .dm-edge-chain { stroke: var(--bad); stroke-width: 2; opacity: 1; }
@@ -875,6 +937,25 @@ a.chip { text-decoration: none; }
 .dm-match .dm-box { stroke: var(--accent); stroke-width: 3; stroke-dasharray: none; }
 .dm-sel .dm-box { stroke: var(--text); stroke-width: 3; stroke-dasharray: none; }
 .dm-dim { opacity: .3; }
+/* § 14.9a F: inner borders of inserted steps (same colour as the outer one), the 🧩 and the L<n> badge */
+.dm-box-in { fill: none; stroke: var(--muted); stroke-width: 1; }
+.dm-st-done .dm-box-in, .dm-st-ready .dm-box-in { stroke: var(--ok); }
+.dm-st-running .dm-box-in { stroke: var(--accent); }
+.dm-st-stuck .dm-box-in, .dm-st-parked .dm-box-in, .dm-st-blocked .dm-box-in { stroke: var(--bad); }
+.dm-chain .dm-box-in, .dm-held .dm-box-in { stroke: var(--warn); }
+.dm-match .dm-box-in { stroke: var(--accent); }
+.dm-sel .dm-box-in { stroke: var(--text); }
+.dm-ins { fill: var(--text); }
+.dm-badge-bg { fill: var(--bg); stroke: var(--muted); stroke-width: 1; }
+.dm-st-done .dm-badge-bg, .dm-st-ready .dm-badge-bg { stroke: var(--ok); }
+.dm-st-stuck .dm-badge-bg, .dm-st-parked .dm-badge-bg, .dm-st-blocked .dm-badge-bg { stroke: var(--bad); }
+.dm-badge-t { fill: var(--text); }
+.dm-ins-mark { cursor: help; }
+/* § 14.9a G: topic colours (inline per theme); striped when every colour is taken by a neighbour */
+.dm-tband, .dm-tswatch { fill: none; }
+.dm-topics[hidden] { display: none; }
+.dm-tkey { display: inline-block; width: 22px; height: 8px; border-radius: 2px; }
+.dm-tkey.dm-striped { background-image: repeating-linear-gradient(90deg, transparent 0 4px, var(--bg) 4px 6px); }
 .dm-show { margin-top: 6px; }
 @media (max-width: 700px) {
   .dm-body { flex-direction: column; }
@@ -897,3 +978,93 @@ a.chip { text-decoration: none; }
   background: var(--surface); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.18); }
 .tree-cols-menu label { display: block; white-space: nowrap; padding: .1rem 0; }
 .tree-cols-menu .linkish { margin-top: .3rem; }
+/* 4.4 S007: card dialog content — ⓘ about line and the chart explanation */
+.card-dlg-about { display: flex; align-items: center; gap: 6px; margin: 6px 0 2px; font-size: 12px; }
+.card-dlg-explain { font-size: 12px; color: var(--muted); }
+.card-dlg-explain .lc-explain { font-size: 12px; }
+/* 4.4 S008 (OWNER-UX § 6j): Step, Finished steps and Logs dialogs — back, tabs, openers, the Logs badge */
+.card-dlg-back { font-size: 12px; }
+.card-dlg-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+.card-dlg-tab[aria-selected="true"] { border-color: var(--accent); font-weight: 600; }
+.card-dlg-panel .step-text { max-height: none; }
+.card-dlg .log { max-height: none; }
+.step-open { font: inherit; color: inherit; text-align: left; padding: 0; }
+.state-open { font: inherit; padding: 0; text-decoration: none; }
+.state-open:hover, .step-open:hover { text-decoration: underline; }
+.log-step { margin-left: auto; }
+.logs-badge { margin-left: 4px; display: inline-block; min-width: 16px; padding: 0 4px; border-radius: 8px; font-size: 11px; text-align: center; background: var(--bad); color: var(--bg); }
+.fin-open { margin-left: 6px; }
+.logs-badge[hidden] { display: none; }
+/* 4.4 S011 (OWNER-UX § 6k): the left Sections panel (panel.js) — expanded 220 px, an icon rail of 52 px, an
+   off-canvas drawer at 768 px and narrower (☰ in the top bar). --lp-w (set by CSSOM) is its width, so the page
+   moves right and the Controls drawer never grows over it. Pinned sections sit below the Charts panel. */
+.lp { position: fixed; top: 0; left: 0; bottom: 0; z-index: 3; width: var(--lp-w, 220px); display: flex; flex-direction: column;
+  background: var(--surface); color: var(--text); border-right: 1px solid var(--border); overflow-x: hidden; overflow-y: auto; }
+body.lp-expanded, body.lp-rail { padding-left: var(--lp-w, 0px); }
+.ctl-drawer { max-width: calc(100vw - var(--lp-w, 0px)); }
+.lp-head { display: flex; align-items: center; gap: 6px; padding: 10px 8px 6px; }
+.lp-title { flex: 1; margin: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lp-toggle { min-width: 32px; justify-content: center; }
+.lp-tip-text { margin: 0 8px 6px; }
+.lp-list { list-style: none; margin: 0; padding: 0 6px 10px; display: flex; flex-direction: column; gap: 2px; }
+.lp-btn { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 8px;
+  font: inherit; color: inherit; text-align: left; background: none; border: 1px solid transparent; border-radius: 6px; cursor: pointer; }
+.lp-btn:hover { background: var(--bg); border-color: var(--border); }
+.lp-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.lp-btn.pinned { border-color: var(--accent); }
+.lp-icon { flex: none; width: 20px; text-align: center; }
+.lp-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lp-pinmark { flex: none; font-size: 11px; }
+.lp-badge { flex: none; min-width: 16px; padding: 0 4px; border-radius: 8px; font-size: 11px; text-align: center;
+  background: var(--accent); color: var(--bg); font-variant-numeric: tabular-nums; }
+.lp-badge[hidden] { display: none; }
+.lp[data-mode="rail"] .lp-head { flex-direction: column; padding: 8px 4px; }
+.lp[data-mode="rail"] .lp-title, .lp[data-mode="rail"] .lp-tip, .lp[data-mode="rail"] .lp-tip-text,
+.lp[data-mode="rail"] .lp-label, .lp[data-mode="rail"] .lp-pinmark { display: none; }
+.lp[data-mode="rail"] .lp-list { padding: 0 4px 10px; }
+.lp[data-mode="rail"] .lp-btn { justify-content: center; padding: 4px; }
+.lp[data-mode="rail"] .lp-badge { position: absolute; top: 0; right: 0; min-width: 12px; padding: 0 3px; font-size: 10px; }
+.lp-open { display: none; }
+.lp-backdrop { position: fixed; inset: 0; z-index: 14; background: rgba(0, 0, 0, .45); }
+.lp-backdrop[hidden] { display: none; }
+@media (max-width: 768px) {
+  .lp-open { display: inline-flex; }
+  .lp { z-index: 15; width: min(260px, 85vw); transform: translateX(-100%); visibility: hidden;
+    transition: transform .18s ease, visibility 0s linear .18s; box-shadow: 4px 0 16px rgba(0, 0, 0, .18); }
+  body.lp-drawer-open .lp { transform: none; visibility: visible; transition: transform .18s ease; }
+}
+.pins[hidden] { display: none; }
+.pin-sec { margin-top: var(--gap); }
+.pin-head { display: flex; align-items: center; gap: 8px; }
+.pin-title { flex: 1; margin: 0; font-size: 15px; min-width: 0; overflow-wrap: anywhere; }
+.pin-title:focus { outline: none; }
+.pin-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pin-unpin[aria-pressed="true"] { border-color: var(--accent); }
+.pin-body { margin-top: 6px; }
+/* 4.4 S012: nothing below the Charts panel shows unless pinned; a hosted section (steps, Problems, Projects, Chat)
+   moves into its dialog or pinned section, where it sits flush */
+#parked[hidden] { display: none; }
+.pin-body > .panel, .card-dlg-body > .panel { margin-top: 0; }
+.pin-body > .panel > .panel-head > .panel-title, .card-dlg-body > .panel > .panel-head > .panel-title,
+.pin-body > .panel > .panel-title, .card-dlg-body > .panel > .panel-title, .pin-body > .chat > .card-title, .card-dlg-body > .chat > .card-title { display: none; }
+.card-dlg-pin { font-size: 12px; }
+.lp:empty { display: none; }
+
+/* Project monitoring (OWNER-UX § 6c.2 D, 4.4 S022): the switch beside each project, unmonitored projects greyed,
+   and the "Monitoring is off" panel that takes the project view's place (body.mon-off hides the rest of <main>). */
+body.mon-off main > :not(#mon-off) { display: none !important; }
+.mon-off-panel { padding: calc(var(--gap) * 2); }
+.mon-off-panel p { max-width: 60ch; }
+.mon-slot { display: inline-flex; align-items: center; }
+.mon-switch { display: inline-flex; align-items: center; gap: 0.35em; font: inherit; font-size: 0.85em; color: var(--text);
+  background: transparent; border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px 1px 4px; cursor: pointer; }
+.mon-switch:disabled { opacity: 0.55; cursor: not-allowed; }
+.mon-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mon-knob { position: relative; width: 1.7em; height: 0.95em; border-radius: 999px; background: var(--muted); flex: none; }
+.mon-knob::after { content: ""; position: absolute; top: 0.12em; left: 0.12em; width: 0.71em; height: 0.71em; border-radius: 50%;
+  background: var(--surface); transition: left 0.15s; }
+.mon-switch.on .mon-knob { background: var(--accent); }
+.mon-switch.on .mon-knob::after { left: 0.87em; }
+.projects .mon-off-row > :not(.mon-switch), .hub-plats .mon-off-row > td:not(.mon-cell) { opacity: 0.55; }
+option.mon-off-opt { color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .mon-knob::after { transition: none; } }

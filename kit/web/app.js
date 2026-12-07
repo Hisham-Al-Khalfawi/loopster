@@ -86,6 +86,8 @@
     api("/api/config").then(function (cfg) {
       var a = $("hub-link"); if (a && cfg && cfg.hub === true) a.hidden = false;
       var v = $("brand-ver"); if (v && cfg && cfg.version) v.textContent = "v" + cfg.version; // next to the title
+      S.cfgPlan = (cfg && cfg.plan) || null; renderLogo(); // the logo's plan usage while no snapshot carries it
+      S.cfgReadOnly = !!(cfg && cfg.read_only === true); renderMonitor(); // § 6c.2 D: read-only hides the switch
     }).catch(function () {});
   }
   function initTz() {
@@ -127,7 +129,16 @@
 
   // ---------- data ----------
   function api(path) {
+    var LM = window.LoopMonitor;
+    // § 6c.2 D: the page sends no request naming an unmonitored project (the promise never settles: nothing to show)
+    if (LM && LM.blocked(path, S.platforms)) return new Promise(function () {});
     return fetch(path, { headers: { "Accept": "application/json" } }).then(function (r) {
+      if (r.status === 409 && LM) { // another viewer turned monitoring off: show the panel
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (LM.offAnswer(409, d)) monitorGone(LM.pidOf(path));
+          throw new Error(path + ": monitoring off");
+        });
+      }
       if (!r.ok) throw new Error(path + ": HTTP " + r.status);
       return r.json();
     });
@@ -140,7 +151,8 @@
     S.platforms = Array.isArray(list) ? list : [];
     var sel = $("platform"); clear(sel);
     S.platforms.forEach(function (p) {
-      var o = el("option", null, (p.runner_active ? "● " : "○ ") + p.name + (p.program ? " — " + p.program : ""));
+      var LM = window.LoopMonitor, off = p.monitored === false;
+      var o = el("option", off ? "mon-off-opt" : null, LM ? LM.label(p) : (p.runner_active ? "● " : "○ ") + p.name + (p.program ? " — " + p.program : ""));
       o.value = p.id; sel.appendChild(o);
     });
     renderProjects(); renderLogo();
@@ -150,7 +162,9 @@
     var pid = ids.indexOf(want) >= 0 ? want : ids[0];
     sel.value = pid;
     renderRunnerDot();
-    if (pid !== S.pid) selectPlatform(pid);
+    // a switch here or in another viewer turned the selected project off (panel) or on again (load it fresh)
+    if (pid !== S.pid || monOff(pid) !== !!S.monOff) selectPlatform(pid);
+    else renderMonitor();
   }
   function queryPlatform() { // "/?p=<id>" (the accounts and sessions page links a project this way), read once
     var m = /^\?p=([A-Za-z0-9._-]{1,200})$/.exec(location.search || "");
@@ -166,9 +180,16 @@
   function selectPlatform(pid) {
     S.pid = pid; store(LS_PLATFORM, pid);
     S.snap = null; S.tree = null; S.treeEtag = null;
+    S.monOff = monOff(pid); S.monMsg = null;
     pbReset();
     T.open = {}; T.opened = false; T.sel = null; T.limit = 400; FIN.limit = 200;
-    renderRunnerDot(); renderCards(); renderProjects(); renderTree();
+    if (S.monOff) { // § 6c.2 D: no snapshot, tree, log, controls or stream for it; the panel instead of the view
+      closeStream(); resetControlsView(); C.data = null; C.error = "monitoring is off for this project";
+      if (window.LoopChat) window.LoopChat.project(null);
+      renderRunnerDot(); renderProjects(); renderMonitor(); renderLogo(); renderControls();
+      return;
+    }
+    renderRunnerDot(); renderCards(); renderProjects(); renderTree(); renderMonitor();
     resetLogs(); loadLog();
     resetControlsView();
     C.data = null; C.error = null; R.msg = null; renderControls(); fetchControls();
@@ -190,6 +211,71 @@
     R.busy = false; R.wait = null;
     DW.openAfterUnlock = false;
   }
+  // ---------- project monitoring (OWNER-UX § 6c.2 D; monitor.js) ----------
+  function monOff(pid) { var LM = window.LoopMonitor; return !!(LM && pid && LM.isOff(S.platforms, pid)); }
+  function closeStream() { // an unmonitored project has no stream; the watchdog must not call it lost
+    if (S.es) { S.es.close(); S.es = null; }
+    if (S.esTimer) { clearTimeout(S.esTimer); S.esTimer = null; }
+    if (SW) SW.snapshot();
+    setConn("off");
+  }
+  function monitorGone(pid) { // a 409 or the stream's `monitor` event: another viewer turned monitoring off
+    if (!pid || monOff(pid) || !(S.platforms || []).some(function (p) { return p.id === pid; })) return;
+    setPlatforms(S.platforms.map(function (p) { return p.id === pid ? { id: p.id, name: p.name, monitored: false } : p; }));
+  }
+  function monState(pid) {
+    var LM = window.LoopMonitor, why = null;
+    if (LT && scoped()) why = LT.reason(TK.me, LM.PERM, pid, TK.pm && TK.pm.catalogue);
+    return LM.switchState({ readOnly: readOnly() || S.cfgReadOnly === true, token: unlocked(), why: why });
+  }
+  function monSwitch(p) {
+    var LM = window.LoopMonitor, on = p.monitored !== false;
+    return LM.makeSwitch(document, { on: on, name: p.name || p.id, state: monState(p.id),
+      onToggle: function (want) { monToggle(p.id, want); } });
+  }
+  function monToggle(pid, on) {
+    var LM = window.LoopMonitor;
+    if (!LM || S.monBusy) return;
+    S.monBusy = true; S.monMsg = null;
+    LM.request(fetch.bind(window), tokenGet(), pid, on).then(function (res) {
+      S.monBusy = false;
+      if (res.status === 401 && tokenGet()) { tokenSet(""); renderLock(); renderControls(); }
+      if (!res.ok) { S.monMsg = LM.errorText(res); if (!S.monOff) notice(S.monMsg); renderMonitor(); return; }
+      if (!on) monitorGone(pid); // at once; the fresh list follows
+      api("/api/platforms").then(setPlatforms).catch(function (e) { notice(e.message); });
+    });
+  }
+  // The picker's switch (the selected project) and, when the selected project is not monitored, the panel in
+  // place of the project view: body.mon-off hides everything else in <main> (app.css).
+  function renderMonitor() {
+    var LM = window.LoopMonitor; if (!LM) return;
+    var slot = $("mon-slot");
+    if (!slot) {
+      var dot = $("runner-dot"); if (!dot) return;
+      slot = el("span", "mon-slot"); slot.id = "mon-slot"; dot.parentNode.insertBefore(slot, dot.nextSibling);
+    }
+    clear(slot);
+    var row = LM.rowOf(S.platforms, S.pid);
+    if (row) slot.appendChild(monSwitch(row));
+    var off = !!(row && row.monitored === false);
+    document.body.classList.toggle("mon-off", off);
+    var box = $("mon-off");
+    if (!off) { if (box) box.hidden = true; return; }
+    if (!box) {
+      box = el("section", "panel mon-off-panel"); box.id = "mon-off"; box.setAttribute("aria-live", "polite");
+      var main = document.querySelector("main"); main.insertBefore(box, main.firstChild);
+    }
+    box.hidden = false; clear(box);
+    var t = LM.offPanel(row.name || row.id), st = monState(row.id);
+    box.appendChild(el("h2", "panel-title", t.title));
+    box.appendChild(el("p", null, t.text));
+    var b = el("button", "chip mon-on", t.button); b.type = "button";
+    b.disabled = st.disabled || !!S.monBusy; b.hidden = st.hidden;
+    b.title = st.disabled ? "Disabled: " + st.why : LM.TIP.lines.join(" ");
+    b.addEventListener("click", function () { monToggle(row.id, true); });
+    box.appendChild(b);
+    if (S.monMsg) box.appendChild(el("p", "st-warn", S.monMsg));
+  }
   function onSnapshot(snap) {
     if (!snap || typeof snap !== "object") return;
     S.snap = snap; S.snapAt = Date.now() / 1000;
@@ -207,7 +293,7 @@
     renderCards(); tickUpdated(); renderDetails(); renderLogo();
   }
   function fetchTree() { // one fetch per platform at a time; a request during it fetches again afterwards
-    if (!S.pid) return;
+    if (!S.pid || monOff(S.pid)) return;
     if (S.treeFetching === S.pid) { S.treeAgain = true; return; }
     var pid = S.pid, headers = { "Accept": "application/json" };
     if (S.treeEtag) headers["If-None-Match"] = '"' + S.treeEtag + '"';
@@ -241,31 +327,36 @@
   function setConn(state) { S.conn = state; renderConn(); }
   function renderConn() {
     var dot = $("conn-dot"), txt = $("conn-text"), v = SW ? SW.view() : { state: "live", banner: null };
-    var map = { live: ["dot-green", "live"], reconnecting: ["dot-amber", "reconnecting"], lost: ["dot-red", "connection lost"] };
+    var map = { live: ["dot-green", "live"], reconnecting: ["dot-amber", "reconnecting"], lost: ["dot-red", "connection lost"],
+      off: ["dot-grey", "monitoring off"] };
     var m = map[S.conn] || map.reconnecting;
-    if (v.state === "lost") m = map.lost;
+    if (v.state === "lost" && S.conn !== "off") m = map.lost;
     else if (S.conn === "live" && v.state === "stale") m = ["dot-amber", "status not updating"];
     dot.className = "dot " + m[0]; txt.textContent = m[1];
     var b = $("stale-banner");
     if (b) { b.hidden = !v.banner; $("stale-text").textContent = v.banner || ""; }
     renderLogo();
   }
-  // ---------- header logo state (OWNER-UX § 6c; brand.js logoState) ----------
-  // Every listed loop counts: the /api/platforms rows, with the selected loop's live snapshot (runner, stop flag,
-  // hold, wait kind) over its row; plan usage from the snapshot; "lost" when the stream or the watchdog says so.
+  // ---------- header logo state (OWNER-UX § 6c, § 6c.2; brand.js logoState) ----------
+  // The body shows the selected project, the claws the other monitored projects: the /api/platforms rows, with the
+  // selected loop's live snapshot (runner, stop flag, hold, stop after program, wait kind) over its row; plan usage
+  // from the snapshot, else /api/config; "lost" when the stream or the watchdog says so; the View menu's switches.
   function logoView() {
     var snap = S.snap, c = (snap && snap.controls) || {};
     var plats = (S.platforms || []).map(function (p) {
-      if (!snap || p.id !== S.pid) return p;
+      if (!snap || p.id !== S.pid || p.monitored === false) return p;
       var alive = !!snap.runner_active, o = { runner_active: alive, stop_flag: !!snap.stop_flag, hold: !!c.hold,
+        stop_after: !!c.stop_after_program,
         wait: alive && c.wait && c.wait.kind ? { kind: c.wait.kind } : (alive ? p.wait : null) };
       // the live step counts too: the row is up to 20 s old, so a loop that just finished its last step and
       // stopped would show red "crashed" until the next re-read (an archived snapshot counts the old program)
       if (!snap.archived && num(snap.steps_total) && num(snap.steps_done)) { o.steps_total = snap.steps_total; o.steps_done = snap.steps_done; }
       return Object.assign({}, p, o);
     });
-    var lost = S.conn === "lost" || (SW && SW.view().state === "lost");
-    return { platforms: plats, plan: snap ? snap.plan : null, conn: lost ? "lost" : (S.conn || "live"), now: now() };
+    var lost = S.conn === "lost" || (S.conn !== "off" && SW && SW.view().state === "lost");
+    var LV = window.LoopView, vw = LV && LV.get ? LV.get() : null;
+    return { platforms: plats, plan: snap && snap.plan ? snap.plan : (S.cfgPlan || null), conn: lost ? "lost" : (S.conn && S.conn !== "off" ? S.conn : "live"),
+      now: now(), selected: S.pid || null, toggles: vw && vw.logo ? vw.logo.watch : null };
   }
   function renderLogo() {
     var B = window.LoopBrand;
@@ -275,12 +366,13 @@
     if (document.visibilityState === "hidden") return;
     api("/api/platforms").then(function (list) {
       if (!Array.isArray(list)) return;
-      var ids = function (l) { return l.map(function (p) { return p.id; }).join(","); };
+      var ids = function (l) { return l.map(function (p) { return p.id + (p.monitored === false ? "-" : ""); }).join(","); };
       if (ids(list) !== ids(S.platforms || [])) return setPlatforms(list);
       S.platforms = list; renderRunnerDot(); renderLogo();
     }).catch(function () {});
   }
   function lostReconnect() { // the watchdog heard nothing for 40 s: drop the (maybe half-open) stream, retry with back-off
+    if (monOff(S.pid)) { closeStream(); return; } // an unmonitored project has no stream to lose
     if (S.es) { S.es.close(); S.es = null; }
     setConn("lost");
     if (S.esTimer) return; // a retry is already waiting
@@ -299,6 +391,7 @@
   function connect() {
     if (S.es) { S.es.close(); S.es = null; }
     if (S.esTimer) { clearTimeout(S.esTimer); S.esTimer = null; }
+    if (monOff(S.pid)) { closeStream(); return; } // § 6c.2 D: no event stream for an unmonitored project
     if (!S.pid || typeof EventSource === "undefined") { setConn("lost"); return; }
     setConn("reconnecting");
     var es = new EventSource("/events?p=" + encodeURIComponent(S.pid));
@@ -326,6 +419,9 @@
     es.addEventListener("tree", function (ev) {
       seen(); var d = parse(ev); if (d && d.version !== S.treeEtag) fetchTree();
     });
+    es.addEventListener("monitor", function (ev) { // turned off by another viewer: the server closes the stream
+      var d = parse(ev); if (d && d.monitored === false && es === S.es) { es.close(); S.es = null; monitorGone(S.pid); }
+    });
     es.addEventListener("platforms", function (ev) { seen(); var d = parse(ev); if (d) { setPlatforms(d); schedulePolicy(); } });
     es.addEventListener("controls", function (ev) {
       seen(); var d = parse(ev); if (d) {
@@ -340,8 +436,10 @@
   }
 
   // ---------- live cards ----------
-  function card(title) {
-    var c = el("div", "card"); c.appendChild(el("h2", "card-title", title)); return c;
+  function card(title, key) {
+    var c = el("div", "card"); c.appendChild(el("h2", "card-title", title));
+    if (key) cdlCard(c, key, title);
+    return c;
   }
   function line(parent, cls, text) { var e = el("div", cls, text); parent.appendChild(e); return e; }
   function bar(parent, frac, cls) {
@@ -374,13 +472,13 @@
   }
 
   function renderCards() {
-    var root = $("cards"); clear(root); live = {};
+    var root = $("cards"), fk = cdlFocusKey(root); clear(root); live = {};
     var s = S.snap;
     if (!s) { var w0 = el("div", "card"); line(w0, "card-sub", S.pid ? "Loading…" : "Choose a project."); root.appendChild(w0); return; }
     var cur = s.current || null, b = s.build || {};
 
     // Runner state, stop flag, waits, deferred, interrupted.
-    var c = card("Runner");
+    var c = card("Runner", "runner");
     var waiting = s.waiting_until && s.waiting_until > now();
     var stateTxt = s.runner_active ? (waiting ? "◐ waiting" : cur ? "● running" : "● between steps") : "○ stopped";
     line(c, "card-value " + (s.runner_active ? (waiting ? "st-warn" : "st-ok") : "st-muted"), stateTxt);
@@ -400,7 +498,7 @@
     root.appendChild(c);
 
     // Program #n of total, wall clock and working time.
-    c = card("Phase");
+    c = card("Phase", "phase");
     var total = b.programs_total || 1;
     var n = Math.min(total, (b.programs_done || 0) + (s.archived ? 0 : 1)) || 1;
     line(c, "card-line", "#" + n + " of " + total);
@@ -423,7 +521,7 @@
     live.steps = [];
     if (runs.length > 1) {
       runs.forEach(function (r) {
-        var rc = card("Running · " + (r.worker || "?")), rfin = curFinishing(r);
+        var rc = card("Running · " + (r.worker || "?"), "run-" + r.id), rfin = curFinishing(r);
         line(rc, "card-value st-run", (rfin ? "◐ " : "▶ ") + r.id + (rfin ? " finishing" : ""));
         line(rc, "card-line", r.name || r.title || "");
         line(rc, "card-sub", rungText(r.rung) + " · attempt " + (r.attempt || "1"));
@@ -433,7 +531,7 @@
         root.appendChild(rc);
       });
       c = null;
-    } else c = card("Current step");
+    } else c = card("Current step", "current");
     if (!c) { /* the running-step cards above */ } else if (cur) {
       var fin = curFinishing(cur);
       line(c, "card-value st-run", (fin ? "◐ " : "▶ ") + cur.id + (fin ? " finishing" : ""));
@@ -453,7 +551,7 @@
     if (c) root.appendChild(c);
 
     // Build completion and projected finish.
-    c = card(b.programs_total > 1 ? "Build" : "Completion");
+    c = card(b.programs_total > 1 ? "Build" : "Completion", "build");
     var bDone = b.steps_done, bTot = b.steps_total;
     if (!num(bTot)) { bDone = s.steps_done; bTot = s.steps_total; }
     var frac = bTot ? bDone / bTot : 0;
@@ -472,7 +570,7 @@
     root.appendChild(c);
 
     // Average step time of the running program (PLAN § 9 overall row).
-    c = card("Average step time");
+    c = card("Average step time", "avg");
     var avg = s.avg || (S.tree && S.tree.aggregates && S.tree.aggregates.running && S.tree.aggregates.running.overall) || null;
     if (avg && avg.n) {
       line(c, "card-value", "mean " + span(avg.mean_secs) + " · median " + span(avg.median_secs));
@@ -486,7 +584,7 @@
     root.appendChild(c);
 
     // Tokens spent vs expected.
-    c = card("Tokens");
+    c = card("Tokens", "tokens");
     var st = (S.tree && S.tree.status) || {};
     if (num(st.done_tokens)) {
       line(c, "card-value", tok(st.done_tokens + ((cur && cur.tokens_so_far) || 0)));
@@ -498,7 +596,7 @@
     root.appendChild(c);
 
     // Plan limits.
-    c = card("Plan limits");
+    c = card("Plan limits", "usage");
     var plan = s.plan;
     function limit(label, key) {
       var lim = (plan && plan[key]) || {};
@@ -514,6 +612,261 @@
     root.appendChild(c);
 
     tick();
+    cdlRefresh(); cdlRefocus(fk);
+  }
+
+  // ---------- card details dialog (OWNER-UX § 6e, 4.4 S006; the shared component is cardlog.js) ----------
+  // Every status card (and every Details panel, through its "Details ⤢" button) opens one modal dialog with all
+  // it summarises. CDL.renderers[key](body) fills it (Runner and Current step so far); any other card shows its
+  // own lines unabridged. CDL.live = rows the 1 s ticker rewrites while the dialog is open.
+  var CDL = { names: {}, live: [], renderers: {}, tipSeq: 0 };
+  function cdlCard(c, key, name) {
+    c.classList.add("card-open");
+    c.setAttribute("role", "button"); c.tabIndex = 0;
+    c.setAttribute("aria-haspopup", "dialog"); c.setAttribute("data-card", key);
+    c.setAttribute("aria-label", name + " — open details");
+    CDL.names[key] = name;
+    var h = el("span", "card-hint", "Details ⤢"); h.setAttribute("aria-hidden", "true"); c.appendChild(h);
+    function go(e) {
+      var D = window.LoopCardDialog, sel = window.getSelection ? String(window.getSelection() || "") : "";
+      if (!D || !D.opens(e, c, sel)) return;
+      e.preventDefault(); cdlOpen(key);
+    }
+    c.addEventListener("click", go); c.addEventListener("keydown", go);
+  }
+  function cdlFind(key) {
+    var q = '[data-card="' + (window.CSS && CSS.escape ? CSS.escape(key) : key) + '"]';
+    return document.querySelector("#cards " + q) || document.querySelector("#details " + q);
+  }
+  function cdlFmt() {
+    return { at: function (t) { return at(t, true); }, span: span, clock: mss, tok: tok, rung: rungText, now: now() };
+  }
+  function cdlProject() { var p = (S.platforms || []).filter(function (x) { return x.id === S.pid; })[0]; return p ? p.name : S.pid; }
+  function cdlStamp() {
+    return window.LoopCardDialog.asOf(S.snap && num(S.snap.generated) ? S.snap.generated : now(), function (t) { return at(t, true); });
+  }
+  function cdlOpen(key) { var o = cdlSpec(key); if (o) window.LoopCardDialog.open(o); }
+  function cdlSpec(key) { // the card's dialog object; the same render serves a pinned section (OWNER-UX § 6k)
+    var D = window.LoopCardDialog; if (!D) return null;
+    return { key: key,
+      title: function () {
+        return D.title(CDL.names[key] || key, { project: cdlProject(), scope: S.snap && S.snap.program ? "phase " + S.snap.program : "" });
+      },
+      stamp: cdlStamp,
+      render: function (body) {
+        cdlLiveReset(); CDL.linked = false;
+        (CDL.renderers[key.indexOf("run-") === 0 ? "run" : key] || cdlClone)(body, key);
+        cdlExtras(body, key);
+      },
+      refocus: function () { return cdlFind(key); } };
+  }
+  // a live re-render rebuilds the cards: keep keyboard focus on the card with the same key (4.4 S007)
+  function cdlFocusKey(root) {
+    var a = document.activeElement;
+    return a && root && root.contains(a) && a.getAttribute("data-card") ? a.getAttribute("data-card") : null;
+  }
+  function cdlRefocus(k) {
+    if (!k || (window.LoopCardDialog && window.LoopCardDialog.isOpen())) return;
+    var n = cdlFind(k); if (n && n !== document.activeElement && n.focus) n.focus({ preventScroll: true });
+  }
+  function cdlRefresh() {
+    var D = window.LoopCardDialog; if (D && D.isOpen()) D.refresh();
+    var LP = window.LoopPanel; // pinned cards follow the same live updates (OWNER-UX § 6k)
+    if (LP) LP.pins().forEach(function (id) { if (cdlIsCard(id)) LP.refresh(id); });
+  }
+  function cdlIsCard(id) { return !!(CDL.names[id] || /^(det-|run-)/.test(String(id))); }
+  function cdlRows(body, rows) { // [label, value, class] → a two-column table; returns {label: value cell}
+    var t = el("table", "fin det-table card-dlg-kv"), tb = el("tbody"), cells = {};
+    rows.forEach(function (r) {
+      var tr = el("tr"), th = el("th", null, r[0]); th.scope = "row";
+      var td = el("td", r[2] || "", r[1]); cells[r[0]] = td;
+      tr.appendChild(th); tr.appendChild(td); tb.appendChild(tr);
+    });
+    t.appendChild(tb); var w = el("div", "tablewrap"); w.appendChild(t); body.appendChild(w); return cells;
+  }
+  function cdlLive(cells, label, rowsOf) { // keep one row's value ticking every second
+    var td = cells[label]; if (!td) return;
+    var f = function () {
+      if (!td.isConnected) return;
+      var r = rowsOf().filter(function (x) { return x[0] === label; })[0];
+      if (r) { td.textContent = r[1]; td.className = r[2] || ""; }
+    };
+    f.td = td; CDL.live.push(f);
+  }
+  // a dialog and pinned sections can tick at once: a render drops only the rows no longer on the page (4.4 S011)
+  function cdlLiveReset() { CDL.live = CDL.live.filter(function (f) { return f.td && f.td.isConnected; }); }
+  function cdlTick() { CDL.live.forEach(function (f) { f(); }); }
+  function cdlLinks(body, list) { // [[label, action]] buttons under the dialog's content
+    var row = el("p", "card-dlg-links");
+    list.forEach(function (x) {
+      var b = el("button", "chip", x[0]); b.type = "button";
+      b.addEventListener("click", function () { if (!x[2] && window.LoopCardDialog) window.LoopCardDialog.close(); x[1](); });
+      row.appendChild(b);
+    });
+    body.appendChild(row);
+  }
+  function cdlClone(body, key) { // a card without its own dialog content yet: its lines unabridged
+    var src = cdlFind(key); if (!src) { body.appendChild(el("p", "muted", "This card is not on the page any more.")); return; }
+    var box = el("div", "card-dlg-clone"), from = src.querySelector(".det-body") || src;
+    Array.prototype.forEach.call(from ? from.children : [], function (n) {
+      if (n.matches("summary, .card-title, .card-hint")) return;
+      var k = n.cloneNode(true);
+      Array.prototype.forEach.call(k.querySelectorAll("button"), function (b) { b.remove(); });
+      box.appendChild(k);
+    });
+    body.appendChild(box);
+  }
+  CDL.renderers.runner = function (body) {
+    var D = window.LoopCardDialog;
+    function rows() { return D.runnerRows(S.snap, G.data && G.data.waits, cdlFmt()); }
+    var cells = cdlRows(body, rows());
+    cdlLive(cells, "Current wait", rows);
+    cdlLinks(body, [["⚙ Open Controls", function () { openDrawer(); }]]); CDL.linked = true;
+  };
+  function cdlStepLog(body, id) {
+    var ev = window.LoopCardDialog.stepLog(LOG.events, id, 10);
+    body.appendChild(el("h3", null, "Last log lines"));
+    if (!ev.length) { body.appendChild(el("p", "muted", "No log line names " + id + " yet.")); return; }
+    var ul = el("ul", "card-dlg-log");
+    ev.forEach(function (e) {
+      var li = el("li", EVENT_CLS[e.type] || "");
+      li.textContent = at(e.t, true) + " · " + typeWord(e.type || "") + " · " + String(e.text || "");
+      ul.appendChild(li);
+    });
+    body.appendChild(ul);
+  }
+  CDL.renderers.current = CDL.renderers.run = function (body, key) {
+    var D = window.LoopCardDialog;
+    function cur() {
+      if (key === "current") return (S.snap && S.snap.current) || null;
+      return snapRunning().filter(function (r) { return "run-" + r.id === key; })[0] || null;
+    }
+    var c = cur();
+    if (!c) {
+      body.appendChild(el("p", "muted", "No step is running now."));
+      var nx = ((S.snap && S.snap.next_steps) || [])[0];
+      if (nx) cdlRows(body, [["Next step", nx.id + " · " + (nx.title || "") + " · " + rungText(nx.rung) + " · " + span(nx.est_secs) + " expected"]]);
+      return;
+    }
+    if (curFinishing(c)) body.appendChild(el("p", "muted", "Ticked in TASKS.md; the worker is still verifying, recording and committing — done when it exits."));
+    function rows() { var x = cur(); return x ? D.currentRows(x, cdlFmt()) : []; }
+    var cells = cdlRows(body, rows());
+    cdlLive(cells, "Elapsed", rows);
+    cdlStepLog(body, c.id);
+    var prog = runningProgram();
+    cdlLinks(body, [["Step details", function () {
+      if (prog) pickStep({ key: prog.key + "/" + c.id, program: prog.slug, program_key: prog.key, step: c.id, state: "running" });
+    }, true], ["⚙ Open Controls", function () { openDrawer(); }]]); CDL.linked = true;
+  };
+
+  // 4.4 S007 (OWNER-UX § 6e content): the other status cards, and for every dialog its ⓘ tip, its chart's
+  // explanation (§ 4, as the Charts panel shows it for the current view) and links to its chart group, Step
+  // details and the Controls drawer. Details panels (det-*) show their full tables (cdlClone).
+  function cdlPanel(body, id, title) { // the full tables of a Details panel, under a heading
+    var b = document.querySelector('#details [data-card="det-' + id + '"]'), det = b && b.querySelector(".det-body");
+    if (!det) return;
+    var tabs = det.querySelectorAll(".tablewrap, .det-sub, p.muted");
+    if (!tabs.length) return;
+    body.appendChild(el("h3", null, title));
+    var box = el("div", "card-dlg-clone");
+    Array.prototype.forEach.call(tabs, function (n) {
+      if (n.closest(".lc-card")) return; // charts and their explanations stay in the Charts panel
+      var k = n.cloneNode(true); Array.prototype.forEach.call(k.querySelectorAll("button"), function (x) { x.remove(); });
+      box.appendChild(k);
+    });
+    body.appendChild(box);
+  }
+  function cdlPhaseLive() { // wall clock and working time of the running phase (the Phase card's live lines)
+    var prog = runningProgram(), pc = prog ? programClock(prog) : null, t = now(), cur = S.snap && S.snap.current;
+    var started = pc && pc.start !== null ? pc.start : (cur && cur.started) || null, run = 0;
+    snapRunning().forEach(function (c) { if (c && c.started) run += Math.max(0, t - c.started); });
+    return started ? [["Wall clock", clock(t - started) + " since " + at(started, true)], ["Working on steps", clock((pc ? pc.work : 0) + run)]] : [];
+  }
+  CDL.renderers.phase = function (body) {
+    var D = window.LoopCardDialog, run = S.tree && S.tree.aggregates && S.tree.aggregates.running;
+    var avg = S.snap.avg || (run && run.overall) || null;
+    function rows() { return D.phaseRows(merged(), avg, cdlFmt()).concat(cdlPhaseLive()); }
+    var cells = cdlRows(body, rows());
+    cdlLive(cells, "Wall clock", rows); cdlLive(cells, "Working on steps", rows);
+    if (run && Array.isArray(run.per_phase) && run.per_phase.length) {
+      body.appendChild(el("h3", null, "Per topic"));
+      grid(body, AVG_HEADS, avgRows(run.per_phase, function (a) { return a.name || a.key; }), AVG_CLS);
+    }
+    cdlPanel(body, "remaining", "Remaining steps");
+  };
+  CDL.renderers.build = function (body) {
+    var D = window.LoopCardDialog;
+    function rows() { return D.buildRows(merged(), cdlFmt()); }
+    var cells = cdlRows(body, rows());
+    cdlLive(cells, "Finishes in", rows);
+    cdlPanel(body, "build", "Every phase");
+  };
+  CDL.renderers.avg = function (body) {
+    var run = S.tree && S.tree.aggregates && S.tree.aggregates.running;
+    if (!run) { body.appendChild(el("p", "muted", "No phase with finished steps yet.")); return; }
+    grid(body, AVG_HEADS, avgRows([run.overall], function () { return "Overall"; }), AVG_CLS);
+    body.appendChild(el("h3", null, "Per topic"));
+    grid(body, AVG_HEADS, avgRows(run.per_phase, function (a) { return a.name || a.key; }), AVG_CLS);
+    body.appendChild(el("h3", null, "Per model · effort"));
+    grid(body, AVG_HEADS, avgRows(run.per_rung, function (a) { return rungText(a.rung); }), AVG_CLS);
+    note(body, "Pace = Σ expected ÷ Σ actual over steps with metrics.");
+  };
+  CDL.renderers.tokens = function (body) {
+    var D = window.LoopCardDialog, d = merged();
+    cdlRows(body, D.tokensRows(d, (S.tree && S.tree.status) || {}, d.tokens && d.tokens.models, cdlFmt()));
+    cdlPanel(body, "tokens", "All token figures");
+    cdlPanel(body, "rungs", "Per model · effort");
+  };
+  CDL.renderers.usage = function (body) {
+    var D = window.LoopCardDialog;
+    cdlRows(body, D.usageRows(S.snap.plan, P.data && P.data.plan_guard, cdlFmt()));
+  };
+  function cdlTip(body, name, text) { // the card's ⓘ tip (§ 6b): a small button that shows or hides one help line
+    var row = el("p", "card-dlg-about muted"), b = el("button", "view-tip-btn", "i"), t = el("p", "view-tip muted", text);
+    b.type = "button"; t.hidden = true; b.title = text;
+    t.id = body.closest && body.closest("#card-dlg") ? "card-dlg-tip" : "pin-tip-" + (++CDL.tipSeq); // a pinned card's own id (4.4 S012)
+    b.setAttribute("aria-label", "About: " + name); b.setAttribute("aria-expanded", "false"); b.setAttribute("aria-controls", t.id);
+    b.addEventListener("click", function () { t.hidden = !t.hidden; b.setAttribute("aria-expanded", t.hidden ? "false" : "true"); });
+    row.appendChild(el("span", null, "About this card ")); row.appendChild(b);
+    body.insertBefore(t, body.firstChild); body.insertBefore(row, t);
+  }
+  function cdlExplain(body, slot) { // the chart's explanation as the Charts panel shows it now (same view)
+    if (!slot) return;
+    var LC = window.LoopCharts, LE = window.LoopExplain, src = document.querySelector('#charts [data-slot="' + slot + '"] .lc-explain');
+    if (!src && LC && LC.CHART_GROUPS) LC.CHART_GROUPS.forEach(function (g) { if (g.id === slot && !src) { var b = $(LC.chartGroupDom(g)); src = b && b.querySelector(".lc-explain"); } });
+    var box = el("div", "card-dlg-explain");
+    if (src && src.childNodes.length) box.appendChild(src.cloneNode(true));
+    else {
+      var lv = document.documentElement.getAttribute("data-explain"), t = LE && LE.CHART_TEXT[slot];
+      if (!t || lv === "off") return;
+      box.appendChild(el("p", "lc-capline", t.caption));
+      if (lv !== "short") { var ul = el("ul"); t.howToRead.forEach(function (x) { ul.appendChild(el("li", null, x)); }); box.appendChild(ul); }
+    }
+    body.appendChild(el("h3", null, "What the chart shows"));
+    body.appendChild(box);
+  }
+  function cdlGoGroup(gid) {
+    var LC = window.LoopCharts, g = LC && (LC.CHART_GROUPS || []).filter(function (x) { return x.id === gid; })[0], t = g && $(LC.chartGroupDom(g));
+    if (!t) return;
+    if (t.scrollIntoView) t.scrollIntoView({ block: "start" });
+    if (!t.hasAttribute("tabindex")) t.tabIndex = -1;
+    if (t.focus) t.focus({ preventScroll: true });
+  }
+  function cdlExtras(body, key) {
+    var D = window.LoopCardDialog, info = D.cardInfo(key), LC = window.LoopCharts;
+    if (info.tip) cdlTip(body, CDL.names[key] || key, info.tip);
+    cdlExplain(body, info.slot);
+    var links = [], g = info.group && LC && (LC.CHART_GROUPS || []).filter(function (x) { return x.id === info.group; })[0];
+    if (g) links.push(["See " + g.title + " charts ↑", function () { cdlGoGroup(g.id); }]);
+    if (key === "phase" || key === "build" || key === "det-done" || key === "det-donesteps") links.push(["Finished steps", openFinished, true]); // § 6j
+    if (!CDL.linked) {
+      var cur = S.snap && S.snap.current, prog = runningProgram();
+      if (info.step && cur && prog) links.push(["Step details · " + cur.id, function () {
+        pickStep({ key: prog.key + "/" + cur.id, program: prog.slug, program_key: prog.key, step: cur.id, state: "running" });
+      }, true]);
+      if (info.controls) links.push(["⚙ Open Controls", function () { openDrawer(); }]);
+    }
+    if (links.length) cdlLinks(body, links);
   }
 
   // ---------- 1 s ticker ----------
@@ -559,6 +912,14 @@
     tickControls(t);
     tickAlerts(t);
     tickUpdated();
+    cdlTick();
+    cdlFit();
+  }
+  function cdlFit() { // a status card line that does not fit ends with an ellipsis (app.css) and carries its full text in title
+    Array.prototype.forEach.call(document.querySelectorAll("#cards .card-title, #cards .card-value, #cards .card-line, #cards .card-sub"), function (n) {
+      if (n.scrollWidth > n.clientWidth + 1) { if (n.title !== n.textContent) n.title = n.textContent; }
+      else if (n.hasAttribute("title")) n.removeAttribute("title");
+    });
   }
   function tickUpdated() {
     var u = $("updated");
@@ -572,7 +933,7 @@
   // Each chip sets body class "hide-<name>" when off; anything tagged ".g-<name>" follows it.
   // Phases and Steps also change the tree's levels; Time, Tokens and Models switch its column groups.
   var LS_CHIPS = "loopweb.chips", LS_FINSORT = "loopweb.finsort";
-  var CHIPS = ["programs", "phases", "steps", "time", "tokens", "models", "reading", "quality", "trial", "charts", "timeline", "activity", "logs"];
+  var CHIPS = ["programs", "phases", "steps", "time", "tokens", "models", "reading", "quality", "trial", "charts", "timeline", "activity"]; // 4.4 S008: no Logs chip (Logs is a dialog)
   // The keys keep the code names (stored view state survives); labels use the owner's words (CHARTS § 2).
   var CHIP_LABELS = { programs: "Phases (programs)", phases: "Topics", reading: "Reading & working" };
   function chipLabel(k) { return CHIP_LABELS[k] || k.charAt(0).toUpperCase() + k.slice(1); }
@@ -587,6 +948,7 @@
   function applyChips() {
     var cls = document.body.classList;
     CHIPS.forEach(function (k) { cls.toggle("hide-" + k, !chipOn[k]); });
+    if (window.LoopExplain) window.LoopExplain.refreshAll(); // "tokens hidden — turn on the Tokens view …"
   }
   function renderChips() {
     var root = $("chips"); clear(root);
@@ -613,17 +975,47 @@
     return s;
   }
 
+  // ---------- sections shown only in their dialog or pinned section (OWNER-UX § 6k, 4.4 S012) ----------
+  // The tree, Problems, Projects and Chat keep one live element each: unpinned it waits hidden in #parked; the
+  // section's dialog or pinned section moves it into its body, so it keeps its filters, folds and scroll.
+  var HOST = {};
+  function hostEl(id, label) {
+    var n = HOST[id] || $(id);
+    if (!n) { n = el("section", "panel"); n.id = id; if (label) n.setAttribute("aria-label", label); }
+    HOST[id] = n;
+    var pk = $("parked"), dl = n.closest ? n.closest("dialog") : null;
+    if (pk && (!n.isConnected || (dl && !dl.open))) pk.appendChild(n); // not shown anywhere: back to the parking place
+    return n;
+  }
+  function hostPark() { Object.keys(HOST).forEach(function (id) { hostEl(id); }); }
+  function hostSpec(key, id, label, extra) { // the dialog object of a hosted section; the same render fills its pin
+    var D = window.LoopCardDialog; if (!D) return null;
+    return { key: key, title: function () { return D.title(label, { project: cdlProject() }); }, stamp: cdlStamp,
+      render: function (body) { var n = hostEl(id, label); body.appendChild(n); if (extra) extra(body, n); } };
+  }
+  function secRefresh(key) { // a section's dialog and its pinned section follow a live change
+    var D = window.LoopCardDialog, LP = window.LoopPanel;
+    if (D && D.key() === key) D.refresh();
+    if (LP) LP.refresh(key);
+  }
+
   // ---------- projects list ----------
   function renderProjects() {
-    var root = section("projects", "Projects", $("tree")); clear(root);
+    var root = hostEl("projects", "Projects"); clear(root);
     if (!S.platforms.length) return;
     root.appendChild(el("h2", "panel-title", "Projects"));
     var list = el("ul", "projects");
     S.platforms.forEach(function (p) {
-      var li = el("li", "project" + (p.id === S.pid ? " sel" : ""));
-      var b = el("button", "linkish", p.name); b.type = "button";
+      var off = p.monitored === false;
+      var li = el("li", "project" + (p.id === S.pid ? " sel" : "") + (off ? " mon-off-row" : ""));
+      var b = el("button", "linkish", p.name || p.id); b.type = "button";
       b.title = p.root || "";
       b.addEventListener("click", function () { $("platform").value = p.id; if (p.id !== S.pid) selectPlatform(p.id); });
+      if (off) { // § 6c.2 D: listed, greyed, nothing read from its loop
+        li.appendChild(el("span", "st-muted", "○ monitoring off")); li.appendChild(b);
+        if (window.LoopMonitor) li.appendChild(monSwitch(p));
+        list.appendChild(li); return;
+      }
       li.appendChild(el("span", p.runner_active ? "st-ok" : "st-muted", p.runner_active ? "● running" : "○ stopped"));
       li.appendChild(b);
       li.appendChild(el("span", "muted", p.program ? p.program + (p.step ? " · step " + p.step : "") +
@@ -635,6 +1027,7 @@
         pd.title = pc.n + (pc.n === 1 ? " problem" : " problems") + (pc.red ? " (" + pc.red + " red)" : "");
         pd.setAttribute("aria-label", pd.title); li.appendChild(pd);
       }
+      if (window.LoopMonitor) li.appendChild(monSwitch(p));
       list.appendChild(li);
     });
     root.appendChild(list);
@@ -642,7 +1035,7 @@
 
   // ---------- tree: build → program → phase → step (PLAN § 8.4) ----------
   // Only expanded nodes are rendered. Step rows are arrays keyed by tree.step_fields.
-  var T = { open: {}, opened: false, f: { state: "", rung: "", phase: "", q: "" }, sel: null, limit: 400 };
+  var T = { open: {}, opened: false, f: null, sel: null, limit: 400, marks: {} }; // f: the tree filter (fltGet("tree"))
   // Columns of the tree after Name (FEATURES § 17.5): [key, header, class, header tooltip]; the Columns picker
   // keeps the hidden ones in localStorage loopweb.treecols (all shown by default).
   var LS_TREECOLS = "loopweb.treecols";
@@ -718,16 +1111,100 @@
     if (window.LoopCharts.stepFinishing(o.state, o.id, p.slug, p.state, runningEntry(o.id), S.snap && S.snap.program)) o.state = "finishing";
     return o;
   }
-  function filtersOn() { return !!(T.f.state || T.f.rung || T.f.phase || T.f.q); }
-  function stepMatches(o, ph, prog) {
-    if (T.f.state && o.state !== T.f.state && !(T.f.state === "running" && o.state === "finishing")) return false;
-    if (T.f.rung && o.rung !== T.f.rung && o.final_rung !== T.f.rung) return false;
-    if (T.f.phase && ph.name !== T.f.phase) return false;
-    if (T.f.q) {
-      var hay = (o.id + " " + (o.name || "") + " " + (prog.slug || "") + " " + (ph.name || "")).toLowerCase();
-      if (hay.indexOf(T.f.q) < 0) return false;
+  function filtersOn() { return !!(window.LoopFilters && window.LoopFilters.active("tree", fltGet("tree"))); }
+  function stepMatches(o, ph, prog) { // OWNER-UX § 6j: the tree's filter bar (filters.js treeMatch)
+    return window.LoopFilters.treeMatch(o, fltGet("tree"), { topic: ph.name || "", prog: prog.slug || "",
+      marks: prog.state === "active" ? T.marks[o.id] || [] : [] });
+  }
+  function treeMarks() { // problem kinds per step of the running program, for the state and attention filters
+    var m = {};
+    pbItems().forEach(function (p) {
+      if (!p || !p.step) return;
+      var k = p.kind === "waiting_blocked" ? "waiting" : p.kind;
+      (m[p.step] = m[p.step] || []).push(k);
+      if (p.parked || (Array.isArray(p.parked_files) && p.parked_files.length)) m[p.step].push("parked");
+    });
+    return m;
+  }
+
+  // ---------- filters (OWNER-UX § 6j, 4.4 S009): pure helpers in filters.js ----------
+  // Each set (finished, logs, step, tree) is remembered per browser and reflected in the address: the dialog
+  // sets through the dialog's deep link (dlgSync), the tree's own items next to it.
+  var FLT = {};
+  function fltGet(name) {
+    var LF = window.LoopFilters;
+    if (!FLT[name]) FLT[name] = LF ? LF.restore(name, load(LF.SETS[name].store), location.hash) : {};
+    return FLT[name];
+  }
+  function fltSave(name) {
+    var LF = window.LoopFilters;
+    store(LF.SETS[name].store, JSON.stringify(LF.items(name, FLT[name])));
+    if (name !== "tree") { dlgSync(); return; }
+    var h = LF.withHash(location.hash, "tree", FLT.tree);
+    if (h === (location.hash || "")) return;
+    try { history.replaceState(null, "", location.pathname + location.search + h); } catch (e) { /* the filter still works */ }
+  }
+  function fltDlg(name, st) { // the dialog's deep link with its filter items
+    var it = window.LoopFilters ? window.LoopFilters.items(name, fltGet(name)) : {};
+    for (var k in it) st[k] = it[k];
+    return st;
+  }
+  function fltLink(name, h) { // a deep link carries this set: it replaces the remembered one
+    var x = window.LoopFilters && window.LoopFilters.fromHash(h, name);
+    if (x) { FLT[name] = x; store(window.LoopFilters.SETS[name].store, JSON.stringify(window.LoopFilters.items(name, x))); }
+  }
+  // the filter bar: fields [key, label, tip, kind ("select" | "text" | "date" | "check"), options [[value, text]] or
+  // placeholder]; rerender() redraws what the filter narrows; returns the "showing N of M" line
+  function fltBar(root, name, fields, rerender) {
+    var f = fltGet(name), bar = el("div", "filters flt-bar"), help = el("p", "view-tip muted small flt-help");
+    help.hidden = true; help.id = "flt-help-" + name; help.setAttribute("aria-live", "polite");
+    var timer = null;
+    function changed(id) {
+      fltSave(name); rerender();
+      var n = id && $(id);
+      if (n && document.activeElement !== n) { n.focus(); try { n.setSelectionRange(n.value.length, n.value.length); } catch (e) { /* not text */ } }
     }
-    return true;
+    fields.forEach(function (x) {
+      var key = x[0], kind = x[3], id = "flt-" + name + "-" + key, l = el("label", "field" + (kind === "check" ? " flt-check" : "")), c;
+      if (kind === "select") {
+        c = el("select"); var o0 = el("option", null, "all"); o0.value = ""; c.appendChild(o0);
+        var opts = (x[4] || []).slice();
+        if (f[key] && !opts.some(function (o) { return o[0] === f[key]; })) opts.push([f[key], f[key]]); // a linked value stays visible
+        opts.forEach(function (o) { var op = el("option", null, o[1]); op.value = o[0]; c.appendChild(op); });
+        c.value = f[key] || "";
+        c.addEventListener("change", function () { fltGet(name)[key] = c.value; changed(id); });
+      } else if (kind === "check") {
+        c = el("input"); c.type = "checkbox"; c.checked = !!f[key];
+        c.addEventListener("change", function () { fltGet(name)[key] = c.checked ? "1" : ""; changed(id); });
+      } else {
+        c = el("input"); c.type = kind === "date" ? "datetime-local" : "search"; c.value = f[key] || "";
+        if (x[4]) c.placeholder = x[4];
+        c.addEventListener(kind === "date" ? "change" : "input", function () {
+          clearTimeout(timer);
+          timer = setTimeout(function () { fltGet(name)[key] = c.value.trim(); changed(id); }, kind === "date" ? 0 : 300);
+        });
+      }
+      c.id = id; c.setAttribute("aria-label", x[1] + " filter");
+      if (kind === "check") { l.appendChild(c); l.appendChild(el("span", "field-label", " " + x[1])); }
+      else { l.appendChild(el("span", "field-label", x[1])); l.appendChild(c); }
+      var tb = el("button", "view-tip-btn flt-tip", "i"); tb.type = "button"; tb.title = x[2];
+      tb.setAttribute("aria-label", "About the " + x[1] + " filter"); tb.setAttribute("aria-controls", help.id);
+      tb.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        var same = !help.hidden && help.textContent === x[1] + ": " + x[2];
+        help.textContent = x[1] + ": " + x[2]; help.hidden = same;
+      });
+      var w = el("span", "flt-field"); w.appendChild(l); w.appendChild(tb); bar.appendChild(w);
+    });
+    var cb = el("button", "chip flt-clear", "clear filters"); cb.type = "button";
+    cb.disabled = !window.LoopFilters.active(name, f);
+    cb.title = "Clear every filter of this list";
+    cb.addEventListener("click", function () { FLT[name] = window.LoopFilters.empty(name); fltSave(name); rerender(); });
+    bar.appendChild(cb);
+    root.appendChild(bar); root.appendChild(help);
+    var count = el("p", "muted small flt-count"); count.id = "flt-count-" + name; count.setAttribute("aria-live", "polite");
+    root.appendChild(count);
+    return count;
   }
   function sumSteps(rows) { // figures of a phase, from its step rows
     var g = { total: 0, done: 0, es: 0, as: 0, et: 0, at: 0, pe: 0 };
@@ -802,14 +1279,27 @@
     } else if (v.step) {
       var sb = el("button", "tog step-pick", "·"); sb.type = "button";
       sb.setAttribute("aria-label", "Show details of " + label);
-      sb.addEventListener("click", function () { pickStep(v.step); });
+      sb.addEventListener("click", function () { pickStep(v.step, sb); });
       td.appendChild(sb);
     }
-    td.appendChild(el("span", "lbl", label));
+    if (v.step) { // 4.4 S008: the step id, its row label and its state badge open the Step dialog
+      var lb = el("button", "linkish lbl step-open", label); lb.type = "button";
+      lb.setAttribute("data-step-key", v.step.key); lb.setAttribute("aria-haspopup", "dialog");
+      lb.setAttribute("aria-label", "Open step " + label + (sub ? " — " + sub : ""));
+      lb.addEventListener("click", function () { pickStep(v.step, lb); });
+      td.appendChild(lb);
+    } else td.appendChild(el("span", "lbl", label));
     if (sub) td.appendChild(el("span", "muted small sub", sub));
     tr.appendChild(td);
     function col(k, cls, text, title) { return colOn(k) ? cell(tr, cls + " c-" + k, text, title) : null; }
-    col("state", "state " + (v.stateCls || ""), v.state || "");
+    var stc = col("state", "state " + (v.stateCls || ""), v.state || "");
+    if (stc && v.step && v.state) {
+      clear(stc);
+      var sbg = el("button", "linkish state-open " + (v.stateCls || ""), v.state); sbg.type = "button";
+      sbg.setAttribute("aria-haspopup", "dialog"); sbg.setAttribute("aria-label", "Open step " + label + " (" + v.state + ")");
+      sbg.addEventListener("click", function () { pickStep(v.step, sbg); });
+      stc.appendChild(sbg);
+    }
     var pcc = col("pct", "num pct", v.pc === undefined ? "" : pctFloor(v.pc),
       "completion by time: finished work ÷ the time of every step below, each step counted at max(expected, actual)");
     if (pcc && v.pcLive && TK.pct) TK.pct.cells.push({ node: pcc, w: v.pcLive.w, d: v.pcLive.d });
@@ -831,12 +1321,12 @@
     tbody.appendChild(tr);
     return tr;
   }
-  function pickStep(sp) {
-    T.sel = sp.key;
+  function pickStep(sp, opener) { // opens the Step dialog (OWNER-UX § 6j); inside another dialog it stacks (← Back)
+    T.sel = sp.key; STEP.opener = opener || null;
     document.dispatchEvent(new CustomEvent("loopweb:step", { detail: sp }));
     renderTree();
   }
-  function buildFilters(root) {
+  function buildFilters(root) { // OWNER-UX § 6j: text, state, model · effort, topic, only my attention
     var t = S.tree, rungs = {}, phases = {};
     t.programs.forEach(function (p) {
       (p.phases || []).forEach(function (ph) {
@@ -846,46 +1336,22 @@
         });
       });
     });
-    var bar = el("div", "filters");
-    function sel(label, key, opts, text) {
-      var l = el("label", "field"); l.appendChild(el("span", "field-label", label));
-      var s = el("select"); s.setAttribute("aria-label", label + " filter");
-      var o0 = el("option", null, "all"); o0.value = ""; s.appendChild(o0);
-      opts.forEach(function (v) { var o = el("option", null, text ? text(v) : v); o.value = v; s.appendChild(o); });
-      s.value = opts.indexOf(T.f[key]) >= 0 ? T.f[key] : "";
-      T.f[key] = s.value;
-      s.addEventListener("change", function () { T.f[key] = s.value; T.limit = 400; renderTree(); });
-      l.appendChild(s); bar.appendChild(l);
-    }
-    sel("State", "state", ["done", "running", "pending", "deferred"]);
-    sel("Model · effort", "rung", Object.keys(rungs).sort(), rungText);
-    sel("Topic", "phase", Object.keys(phases).sort());
-    var ql = el("label", "field"); ql.appendChild(el("span", "field-label", "Search"));
-    var q = el("input"); q.type = "search"; q.placeholder = "step id, name, phase"; q.value = T.f.q;
-    q.setAttribute("aria-label", "Search steps");
-    var qt = null;
-    q.addEventListener("input", function () {
-      clearTimeout(qt);
-      qt = setTimeout(function () {
-        T.f.q = q.value.trim().toLowerCase(); T.limit = 400; renderTree();
-        var n = $("tree-q"); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); }
-      }, 250);
-    });
-    q.id = "tree-q";
-    ql.appendChild(q); bar.appendChild(ql);
-    if (filtersOn()) {
-      var cb = el("button", "chip", "clear filters"); cb.type = "button";
-      cb.addEventListener("click", function () { T.f = { state: "", rung: "", phase: "", q: "" }; renderTree(); });
-      bar.appendChild(cb);
-    }
-    root.appendChild(bar);
+    var LF = window.LoopFilters, pair = function (v) { return [v, v]; };
+    return fltBar(root, "tree", [
+      ["tq", "Search", "Shows steps whose id or title (or phase or topic name) contains this text; their phase and topic stay visible", "text", "step id, name, phase"],
+      ["tstate", "State", "Shows only steps in this state; running includes a step that is finishing, blocked and parked come from the problems list", "select", LF.TREE_STATES.map(pair)],
+      ["trung", "Model · effort", "Shows only steps tagged with, or finished on, this model and effort", "select", Object.keys(rungs).sort().map(function (r) { return [r, rungText(r)]; })],
+      ["ttopic", "Topic", "Shows only the steps of this topic", "select", Object.keys(phases).sort().map(pair)],
+      ["tattn", "only my attention", "Shows only steps that need you: waiting, blocked, parked, deferred, stuck, at a gate or with an environment fault", "check"]
+    ], function () { T.limit = 400; renderTree(); });
   }
   function renderTree() {
-    var root = $("tree"); clear(root); TK.trees = []; TK.pct = null;
+    var ae = document.activeElement, fx = ae && /^flt-tree-/.test(ae.id || "") ? { id: ae.id, at: ae.selectionStart } : null; // a live re-render keeps the filter's focus
+    var root = hostEl("tree"); clear(root); TK.trees = []; TK.pct = null;
     root.classList.add("g-programs");
     var t = S.tree;
     depsTop();
-    if (!t || !Array.isArray(t.programs)) { var fz = $("finished"); if (fz) clear(fz); return; }
+    if (!t || !Array.isArray(t.programs)) return;
     if (!T.opened) { // first tree of this platform: open the running program
       T.opened = true;
       t.programs.forEach(function (p) { if (p.state === "active") T.open[p.key] = true; });
@@ -904,8 +1370,15 @@
       all.appendChild(b);
     });
     colsMenu(all);
+    var fb = el("button", "chip fin-open g-steps", "Finished steps (" + finishedCount(t) + ")"); fb.type = "button";
+    fb.id = "fin-open"; fb.setAttribute("aria-haspopup", "dialog");
+    fb.title = "Every finished step of every phase, sortable (opens a dialog)";
+    fb.addEventListener("click", function () { openFinished(); });
+    all.appendChild(fb);
     head.appendChild(all); root.appendChild(head);
-    buildFilters(root);
+    T.marks = treeMarks();
+    var fcount = buildFilters(root), nAll = 0, nShown = 0;
+    if (fx && $(fx.id)) { var fn = $(fx.id); fn.focus(); try { if (fx.at !== null && fx.at !== undefined) fn.setSelectionRange(fx.at, fx.at); } catch (e) { /* not text */ } }
 
     var wrap = el("div", "tablewrap"), table = el("table", "tree"), thead = el("thead"), hr = el("tr");
     var nth = el("th", "", "Name"); nth.scope = "col"; hr.appendChild(nth);
@@ -943,7 +1416,9 @@
       // collect matching steps per phase only when filtering (cheap otherwise)
       var phs = (p.phases || []).map(function (ph) {
         var rows = (ph.steps || []).map(function (r) { return stepObj(p, r); }).map(function (o) { o.key = p.key + "/" + o.id; return o; });
-        return { ph: ph, rows: fon ? rows.filter(function (o) { return stepMatches(o, ph, p); }) : rows };
+        var keep = fon ? rows.filter(function (o) { return stepMatches(o, ph, p); }) : rows;
+        nAll += rows.length; nShown += keep.length;
+        return { ph: ph, rows: keep };
       });
       if (fon && !phs.some(function (x) { return x.rows.length; })) return;
       var pOpen = !!T.open[p.key] || fon;
@@ -1005,12 +1480,14 @@
       });
     });
     wrap.appendChild(table); root.appendChild(wrap);
+    if (!fon) { nAll = 0; t.programs.forEach(function (p) { (p.phases || []).forEach(function (ph) { nAll += (ph.steps || []).length; }); }); nShown = nAll; }
+    fcount.textContent = window.LoopFilters.countText(nShown, nAll) + " steps";
+    if (fon && !nShown) root.insertBefore(el("p", "muted", "No step matches the filters."), wrap);
     if (cut) {
       var more = el("button", "linkish", cut + " more rows not shown: show " + Math.min(cut, 400) + " more"); more.type = "button";
       more.addEventListener("click", function () { T.limit += 400; renderTree(); });
       root.appendChild(more);
     }
-    renderFinished();
   }
 
   // ---------- finished steps across all programs (PLAN § 8.5) ----------
@@ -1018,11 +1495,32 @@
   (function () {
     try { var v = JSON.parse(load(LS_FINSORT) || "null"); if (v && v.sort) { FIN.sort = v.sort; FIN.dir = v.dir === 1 ? 1 : -1; } } catch (e) { /* ignore */ }
   })();
-  function renderFinished() {
-    var root = section("finished", "Finished steps", $("details")); clear(root);
-    root.classList.add("g-steps");
+  function finishedCount(t) {
+    var iSt = fi("state"), n = 0;
+    ((t && t.programs) || []).forEach(function (p) {
+      (p.phases || []).forEach(function (ph) { (ph.steps || []).forEach(function (r) { if (r[iSt] === "done" && stepObj(p, r).state !== "finishing") n++; }); });
+    });
+    return n;
+  }
+  function openFinished() { // the Finished steps dialog (OWNER-UX § 6j): from the tree header and the Phase/Build dialogs
+    var o = finishedSpec(); if (o) window.LoopCardDialog.open(o);
+  }
+  function finishedSpec() {
+    var D = window.LoopCardDialog; if (!D) return null;
+    return { key: "finished", dlg: function () { return fltDlg("finished", { dlg: "finished" }); },
+      title: function () { return D.title("Finished steps", { project: cdlProject() }); },
+      stamp: cdlStamp,
+      render: function (body) { cdlLiveReset(); renderFinished(body); },
+      refocus: function () { return $("fin-open"); } };
+  }
+  function renderFinished(root) {
+    if (!root) {
+      if (window.LoopCardDialog && window.LoopCardDialog.key() === "finished") window.LoopCardDialog.refresh();
+      if (window.LoopPanel) window.LoopPanel.refresh("finished");
+      return;
+    }
     var t = S.tree;
-    if (!t || !Array.isArray(t.programs)) return;
+    if (!t || !Array.isArray(t.programs)) { note(root, "Loading…"); return; }
     var iSt = fi("state"), rows = [];
     t.programs.forEach(function (p) {
       (p.phases || []).forEach(function (ph) {
@@ -1034,8 +1532,31 @@
         });
       });
     });
-    root.appendChild(el("h2", "panel-title", "Finished steps (" + rows.length + ", all phases)"));
     if (!rows.length) { root.appendChild(el("p", "muted", "No finished step yet.")); return; }
+    // OWNER-UX § 6j filters (filters.js finMatch): phase, topic, model · effort, outcome, ended, duration, pace, tokens, text
+    var LF = window.LoopFilters, ff = fltGet("finished"), opt = function (k, txt) {
+      var m = {}; rows.forEach(function (o) { var v = k(o); if (v) m[v] = 1; });
+      return Object.keys(m).sort().map(function (v) { return [v, txt ? txt(v) : v]; });
+    };
+    var zone = " (times in the zone chosen in the top bar)";
+    var fcount = fltBar(root, "finished", [
+      ["q", "Search", "Shows steps whose id or title contains this text", "text", "step id or title"],
+      ["phase", "Phase", "Shows only the steps of this phase (program)", "select", opt(function (o) { return o.prog; })],
+      ["topic", "Topic", "Shows only the steps of this topic", "select", opt(function (o) { return o.phase; })],
+      ["rung", "Model · effort", "Shows only steps tagged with, or finished on, this model and effort", "select", opt(function (o) { return o.final_rung || o.rung; }, rungText)],
+      ["outcome", "Outcome", "Done first try, retried (more than one attempt) or escalated (finished on a stronger model or effort than tagged)", "select", LF.OUTCOMES],
+      ["from", "Ended from", "Shows steps that ended at or after this time" + zone, "date"],
+      ["to", "Ended to", "Shows steps that ended at or before this time" + zone, "date"],
+      ["dmin", "Min minutes", "Shows steps that took at least this many minutes", "text", "e.g. 5"],
+      ["dmax", "Max minutes", "Shows steps that took at most this many minutes", "text", "e.g. 30"],
+      ["pace", "Pace", "Faster: took no longer than expected; slower: took longer than expected", "select", [["faster", "faster than expected"], ["slower", "slower than expected"]]],
+      ["tmin", "Min tokens", "Shows steps that used at least this many tokens (250k, 1.5M)", "text", "e.g. 250k"],
+      ["tmax", "Max tokens", "Shows steps that used at most this many tokens (250k, 1.5M)", "text", "e.g. 3M"]
+    ], function () { FIN.limit = 200; renderFinished(); });
+    var all = rows.length;
+    rows = rows.filter(function (o) { return LF.finMatch(o, ff, S.tz); });
+    fcount.textContent = LF.countText(rows.length, all) + " finished steps, all phases";
+    if (!rows.length) { root.appendChild(el("p", "muted", "No finished step matches the filters.")); return; }
     var key = { ended: "ended", duration: "secs", pace: "pace", tokens: "tokens" }[FIN.sort] || "ended";
     rows.sort(function (a, b) {
       var x = a[key], y = b[key];
@@ -1064,6 +1585,7 @@
       var r = el("tr", T.sel === o.pkey + "/" + o.id ? "sel" : "");
       var td = el("td", "name"), b = el("button", "linkish", o.id); b.type = "button";
       b.title = o.name || "";
+      b.setAttribute("aria-haspopup", "dialog");
       b.addEventListener("click", function () { pickStep({ key: o.pkey + "/" + o.id, program: o.prog, program_key: o.pkey, step: o.id, state: "done" }); });
       td.appendChild(b); td.appendChild(el("span", "muted small sub", o.name || "")); r.appendChild(td);
       cell(r, "", o.prog, o.phase || "");
@@ -1085,7 +1607,7 @@
   document.addEventListener("loopweb:tree", function () { renderTree(); });
 
   // ---------- details panels: every status.py figure + dashboard tokens panel (PLAN § 8) ----------
-  var DET = { open: { done: true, current: true, remaining: true } };
+  var DET = { allDone: true }; // the dialog shows every done step (the tile's body is hidden on the page)
   function money(c) { return num(c) ? "$" + c.toFixed(2) : "n/a"; }
   function ratioX(r) { return num(r) ? r.toFixed(2) + "×" : "–"; }
   function rungsText(list) { return Array.isArray(list) && list.length ? list.map(rungText).join(" → ") : "–"; }
@@ -1096,11 +1618,28 @@
     if (t.build && s.build) { d.build = {}; for (k in t.build) d.build[k] = t.build[k]; for (k in s.build) d.build[k] = s.build[k]; }
     return d;
   }
+  // 4.4 S008 (OWNER-UX § 6j): each Details panel is a compact summary tile that opens its card dialog; the full
+  // tables are built into the tile's hidden body, which the dialog shows (cdlClone / cdlPanel).
   function panel(root, id, title, cls) {
-    var det = el("details", "det " + (cls || "")); det.open = !!DET.open[id];
-    det.addEventListener("toggle", function () { DET.open[id] = det.open; });
-    det.appendChild(el("summary", "det-title", title));
-    root.appendChild(det); return det;
+    var tiles = root.querySelector(".det-tiles");
+    if (!tiles) { tiles = el("div", "det-tiles"); root.appendChild(tiles); }
+    var tile = el("div", "card det-tile " + (cls || ""));
+    tile.appendChild(el("div", "card-title", title));
+    tile.appendChild(el("div", "card-line det-tile-sum", ""));
+    var body = el("div", "det-body"); body.hidden = true; tile.appendChild(body);
+    cdlCard(tile, "det-" + id, title);
+    tiles.appendChild(tile); return body;
+  }
+  function detSummaries(root) { // the tile's one line: the first figure of its first table, else its first note
+    Array.prototype.forEach.call(root.querySelectorAll(".det-tile"), function (t) {
+      var sum = t.querySelector(".det-tile-sum"), b = t.querySelector(".det-body"), txt = "";
+      var r = b && b.querySelector("tbody tr");
+      if (r) {
+        var c = Array.prototype.map.call(r.children, function (x) { return (x.textContent || "").trim(); }).filter(Boolean);
+        txt = b.querySelector("thead th") && b.querySelector("thead th").textContent === "Figure" ? c.join(": ") : c.join(" · ");
+      } else { var n = b && b.querySelector("p"); txt = n ? (n.textContent || "").trim() : ""; }
+      sum.textContent = txt || "–"; sum.title = txt;
+    });
   }
   function grid(parent, heads, rows, colCls) { // heads: labels; rows: arrays of text; colCls: per-column class
     var wrap = el("div", "tablewrap"), table = el("table", "fin det-table"), thead = el("thead"), tr = el("tr");
@@ -1139,19 +1678,52 @@
     if (title) box.appendChild(el("p", "det-chart-title", title));
     card.body.appendChild(box); return box;
   }
-  function detCard(p, id, title, sub, make) { // make(card, LC) → chart handle(s), or a string = empty reason
-    var LC = window.LoopCharts, tw = el("div", "det-numbers");
-    while (p.children.length > 1) tw.appendChild(p.children[1]); // everything after the summary
-    p.appendChild(tw);
-    if (!LC) return;
-    var card = LC.chartCard(p, { id: id, title: title, subtitle: sub, name: title, table: tw });
-    p.insertBefore(card.el, tw); DETC.cards.push(card);
+  // 4.4 S001 (OWNER-UX § 3): a panel's chart is drawn in its group of the Charts panel (slot "det-<id>");
+  // the panel keeps its text and tables and links to the chart ("See chart ↑").
+  function detCard(p, id, title, sub, make, ex) { // make(card, LC) → chart handle(s), or a string = empty reason
+    var LC = window.LoopCharts, cg = cgMount(), slot = cg && cg.slots["det-" + id];
+    if (!LC || !slot) return;
+    var card = LC.chartCard(slot, { id: id, title: title, subtitle: sub, name: title });
+    DETC.cards.push(card);
+    if (ex) exAttach(card, "det-" + id, ex.data, ex.view);
+    card.el.classList.add("det-card");
     card.body.classList.add("det-charts");
+    seeChart(p, card.el, title, LC.chartSlotChip("det-" + id));
     try {
       var r = make(card, LC);
       if (typeof r === "string") card.empty(r);
       else (Array.isArray(r) ? r : [r]).forEach(function (h) { if (h) DETC.charts.push(h); });
     } catch (e) { card.error(e.message); }
+  }
+  // 4.4 S003 (OWNER-UX § 4): each chart's caption, "How to read" and "Right now" (explain.js, keyed by its slot).
+  // ex = {data() → what the chart shows, view: {scope, zoom, ...} or a function returning it}; the rest of the view
+  // (project, zone, clock, chips that are off, now) is read here at render time, the level from the View menu.
+  function exView(o) {
+    var p = (S.platforms || []).filter(function (x) { return x.id === S.pid; })[0], LV = window.LoopView;
+    var v = { project: p ? p.name : S.pid || "", scope: { level: "build" }, zoom: null, series: null, tz: S.tz,
+      clock: LV && LV.clock ? LV.clock() : "24", hidden: CHIPS.filter(function (k) { return !chipOn[k]; }), now: now() };
+    Object.keys(o || {}).forEach(function (k) { v[k] = o[k]; });
+    return v;
+  }
+  function exAttach(card, slot, data, view) {
+    var LE = window.LoopExplain;
+    if (!LE || !card || !data) return null;
+    return LE.attach(card, slot, function () { return { view: exView(typeof view === "function" ? view() : view), data: data() }; });
+  }
+  function exPhase() { // the scope of the charts about the running phase
+    var run = S.tree && S.tree.aggregates && S.tree.aggregates.running;
+    return run && run.slug ? { scope: { level: "phase", name: run.slug } } : null;
+  }
+  function seeChart(p, target, title, chip) { // the link from a Details panel to its chart in the Charts panel
+    var b = el("button", "linkish see-chart" + (chip ? " g-" + chip : ""), "See chart ↑"); b.type = "button";
+    b.setAttribute("aria-label", "See the " + title + " chart in the Charts panel");
+    b.addEventListener("click", function () {
+      if (target.scrollIntoView) target.scrollIntoView({ block: "start" });
+      if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+      if (target.focus) target.focus({ preventScroll: true });
+    });
+    p.insertBefore(b, p.children[1] || null); // right after the summary
+    return b;
   }
   function detSer() { return (S.tree && S.tree.aggregates && S.tree.aggregates.series) || {}; }
   function detPickKey(key) { // step_scatter key "<program key>/<step id>" → the step's details
@@ -1178,7 +1750,7 @@
         }, { xTitle: "Minutes", yTitle: "Steps", label: "Histogram of done step durations in minutes, " + ladder.length + " rungs" }));
       }
       return out;
-    });
+    }, { data: function () { return { points: detSer().step_scatter || [] }; } });
   }
   function chartsRungs(p, rungs) { // chart 14: time, tokens and cost per rung, each on its own small axis
     detCard(p, "rungs", "Done by model · effort", "Time, tokens and cost-equivalent per rung", function (card, LC) {
@@ -1190,7 +1762,7 @@
           horizontal: true, series: [{ key: m[1], name: m[0], slot: i + 1 }], fmt: m[2], fmtTick: m[2],
           label: m[0] + " per model · effort, " + keys.length + " rungs" });
       });
-    });
+    }, { data: function () { return { rows: Object.keys(rungs || {}).map(function (k) { var g = rungs[k] || {}; return { rung: k, attempts: g.attempts, secs: g.secs, tokens: g.tokens, cost: g.cost }; }) }; } });
   }
   function curSecs(c, t) { return (c.prior_secs || 0) + Math.max(0, t - c.started); } // prior attempts count
   function curItems(c, t) { // chart 15: elapsed vs expected time, tokens so far vs expected; ranges 100 % and 150 %
@@ -1209,7 +1781,9 @@
       var h = LC.bullet(card.body, curItems(c, now()), { label: "Current step " + c.id + ": actual time and tokens so far against expected" });
       if (num(c.started)) TK.bul = { chart: h, c: c };
       return h;
-    });
+    }, { data: function () {
+      return c ? { id: c.id, secs: num(c.started) ? curSecs(c, now()) : c.elapsed, est_secs: c.est_secs, tokens: c.tokens_so_far, est_tokens: c.est_tokens } : { wait: d.wait };
+    } });
   }
   function chartsRemaining(p, d, r) { // charts 16 + 17: remaining work per rung, projected-finish timeline
     detCard(p, "remaining", "Remaining work", "Expected work left per rung, and when each phase finishes at the build's pace", function (card, LC) {
@@ -1226,7 +1800,11 @@
       if (tl) out.push(LC.gantt(detBox(card, "Projected finish per phase"), tl, { tz: S.tz, laneWidth: 150,
         label: "Projected finish of " + tl.lanes.length + " phases laid end to end from now at pace " + ratioX(tl.pace) }));
       return out.length ? out : "No remaining work with expected times.";
-    });
+    }, { data: function () {
+      var b = d.build || {};
+      return { steps: r.steps || 0, expected_secs: r.expected_secs, expected_tokens: r.expected_tokens,
+        pace: num(b.pace) && b.pace > 0 ? b.pace : d.pace, finish: d.archived ? null : num(d.eta_wall) ? d.eta_wall : d.eta_busy };
+    } });
   }
   function finishTimeline(d, r, b) { // phases left, end to end from now: expected time left ÷ build pace
     var t = now(), pace = num(b.pace) && b.pace > 0 ? b.pace : num(d.pace) && d.pace > 0 ? d.pace : 1, MAX = 16;
@@ -1283,7 +1861,9 @@
           markName: "expected", label: "Mean and median actual step time " + g[0].toLowerCase() + ", " + list.length + " rows; " + over + " with a mean over expected" }));
       });
       return out.length ? out : "No timed steps yet.";
-    });
+    }, { view: exPhase(), data: function () {
+      return { phase: run && run.slug, rows: ((run && run.per_phase) || []).map(function (a) { return { name: a.name || a.key, mean_secs: a.mean_secs, mean_est_secs: a.mean_est_secs }; }) };
+    } });
   }
   function chartsQuality(p, q) { // chart 18: retry rate and defects per 10 done steps, per rung
     detCard(p, "quality", "Quality per model · effort", "Retry rate and review defects per 10 done steps, by rung", function (card, LC) {
@@ -1299,7 +1879,19 @@
           horizontal: true, series: [{ key: "critical", name: "Critical /10", slot: 4 }, { key: "important", name: "Important /10", slot: 3 }], fmt: f1, fmtTick: f1,
           label: "Critical and important defects per 10 done steps, per model · effort, " + rows.length + " rungs" })
       ];
-    });
+    }, { data: function () { return { rows: (q && q.rows) || [] }; } });
+  }
+  function chartsVerify(p, ds) { // new (OWNER-UX § 3): runner verification per rung; drawn only when marks exist
+    var LC = window.LoopCharts, rows = LC ? LC.verifyByRung(ds) : [];
+    if (!rows.length) return;
+    detCard(p, "verify", "Verify results", "Runner verification of each attempt per model · effort: passed, reopened (failed or error), unchecked", function (card, LC) {
+      card.ready();
+      return LC.bar(detBox(card, null), rows.map(function (x) { return { key: x.rung, label: rungText(x.rung), values: [x.passed, x.reopened, x.unchecked] }; }), {
+        horizontal: true, stacked: true, fmt: function (v) { return num(v) ? String(v) : "–"; },
+        series: [{ key: "passed", name: "passed", slot: 1 }, { key: "reopened", name: "reopened", slot: 4 }, { key: "unchecked", name: "unchecked", slot: 6 }],
+        label: "Runner verification results per model · effort: " + rows.map(function (x) {
+          return rungText(x.rung) + " " + x.passed + " passed, " + x.reopened + " reopened, " + x.unchecked + " unchecked"; }).join("; ") });
+    }, { data: function () { return { rows: rows }; } });
   }
   function chartsTrial(p, tr) { // chart 19: one small bar chart per metric, one bar per arm
     detCard(p, "trial", "Trial arms", "Each metric compared across the trial arms; lower is better for all four", function (card, LC) {
@@ -1312,7 +1904,7 @@
         return LC.bar(detBox(card, m[0]), rows.map(function (x) { return { key: String(x.arm), label: String(x.arm), values: [x[m[1]]] }; }), {
           horizontal: true, series: [{ key: m[1], name: m[0], slot: i + 1 }], fmt: m[2], fmtTick: m[2], label: m[0] + " per trial arm, " + rows.length + " arms" });
       });
-    });
+    }, { data: function () { return { rows: (tr && tr.rows) || [] }; } });
   }
   function chartsTokens(p, d, t) { // charts 21–23: plan-usage gauges, cumulative tokens vs expected, burn rate
     detCard(p, "tokens", "Tokens", "Plan usage, tokens against their tags, and the burn rate", function (card, LC) {
@@ -1348,11 +1940,15 @@
         if (t) detNote(tb, tok(t.last_hour) + "/h last hour · " + tok(t.day_rate) + "/h 24-hour average" + (c ? " · running step " + tok(live) + " so far" : ""));
       }
       return out;
-    });
+    }, { data: function () { return { plan: d.plan || {}, cum: detSer().tokens_cumulative || [], last_hour: t && t.last_hour, day_rate: t && t.day_rate }; } });
   }
 
   function renderDetails() {
-    var root = $("details"); if (!root) return;
+    var root = hostEl("details"); // stays parked: each Details card is its own section (4.4 S012)
+    var fk = cdlFocusKey(root);
+    try { renderDetailsBody(root); } finally { cdlRefocus(fk); syncSections(); }
+  }
+  function renderDetailsBody(root) {
     var d = merged();
     detDestroy(); clear(root); TK.det = null;
     if (!S.snap || !d.program) return;
@@ -1540,6 +2136,7 @@
     } else note(p, "No finished steps yet.");
     note(p, "Defects not attributed: " + (q.defects_unattributed || 0) + " (unknown or unfinished steps) · follow-ups inserted by reviews: " + (q.followups_by_reviews || 0));
     chartsQuality(p, q);
+    chartsVerify(p, d.done_steps);
 
     // Trial
     var tr = d.trial || {};
@@ -1552,6 +2149,8 @@
     chartsTrial(p, tr);
 
     note(root, "Expected values from: " + ((d.estimate_sources || []).join(", ") || "n/a") + ". Times in " + tzLabel(S.tz) + ". Figures as of " + at(d.generated) + ".");
+    detSummaries(root);
+    cdlRefresh();
   }
   document.addEventListener("loopweb:tree", function () { renderDetails(); });
 
@@ -1564,9 +2163,10 @@
     OV.items = [];
   }
   function ovNote(card, text) { if (text) card.body.appendChild(el("p", "ov-note", text)); }
-  function ovCard(grid, id, title, sub, make) { // make(card, LC) → chart handle, or a string = empty reason
+  function ovCard(grid, id, title, sub, make, ex) { // make(card, LC) → chart handle, or a string = empty reason; ex: see exAttach
     var LC = window.LoopCharts, card = LC.chartCard(grid, { id: "ov-" + id, title: title, subtitle: sub, name: title }), it = { card: card, chart: null };
     OV.items.push(it);
+    if (ex) exAttach(card, "ov-" + id, ex.data, ex.view);
     try {
       var r = make(card, LC);
       if (typeof r === "string") card.empty(r); else it.chart = r || null;
@@ -1592,7 +2192,10 @@
       ovNote(card, "done so far (" + (done.length ? done[done.length - 1][1] : 0) + " of " + total + ") · " +
         (proj.length ? "dashed: projection, finish " + at(proj[1][0]) : "no steps left"));
       return h;
-    });
+    }, { data: function () {
+      var done = ser.steps_done || [], proj = ser.projection || [], last = done.length ? done[done.length - 1][1] : 0;
+      return { total: proj.length ? proj[1][1] : last, done: last, finish: proj.length ? proj[1][0] : null };
+    } });
   }
 
   function chartBurnup(grid) { // chart 7: steps done and expected time done, % of the build's scope as of now
@@ -1614,7 +2217,16 @@
         yTitle: "% of the build", xTitle: ovTimeTitle(), waits: b.steps && b.steps.waits, now: b.steps && b.steps.now });
       ovNote(card, "scope: " + list[0].total + " steps written so far (100 %) · dashed ends: projections");
       return h;
-    });
+    }, { data: function () {
+      var b = OV.burn, o = {};
+      if (!b || b.pid !== S.pid || b.error) return o;
+      ["steps", "time"].forEach(function (u) {
+        var s = (b[u] && b[u].series || [])[0], p = s && s.points || [];
+        if (p.length) o[u] = p[p.length - 1][1];
+        if (s && u === "steps") o.total = s.total;
+      });
+      return o;
+    } });
   }
   function ovBurnLoad() { // two /api/series answers (units steps and time); refetched once per tree version
     var pid = S.pid, ver = S.treeEtag;
@@ -1658,7 +2270,7 @@
       return LC.bar(card.body, shown, { horizontal: true, stacked: true, labels: false, fmt: function (v) { return num(v) ? String(Math.round(v)) : "–"; },
         series: [{ key: "done", name: "done", slot: 1 }, { key: "left", name: "left", slot: 2 }, { key: "deferred", name: "deferred", slot: "other" }],
         xTitle: "Steps", label: "Phase completion: " + rows.length + " phases; " + rows.filter(function (p) { return !p.left && !p.deferred; }).length + " complete" });
-    });
+    }, { data: function () { return { rows: ser.phase_completion || [] }; } });
   }
 
   function chartTokensHour(grid, ser) { // 3.6 chart 3: 48 hourly bars
@@ -1673,7 +2285,7 @@
         label: "Tokens per hour: " + tok(sum) + " tokens in 48 h, peak " + tok(max) + " per hour" });
       ovNote(card, tok(sum) + " tokens in 48 h, peak " + tok(max) + " per hour");
       return h;
-    });
+    }, { data: function () { return { rows: ser.tokens_per_hour || [] }; } });
   }
 
   function chartPaceTime(grid, ser) { // chart 9: rolling pace with the 1× reference
@@ -1687,7 +2299,7 @@
         { key: "ref", name: "1× expected", slot: "other", dash: "4 3", points: [[t0, 1], [t1, 1]] }
       ], { label: "Pace over time: now " + last.toFixed(2) + "× — " + paceWord(last), tz: S.tz, yMin: 0, fmtY: function (v) { return num(v) ? v.toFixed(2) + "×" : "–"; },
         yTitle: "Pace", xTitle: ovTimeTitle(), markers: pts.length <= 120 });
-    });
+    }, { data: function () { return { points: ser.pace_rolling || [] }; } });
   }
 
   function chartPace(grid, ser) { // 3.6 chart 4: bars per program in build order, capped at 4×, 1× reference
@@ -1704,7 +2316,7 @@
         label: "Pace per phase: " + fast + " faster or on pace, " + (rows.length - fast) + " slower" });
       ovNote(card, "green: faster or on pace (" + fast + ") · amber: slower (" + (rows.length - fast) + ")");
       return h;
-    });
+    }, { data: function () { return { rows: ser.pace_per_program || [] }; } });
   }
 
   function chartMix(grid, ser) { // 3.6 chart 5: two 100 % stacked lanes (Steps, Tokens), one segment per rung
@@ -1717,7 +2329,7 @@
         { key: "tokens", label: "Tokens", values: rows.map(function (r) { return r.tokens || 0; }) }
       ], { stacked: true, normalize: true, horizontal: true, label: "Model and effort mix of " + rows.length + " rungs",
         series: rows.map(function (r, i) { return { key: r.rung, name: rungText(r.rung), slot: ovSlot(i) }; }) });
-    });
+    }, { data: function () { return { rows: ser.model_mix || [] }; } });
   }
 
   function chartMixTime(grid, ser) { // chart 10: tokens per hour stacked by rung, 48 h
@@ -1730,7 +2342,7 @@
         return { key: r, name: rungText(r), slot: LC.rungSlot(r), points: hours.map(function (t, i) { return [t, m.rungs[r][i] || 0]; }) };
       }), { stacked: true, label: "Tokens per hour by model · effort: " + tok(sum) + " tokens in 48 h over " + rungs.length + " rungs",
         tz: S.tz, yMin: 0, fmtY: tok, yTitle: "Tokens per hour", xTitle: ovTimeTitle() });
-    });
+    }, { data: function () { var m = ser.mix_hourly || {}; return { hours: m.hours || [], rungs: m.rungs || {} }; } });
   }
 
   function chartCost(grid, ser) { // chart 11: cost-equivalent by rung, donut
@@ -1742,7 +2354,7 @@
       return LC.donut(card.body, rows.map(function (r) {
         return { key: r.rung, name: rungText(r.rung) + " (" + r.steps + " steps)", value: r.cost, slot: LC.rungSlot(r.rung) };
       }), { fmt: LC.fmtCost, centerLabel: "cost-eq.", label: "Cost by model · effort: " + LC.fmtCost(total) + " over " + rows.length + " rungs" });
-    });
+    }, { data: function () { return { rows: ser.cost_by_rung || [] }; } });
   }
 
   function chartPhases(grid, ser) { // 3.6 chart 6: grouped expected / actual minutes per ## section of the running program
@@ -1758,7 +2370,7 @@
       }), { series: [{ key: "expected", name: "expected", slot: 1 }, { key: "actual", name: "actual", slot: 2 }], labels: false, fmt: fm,
         yTitle: "Minutes", xTitle: "Topic", label: "Expected versus actual time per topic: " + rows.map(function (p) {
           return (p.name || p.key) + " expected " + span(p.expected_secs) + ", actual " + span(p.actual_secs) + " over " + p.n + " steps"; }).join("; ") });
-    });
+    }, { view: exPhase(), data: function () { return { rows: ser.phase_expected_actual || [], phase: run && run.slug }; } });
   }
 
   // § 8.2 grid order: 2 · 7 · 8 · 3 · 9 · 4 · 5 · 10 · 11 · 6
@@ -1953,7 +2565,20 @@
     });
     return "Progress line graph, " + lv + " level, " + u + ". " + (named.length ? named.slice(0, 8).join("; ") + (named.length > 8 ? "; and " + (named.length - 8) + " more" : "") : "No series.");
   }
-  function pgDraw(rebuild) { // rebuild: new chart (view changed); else update in place, keeping the zoom
+  function pgDraw(rebuild) { pgDraw0(rebuild); if (G.ex) G.ex.update(); } // the explanation follows every redraw
+  function pgExData() { // explain.js "pg": the series on screen, their last value and projected finish
+    var list = G.data ? pgList() : [];
+    return { fmt: pgFmt, series: list.filter(function (s) { return s.key !== "__others"; }).map(function (s) {
+      var p = s.points || [];
+      return { name: s.name, last: p.length ? p[p.length - 1][1] : null, finish: s.projection && s.projection.to ? s.projection.to[0] : null };
+    }) };
+  }
+  function pgExView() { // Projects = all projects; Phases = the build; Topics of a phase; Steps of a topic
+    if (G.level === "project") return { project: "", scope: { level: "project" }, zoom: G.zoom };
+    var named = G.key && G.key !== "build" && (G.level === "topic" || G.level === "step");
+    return { scope: named ? { level: G.level === "topic" ? "phase" : "topic", name: G.keyName || G.key } : { level: "build" }, zoom: G.zoom };
+  }
+  function pgDraw0(rebuild) { // rebuild: new chart (view changed); else update in place, keeping the zoom
     var LC = window.LoopCharts;
     if (!G.card || !LC) return;
     var d = G.data, list = d ? pgList() : [], sig = [S.pid, G.level, G.key, G.unit, G.range, S.tz].join("|");
@@ -1984,6 +2609,7 @@
       onClick: pgClick,
       onZoom: function (z) {
         G.zoom = z.zoomed ? [z.from, z.to] : null;
+        if (G.ex) G.ex.update();
         if (z.exact || !z.zoomed) pgLoad(false, z.zoomed ? z.from : null, z.zoomed ? z.to : null);
       },
     });
@@ -2158,14 +2784,15 @@
     }
     if (focus) { var s = G.ctl.querySelector("input[type=search]"); if (s) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); } }
   }
-  function pgMount(root) { // the persistent host; built once, kept across renderCharts()
+  function pgMount(root) { // the persistent host in the Progress group's "pg" slot; built once, kept across renderCharts()
     if (G.host && G.host.parentNode === root) return G.host;
     var LC = window.LoopCharts;
     G.host = el("div", "pg"); G.ctl = el("div", "pg-ctl");
-    root.insertBefore(G.host, root.firstChild ? root.firstChild.nextSibling : null);
+    root.appendChild(G.host);
     if (!LC) { G.host.appendChild(el("p", "chart-empty", "Chart module missing.")); return G.host; }
     G.card = LC.chartCard(G.host, { id: "progress", title: "Progress", subtitle: "done over time, with projections", name: "progress" });
     G.card.el.classList.add("pg-card");
+    G.ex = exAttach(G.card, "pg", pgExData, pgExView);
     G.card.el.insertBefore(G.ctl, G.card.el.querySelector(".lc-state"));
     if (G.pid && G.pid !== S.pid && G.level !== "project") { G.level = "phase"; G.key = null; }
     G.pid = S.pid;
@@ -2189,20 +2816,60 @@
     if (Date.now() - G.fetchedAt > 60000) pgLoad(false, G.zoom ? G.zoom[0] : null, G.zoom ? G.zoom[1] : null);
   }, 15000);
 
+  // ---------- Charts panel: every chart in its group (OWNER-UX § 3, 4.4 S001) ----------
+  // Built once: title, group nav, one box per group (LoopCharts.CHART_GROUPS) with one slot per chart. Each
+  // renderer clears and fills only its own slots: renderCharts the "ov-*" slots, renderDetails the "det-*"
+  // slots, the progress graph keeps its "pg" slot (zoom and live state), Timeline and Activity their boxes.
+  var CGS = { root: null, nav: null, slots: {} };
+  function cgTitle(text) { return el("h3", "cg-title", text); }
+  function cgMount() {
+    var root = $("charts"), LC = window.LoopCharts;
+    if (!root || !LC || !LC.CHART_GROUPS) return null;
+    if (CGS.root === root && CGS.nav && CGS.nav.parentNode === root) return CGS;
+    var keep = {}; // the Timeline and Activity boxes keep their element (lazy observer, Gantt zoom)
+    LC.CHART_GROUPS.forEach(function (g) { if (g.dom && $(g.dom)) keep[g.dom] = $(g.dom); });
+    clear(root); CGS = { root: root, nav: null, slots: {} };
+    root.appendChild(el("h2", "panel-title", "Charts"));
+    var nav = el("nav", "cg-nav"); nav.setAttribute("aria-label", "Chart groups");
+    root.appendChild(nav); CGS.nav = nav;
+    LC.CHART_GROUPS.forEach(function (g) {
+      var id = LC.chartGroupDom(g), box = keep[id] || el("div");
+      box.id = id; box.className = "cg cg-" + g.id + (g.chip ? " g-" + g.chip : "");
+      box.setAttribute("role", "region"); box.setAttribute("aria-label", g.title + " charts");
+      root.appendChild(box); // Timeline and Activity: their boxes are filled by renderTimeline / renderActivity
+      if (g.slots.length) {
+        box.appendChild(cgTitle(g.title));
+        var body = box.appendChild(el("div", "cg-body"));
+        g.slots.forEach(function (k) {
+          var sc = LC.chartSlotChip(k), slot = el("div", "cg-slot cg-slot-" + k + (sc && sc !== g.chip ? " g-" + sc : ""));
+          slot.setAttribute("data-slot", k); body.appendChild(slot); CGS.slots[k] = slot;
+        });
+      }
+      var b = el("button", "chip cg-link" + (g.chip ? " g-" + g.chip : ""), g.title); b.type = "button";
+      b.setAttribute("aria-label", "Go to the " + g.title + " charts");
+      b.addEventListener("click", function () {
+        var t = $(id); if (!t) return;
+        if (t.scrollIntoView) t.scrollIntoView({ block: "start" });
+        if (!t.hasAttribute("tabindex")) t.tabIndex = -1;
+        if (t.focus) t.focus({ preventScroll: true });
+      });
+      nav.appendChild(b);
+    });
+    return CGS;
+  }
   function renderCharts() {
     var root = $("charts"); if (!root) return;
-    // keep the title and the progress graph (its zoom and live state); rebuild only the grid after them
-    if (!root.firstChild || !root.firstChild.classList.contains("panel-title")) { clear(root); root.appendChild(el("h2", "panel-title", "Charts")); }
-    pgMount(root);
+    var cg = cgMount();
+    if (!cg) { clear(root); root.appendChild(el("h2", "panel-title", "Charts")); root.appendChild(el("p", "chart-empty", "Chart module missing.")); return; }
+    pgMount(cg.slots.pg);
     ovDestroy();
-    while (G.host.nextSibling) root.removeChild(G.host.nextSibling);
+    Object.keys(cg.slots).forEach(function (k) { if (k.indexOf("ov-") === 0) clear(cg.slots[k]); });
     if (G.tz !== null && G.tz !== S.tz) pgDraw(true);
     G.tz = S.tz;
     var ser = S.tree && S.tree.aggregates && S.tree.aggregates.series;
-    if (!ser || !window.LoopCharts) { root.appendChild(el("p", "chart-empty", !S.tree ? "Loading…" : ser ? "Chart module missing." : "No chart data for this project.")); return; }
+    if (!ser) { cg.slots["ov-burndown"].appendChild(el("p", "chart-empty", !S.tree ? "Loading…" : "No chart data for this project.")); return; }
     if (OV.burn && (OV.burn.pid !== S.pid || OV.burn.ver !== S.treeEtag)) ovBurnLoad(); // keep the old lines until the new answer lands
-    var grid = el("div", "chart-grid"); root.appendChild(grid);
-    OV_CHARTS.forEach(function (c) { c[1](grid, ser).id = c[0]; });
+    OV_CHARTS.forEach(function (c) { c[1](cg.slots["ov-" + c[0]], ser).id = c[0]; });
   }
   document.addEventListener("loopweb:tree", function () { renderCharts(); }); // charts.js frames redraw themselves on resize
 
@@ -2211,7 +2878,7 @@
   // wait bands, zoom kept across live updates, click → the step's details. Activity: steps done by hour × day
   // (tree aggregates.series.activity, UTC cells shifted to the chosen zone). A hidden section is not rendered.
   var LS_TL = "loopweb.timeline";
-  var TL = { chart: null, card: null, key: null, data: null, ver: null, seq: 0, zoom: null, pid: null };
+  var TL = { chart: null, card: null, key: null, data: null, ver: null, seq: 0, zoom: null, pid: null, ex: null };
   var ACT = { chart: null, card: null };
   // Lazy sections (S021): Timeline and Activity sit below the fold. They draw (and Timeline fetches) only when
   // their section is within 400 px of the viewport; an update that arrives while one is off screen waits for it.
@@ -2219,7 +2886,7 @@
   function lazyWait(root, title, fn) { // true = deferred until root comes into view
     if (!window.IntersectionObserver || !root.id) return false;
     if (!root.firstChild) { // an empty panel is display:none and would never intersect
-      root.appendChild(el("h2", "panel-title", title)); root.appendChild(el("p", "chart-empty", "Loading…"));
+      root.appendChild(cgTitle(title)); root.appendChild(el("p", "chart-empty", "Loading…"));
     }
     if (!LAZY.io) LAZY.io = new IntersectionObserver(function (es) {
       es.forEach(function (e) {
@@ -2233,8 +2900,8 @@
     LAZY.pend[root.id] = fn;
     return true;
   }
-  function tlSection() { var s = section("timeline", "Timeline", $("logs")); s.classList.add("g-timeline"); return s; }
-  function actSection() { var s = section("activity", "Activity", $("logs")); s.classList.add("g-activity"); return s; }
+  function tlSection() { cgMount(); var s = section("timeline", "Timeline", $("parked")); s.classList.add("g-timeline"); return s; } // a group box of #charts
+  function actSection() { cgMount(); var s = section("activity", "Activity", $("parked")); s.classList.add("g-activity"); return s; }
   function tlKeyDefault() { var p = ((S.tree && S.tree.programs) || []).filter(function (x) { return x.state === "active"; })[0]; return p ? p.key : "build"; }
   function tlKeyValid(k) {
     return k === "build" || ((S.tree && S.tree.programs) || []).some(function (p) { return p.key === k; });
@@ -2242,6 +2909,7 @@
   function tlDestroy() {
     if (TL.chart) { try { TL.chart.destroy(); } catch (e) { /* gone */ } TL.chart = null; }
     if (TL.card) { TL.card.destroy(); TL.card = null; }
+    TL.ex = null;
   }
   function tlFindStep(lane, id) { // tree row of an attempt's step: lane = program (build) or topic (one phase)
     var progs = (S.tree && S.tree.programs) || [], pk = TL.key === "build" ? (TL.data.lanes[lane] || {}).key : TL.key;
@@ -2255,8 +2923,7 @@
     if (!a || !TL.data) return;
     var sp = tlFindStep(a[0], a[6]);
     if (!sp) return;
-    pickStep(sp);
-    var det = $("details"); if (det && det.scrollIntoView) det.scrollIntoView({ block: "start" });
+    pickStep(sp); // the Step dialog (OWNER-UX § 6j)
   }
   function tlLabel(d) {
     var n = (d.attempts || []).length, w = (d.waits || []).length;
@@ -2288,8 +2955,19 @@
     d = tlClip(d);
     if (TL.chart) { TL.chart.setLabel && TL.chart.setLabel(tlLabel(d)); TL.chart.update(d); return; } // keeps the zoom
     TL.chart = LC.gantt(TL.card.body, d, { tz: S.tz, laneWidth: 160, label: tlLabel(d), onClick: tlClick,
-      onZoom: function (z) { TL.zoom = z && z.zoomed ? [z.from, z.to] : null; } });
+      onZoom: function (z) { TL.zoom = z && z.zoomed ? [z.from, z.to] : null; if (TL.ex) TL.ex.update(); } });
     if (TL.zoom) TL.chart.zoom(TL.zoom);
+    if (TL.ex) TL.ex.update();
+  }
+  function tlExData() { // what the Timeline explanation reads (4.4 S005): the drawn data, waits clipped like the chart
+    var d = TL.data && TL.data.attempts ? tlClip(TL.data) : {}, c = {};
+    Object.keys(d).forEach(function (k) { c[k] = d[k]; });
+    c.key = TL.key;
+    return c;
+  }
+  function tlExView() {
+    var p = ((S.tree && S.tree.programs) || []).filter(function (x) { return x.key === TL.key; })[0];
+    return { scope: TL.key === "build" || !p ? { level: "build" } : { level: "phase", name: p.slug }, zoom: TL.zoom };
   }
   function tlLoad() {
     if (!S.pid || !TL.key) return;
@@ -2306,14 +2984,14 @@
     var root = tlSection();
     if (!chipOn.timeline) { tlDestroy(); clear(root); TL.ver = null; return; }
     if (lazyWait(root, "Timeline", renderTimeline)) return;
-    if (!S.tree || !window.LoopCharts) { tlDestroy(); clear(root); root.appendChild(el("h2", "panel-title", "Timeline")); root.appendChild(el("p", "chart-empty", !S.tree ? "Loading…" : "Chart module missing.")); return; }
+    if (!S.tree || !window.LoopCharts) { tlDestroy(); clear(root); root.appendChild(cgTitle("Timeline")); root.appendChild(el("p", "chart-empty", !S.tree ? "Loading…" : "Chart module missing.")); return; }
     var saved = null;
     try { saved = JSON.parse(load(LS_TL) || "null"); } catch (e) { saved = null; }
     var want = saved && saved[S.pid] && tlKeyValid(saved[S.pid]) ? saved[S.pid] : tlKeyDefault();
     if (TL.pid !== S.pid || TL.key !== want) { TL.pid = S.pid; TL.key = want; TL.data = null; TL.zoom = null; TL.ver = null; tlDestroy(); }
     if (!TL.card) {
       clear(root);
-      root.appendChild(el("h2", "panel-title", "Timeline"));
+      root.appendChild(cgTitle("Timeline"));
       var bar = el("div", "tl-bar"), lab = el("label", null, "Lanes "), sel = el("select");
       sel.id = "tl-key";
       var ob = el("option", null, "Phases of the build"); ob.value = "build"; sel.appendChild(ob);
@@ -2335,8 +3013,10 @@
       TL.card = window.LoopCharts.chartCard(root, { id: "timeline", title: "Step attempts over time",
         subtitle: "One bar per attempt, coloured by model · effort; ✓ done, ↻ retried, ↑ escalated, ✕ failed, ⏸ waiting, ▶ running; shaded = waits", name: "Timeline" });
       TL.card.loading();
+      TL.ex = exAttach(TL.card, "timeline", tlExData, tlExView);
     }
     if (TL.chart && TL.chart.setTz) TL.chart.setTz(S.tz);
+    if (TL.ex) TL.ex.update();
     var ver = S.pid + "|" + TL.key + "|" + (S.treeEtag || "");
     if (TL.ver !== ver) tlLoad(); else tlDraw();
   }
@@ -2347,13 +3027,14 @@
     if (ACT.card) { ACT.card.destroy(); ACT.card = null; }
     clear(root);
     if (!chipOn.activity) return;
-    root.appendChild(el("h2", "panel-title", "Activity"));
+    root.appendChild(cgTitle("Activity"));
     var ser = S.tree && S.tree.aggregates && S.tree.aggregates.series;
     if (!ser || !LC) { root.appendChild(el("p", "chart-empty", !S.tree ? "Loading…" : ser ? "Chart module missing." : "No activity data for this project.")); return; }
     var cells = ser.activity || [], total = 0;
     cells.forEach(function (c) { total += +c[2] || 0; });
     ACT.card = LC.chartCard(root, { id: "activity", title: "Steps done by hour and day",
       subtitle: "Last 28 days, hours in " + tzLabel(S.tz) + "; darker = more steps done (legend below)", name: "Activity" });
+    exAttach(ACT.card, "activity", function () { return { cells: cells, days: 28 }; });
     if (!total) { ACT.card.empty("No steps finished in the last 28 days."); return; }
     ACT.card.ready();
     try {
@@ -2370,7 +3051,7 @@
 
   // ---------- logs: live loop.log events, owner queue, deferred (PLAN § 8.8) ----------
   var LOG_CAP = 500;
-  var LOG = { events: [], type: "", types: "" };
+  var LOG = { events: [], paused: false, held: 0, older: [], olderQ: null, olderSeq: 0 }; // older: matching events before the window (S009)
   var EVENT_CLS = { stuck: "st-bad", env_fault: "st-bad", usage_wait: "st-warn", deferred: "st-warn", escalation: "st-warn",
     fable_fallback: "st-warn", no_progress: "st-warn", step_done: "st-ok", program_archived: "st-ok", iteration_start: "st-run",
     blocked: "st-bad", waiting_blocked: "st-bad", park_failed: "st-bad", connection: "st-warn", skip_ahead: "st-warn",
@@ -2383,7 +3064,10 @@
     (list || []).forEach(function (e) { if (!seen[key(e)]) { seen[key(e)] = true; LOG.events.push(e); } });
     LOG.events.sort(function (a, b) { return (a.t || 0) - (b.t || 0); });
     LOG.events = LOG.events.slice(-LOG_CAP);
-    renderLogList();
+    if (!LOG.paused) renderLogList(); else { LOG.held++; logPauseText(); }
+    logBadge();
+    if (STEP.pick && STEP.tab === "log") renderStep();
+    Object.keys(SPIN).forEach(function (id) { if (SPIN[id].tab === "log" && SPIN[id].pick) secRefresh(id); }); // pinned Steps' Log tab
   }
   function loadLog() {
     var pid = S.pid;
@@ -2393,36 +3077,89 @@
     }).catch(function (e) { notice(e.message); });
   }
   function resetLogs() {
-    LOG.events = []; LOG.type = ""; LOG.types = ""; STEP.pick = null; STEP.data = null; STEP.seq++;
-    renderLogs(); renderStep();
+    var D = window.LoopCardDialog;
+    if (D && D.isOpen() && /^(step:|logs$|finished$)/.test(D.key() || "")) D.close(); // another project: its dialogs go
+    LOG.events = []; LOG.older = []; LOG.olderQ = null; LOG.olderSeq++; LOG.held = 0; STEP.pick = null; STEP.data = null; STEP.seq++;
+    Object.keys(SPIN).forEach(function (id) { SPIN[id].seq++; SPIN[id].pick = null; SPIN[id].data = null; SPIN[id].error = null; }); // another project
+    logBadge();
   }
-  function renderLogs() { // the skeleton stays, so a live event never closes the open filter
-    var root = $("logs"); clear(root);
-    var head = el("div", "panel-head"), label = el("label", "field");
-    head.appendChild(el("h2", "panel-title", "Logs"));
-    label.appendChild(el("span", "field-label", "Event type"));
-    var sel = el("select"); sel.id = "log-type";
-    sel.addEventListener("change", function () { LOG.type = sel.value; renderLogList(); });
-    label.appendChild(sel); head.appendChild(label); root.appendChild(head);
-    var count = el("p", "muted small"); count.id = "log-count"; root.appendChild(count);
+  // ---------- the Logs dialog (OWNER-UX § 6j): a top-bar button with a badge for new problems ----------
+  function logSeenKey() { return "loopweb.logseen." + (S.pid || ""); }
+  function logNew() { var D = window.LoopCardDialog; return D ? D.newProblems(LOG.events, Number(load(logSeenKey()) || 0)) : 0; }
+  function logBadge() {
+    var b = $("logs-badge"), D = window.LoopCardDialog; if (!b || !D) return;
+    if (D.key() === "logs" || (window.LoopPanel && window.LoopPanel.isPinned("logs"))) store(logSeenKey(), String(now()));
+    var n = logNew();
+    if (window.LoopPanel) window.LoopPanel.renderButtons(); // the Logs button's live badge
+    b.hidden = !n; b.textContent = n ? String(n) : "";
+    var btn = $("logs-open");
+    if (btn) btn.setAttribute("aria-label", "Logs" + (n ? " — " + n + " new problem" + (n === 1 ? "" : "s") + " since you last looked" : ""));
+  }
+  function openLogs() {
+    var o = logsSpec(); if (!o) return;
+    LOG.paused = false; LOG.held = 0;
+    window.LoopCardDialog.open(o);
+    logBadge();
+  }
+  function logsSpec() {
+    var D = window.LoopCardDialog; if (!D) return null;
+    return { key: "logs", dlg: function () { return fltDlg("logs", { dlg: "logs" }); },
+      title: function () { return D.title("Logs", { project: cdlProject() }); },
+      stamp: cdlStamp,
+      render: function (body) { cdlLiveReset(); renderLogs(body); },
+      refocus: function () { return $("logs-open"); } };
+  }
+  function logPauseText() {
+    var b = $("log-pause"); if (!b) return;
+    b.textContent = LOG.paused ? "▶ Follow live" + (LOG.held ? " (" + LOG.held + " new)" : "") : "⏸ Pause";
+    b.setAttribute("aria-pressed", LOG.paused ? "true" : "false");
+  }
+  function renderLogs(root) { // inside the Logs dialog; the skeleton stays, so a live event never closes the open filter
+    if (!root) {
+      if (window.LoopCardDialog && window.LoopCardDialog.key() === "logs") window.LoopCardDialog.refresh();
+      if (window.LoopPanel) window.LoopPanel.refresh("logs");
+      return;
+    }
+    var head = el("div", "panel-head"), progs = {};
+    ((S.tree && S.tree.programs) || []).forEach(function (p) { if (p.slug) progs[p.slug] = 1; });
+    LOG.events.forEach(function (e) { if (e.program) progs[e.program] = 1; });
+    var zone = " (times in the zone chosen in the top bar)";
+    var fcount = fltBar(root, "logs", [ // OWNER-UX § 6j (filters.js logMatch); older events come from /api/log
+      ["q", "Search", "Shows events whose text contains this", "text", "text"],
+      ["kind", "Event kind", "Shows only events of this kind; errors only = stuck, environment faults, blocked, parked, deferred and no progress", "select",
+        window.LoopFilters.LOG_KINDS.map(function (k) { return [k[0], k[1]]; })],
+      ["phase", "Phase", "Shows only events of this phase (program)", "select", Object.keys(progs).sort().map(function (v) { return [v, v]; })],
+      ["sid", "Step", "Shows only events of this step and of the steps inserted under it (S009 also shows S009a, S009dx)", "text", "e.g. S009"],
+      ["from", "From", "Shows events at or after this time" + zone + "; older events are fetched from the server", "date"],
+      ["to", "To", "Shows events at or before this time" + zone, "date"]
+    ], function () { renderLogs(); }); // the whole dialog, so clear-all resets the fields too (scroll kept)
+    fcount.id = "log-count";
+    var pz = el("button", "chip", ""); pz.type = "button"; pz.id = "log-pause";
+    pz.title = "Pause the live tail to read; new events are kept and shown when you follow live again";
+    pz.addEventListener("click", function () { LOG.paused = !LOG.paused; if (!LOG.paused) { LOG.held = 0; renderLogList(); } logPauseText(); });
+    head.appendChild(pz); root.insertBefore(head, root.firstChild);
     var list = el("ol", "log"); list.id = "log-list"; list.tabIndex = 0; list.setAttribute("aria-label", "Log events, newest first");
     root.appendChild(list);
     var side = el("div"); side.id = "log-side"; root.appendChild(side);
-    renderLogList(); renderLogSide();
+    logPauseText(); renderLogList(); renderLogSide(); logOlder();
+  }
+  function logOlder() { // a filter over a full window also searches the log before it (server since/until/kind)
+    var LF = window.LoopFilters, pid = S.pid;
+    var oldest = LOG.events.length ? LOG.events[0].t : null;
+    var q = LF.olderQuery(fltGet("logs"), oldest, LOG.events.length >= LOG_CAP, S.tz);
+    if (q === LOG.olderQ) return;
+    LOG.olderQ = q; LOG.older = []; var seq = ++LOG.olderSeq;
+    if (!q || !pid) { renderLogList(); return; }
+    api("/api/log?p=" + encodeURIComponent(pid) + "&n=" + LOG_CAP + q).then(function (d) {
+      if (seq !== LOG.olderSeq || pid !== S.pid) return;
+      LOG.older = (d.events || []).filter(function (e) { return e.t < oldest; }); renderLogList();
+    }).catch(function (e) { notice(e.message); });
   }
   function renderLogList() {
-    var list = $("log-list"), sel = $("log-type");
-    if (!list || !sel) return;
-    var seen = {};
-    LOG.events.forEach(function (e) { seen[e.type] = true; });
-    if (LOG.type) seen[LOG.type] = true;
-    var types = Object.keys(seen).sort();
-    if (!sel.options.length || LOG.types !== types.join()) {
-      LOG.types = types.join(); clear(sel);
-      [""].concat(types).forEach(function (t) { var o = el("option", null, t ? typeWord(t) : "all types"); o.value = t; sel.appendChild(o); });
-      sel.value = LOG.type;
-    }
-    var rows = LOG.events.filter(function (e) { return !LOG.type || e.type === LOG.type; });
+    var list = $("log-list"), LF = window.LoopFilters, LD = window.LoopCardDialog;
+    if (!list) return;
+    var all = LOG.older.concat(LOG.events), f = fltGet("logs");
+    var rows = all.filter(function (e) { return LF.logMatch(e, f, { tz: S.tz, stepOf: function (x) { return LD ? LD.logStep(x) : x.step; } }); });
     var top = list.scrollTop, height = list.scrollHeight;
     clear(list);
     for (var i = rows.length - 1; i >= 0; i--) {
@@ -2430,10 +3167,23 @@
       li.appendChild(el("span", "log-time muted", at(e.t)));
       li.appendChild(el("span", "log-type " + (EVENT_CLS[e.type] || "st-muted"), typeWord(e.type)));
       li.appendChild(el("span", "log-text", (e.program ? "[" + e.program + "] " : "") + e.text));
+      logStepButton(li, e);
       list.appendChild(li);
     }
     if (top > 0) list.scrollTop = top + list.scrollHeight - height; // a reader who scrolled down keeps their place
-    $("log-count").textContent = rows.length ? rows.length + " events, newest first (the page keeps the last " + LOG_CAP + ")" : "No log events.";
+    $("log-count").textContent = !all.length ? "No log events." : LF.countText(rows.length, all.length) + " events, newest first (the page keeps the last " +
+      LOG_CAP + (LOG.older.length ? "; " + LOG.older.length + " older matching events fetched from the log" : "") + ")";
+  }
+  function logStepButton(li, e) { // a log line that names a step opens it (stacked over Logs: ← Back)
+    var id = window.LoopCardDialog ? window.LoopCardDialog.logStep(e) : null;
+    var progKey = null;
+    if (e.program) ((S.tree && S.tree.programs) || []).forEach(function (p) { if (p.slug === e.program || p.key === e.program) progKey = progKey || p.key; });
+    var sp = id ? stepSpec(id, progKey) : null;
+    if (!sp) return;
+    var b = el("button", "linkish small log-step", "Step " + id + " ⤢"); b.type = "button";
+    b.setAttribute("aria-haspopup", "dialog"); b.setAttribute("aria-label", "Open step " + id);
+    b.addEventListener("click", function () { pickStep(sp, b); });
+    li.appendChild(b);
   }
   function renderLogSide() {
     var root = $("log-side"); if (!root) return;
@@ -2458,8 +3208,9 @@
     var dl = el("ul", "queue-lines");
     deferred.forEach(function (d) {
       var li = el("li"), b = el("button", "linkish", d.o.id); b.type = "button";
+      b.setAttribute("aria-haspopup", "dialog");
       b.addEventListener("click", function () {
-        pickStep({ key: d.p.key + "/" + d.o.id, program: d.p.slug, program_key: d.p.key, step: d.o.id, state: d.o.state });
+        pickStep({ key: d.p.key + "/" + d.o.id, program: d.p.slug, program_key: d.p.key, step: d.o.id, state: d.o.state }, b);
       });
       li.appendChild(b); li.appendChild(el("span", null, " " + d.p.slug + " — " + (d.o.name || "")));
       dl.appendChild(li);
@@ -2468,37 +3219,113 @@
   }
 
   // ---------- one step: task text, PROGRESS entries, commits (/api/step) ----------
-  var STEP = { pick: null, data: null, error: null, seq: 0, msg: null };
-  function loadStep() {
-    var sp = STEP.pick, seq = ++STEP.seq;
+  var STEP = { pick: null, data: null, error: null, seq: 0, msg: null, tab: "overview", opener: null };
+  function loadStep() { loadStepState(STEP, renderStep); }
+  function loadStepState(st, done) { // st: the Step dialog's STEP or a pinned Step's own state (4.4 S012)
+    var sp = st.pick, seq = ++st.seq;
     if (!sp || !S.pid) return;
+    st.loading = true;
     api("/api/step?p=" + encodeURIComponent(S.pid) + "&program=" + encodeURIComponent(sp.program_key) +
         "&step=" + encodeURIComponent(sp.step)).then(function (d) {
-      if (seq !== STEP.seq) return;
-      STEP.data = d; STEP.error = null; renderStep();
+      if (seq !== st.seq) return;
+      st.loading = false; st.data = d; st.error = null; done();
     }).catch(function (e) {
-      if (seq !== STEP.seq) return;
-      STEP.error = e.message; renderStep();
+      if (seq !== st.seq) return;
+      st.loading = false; st.error = e.message; done();
     });
   }
-  function renderStep() {
-    var root = $("stepinfo");
-    if (!root) { if (!STEP.pick) return; root = section("stepinfo", "Step details", $("details")); }
-    var scrolls = Array.prototype.map.call(root.querySelectorAll("pre"), function (p) { return p.scrollTop; });
-    clear(root); root.hidden = !STEP.pick;
-    if (!STEP.pick) return;
-    var head = el("div", "panel-head"), close = el("button", "linkish", "close"); close.type = "button";
-    head.appendChild(el("h2", "panel-title", "Step " + STEP.pick.step + " — " + STEP.pick.program));
-    close.addEventListener("click", function () { STEP.pick = null; STEP.data = null; STEP.seq++; T.sel = null; renderStep(); renderTree(); });
-    var pk = STEP.pick, act = S.snap && (!S.snap.program || S.snap.program === pk.program);
+  // ---------- pinned Steps (OWNER-UX § 6k): step:<program key>/<id> follows its id, step:current the running step ----------
+  var SPIN = {}; // pin id → {pick, data, error, seq, tab, loading}
+  function stepPinState(id) { return SPIN[id] || (SPIN[id] = { pick: null, data: null, error: null, seq: 0, tab: "overview", loading: false }); }
+  function pickId(pk) { return pk ? pk.program_key + "/" + pk.step : ""; }
+  function stepPinPick(q) {
+    if (q.current) { var cur = S.snap && S.snap.current; return cur && cur.id ? stepSpec(cur.id) : null; }
+    return stepSpec(q.step, q.program_key) ||
+      { key: q.program_key + "/" + q.step, program: q.program_key, program_key: q.program_key, step: q.step, state: null, name: "" };
+  }
+  function loadStepPin(id) { // a new running step (step:current) starts on its Overview with fresh data
+    var LP = window.LoopPanel, q = LP && LP.parseStepPin(id); if (!q) return;
+    var st = stepPinState(id), pk = stepPinPick(q);
+    if (!pk) { if (st.pick) { st.pick = null; st.data = null; st.error = null; secRefresh(id); } return; }
+    if (!st.pick || pickId(st.pick) !== pickId(pk)) { st.data = null; st.error = null; if (st.pick) st.tab = "overview"; }
+    st.pick = pk;
+    loadStepState(st, function () { secRefresh(id); });
+  }
+  function loadStepPins() { // live updates: every pinned Step (and an open dialog of one) reads its step again
+    var LP = window.LoopPanel, D = window.LoopCardDialog; if (!LP) return;
+    var ids = LP.stepPins(LP.pins()), k = D && D.key();
+    if (k && LP.parseStepPin(k) && SPIN[k] && ids.indexOf(k) < 0) ids.push(k);
+    ids.forEach(loadStepPin);
+  }
+  function stepPinSpec(id) {
+    var LP = window.LoopPanel, D = window.LoopCardDialog, q = LP && LP.parseStepPin(id); if (!q || !D) return null;
+    var st = stepPinState(id);
+    return { key: id,
+      title: function () {
+        var pk = st.pick || stepPinPick(q);
+        var t = q.current ? "Current step" + (pk ? " — " + pk.step + (pk.name ? " " + pk.name : "") : "")
+          : "Step " + (pk ? pk.step + (pk.name ? " — " + pk.name : "") : q.step);
+        return D.title(t, { project: cdlProject(), scope: pk && pk.program ? "phase " + pk.program : "" });
+      },
+      stamp: cdlStamp,
+      render: function (body) {
+        var pk = stepPinPick(q);
+        if (!pk) { note(body, q.current ? "No step is running now. This section shows the running step as soon as one starts." : "Loading…"); return; }
+        if (!st.pick || pickId(st.pick) !== pickId(pk) || (!st.data && !st.error && !st.loading)) loadStepPin(id);
+        cdlLiveReset(); stepBody(body, st.pick || pk, st, function () { secRefresh(id); });
+      } };
+  }
+  function stepPinFromDialog(o) { // 📌 in a Step dialog: the pin starts with the dialog's tab and data
+    var LP = window.LoopPanel, q = LP && LP.parseStepPin(o.key); if (!q || q.current || !STEP.pick) return;
+    var st = stepPinState(o.key);
+    st.pick = STEP.pick; st.data = STEP.data; st.error = STEP.error; st.tab = STEP.tab;
+  }
+  var STEP_TABS = [["overview", "Overview"], ["progress", "PROGRESS entries"], ["commits", "Commits"], ["log", "Log"]];
+  function stepKey(pk) { return "step:" + pk.program_key + "/" + pk.step; }
+  function openStepDialog(sp, opener, tab) { // the Step dialog (OWNER-UX § 6j); opened inside another dialog it stacks (← Back)
+    var D = window.LoopCardDialog; if (!D) return;
+    var pk = sp, k = stepKey(pk);
+    if (!STEP.pick || stepKey(STEP.pick) !== k) STEP.tab = "overview";
+    if (tab) STEP.tab = tab;
+    STEP.pick = pk; STEP.data = null; STEP.error = null;
+    var o = { key: k,
+      dlg: function () { return fltDlg("step", { dlg: "step", prog: pk.program_key, step: pk.step, tab: STEP.tab !== "overview" ? STEP.tab : null }); },
+      title: function () { return D.title("Step " + pk.step + (pk.name ? " — " + pk.name : ""), { project: cdlProject(), scope: "phase " + pk.program }); },
+      stamp: cdlStamp,
+      render: function (body) {
+        if (STEP.pick !== pk) { STEP.pick = pk; STEP.data = null; STEP.error = null; T.sel = pk.key; loadStep(); } // ← Back to an earlier step
+        cdlLiveReset(); stepBody(body, pk);
+      },
+      refocus: stepRefocus(pk, opener) }; // 📌 pins step:<program key>/<id>: the pinned Step follows its id (4.4 S012)
+    D.open(o);
+    loadStep();
+  }
+  function stepRefocus(pk, opener) {
+    return function () {
+      var q = '[data-step-key="' + (window.CSS && CSS.escape ? CSS.escape(pk.key) : pk.key) + '"]';
+      if (opener && opener.isConnected) return opener;
+      var cls = opener && opener.classList && opener.classList.contains("state-open") ? ".state-open" : ".step-open";
+      var n = document.querySelector("#tree " + cls + q) || document.querySelector("#tree " + q);
+      if (n) return n;
+      if (opener && opener.id) return $(opener.id);
+      return null;
+    };
+  }
+  function renderStep() { // the open Step dialog follows live data (scroll kept)
+    var D = window.LoopCardDialog;
+    if (D && STEP.pick && D.key() === stepKey(STEP.pick)) D.refresh();
+  }
+  function stepBody(root, pk, st, redo) { // st/redo: a pinned Step's own state and refresh (default: the Step dialog)
+    st = st || STEP; redo = redo || function () { window.LoopCardDialog.refresh(); };
+    var head = el("p", "card-dlg-links"), act = S.snap && (!S.snap.program || S.snap.program === pk.program);
     if (act) { // § 2.12: open the drawer at the panel that acts on this step
-      var oc = el("button", "linkish", "Open in Controls"); oc.type = "button";
+      var oc = el("button", "chip", "Open in Controls"); oc.type = "button";
       oc.title = "Open the Controls drawer at the panel for step " + pk.step;
-      oc.addEventListener("click", function () { openDrawer(panelFor(pk)); });
+      oc.addEventListener("click", function () { if (window.LoopCardDialog) window.LoopCardDialog.close(); openDrawer(panelFor(pk)); });
       head.appendChild(oc);
-      var urow = STEP.data && STEP.data.step === pk.step ? (Array.isArray(STEP.data.row) ? (S.tree ? rowObj(STEP.data.row) : null) : STEP.data.row) : null;
+      var urow = st.data && st.data.step === pk.step ? (Array.isArray(st.data.row) ? (S.tree ? rowObj(st.data.row) : null) : st.data.row) : null;
       if (urow && urow.state === "done" && C.data && (C.data.capabilities || {}).full && !readOnly()) {
-        var ub = el("button", "linkish", "Undo step…"); ub.type = "button"; // FEATURES § 4.5 (S034)
+        var ub = el("button", "chip", "Undo step…"); ub.type = "button"; // FEATURES § 4.5 (S034)
         var uwhy = ctlReason("undo-step");
         ub.setAttribute("aria-label", "Undo step " + pk.step);
         if (uwhy) { ub.disabled = true; ub.title = uwhy; }
@@ -2506,13 +3333,76 @@
         head.appendChild(ub);
       }
     }
-    head.appendChild(close); root.appendChild(head);
-    if (STEP.error) root.appendChild(el("p", "st-bad", STEP.error));
+    if (head.firstChild) root.appendChild(head);
+    if (st.error) root.appendChild(el("p", "st-bad", st.error));
     if (STEP.msg && STEP.msg.step === pk.step) {
       var um = el("p", "ctl-res " + (STEP.msg.ok ? "st-ok" : "st-bad"), STEP.msg.text); um.setAttribute("role", "status"); root.appendChild(um);
     }
-    var d = STEP.data;
-    if (!d) { if (!STEP.error) note(root, "Loading…"); return; }
+    var tab = STEP_TABS.some(function (t) { return t[0] === st.tab; }) ? st.tab : "overview";
+    var pane = window.LoopCardDialog.tabs(root, STEP_TABS, tab, function (t) {
+      st.tab = t; redo(); dlgSync();
+    });
+    if (tab === "log") { stepLogTab(pane, pk); return; }
+    var d = st.data && st.data.step === pk.step ? st.data : null;
+    if (!d) { if (!st.error) note(pane, "Loading…"); return; }
+    var LF = window.LoopFilters, sf = fltGet("step");
+    if (tab === "progress") {
+      var pe = d.progress || [], att = LF.progAttempts(pe), atts = {};
+      if (!pe.length) { note(pane, "No PROGRESS entry for this step."); return; }
+      att.forEach(function (a) { atts[a] = 1; });
+      var pc = fltBar(pane, "step", [ // OWNER-UX § 6j: PROGRESS entries by status and attempt
+        ["st", "Status", "Shows only entries with this status", "select", LF.PROGRESS_STATUSES.map(function (v) { return [v, v]; })],
+        ["att", "Attempt", "Shows only the entries of this attempt; a new attempt starts after an INCOMPLETE or FAILED entry", "select",
+          Object.keys(atts).map(function (a) { return [a, "attempt " + a]; })]
+      ], redo);
+      var shown = 0;
+      pe.forEach(function (e, i) {
+        if (!LF.progMatch(e, att[i], sf)) return;
+        shown++;
+        pane.appendChild(el("div", "entry-head", e.status + " · attempt " + att[i] + " · " + e.time));
+        pane.appendChild(el("pre", "step-text", e.text));
+      });
+      pc.textContent = LF.countText(shown, pe.length) + " entries";
+      if (!shown) note(pane, "No entry matches the filters.");
+      return;
+    }
+    if (tab === "commits") {
+      if (!(d.commits || []).length) { note(pane, "No commit mapped to this step."); return; }
+      var cc = fltBar(pane, "step", [
+        ["path", "File path", "Shows only commits that touch a file whose path contains this text (or whose subject does)", "text", "e.g. kit/web"]
+      ], redo);
+      var cm = (d.commits || []).filter(function (c) { return LF.commitMatch(c, sf); });
+      cc.textContent = LF.countText(cm.length, d.commits.length) + " commits";
+      if (!cm.length) note(pane, "No commit matches the filter.");
+      var ul = el("ul", "queue-lines");
+      cm.forEach(function (c) {
+        var li = el("li");
+        li.appendChild(el("code", null, String(c.sha).slice(0, 7)));
+        li.appendChild(el("span", "muted", " " + at(c.time) + " "));
+        li.appendChild(el("span", null, c.subject));
+        ul.appendChild(li);
+      });
+      pane.appendChild(ul);
+      return;
+    }
+    stepOverview(pane, d, pk);
+  }
+  function stepLogTab(pane, pk) {
+    var LD = window.LoopCardDialog;
+    var ev = LOG.events.filter(function (e) { return LD.logStep(e) === pk.step || LD.stepLog([e], pk.step, 1).length > 0; });
+    if (!ev.length) { note(pane, "No log line names " + pk.step + " yet (the page keeps the last " + LOG_CAP + " events)."); return; }
+    var ul = el("ul", "card-dlg-log");
+    ev.slice().reverse().forEach(function (e) {
+      ul.appendChild(el("li", EVENT_CLS[e.type] || "", at(e.t, true) + " · " + typeWord(e.type || "") + " · " + String(e.text || "")));
+    });
+    pane.appendChild(ul);
+  }
+  function stepOverview(root, d, pk) {
+    var row = d.row && !Array.isArray(d.row) ? d.row : (Array.isArray(d.row) && S.tree ? rowObj(d.row) : null);
+    if (row) cdlRows(root, [["State", String(row.state || pk.state || "–")], ["Model · effort", rungText(row.final_rung || row.rung)],
+      ["Attempts", String(row.attempts || 0)], ["Expected", span(row.est_secs)], ["Actual", num(row.secs) ? span(row.secs) : "–"],
+      ["Tokens", num(row.tokens) ? tok(row.tokens) + " of " + tok(row.est_tokens) + " expected" : "–"],
+      ["Ended", num(row.ended) ? at(row.ended) : "–"], ["Phase", String(pk.program || "–")]]);
     root.appendChild(el("pre", "step-text", d.text || "(no step text)"));
     renderStepDeps(root, d, pk);
     if ((d.attempts || []).length) { // FEATURES § 6.7: the agent of each attempt, a limit-fallback marker
@@ -2541,32 +3431,50 @@
           cs("orient_tokens", "tokens", tok) + (rt.rw_timed < rt.attempts ? " (* some attempts have no transcript)" : ""));
       }
     }
-    root.appendChild(el("h3", "det-sub", "PROGRESS entries"));
-    if (!(d.progress || []).length) note(root, "No PROGRESS entry for this step.");
-    (d.progress || []).forEach(function (e) {
-      root.appendChild(el("div", "entry-head", e.status + " · " + e.time));
-      root.appendChild(el("pre", "step-text", e.text));
-    });
-    root.appendChild(el("h3", "det-sub", "Commits"));
-    if (!(d.commits || []).length) note(root, "No commit mapped to this step.");
-    var ul = el("ul", "queue-lines");
-    (d.commits || []).forEach(function (c) {
-      var li = el("li");
-      li.appendChild(el("code", null, String(c.sha).slice(0, 7)));
-      li.appendChild(el("span", "muted", " " + at(c.time) + " "));
-      li.appendChild(el("span", null, c.subject));
-      ul.appendChild(li);
-    });
-    root.appendChild(ul);
-    Array.prototype.forEach.call(root.querySelectorAll("pre"), function (p, i) { p.scrollTop = scrolls[i] || 0; });
   }
   document.addEventListener("loopweb:step", function (ev) {
-    STEP.pick = ev.detail; STEP.data = null; STEP.error = null;
-    renderStep(); loadStep();
-    $("stepinfo").scrollIntoView({ block: "nearest" });
+    var o = STEP.opener; STEP.opener = null;
+    openStepDialog(ev.detail, o);
   });
   document.addEventListener("loopweb:log", function (ev) { addEvents(ev.detail.events); });
-  document.addEventListener("loopweb:tree", function () { renderLogSide(); loadStep(); });
+  document.addEventListener("loopweb:tree", function () {
+    renderLogSide(); loadStep(); loadStepPins(); renderFinished(); dlgFromHash();
+    var fb = $("fin-open"); if (fb && S.tree) fb.textContent = "Finished steps (" + finishedCount(S.tree) + ")";
+    syncSections();
+  });
+  // ---------- deep links: #dlg=step&prog=…&step=…&tab=… | #dlg=finished | #dlg=logs (OWNER-UX § 6j) ----------
+  var DL = { done: false };
+  function dlgSetHash(st) {
+    var D = window.LoopCardDialog; if (!D) return;
+    var h = D.withDlg(location.hash, st);
+    if (h === (location.hash || "")) return;
+    try { history.replaceState(null, "", location.pathname + location.search + h); } catch (e) { /* the dialog still works */ }
+  }
+  function dlgSync() { // the address follows the dialog on screen (a card dialog has no link of its own)
+    var D = window.LoopCardDialog, o = D && D.current();
+    dlgSetHash(o && o.dlg ? (typeof o.dlg === "function" ? o.dlg() : o.dlg) : null);
+    if (!o) { STEP.pick = null; STEP.data = null; STEP.seq++; if (T.sel) { T.sel = null; renderTree(); } } // closed
+  }
+  function dlgOpenFrom(h) {
+    var D = window.LoopCardDialog, x = D && D.dlgHash(h);
+    if (!x) return false;
+    if (x.dlg === "logs") { fltLink("logs", h); if (D.key() !== "logs") openLogs(); else renderLogs(); return true; }
+    if (x.dlg === "finished") { fltLink("finished", h); if (D.key() !== "finished") openFinished(); else renderFinished(); return true; }
+    fltLink("step", h);
+    if (!S.tree) return false;
+    var sp = stepSpec(x.step, x.prog);
+    if (!sp) return true; // no such step in this project: nothing to open
+    if (D.key() !== stepKey(sp)) { T.sel = sp.key; openStepDialog(sp, null, x.tab); renderTree(); }
+    else { if (x.tab && x.tab !== STEP.tab) STEP.tab = x.tab; renderStep(); } // same step: a new tab or filter
+    return true;
+  }
+  function dlgFromHash() { // once per page: a reload with #dlg=… reopens it as soon as the tree is in
+    if (DL.done) return;
+    var D = window.LoopCardDialog, x = D && D.dlgHash(location.hash);
+    if (!x) { DL.done = true; return; }
+    if (!S.tree || !S.pid) return; // after the project is chosen (choosing one closes its dialogs)
+    DL.done = true; dlgOpenFrom(location.hash);
+  }
 
   // ---------- problems: banner, Problems panel, step-row labels, step dependencies (FEATURES § 14.8, S018) ----------
   // The snapshot carries the problem list without `detail`; /api/problems (with detail) is fetched again whenever
@@ -2653,7 +3561,9 @@
   }
   function openProblems(id) {
     renderProblems();
-    var root = $("problems"); if (!root || root.hidden) return;
+    var root = hostEl("problems", "Problems"), LP = window.LoopPanel, dl = root.closest("dialog");
+    if (root.hidden) return;
+    if (LP && !root.closest("#pins") && !(dl && dl.open)) LP.activate("problems"); // its dialog, or its pinned section (4.4 S012)
     var card = id ? Array.prototype.filter.call(root.querySelectorAll(".pb-card"), function (c) { return c.getAttribute("data-pb") === id; })[0] : null;
     var target = card || root;
     target.scrollIntoView({ block: "start" });
@@ -2683,10 +3593,15 @@
   function pbGateKey() { return JSON.stringify([readOnly(), unlocked(), scoped(), !!C.data, PB.busy, ctlReason("retry-now"), ctlReason("skip"), ctlReason("resolve")]); }
   function renderProblems() {
     renderBanner();
-    var sp = pbSnap(), items = pbItems(), root = $("problems");
+    var sp = pbSnap(), items = pbItems(), root = hostEl("problems", "Problems"), was = root.hidden;
     PB.gate = pbGateKey();
-    if (!S.pid || !sp || (!items.length && !sp.unsupported)) { if (root) { clear(root); root.hidden = true; } return; }
-    root = section("problems", "Problems", $("tree")); clear(root); root.hidden = false;
+    if (!S.pid || !sp || (!items.length && !sp.unsupported)) {
+      clear(root); root.hidden = true;
+      if (!was) secRefresh("problems");
+      syncSections(); return;
+    }
+    clear(root); root.hidden = false; syncSections();
+    if (was) secRefresh("problems");
     root.classList.add("pb-panel");
     var head = el("div", "panel-head");
     head.appendChild(el("h2", "panel-title", "Problems" + (items.length ? " (" + items.length + ")" : "")));
@@ -2842,7 +3757,7 @@
         mb.setAttribute("aria-haspopup", "dialog");
         mb.setAttribute("aria-label", (back ? "Back to the dependency map at " : "Show ") + pk.step + (back ? "" : " in the dependency map"));
         mb.addEventListener("click", function () {
-          openDepMap(pk.program_key, pk.step, function () { return document.querySelector("#stepinfo .dm-show") || $("deps-open"); });
+          openDepMap(pk.program_key, pk.step, function () { return document.querySelector("#card-dlg .dm-show") || $("deps-open"); });
         });
         root.appendChild(mb);
       }
@@ -2868,16 +3783,20 @@
     var it = pbItems().filter(function (p) { return p && p.step === id; })[0];
     return it ? { label: it.label || it.kind || "problem", reason: it.reason || "", now: it.now || "" } : null;
   }
-  function dmHash(key, step) {
-    var h = window.LoopDepMap.withHash(location.hash, key, step);
+  function dmHash(key, step, scope, topic) {
+    var h = window.LoopDepMap.withHash(location.hash, key, step, scope, topic);
     try { history.replaceState(null, "", location.pathname + location.search + h); } catch (e) { /* the map still works */ }
   }
-  function openDepMap(key, step, opener) {
+  function openDepMap(key, step, opener, scope, topic) { // scope: a deep link's; Show in map passes a step (Phase scope)
     var LM = window.LoopDepMap, progs = dmPrograms(), pid = S.pid;
     if (!LM || !pid || !progs.length) return;
     if (!key || !progs.some(function (p) { return p.key === key; })) key = progs[0].key;
-    LM.open({ programs: progs, key: key, step: step || null, opener: opener || $("deps-open"),
-      load: function (k) { return api("/api/deps?p=" + encodeURIComponent(pid) + "&program=" + encodeURIComponent(k)); },
+    LM.open({ programs: progs, key: key, step: step || null, opener: opener || $("deps-open"), pid: pid, scope: scope || null, topic: topic || null,
+      load: function (k, q) {
+        var u = "/api/deps?p=" + encodeURIComponent(pid) + "&program=" + encodeURIComponent(k);
+        Object.keys(q || {}).forEach(function (n) { u += "&" + n + "=" + encodeURIComponent(q[n]); });
+        return api(u);
+      },
       problem: dmProblem, csvText: window.LoopCharts && window.LoopCharts.csvText, onHash: dmHash,
       openStep: function (k, id) {
         var sp = stepSpec(id, k); if (!sp || pid !== S.pid) return;
@@ -2894,7 +3813,7 @@
       ev.stopPropagation();
       openDepMap(p.key, null, function () {
         return Array.prototype.filter.call(document.querySelectorAll("#tree .dm-prog"), function (x) { return x.getAttribute("data-key") === p.key; })[0] || $("deps-open");
-      });
+      }, "phase");
     });
     tr.firstChild.appendChild(b);
   }
@@ -2926,7 +3845,7 @@
     if (!has || DM.hashDone) return;
     DM.hashDone = true;
     var hh = window.LoopDepMap.parseHash(location.hash);
-    if (hh) openDepMap(hh.key, hh.step, null);
+    if (hh) openDepMap(hh.key, hh.step, null, hh.scope || (hh.step ? "phase" : null), hh.topic);
   }
   function projProblems(p) { // red + amber count of a project card: the live snapshot for the open project
     var c = p.id === S.pid && pbSnap() && pbSnap().counts;
@@ -2978,7 +3897,7 @@
       if (tokenGet() !== t) return;
       TK.me = r.ok ? r.data : null;
       if (TK.me && TK.me.admin) loadTokens();
-      renderLock(); renderControls(); renderTree();
+      renderLock(); renderControls(); renderTree(); renderMonitor(); renderProjects(); // the switches' permission
     });
   }
   function loadTokens() {
@@ -5347,7 +6266,7 @@
     parseHash: function () { return { controls: false, panel: null }; }, stripControlsHash: function (h) { return h; },
     badgeCount: function () { return 0; } };
   function drawerSave() { store(LS_DRAWER, LD.serializeState({ open: DW.open, w: DW.w })); }
-  function pageParts() { return Array.prototype.slice.call(document.querySelectorAll("body > header.top, body > main, body > footer")); }
+  function pageParts() { return Array.prototype.slice.call(document.querySelectorAll("body > nav.lp, body > header.top, body > main, body > footer")); }
   function drawerWidth() { // CSSOM custom properties only (§ 3.5)
     var de = document.documentElement, eff = DW.mode === "docked" ? LD.clampWidth(DW.w, window.innerWidth) : DW.w;
     de.style.setProperty("--drawer-w", DW.w + "px");
@@ -5397,6 +6316,7 @@
   function openDrawer(panel, opts) {
     opts = opts || {};
     if (!DW.open) {
+      if (window.LoopPanel) window.LoopPanel.closeDrawer(); // the off-canvas Sections panel never sits under the drawer
       DW.lastFocus = document.activeElement;
       DW.open = true; applyDrawer(); drawerSave();
     }
@@ -5474,6 +6394,93 @@
     if (hs.controls || unl || st.open) openDrawer(hs.panel, { soft: true, load: true });
   }
 
+  function initDialogs() { // 4.4 S008: the Logs button, the address following the dialog, links opened by hash
+    var D = window.LoopCardDialog, lb = $("logs-open");
+    if (lb) lb.addEventListener("click", openLogs);
+    if (!D) return;
+    D.onNav(function (o) { dlgSync(); if (o && o.key === "logs") logBadge(); hostPark(); if (window.LoopPanel) window.LoopPanel.dialogChanged(); });
+    window.addEventListener("hashchange", function () {
+      if (window.LoopFilters && window.LoopFilters.fromHash(location.hash, "tree")) { fltLink("tree", location.hash); renderTree(); }
+      dlgOpenFrom(location.hash);
+    });
+    dlgFromHash();
+  }
+
+  // ---------- the left panel and pins (OWNER-UX § 6k, 4.4 S011–S012; panel.js) ----------
+  // Sections: id, label, icon, tip, live badge and the dialog object (spec) whose render also fills the pinned section.
+  // Nothing below the Charts panel shows unless pinned (4.4 S012): the step tree, Problems, Projects and Chat wait in
+  // #parked; each Details card is a section of its own (its tile stays parked as the dialog's source).
+  var DET_SECTIONS = [ // Details card → [label, icon]; listed while the Details panel has the card
+    ["build", "Build", "🏗"], ["done", "Done steps: time", "⏱"], ["rungs", "Done by model · effort", "🧮"],
+    ["avg", "Average step time", "⌛"], ["donesteps", "Done steps", "📋"], ["current", "Current step figures", "🔎"],
+    ["remaining", "Remaining work", "⏳"], ["remrungs", "Remaining by model · effort", "🧩"], ["tokens", "Tokens", "🪙"],
+    ["quality", "Quality", "🎯"], ["trial", "Trial arms", "⚖"]];
+  function panelSections() {
+    var LP = window.LoopPanel, list = [];
+    var add = function (id, label, icon, tip, spec, more) {
+      var o = { id: id, label: label, icon: icon, tip: tip, spec: spec };
+      Object.keys(more || {}).forEach(function (k) { o[k] = more[k]; });
+      list.push(o);
+    };
+    add("steps", "Steps", "🌳", "Steps: phases, topics and steps with their live counters and the filter bar",
+      function () { return hostSpec("steps", "tree", "Steps"); },
+      { badge: function () { return snapRunning().length; }, badgeLabel: function (n) { return n + " running"; } });
+    add(LP.CURRENT_STEP, "Current step", "▶", "Current step: the Step details of whichever step is running; pinned, it follows the next step",
+      function () { return stepPinSpec(LP.CURRENT_STEP); });
+    add("finished", "Finished steps", "✔", "Finished steps: every step that has finished, with filters", finishedSpec,
+      { badge: function () { return S.tree ? finishedCount(S.tree) : null; }, badgeLabel: function (n) { return n + " finished"; } });
+    add("logs", "Logs", "📜", "Logs: the loop's events, live; the badge counts new problems since you last looked", logsSpec,
+      { badge: function () { return logNew(); }, badgeLabel: function (n) { return n + " new problem" + (n === 1 ? "" : "s"); } });
+    add("problems", "Problems", "⚠", "Problems: what holds the loop up now (waits, blocked or parked steps, gates, faults) and what you can do",
+      function () { return hostSpec("problems", "problems", "Problems", function (body, n) { if (n.hidden) note(body, "No problems now."); }); },
+      { badge: function () { return S.pid && pbSnap() ? pbItems().length : null; }, badgeLabel: function (n) { return n + " problem" + (n === 1 ? "" : "s"); } });
+    DET_SECTIONS.forEach(function (d) {
+      if (!document.querySelector('#details [data-card="det-' + d[0] + '"]')) return;
+      add("det-" + d[0], d[1], d[2], d[1] + ": the Details card with its full tables", function () { return cdlSpec("det-" + d[0]); });
+    });
+    if (document.querySelector('#cards [data-card="usage"]'))
+      add("usage", "Usage", "📶", "Usage: the plan's usage windows, their resets and the guard thresholds", function () { return cdlSpec("usage"); });
+    add("projects", "Projects", "🗂", "Projects: every loop this dashboard reads; pick one to show it",
+      function () { return hostSpec("projects", "projects", "Projects"); });
+    add("chat", "Chat", "💬", "Chat: messages to and from the loop's sessions (needs the write token)",
+      function () { return hostSpec("chat", "chat", "Chat"); });
+    add("docs", "Docs", "📖", "Docs: where the guides are", docsSpec);
+    var db = $("deps-open");
+    if (db && !db.hidden) add("deps", "Dependency map", "🕸", "Dependency map: which steps wait for which (opens its own dialog; it has no pin)", null,
+      { open: function (opener) { openDepMap(null, null, opener); } });
+    LP.stepPins(LP.pins()).forEach(function (id) { // pinned Steps get a button of their own
+      if (id === LP.CURRENT_STEP) return;
+      var q = LP.parseStepPin(id);
+      add(id, "Step " + q.step, "📍", "Step " + q.step + " (" + q.program_key + "): pinned, it follows this step",
+        function () { return stepPinSpec(id); });
+    });
+    return list;
+  }
+  function syncSections() { if (window.LoopPanel) window.LoopPanel.setSections(panelSections()); }
+  function docsSpec() { // until the docs viewer (OWNER-UX § 6g) is built: where the guides are
+    var D = window.LoopCardDialog; if (!D) return null;
+    return { key: "docs", title: function () { return D.title("Docs", {}); },
+      render: function (body) {
+        body.appendChild(el("p", null, "The guides will open inside this dashboard in a later version."));
+        body.appendChild(el("p", null, "Until then they are in the docs folder of the Loopster download. Good places to start:"));
+        var ul = el("ul");
+        [["web-dashboard.md", "this dashboard: sections, dialogs, pins and the Controls drawer"],
+         ["concepts.md", "the words used here: project, phase, topic, step, model · effort"],
+         ["troubleshooting.md", "what to do when something goes wrong"]].forEach(function (x) {
+          var li = el("li"); li.appendChild(el("code", null, x[0])); li.appendChild(el("span", null, " — " + x[1])); ul.appendChild(li);
+        });
+        body.appendChild(ul);
+      } };
+  }
+  function initPanel() {
+    var LP = window.LoopPanel, D = window.LoopCardDialog; if (!LP || !D) return;
+    LP.setSections(panelSections());
+    D.onPin(function (o) { stepPinFromDialog(o); LP.pin(o); if (o.key === "logs") logBadge(); });
+    LP.mount({ resolve: function (id) { return cdlIsCard(id) ? cdlSpec(id) : LP.parseStepPin(id) ? stepPinSpec(id) : null; },
+      onChange: function () { hostPark(); syncSections(); } });
+    syncSections(); // the pins from the address or this browser add their Step buttons
+  }
+
   // ---------- start ----------
   function start() {
     initTz();
@@ -5481,10 +6488,11 @@
     window.addEventListener("loopweb:view", function () { // View menu: a clock change rewrites every time on the page
       var c = window.LoopView && window.LoopView.clock ? window.LoopView.clock() : "24";
       if (c !== lastClock) { lastClock = c; rerenderTz(); }
+      renderLogo(); // the logo's Show on switches
     });
     initHubLink();
-    $("charts").classList.add("g-charts"); $("logs").classList.add("g-logs");
-    renderLogs();
+    $("charts").classList.add("g-charts");
+    initDialogs(); initPanel();
     loadChips(); applyChips(); renderChips();
     readHashToken(); if (unlocked() && !TK.me) loadMe(); renderLock(); renderControls(); initDrawer();
     loadAlertCfg(); initAlertTop(); fetchPolicy();
@@ -5500,6 +6508,7 @@
     setInterval(tick, 1000);
     setInterval(renderBanner, 30000); // the banner's ages
     setInterval(refreshPlatformsQuiet, 20000); // the logo state of the other loops (§ 6c)
+    document.addEventListener("loopweb:token", function () { renderMonitor(); renderProjects(); }); // § 6c.2 D switches
   }
   window.LoopWeb = { state: S, el: el, clear: clear, at: at, span: span, clock: clock, tok: tok, pct: pct, rungText: rungText, paceWord: paceWord,
     chips: chipOn, renderTree: renderTree, controls: C, post: post, ctlReason: ctlReason, renderControls: renderControls };

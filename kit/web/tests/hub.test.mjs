@@ -69,6 +69,12 @@ test("chart rows: host order kept, platforms by name, stale hosts marked", () =>
   assert.deepEqual(H.chartRows(null), []);
 });
 
+test("chart rows leave out unmonitored projects (OWNER-UX § 6c.2 D, 4.4 S022)", () => {
+  const rows = H.chartRows([{ name: "local", ok: true, platforms: [{ id: "a-1", name: "alpha", done: 1, total: 2 },
+    { id: "b-1", name: "beta", monitored: false }] }, { name: "r", ok: true, platforms: [{ id: "c-1", name: "c", monitored: false }] }]);
+  assert.deepEqual(rows.map((r) => r.id), ["a-1"]);
+});
+
 test("hash round trip and junk", () => {
   assert.deepEqual(H.parseHash(H.makeHash("build box", "p-1&x")), { h: "build box", p: "p-1&x" });
   assert.equal(H.parseHash(""), null);

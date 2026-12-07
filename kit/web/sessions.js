@@ -411,6 +411,8 @@
     startCloud();
     load();
     win.setInterval(load, EVERY);
+    // the logo (§ 6c.2 A): no selected project, every monitored project of this machine
+    if (win.LoopBrand && win.LoopBrand.watchLogo) win.LoopBrand.watchLogo(get);
   }
   if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", start); else start();
   return api;

@@ -9,8 +9,9 @@
      data-text s|m|l, data-density, data-clock 24|12, data-motion full|reduced (reduced also when the OS asks),
      data-motion-pref, data-explain off|short|full (read by the chart explanations), data-palette default|cb
      and the status colour variables --st-done/--st-run/--st-retry/--st-halt (inline style on <html>),
-     the logo variables --claw-/--glow-/--fade-in-/--fade-out-/--anim-<state> and data-logo-glow-<state> on|off
-     (§ 6c "User-adjustable"; unequal fade times add a logo-glow-s<split> @keyframes rule through the CSSOM),
+     the logo variables --claw-/--glow-/--fade-in-/--fade-out-/--anim-<state>, --body-none and data-logo-glow-<state>
+     on|off (§ 6c "User-adjustable", § 6c.2 C; unequal fade times add a logo-glow-s<split> @keyframes rule through the
+     CSSOM; view.logo.watch = the body/claws "Show on" switches that brand.js logoState reads),
    and fires `loopweb:view` on window after every change (detail: {view, theme}); charts.js and app.js redraw on it.
    Browser: window.LoopView {get(), set(patch), reset(part), theme(), clock(), fmtHM(h, m), fmtTime(epoch, zone)};
    Node tests: module.exports (pure parts only).
@@ -58,10 +59,14 @@
   // Logo appearance (OWNER-UX § 6c "User-adjustable"): per logo state (brand.js logoState) the claw colour, the glow
   // colour, whether it glows, and the fade-in / fade-out seconds (0.5–10, step 0.5), saved under view.logo; `same`
   // gives every state the running state's times. Defaults are the S005 look (the "none" state does not glow).
-  var LOGO_STATES = ["none", "running", "warn", "stopped"];
+  // 4.4 (§ 6c.2 C): the colour paints the body and the claws; a paused row (grey, no glow); none.body = the body's
+  // colour in state none ("" = the theme's teal); watch = per part (body, claws) and state the "Show on" switches.
+  var LOGO_STATES = ["none", "running", "paused", "warn", "stopped"];
+  var LOGO_WATCH = ["running", "paused", "warn", "stopped"];
   var LOGO = {
     none: { claw: "#9d52ec", glow: "#9d52ec", on: false, label: "No glow", what: "nothing is running and nothing needs you" },
     running: { claw: "#9d52ec", glow: "#9d52ec", on: true, label: "Running", what: "a loop is running" },
+    paused: { claw: "#8b95a1", glow: "#9aa3ad", on: false, label: "Paused", what: "you stopped or paused a loop that still has steps left" },
     warn: { claw: "#e39a00", glow: "#f0a500", on: true, label: "Usage ≥ 90%", what: "a plan usage window is at 90% or more" },
     stopped: { claw: "#e0313c", glow: "#ff3b47", on: true, label: "Stopped", what: "a loop stopped with steps left, a limit was reached or the connection was lost" }
   };
@@ -75,8 +80,11 @@
     LOGO_STATES.forEach(function (s) {
       o[s] = { claw: LOGO[s].claw, glow: LOGO[s].glow, on: LOGO[s].on, fin: FADE_DFLT, fout: FADE_DFLT };
     });
+    o.none.body = "";
+    o.watch = { body: watchDefaults(), claws: watchDefaults() };
     return o;
   }
+  function watchDefaults() { var o = {}; LOGO_WATCH.forEach(function (s) { o[s] = true; }); return o; }
   function sanitizeLogo(src) {
     var l = src && typeof src === "object" && !Array.isArray(src) ? src : {}, o = logoDefaults();
     if (typeof l.same === "boolean") o.same = l.same;
@@ -87,6 +95,13 @@
       if (typeof x.on === "boolean") o[s].on = x.on;
       if ((c = fadeSec(x.fin)) !== null) o[s].fin = c;
       if ((c = fadeSec(x.fout)) !== null) o[s].fout = c;
+    });
+    var nb = l.none && typeof l.none === "object" ? hexColor(l.none.body) : null;
+    if (nb) o.none.body = nb;
+    var w = l.watch && typeof l.watch === "object" ? l.watch : {};
+    ["body", "claws"].forEach(function (part) {
+      var x = w[part] && typeof w[part] === "object" ? w[part] : {};
+      LOGO_WATCH.forEach(function (s) { if (typeof x[s] === "boolean") o.watch[part][s] = x[s]; });
     });
     return o;
   }
@@ -143,6 +158,14 @@
         for (k in b) o[k] = b[k];
         lg[s] = o;
       });
+      var wa = view.logo.watch || {}, wb = patch.logo.watch && typeof patch.logo.watch === "object" ? patch.logo.watch : {};
+      lg.watch = {};
+      ["body", "claws"].forEach(function (part) {
+        var o = {}, a = wa[part] || {}, b = wb[part] && typeof wb[part] === "object" ? wb[part] : {};
+        for (k in a) o[k] = a[k];
+        for (k in b) o[k] = b[k];
+        lg.watch[part] = o;
+      });
       next.logo = lg;
     }
     return sanitize(next);
@@ -158,13 +181,15 @@
       "data-density": v.density, "data-clock": v.clock, "data-motion": v.motion === "reduced" || osReduced ? "reduced" : "full",
       "data-motion-pref": v.motion, "data-explain": v.explain, "data-palette": v.palette,
       "data-logo-glow-none": v.logo.none.on ? "on" : "off", "data-logo-glow-running": v.logo.running.on ? "on" : "off",
-      "data-logo-glow-warn": v.logo.warn.on ? "on" : "off", "data-logo-glow-stopped": v.logo.stopped.on ? "on" : "off" };
+      "data-logo-glow-paused": v.logo.paused.on ? "on" : "off", "data-logo-glow-warn": v.logo.warn.on ? "on" : "off",
+      "data-logo-glow-stopped": v.logo.stopped.on ? "on" : "off" };
   }
   // The CSS variables of the status colours (set on <html> with the CSSOM, allowed under the CSP).
   function cssVars(view) {
     var v = sanitize(view), o = {};
     STATUS_KEYS.forEach(function (k) { o["--st-" + k] = v.status[k]; });
-    LOGO_STATES.forEach(function (s) { // the logo's per-state variables (app.css maps them through .logo[data-state])
+    o["--body-none"] = v.logo.none.body; // "" removes the variable: the body keeps the theme's teal
+    LOGO_STATES.forEach(function (s) { // the logo's per-state variables (app.css maps them through .logo-glow[data-state])
       var t = logoTimes(v.logo, s), kf = logoKeyframes(t.fin, t.fout);
       o["--claw-" + s] = v.logo[s].claw; o["--glow-" + s] = v.logo[s].glow;
       o["--fade-in-" + s] = t.fin + "s"; o["--fade-out-" + s] = t.fout + "s";
@@ -200,7 +225,7 @@
 
   var api = { KEY: KEY, SPEC: SPEC, STATUS: STATUS, defaults: defaults, sanitize: sanitize, parse: parse, merge: merge,
     resolveTheme: resolveTheme, attrs: attrs, cssVars: cssVars, resetView: reset, hexColor: hexColor,
-    LOGO_STATES: LOGO_STATES, LOGO: LOGO, logoTimes: logoTimes, logoSplit: logoSplit, logoKeyframes: logoKeyframes,
+    LOGO_STATES: LOGO_STATES, LOGO_WATCH: LOGO_WATCH, LOGO: LOGO, logoTimes: logoTimes, logoSplit: logoSplit, logoKeyframes: logoKeyframes,
     fmtHM: fmtHM, fmtTime: fmtTime };
 
   // ---------- browser part ----------
@@ -284,6 +309,11 @@
         c.claw.value = current.logo[s].claw; c.glow.value = current.logo[s].glow; c.on.checked = current.logo[s].on;
         c.fin.value = String(t.fin); c.fout.value = String(t.fout);
         c.fin.disabled = c.fout.disabled = current.logo.same && s !== "running";
+        if (c.body) c.body.value = current.logo.none.body || (api.theme() === "dark" ? "#0ae6d1" : "#08b3a3");
+      });
+      ["body", "claws"].forEach(function (pt) {
+        var w = logoIn["watch-" + pt];
+        if (w) LOGO_WATCH.forEach(function (s) { w[s].checked = current.logo.watch[pt][s] !== false; });
       });
     }
     // An ⓘ tip (OWNER-UX § 6b) after a control: a small button that shows or hides one line of help under it.
@@ -305,14 +335,17 @@
     function logoSection() {
       var fs = el("fieldset", "view-group view-logo"), tips = [];
       fs.appendChild(el("legend", null, "Logo"));
-      fs.appendChild(el("p", "view-hint muted", "How the lobster's claws look in each state. The tooltip always names the state in words."));
+      fs.appendChild(el("p", "view-hint muted", "How the lobster looks in each state: the body shows the project on screen, " +
+        "the claws your other projects. The tooltip always names the state in words."));
       var prev = el("div", "view-logo-preview");
-      prev.setAttribute("aria-label", "Preview of the four logo states"); prev.setAttribute("role", "img");
+      prev.setAttribute("aria-label", "Preview of the five logo states on the body and the claws"); prev.setAttribute("role", "img");
       LOGO_STATES.forEach(function (s) {
-        var item = el("span", "view-logo-prev"), logo = el("span", "logo"), glow = el("span", "logo-glow");
+        var item = el("span", "view-logo-prev"), logo = el("span", "logo");
+        var gb = el("span", "logo-glow logo-glow-body"), gc = el("span", "logo-glow logo-glow-claws");
         logo.setAttribute("data-state", s); logo.setAttribute("aria-hidden", "true");
-        logo.appendChild(el("span", "logo-layer logo-body"));
-        glow.appendChild(el("span", "logo-layer logo-claws")); logo.appendChild(glow);
+        gb.setAttribute("data-state", s); gc.setAttribute("data-state", s);
+        gb.appendChild(el("span", "logo-layer logo-body")); logo.appendChild(gb);
+        gc.appendChild(el("span", "logo-layer logo-claws")); logo.appendChild(gc);
         item.appendChild(logo); item.appendChild(el("span", null, LOGO[s].label));
         prev.appendChild(item);
       });
@@ -353,22 +386,47 @@
           });
           c[field] = ctl(row, label, i, tipText);
         }
-        colour("claw", "Claws", "The colour of the claws while " + LOGO[s].what + ".");
-        colour("glow", "Glow", "The colour of the glow around the claws while " + LOGO[s].what + ". It may differ from the claws.");
+        if (s === "none") {
+          colour("claw", "Claws", "The colour of the claws while " + LOGO[s].what + ".");
+          colour("body", "Body", "The colour of the body while " + LOGO[s].what + ". \"Theme teal\" puts back the theme's teal.");
+          var teal = el("button", "chip view-logo-teal", "Theme teal");
+          teal.type = "button"; teal.id = "view-logo-none-teal";
+          teal.addEventListener("click", function () { api.set({ logo: { none: { body: "" } } }); });
+          row.appendChild(teal); c.teal = teal;
+        } else {
+          colour("claw", "Colour", "The colour of the body and the claws while " + LOGO[s].what + ".");
+        }
+        colour("glow", "Glow", "The colour of the glow around the lobster while " + LOGO[s].what + ". It may differ from its colour.");
         var on = el("input"); on.type = "checkbox"; on.id = "view-logo-" + s + "-on";
         on.addEventListener("change", function () { var p = {}; p[s] = { on: on.checked }; api.set({ logo: p }); });
-        c.on = ctl(row, "Glows", on, "Off: the claws keep their colour while " + LOGO[s].what + ", without a glow.");
+        c.on = ctl(row, "Glows", on, "Off: the lobster keeps its colour while " + LOGO[s].what + ", without a glow.");
         seconds("fin", "Fade in (s)", "Seconds the glow takes to brighten, 0.5 to 10 in steps of 0.5 (default 2).");
         seconds("fout", "Fade out (s)", "Seconds the glow takes to dim again, 0.5 to 10 in steps of 0.5 (default 2).");
         flushTips(row);
         logoIn[s] = c;
         fs.appendChild(row);
       });
+      [["body", "Show on the body", "the body (the project on screen)"], ["claws", "Show on the claws", "the claws (your other projects)"]].forEach(function (pt) {
+        var row = el("div", "view-logo-row view-logo-watch");
+        row.id = "view-logo-watch-" + pt[0];
+        row.appendChild(el("strong", null, pt[1]));
+        logoIn["watch-" + pt[0]] = {};
+        LOGO_WATCH.forEach(function (s) {
+          var i = el("input"); i.type = "checkbox"; i.id = "view-logo-watch-" + pt[0] + "-" + s;
+          i.addEventListener("change", function () {
+            var w = {}; w[pt[0]] = {}; w[pt[0]][s] = i.checked; api.set({ logo: { watch: w } });
+          });
+          logoIn["watch-" + pt[0]][s] = ctl(row, LOGO[s].label, i, "Off: " + pt[2] + " ignore the " + LOGO[s].label.toLowerCase() +
+            " state and show the worst state left that is on, else no glow. On by default.");
+        });
+        flushTips(row);
+        fs.appendChild(row);
+      });
       var foot = el("div", "view-logo-foot"), lreset = el("button", "chip view-logo-reset", "Reset logo");
       lreset.type = "button";
       lreset.addEventListener("click", function () { api.reset("logo"); });
       foot.appendChild(lreset);
-      foot.appendChild(tipAfter(foot, "Reset logo", "Puts the logo's colours, glows and times back to the defaults; the other view settings stay."));
+      foot.appendChild(tipAfter(foot, "Reset logo", "Puts the logo's colours, glows, times and Show on switches back to the defaults; the other view settings stay."));
       fs.appendChild(foot);
       return fs;
     }

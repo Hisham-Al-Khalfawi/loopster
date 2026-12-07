@@ -81,7 +81,7 @@ kit/engine/channels.py          test_channel,test_chat,test_win_acl
 kit/engine/channel/*            test_channel
 kit/engine/scheduled.py         test_scheduled,test_scheduler,test_loop_kit_cli,test_schedule_api,test_win_acl,test_t3_integration
 kit/engine/scheduler.py         test_scheduler,test_loop_kit_cli,test_win_acl,test_t3_integration
-kit/engine/permissions.py       test_permissions,test_tokens,test_doctor,test_token_auth,test_token_cli,test_t4_integration,test_problems_web
+kit/engine/permissions.py       test_monitor,test_permissions,test_tokens,test_doctor,test_token_auth,test_token_cli,test_t4_integration,test_problems_web
 kit/engine/tokens.py            test_tokens,test_doctor,test_token_auth,test_token_cli,test_t4_integration
 kit/engine/*                    @inst
 
@@ -97,6 +97,11 @@ kit/web/stale.js                test_live,test_hub_page
 kit/web/depmap.js               test_server
 kit/web/brief.js                test_server,test_brief_views
 kit/web/view.js                 test_server
+kit/web/explain.js              test_server
+kit/web/cardlog.js              test_server
+kit/web/filters.js              test_server
+kit/web/panel.js                test_server
+kit/web/monitor.js              test_server
 kit/web/brand.js                test_server
 kit/web/brand/*                 test_server
 kit/web/*                       test_server,test_drawer_page,test_status_controls,test_sessions_web

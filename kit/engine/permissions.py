@@ -102,6 +102,8 @@ _TABLE = (
     ("hub.full", "Hub", "through the hub: every verb of level full", RUNS, HOST),
     ("view.work", "Views", "the Work view: live feed, attempt replays and diffs", VIEW, PLATFORM),
     ("view.live", "Views", "the Live screen stream", VIEW, PLATFORM),
+    ("view.monitor", "Views", "turn the dashboard's monitoring of a project on or off; its loop keeps running",
+     CHANGE, PLATFORM),
     ("admin.tokens", "Admin only", "create, list, show and revoke tokens", ADMIN, MACHINE),
     ("admin.rotate", "Admin only", "rotate the admin token", ADMIN, MACHINE),
 )
@@ -152,7 +154,7 @@ _HUB_READ = frozenset(_HUB_VIEW + ("drafts", "draft-get", "draft-base", "templat
 PRESETS_BASE = {
     "viewer": ("view.work", "view.live", "chat.view", "sessions.view", "hub.view"),
     "operator": ("runner.pause", "runner.release", "runner.resume", "runner.stop", "runner.stop-after-program",
-                 "runner.kill", "schedule.add", "schedule.cancel", "notify.test", "hub.actions", "request.retry-now"),
+                 "runner.kill", "schedule.add", "schedule.cancel", "notify.test", "hub.actions", "request.retry-now", "view.monitor"),
 }
 _EDITOR_NOT = ("settings.worker", "settings.safety")
 

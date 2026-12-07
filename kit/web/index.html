@@ -12,6 +12,7 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/brand/icon-180.png">
 <script src="/stale.js" defer></script>
 <script src="/charts.js" defer></script>
+<script src="/explain.js" defer></script>
 <script src="/drawer.js" defer></script>
 <script src="/alerts.js" defer></script>
 <script src="/editor.js" defer></script>
@@ -20,11 +21,17 @@
 <script src="/depmap.js" defer></script>
 <script src="/brief.js" defer></script>
 <script src="/brand.js" defer></script>
+<script src="/cardlog.js" defer></script>
+<script src="/filters.js" defer></script>
+<script src="/monitor.js" defer></script>
+<script src="/panel.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
+<nav id="left-panel" class="lp" aria-label="Sections"></nav>
 <header class="top">
-  <h1 class="brand"><button id="about-open" class="brand-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="About Loopster"><span class="logo" id="logo" data-state="none" aria-hidden="true"><span class="logo-layer logo-body"></span><span class="logo-glow"><span class="logo-layer logo-claws"></span></span></span><span class="logo-word" aria-hidden="true"><span class="logo-layer"></span></span><span class="sr-only">Loopster</span></button><span class="brand-meta"><span class="brand-ver" id="brand-ver" title="Loopster version — the kit that serves this page"></span><span class="brand-by">by Hisham Al-Khalfawi</span></span></h1>
+  <button id="lp-open" class="chip lp-open" type="button" aria-controls="left-panel" aria-expanded="false" aria-label="Open the Sections panel" title="Sections: open a section as a dialog or pin it to the home page">☰</button>
+  <h1 class="brand"><button id="about-open" class="brand-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="About Loopster"><span class="logo" id="logo" data-state="none" aria-hidden="true"><span class="logo-glow logo-glow-body" data-state="none"><span class="logo-layer logo-body" data-state="none"></span></span><span class="logo-glow logo-glow-claws" data-state="none"><span class="logo-layer logo-claws" data-state="none"></span></span></span><span class="logo-word" aria-hidden="true"><span class="logo-layer"></span></span><span class="sr-only">Loopster</span></button><span class="brand-meta"><span class="brand-ver" id="brand-ver" title="Loopster version — the kit that serves this page"></span><span class="brand-by">by Hisham Al-Khalfawi</span></span></h1>
   <label class="field"><span class="field-label">Project</span>
     <select id="platform" aria-label="Project"></select></label>
   <span id="runner-dot" class="dot" aria-hidden="true"></span>
@@ -35,6 +42,7 @@
   <button id="alert-sound" class="chip alert-sound" type="button" hidden>🔈 Click to enable sound</button>
   <button id="alert-mute" class="chip alert-mute" type="button" aria-pressed="false" aria-label="Mute alert sounds and pop-ups">🔔</button>
   <button id="deps-open" class="chip deps-open" type="button" hidden aria-haspopup="dialog">Dependencies</button>
+  <button id="logs-open" class="chip logs-open" type="button" aria-haspopup="dialog" title="Logs: the loop's events, live (opens a dialog); the badge counts new problems since you last looked">Logs<span id="logs-badge" class="badge logs-badge" hidden></span></button>
   <a id="hub-link" class="chip" href="/hub" hidden>🖧 Hosts</a>
   <a id="sessions-link" class="chip" href="/sessions">Accounts and sessions</a>
   <span id="lock" class="lock"></span>
@@ -50,12 +58,12 @@
   <section id="cards" class="cards" aria-label="Live status"></section>
   <section id="chips" class="chips" aria-label="Views"></section>
   <section id="charts" class="panel" aria-label="Charts"></section>
+  <section id="pins" class="pins" aria-label="Pinned sections" hidden></section>
+  <div id="parked" hidden><!-- sections not pinned: shown only in their dialog or pinned section (OWNER-UX § 6k) -->
   <section id="tree" class="panel" aria-label="Phases, topics and steps"></section>
   <section id="details" class="panel" aria-label="Details"></section>
   <section id="chat" class="panel chat" aria-label="Chat"></section>
-  <section id="timeline" class="panel g-timeline" aria-label="Timeline"></section>
-  <section id="activity" class="panel g-activity" aria-label="Activity"></section>
-  <section id="logs" class="panel" aria-label="Logs"></section>
+  </div>
 </main>
 <div id="ctl-backdrop" class="ctl-backdrop" hidden></div>
 <aside id="ctl-drawer" class="ctl-drawer" aria-labelledby="ctl-drawer-title">
@@ -69,6 +77,7 @@
   </header>
   <div id="ctl-drawer-body" class="drawer-body"></div>
 </aside>
+<dialog id="card-dlg" class="card-dlg" aria-labelledby="card-dlg-title"></dialog>
 <dialog id="ctl-dialog" class="ctl-dialog" aria-labelledby="ctl-dialog-title"></dialog>
 <footer class="foot muted">Viewing needs no token. A change needs the write token that <code>loop web</code> prints.</footer>
 </body>

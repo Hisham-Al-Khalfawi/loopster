@@ -2,6 +2,29 @@
 
 All notable changes to Loopster are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 4.4.0 — 2026-12-07
+
+The web dashboard gets a new layout. The home page holds the status cards and one Charts panel; everything else opens in a dialog from a left panel, and any dialog can be pinned onto the home page. Charts explain themselves, cards open a details dialog, and finished steps, step details and logs get filters. The logo now shows the project on screen and your other projects apart, a loop you paused yourself is grey instead of red, the dashboard's monitoring of a project can be switched off, and the dependency map can show a whole project.
+
+### Added
+
+- **One Charts panel.** Every chart (progress, time, tokens and usage, models, quality, Timeline, Activity) is now in one panel, in groups with a group menu at the top. The detail cards keep their text and tables, with a "See chart ↑" link. The chips still hide or show a group.
+- **Chart explanations.** Every chart has a caption, a "How to read" text and a "Right now" text that follows what you see: the project, the scope, the zoom range, hidden series, the time zone and the clock. View › Explanations sets how much shows: Off, Short (the default) or Full.
+- **Card details.** Click a status or detail card, or press Enter on it, to open a dialog with its full tables, an explanation, tips and links to its charts, the step and the controls. Long lines in cards end in "…" and show in full on hover. Dialogs fill the screen on a phone, close with Escape or ✕, and update live without losing their place.
+- **Step, Finished steps and Logs dialogs.** Finished steps, step details and the log list moved off the home page into dialogs. The Step dialog has the tabs Overview, PROGRESS entries, Commits and Log, and goes back to Finished steps. Open them from a step row, a state badge, a Timeline bar, the Current step card, a log line, or the new Logs button in the top bar, which counts new problems. Each dialog has its own link you can share.
+- **Filters.** Finished steps, Logs, the Step dialog's tabs and the step tree have filters with "Clear all" and "showing N of M". Your browser remembers them, and the page link keeps them. The tree filter keeps the parents of matching steps, and the Logs filter can fetch entries older than those loaded.
+- **Left panel and pins.** A left panel lists every section (step tree, Finished steps, Logs, each detail card, the current step, Problems, Projects, Chat, Docs) as a button that opens its dialog. Fold it to icons, or on a phone open it with ☰. Pin a dialog with 📌 to keep it on the home page with its tab, filters and scroll position; unpin it, or open it full size with ⤢. Pins and the panel's state are remembered in your browser and in the page link. A pinned current step follows the running step.
+- **Logo per project.** The lobster's body shows the project on screen, and its claws the worst state of your other monitored projects; with no other project the claws match the body. The body now changes colour and glows too. Hover the logo to read both reasons. The hub and sessions pages show every project of this machine.
+- **Paused state.** A loop you stopped or paused yourself, with steps left, is grey without a glow instead of red. Red stays for errors, limits, blocked steps and crashes. Red wins over amber, amber over grey, grey over purple.
+- **Logo switches.** View › Logo gains a Paused row and "Show on the body" / "Show on the claws" switches for running, paused, usage at 90% or more, and stopped. Logo settings saved by 4.3 still load.
+- **Project monitoring.** A Monitor switch per project (project picker, Projects section, hub card) turns the dashboard's reading of that project off or on. While it is off, the page and the server read nothing from that loop and leave it out of the logo, totals and charts; the loop keeps running and recording, and turning monitoring on shows everything recorded meanwhile. The switch needs a token with the new `view.monitor` permission (in the `operator` preset); the server keeps the setting for every viewer.
+- **Dependency map scopes.** Choose Project (every finished, active and queued program, in lanes per phase you can fold), Phase, Topic or Step (one step, what it needs and what needs it). Large projects show up to 400 steps, with a message. A step inserted under another step gets one more border per level and a 🧩 with "inserted under <step>". When more than one phase shows, each topic gets its own colour-blind-safe colour and a legend, kept in Export SVG; the CSV export gains program and topic columns.
+
+### Changed
+
+- By default the home page shows only the status cards and the Charts panel. The Details panel is a row of small tiles that open their card dialogs.
+- `/api/log` accepts `since`, `until` and `kind`; `/api/deps` accepts `scope`, `topic`, `step` and `limit` (without `scope` it answers as before); new `POST /api/monitor`.
+
 ## 4.3.0 — 2026-12-06
 
 The web dashboard gets its look: the Loopster name and logo, a lobster whose claws glow to show how your loops are doing, and a View menu where you choose how the page looks. Every new setting is kept in your browser only, and its default keeps the page as it was, apart from the new name and logo.

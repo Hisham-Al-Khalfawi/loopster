@@ -2,8 +2,8 @@
 """Loop web dashboard server (PLAN §§ 4-7, 10).
 
 A read-only HTTP server on 127.0.0.1 (port 8765 or --port) for every platform loop on this machine. Fixed
-routes only: "/", "/hub", "/hub.js", "/charts.js", "/drawer.js", "/alerts.js", "/stale.js", "/editor.js", "/brief.js", "/app.js", "/app.css" (static whitelist), "/api/platforms", "/api/snapshot?p=<id>",
-"/api/tree?p=<id>" (ETag / 304), "/api/log?p=<id>&n=<lines>", "/api/step?p=<id>&program=<key>&step=<id>",
+routes only: "/", "/hub", "/hub.js", "/charts.js", "/explain.js", "/cardlog.js", "/filters.js", "/panel.js", "/drawer.js", "/alerts.js", "/stale.js", "/editor.js", "/brief.js", "/app.js", "/app.css" (static whitelist), "/api/platforms", "/api/snapshot?p=<id>",
+"/api/tree?p=<id>" (ETag / 304), "/api/log?p=<id>&n=<lines>[&since=<epoch s>][&until=<epoch s>][&kind=<types>]", "/api/step?p=<id>&program=<key>&step=<id>",
 "/api/series", "/api/series/projects", "/api/timeline" (CHARTS § 5: chart series, ETag / 304),
 "/api/undo-plan?p=<id>&step=<id>" (FEATURES § 4.5: the undo dry run),
 "/api/problems?p=<id>", "/api/deps?p=<id>[&program=<key>]" (FEATURES § 14.8: the problems model, the dependency graph),
@@ -91,6 +91,11 @@ def default_port():
         return DEFAULT_PORT
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/charts.js": ("charts.js", "text/javascript; charset=utf-8"),
+          "/explain.js": ("explain.js", "text/javascript; charset=utf-8"),
+          "/cardlog.js": ("cardlog.js", "text/javascript; charset=utf-8"),
+          "/filters.js": ("filters.js", "text/javascript; charset=utf-8"),
+          "/panel.js": ("panel.js", "text/javascript; charset=utf-8"),
+          "/monitor.js": ("monitor.js", "text/javascript; charset=utf-8"),
           "/drawer.js": ("drawer.js", "text/javascript; charset=utf-8"),
           "/alerts.js": ("alerts.js", "text/javascript; charset=utf-8"),
           "/stale.js": ("stale.js", "text/javascript; charset=utf-8"),
@@ -168,6 +173,33 @@ NOTIFY_CHANNELS = ("ntfy", "telegram", "email", "desktop", "webhook")
 NOTIFY_TEST_TIMEOUT = 20
 NOTIFY_TEST_LOCK = threading.Lock()
 CTL_STEP_RE = re.compile(r"^S[0-9a-z]{1,16}\Z")
+TOPIC_RE = re.compile(r"^[^\x00-\x1f\x7f]{1,120}\Z")  # /api/deps topic: 1-120 printable characters
+DEPS_LIMIT, DEPS_LIMIT_MAX = 2000, 5000  # /api/deps scope=project: step rows in full (FEATURES § 14.9a E)
+
+
+def topic_of(section):
+    """A `## ` section's short name: the text before " — " in its heading, else the heading cut to 16 characters
+    (as depmap.js sectionShort)."""
+    n = (section or "").strip()
+    if not n:
+        return "steps"
+    m = re.match(r"^(\S+)\s+[—–-]\s+", n)
+    return m.group(1) if m else (n if len(n) <= 16 else n[:15] + "…")
+
+
+def shown_edges(g, shown):
+    """Edges over the shown set (FEATURES § 14.9a E): A -> B when A is in depends_on(B) and no other shown step C
+    lies between them; the transitive reduction of the closure limited to `shown` (file order kept)."""
+    keep = set(shown)
+    up = {b: [a for a in g.depends_on(b) if a in keep] for b in shown}
+    sets = {b: set(v) for b, v in up.items()}
+    edges = []
+    for b in shown:
+        # the graph has no cycle (engine/deps.py), so a is never in sets[a]: a lies behind another shown step of
+        # up[b] exactly when it is in the union of their sets (one C-level union per row, not a pair loop: 4.4 S014)
+        via = set().union(*(sets[c] for c in up[b]))
+        edges.extend([a, b] for a in up[b] if a not in via)
+    return edges
 CTL_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
 CTL_PHASE_RE = re.compile(r"^T[0-9]{1,3}[a-z]?\Z")
 CTL_PRESET_RE = re.compile(r"^[A-Za-z0-9 _-]{1,40}\Z")
@@ -226,6 +258,14 @@ class BadRequest(Exception):
 
 class Conflict(Exception):
     """409: the version gate or a state conflict (CONTROLS § 9)."""
+
+
+class MonitoringOff(Conflict):
+    """409 {"error": "monitoring off", "monitored": false} (OWNER-UX § 6c.2 D): the project's monitoring is off, so
+    nothing of its loop is read; decided before any file under the repository is opened."""
+
+    def __init__(self):
+        super().__init__("monitoring off")
 
 
 class Forbidden(Exception):
@@ -589,9 +629,12 @@ class Platform:
 
     def logo_facts(self, active):
         """What the header logo's state needs per loop (OWNER-UX § 6c; brand.js logoState): the stop flag, a live
-        owner hold and, while the runner is alive, the kind of its wait (`loop/.state/wait`). Cheap file reads."""
+        owner hold, a stop after program and, while the runner is alive, the kind of its wait (`loop/.state/wait`).
+        Cheap file reads."""
         st = os.path.join(self.loop, ".state")
-        out = {"stop_flag": os.path.exists(os.path.join(self.git_dir(), "loop-stop")), "hold": False, "wait": None}
+        out = {"stop_flag": os.path.exists(os.path.join(self.git_dir(), "loop-stop")), "hold": False, "wait": None,
+               # 4.4 S020 (OWNER-UX § 6c.2 B): a stop after program the owner asked for (paused once it happened)
+               "stop_after": os.path.exists(os.path.join(st, "owner_stop_after_program"))}
         h = S.read_kv(os.path.join(st, "owner_hold"))
         if h is not None:
             u = (h.get("until") or "").strip()
@@ -675,15 +718,93 @@ class Platform:
             raise NotFound("unknown program" if key else "no active program")
         return prog
 
-    def deps(self, key=None):
-        """GET /api/deps: the § 14.1 graph JSON of a program, each step with its display state and `problem`."""
+    def deps(self, key=None, scope=None, topic=None, step=None, limit=DEPS_LIMIT):
+        """GET /api/deps: the § 14.1 graph JSON of a program, each step with its display state and `problem`.
+        `scope` (FEATURES § 14.9a E): None = the 4.3 answer; phase = the same plus `scope` and each row's
+        `topic`; topic / step = the rows of the drawn set with edges over the shown set; project = every program."""
+        if scope == "project":
+            return self.deps_project(limit)
         prog = self.program(key)
         g, states, per, facts = self.deps_model(prog)
+        obj = self._deps_obj(g, states, per, facts, prog["key"])
+        if scope is None:
+            return obj
+        for s in obj["steps"]:
+            s["topic"] = topic_of(s.get("section"))
+        obj["scope"] = scope
+        if scope == "phase":
+            return obj
+        if scope == "topic":
+            shown = [s["id"] for s in obj["steps"] if s["topic"] == topic]
+            if not shown:
+                raise NotFound("unknown topic")
+            obj["topic"] = topic
+        else:
+            if g.kind(step) is None:
+                raise NotFound("unknown step")
+            shown = set(g.depends_on(step)) | set(g.dependents(step)) | {step}
+            obj["focus"] = step
+        keep = set(shown)
+        edges = shown_edges(g, [s["id"] for s in obj["steps"] if s["id"] in keep])
+        ups = {}
+        for a, b in edges:
+            ups.setdefault(b, []).append(a)
+        obj["steps"] = [s for s in obj["steps"] if s["id"] in keep]
+        for s in obj["steps"]:
+            sid = s["id"]
+            s["deps"] = ups.get(sid, [])
+            s["outside_deps"] = sum(1 for d in g.deps(sid) if d not in keep)
+            s["outside_dependents"] = sum(1 for x in g.steps if x.id not in keep and sid in g.deps(x.id))
+        obj["edges"] = edges
+        return obj
+
+    def _deps_obj(self, g, states, per, facts, key):
         obj = _engine("deps").view_json(g, states, facts)
         for s in obj["steps"]:
             s["problem"] = (per.get(s["id"]) or [None])[0]
-        obj["key"] = prog["key"]
+        obj["key"] = key
         return obj
+
+    def deps_project(self, limit=DEPS_LIMIT):
+        """scope=project: every program of the project in run order (archived oldest first, the active one,
+        queued ones in queue order, then the held ones), each with its rows and reduced edges; past `limit`
+        step rows the oldest archived programs come as summaries (steps and edges null)."""
+        _, tree, _ = self.tree()
+        progs = [(p["key"], p["slug"], {"done": "archived", "active": "active"}.get(p["state"], "queued"), False)
+                 for p in tree["programs"]]
+        hdir = os.path.join(self.loop, "queue", "held")
+        known = {p[0] for p in progs}
+        for name in sorted(os.listdir(hdir)) if os.path.isdir(hdir) else []:
+            if name.endswith(".md") and re.match(r"^[A-Za-z0-9._-]{1,200}$", name[:-3]) and "q:" + name[:-3] not in known:
+                progs.append(("q:" + name[:-3], None, "queued", True))
+        out, total = [], 0
+        for key, slug, kind, held in progs:
+            try:
+                g, states, per, facts = self.deps_model({"key": key})
+            except NotFound:
+                continue
+            obj = self._deps_obj(g, states, per, facts, key)
+            for s in obj["steps"]:
+                s["program"] = key
+                s["topic"] = topic_of(s.get("section"))
+            total += len(obj["steps"])
+            out.append({"key": key, "slug": slug or obj.get("program") or key[2:], "kind": kind, "held": held,
+                        "total": len(obj["steps"]), "done": sum(1 for s in obj["steps"] if s.get("display_state") == "done"),
+                        "steps": obj["steps"], "edges": obj["edges"]})
+        rows, summarised = total, 0
+        for p in out:
+            if rows <= limit or p["kind"] != "archived":
+                break
+            rows -= p["total"]
+            p["steps"] = p["edges"] = None
+            summarised += 1
+        message = None
+        if summarised:
+            full = len(out) - summarised
+            message = "Showing the newest %d program%s in full and %d older %s as summaries." % (
+                full, "" if full == 1 else "s", summarised, "one" if summarised == 1 else "ones")
+        return {"scope": "project", "programs": out, "total": total, "limit": limit, "truncated": bool(summarised),
+                "message": message}
 
     def step_deps(self, prog, step_id):
         """/api/step `deps`: direct (reduced) dependencies and dependents with their states, the closure size and
@@ -926,8 +1047,17 @@ class Platform:
             self._proj[unit] = (version, time.time(), s)
         return version, dict(s)  # decimation replaces the copy's lists, never the cached ones
 
-    def log(self, n):
-        return {"events": model.last_events(os.path.join(self.loop, "loop.log"), n), "offset": self.log_offset()}
+    def log(self, n, since=None, until=None, kinds=None):
+        """The last `n` loop.log events; with since / until (epoch s, until exclusive) and kinds (event types) only
+        the matching ones (4.4 S009, the Logs filters)."""
+        keep = None
+        if since is not None or until is not None or kinds:
+            def keep(e):
+                t = e.get("t")
+                return ((since is None or (t is not None and t >= since)) and (until is None or (t is not None and t < until))
+                        and (not kinds or e.get("type") in kinds))
+        return {"events": model.last_events(os.path.join(self.loop, "loop.log"), n, keep=keep, since=since),
+                "offset": self.log_offset()}
 
     def brief(self, key=None):
         """GET /api/brief (FEATURES § 15.5): the program's brief read only, every text masked; NotFound (404)
@@ -966,7 +1096,9 @@ class Platform:
         if key.startswith("a:"):
             return os.path.join(self.loop, "archive", key[2:], "TASKS.md")
         if key.startswith("q:"):
-            return os.path.join(self.loop, "queue", key[2:] + ".md")
+            path = os.path.join(self.loop, "queue", key[2:] + ".md")
+            held = os.path.join(self.loop, "queue", "held", key[2:] + ".md")
+            return held if not os.path.isfile(path) and os.path.isfile(held) else path
         return os.path.join(self.loop, "TASKS.md")
 
     def step(self, program_key, step_id):
@@ -1161,10 +1293,20 @@ class Hub:
     def close(self):
         self.closing.set()
 
+    @staticmethod
+    def drop_clients(plat):
+        """End every event stream of PLAT (monitoring turned off): a `monitor` event, then the stream closes."""
+        data = _json({"monitored": False})
+        for c in list(plat.watch.clients):
+            c.put("monitor", data)
+            c.alive = False
+
     def run(self):
         while not self.closing.is_set():
             with self.lock:
                 for pid, plat in list(self.watched.items()):  # drop clients that fell behind
+                    if not self.registry.is_monitored(pid):  # OWNER-UX § 6c.2 D: its streams end, no more reads
+                        self.drop_clients(plat)
                     plat.watch.clients = {c for c in plat.watch.clients if c.alive}
                     if not plat.watch.clients:
                         del self.watched[pid]
@@ -1174,6 +1316,8 @@ class Hub:
                     return
             locks = _proc_lock_keys()
             for plat in plats:
+                if not self.registry.is_monitored(plat.id):  # turned off since the list was taken
+                    continue
                 try:
                     plat.watch.tick(locks)
                     plat.watch.checked = time.time()
@@ -1190,31 +1334,122 @@ class Hub:
             found = self.registry.refresh(force=True)
             if sorted(found) == before:
                 return
-            locks = _proc_lock_keys()
-            data = _json([p.summary(locks) for p in sorted(found.values(), key=lambda p: p.name)])
+            data = _json(platform_rows(self.registry, found))
         except Exception:
             return
         for plat in plats:
             plat.watch.broadcast("platforms", data)
 
 
+class Monitor:
+    """Project monitoring (OWNER-UX § 6c.2 D): the off-list `$LOOP_WEB_STATE/monitor.json`
+    `{"version": 1, "off": {"<platform id>": {"t": <epoch s>, "by": "<actor>"}}}`, re-read when the file changes.
+    A missing or damaged file means every project is monitored (a damaged one says so once on stderr)."""
+
+    VERSION = 1
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._key = None
+        self._off = {}
+
+    @staticmethod
+    def path():
+        return _state_file("monitor.json")
+
+    def _read(self, path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            off = data.get("off") if isinstance(data, dict) else None
+            if not isinstance(off, dict):
+                raise ValueError("no off object")
+            return {k: v if isinstance(v, dict) else {} for k, v in off.items() if isinstance(k, str) and ID_RE.match(k)}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, UnicodeDecodeError):
+            sys.stderr.write("loop web: monitor.json in the web state directory is damaged; every project is "
+                             "monitored until it is written again\n")
+            return {}
+
+    def off(self):
+        """{platform id: {t, by}} of the projects whose monitoring is off."""
+        path = self.path()
+        try:
+            st = os.stat(path)
+            key = (path, st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            key = (path, None)
+        with self._lock:
+            if key != self._key:
+                self._key, self._off = key, ({} if key[1] is None else self._read(path))
+            return self._off
+
+    def is_on(self, pid):
+        return pid not in self.off()
+
+    def set(self, pid, on, actor, name):
+        """Turn monitoring of PID on or off: atomic 0600 write, one audit line in monitor.log."""
+        path = self.path()
+        with self._lock:
+            off = dict(self._read(path)) if os.path.exists(path) else {}
+            if on:
+                off.pop(pid, None)
+            else:
+                off[pid] = {"t": int(time.time()), "by": actor}
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            write_private(path, _json({"version": self.VERSION, "off": off}) + "\n")
+            self._key = None
+        try:
+            tokens_mod().log_event(_state_file("monitor.log"), "%s %s %s %s" % (
+                actor, pid, re.sub(r"\s+", "_", name)[:120], "on" if on else "off"))
+        except (OSError, ValueError):
+            pass
+
+
 class Registry:
     """Platforms by id. `roots` (tests, --root) fixes the list; otherwise discovery (PLAN § 4) runs at most
-    once per 10 s."""
+    once per 10 s. `monitor` holds the projects whose monitoring is off (OWNER-UX § 6c.2 D): `get` refuses them
+    (MonitoringOff) and `monitored()` leaves them out, so nothing of their loop is read."""
 
     def __init__(self, roots=None):
         self.fixed = [os.path.realpath(r) for r in roots] if roots else None
         self.platforms = {}
         self._at = 0
         self._lock = threading.Lock()
+        self.monitor = Monitor()
+
+    def is_monitored(self, pid):
+        return self.monitor.is_on(pid)
+
+    def monitored(self, force=False):
+        """The monitored platforms by id: what every path that reads a loop iterates over."""
+        off = self.monitor.off()
+        return {pid: p for pid, p in self.refresh(force).items() if pid not in off}
+
+    def set_monitored(self, pid, on, actor):
+        """POST /api/monitor: store the switch, then drop the project's caches (a fresh Platform reads its loop
+        anew once monitored; a watched one's streams end when it is turned off)."""
+        plat = self.get(pid, any_state=True)
+        self.monitor.set(pid, on, actor, plat.name)
+        with self._lock:
+            Hub.drop_clients(plat)
+            if self.platforms.get(pid) is plat:
+                self.platforms[pid] = Platform(plat.root, plat.found)
+        return on
 
     def discover(self):
+        off = self.monitor.off()
+
+        def known(root):  # an unmonitored root is listed without a look at its loop
+            return platform_id(root) in off or is_platform(root)
+
         if self.fixed is not None:
-            return {r: ["arg"] for r in self.fixed if is_platform(r)}
+            return {r: ["arg"] for r in self.fixed if known(r)}
         found = {}
 
         def add(root, how):
-            if is_platform(root):
+            if known(os.path.realpath(root)):
                 found.setdefault(os.path.realpath(root), set()).add(how)
 
         if loop_os.IS_WINDOWS:  # no tmux or crontab: the autostart scheduled tasks name their roots
@@ -1249,13 +1484,29 @@ class Registry:
             self.platforms, self._at = plats, time.time()
             return plats
 
-    def get(self, pid):
+    def get(self, pid, any_state=False):
+        """The platform PID; MonitoringOff when its monitoring is off (unless ANY_STATE: POST /api/monitor)."""
         if not isinstance(pid, str) or not ID_RE.match(pid):
             raise NotFound("unknown platform")
         p = self.platforms.get(pid) or self.refresh(force=pid not in self.platforms).get(pid)
         if p is None:
             raise NotFound("unknown platform")
+        if not any_state and not self.is_monitored(pid):
+            raise MonitoringOff()
         return p
+
+
+def platform_row(registry, plat, locks=None):
+    """The /api/platforms row: an unmonitored project is only {id, name, monitored: false} (nothing read)."""
+    if not registry.is_monitored(plat.id):
+        return {"id": plat.id, "name": plat.name, "monitored": False}
+    return dict(plat.summary(locks), monitored=True)
+
+
+def platform_rows(registry, plats=None):
+    plats = registry.refresh() if plats is None else plats
+    locks = _proc_lock_keys()
+    return [platform_row(registry, p, locks) for p in sorted(plats.values(), key=lambda p: p.name)]
 
 
 def write_token(path, token):
@@ -1606,11 +1857,15 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path not in POST_NO_TOKEN and not self.authorize("POST", path, data):
                 return
+            if path not in MONITOR_FREE:
+                self.check_monitored(_pid(data.get("p")))
             route(self, data)
         except Forbidden as e:
             self.deny(403, str(e), permission=e.perm)
         except BadRequest as e:
             self.post_error(400, str(e), getattr(e, "field", None))
+        except MonitoringOff as e:
+            self.send(409, json.dumps({"ok": False, "error": str(e), "field": None, "monitored": False}).encode())
         except NotFound as e:
             self.post_error(404, str(e))
         except Conflict as e:
@@ -1691,7 +1946,7 @@ class Handler(BaseHTTPRequestHandler):
         ch = channels_mod()
         if not ch.on():
             return self.error(403, ch.OFF)
-        plats = self.server.registry.refresh()
+        plats = self.server.registry.monitored()
         out = []
         for c in ch.live():
             proj = next((p.id for p in plats.values() if ch.in_project(c, p.root)), None)
@@ -1836,7 +2091,7 @@ class Handler(BaseHTTPRequestHandler):
         action = data.get("action")
         if action not in ("new", "add", "send", "remove"):
             raise BadRequest("action must be new, add, send or remove")
-        plats = self.server.registry.refresh()
+        plats = self.server.registry.monitored()  # OWNER-UX § 6c.2 D: an unmonitored project is not offered
 
         def project():
             pid = data.get("project")
@@ -2030,7 +2285,7 @@ class Handler(BaseHTTPRequestHandler):
         prio = pol.get("priority") or []
         now = time.time()
         plats = []
-        for pid, plat in sorted(self.server.registry.refresh().items()):
+        for pid, plat in sorted(self.server.registry.monitored().items()):
             ver, full = kit_gate(plat.loop)
             hb = os.path.join(sd, "waiting", pid)
             try:
@@ -2794,11 +3049,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.authenticate() or \
                         not self.authorize("GET", path, {k: v[0] for k, v in q.items() if v}):
                     return
+            if path not in MONITOR_FREE:
+                self.check_monitored(one(q, "p"))
             route(self, q)
         except Forbidden as e:
             self.deny(403, str(e), permission=e.perm)
         except BadRequest as e:
             self.error(400, str(e))
+        except MonitoringOff as e:
+            self.send(409, json.dumps({"error": str(e), "monitored": False}).encode())
         except Conflict as e:
             self.error(409, str(e))
         except NotFound as e:
@@ -2819,6 +3078,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(404, "not found")
         self.send(200, body, ctype=ctype, headers=(("Cache-Control", "no-cache"),), api=False)
 
+    def check_monitored(self, pid):
+        """OWNER-UX § 6c.2 D: a request naming an unmonitored project (`p`) gets 409 before anything of it is read."""
+        if pid is not None and not self.server.registry.is_monitored(pid):
+            raise MonitoringOff()
+
     def platform(self, q):
         pid = one(q, "p")
         if pid is None:
@@ -2826,16 +3090,27 @@ class Handler(BaseHTTPRequestHandler):
         return self.server.registry.get(pid)
 
     def api_platforms(self, q):
-        plats = self.server.registry.refresh()
-        locks = _proc_lock_keys()
-        self.send_json([p.summary(locks) for p in sorted(plats.values(), key=lambda p: p.name)])
+        self.send_json(platform_rows(self.server.registry))
+
+    def api_monitor(self, data):
+        """POST /api/monitor {p, on} (OWNER-UX § 6c.2 D, permission view.monitor): turn the dashboard's monitoring
+        of a project on or off; its loop keeps running. The only route that names an unmonitored project."""
+        pid, on = data.get("p"), data.get("on")
+        if not isinstance(pid, str):
+            raise field_error("missing p", "p")
+        if not isinstance(on, bool):
+            raise field_error("on must be true or false", "on")
+        self.server.registry.set_monitored(pid, on, self.actor())
+        self.send_json({"ok": True, "p": pid, "monitored": on})
 
     def api_config(self, q):
         """Machine display settings for the page (GENERALIZE § 2.5): the display zone, the Loopster version
-        shown next to the page title; nothing secret."""
+        shown next to the page title, the account-wide plan usage (OWNER-UX § 6c.2 A: the logo of pages without
+        a snapshot) and whether the server is read-only (§ 6c.2 D: the monitoring switch hides); nothing secret."""
         self.send_json({"display_tz": loop_config.display_tz(warn=False),
                         "hub": getattr(self.server, "hub_poller", None) is not None,
-                        "version": dump_kit_version()})
+                        "version": dump_kit_version(), "plan": D.read_plan_usage(),
+                        "read_only": getattr(self.server, "auth", None) is None})
 
     def api_snapshot(self, q):
         self.send_json(self.platform(q).snapshot())
@@ -2859,7 +3134,20 @@ class Handler(BaseHTTPRequestHandler):
             n = 200 if n is None else max(1, min(2000, int(n)))
         except ValueError:
             raise BadRequest("bad n")
-        self.send_json(plat.log(n))
+        # 4.4 S009 (OWNER-UX § 6j): the Logs filters ask for events older than the page's window
+        bounds = []
+        for name in ("since", "until"):
+            v = one(q, name)
+            try:
+                bounds.append(None if v is None else int(v))
+            except ValueError:
+                raise BadRequest("bad " + name)
+        kinds = one(q, "kind")
+        if kinds is not None:
+            if len(kinds) > 256 or not re.match(r"^[a-z_]+(,[a-z_]+)*$", kinds):
+                raise BadRequest("bad kind")
+            kinds = set(kinds.split(","))
+        self.send_json(plat.log(n, bounds[0], bounds[1], kinds))
 
     def events(self, q):
         """SSE stream (PLAN § 5): `retry`, a first `snapshot`, then what the watcher sends; a `ping` event
@@ -2909,7 +3197,21 @@ class Handler(BaseHTTPRequestHandler):
         program = one(q, "program")
         if program is not None and not re.match(r"^(a|q|active):[A-Za-z0-9._-]{1,200}$", program):
             raise BadRequest("bad program")
-        self.send_json(plat.deps(program))
+        scope, topic, step, limit = one(q, "scope"), one(q, "topic"), one(q, "step"), one(q, "limit")
+        if scope is None:
+            self.send_json(plat.deps(program))
+            return
+        if scope not in ("project", "phase", "topic", "step"):
+            raise BadRequest("scope must be project, phase, topic or step")
+        if topic is not None and not TOPIC_RE.match(topic) or scope == "topic" and topic is None:
+            raise BadRequest("bad topic")
+        if step is not None and not STEP_RE.match(step) or scope == "step" and step is None:
+            raise BadRequest("bad step")
+        if limit is None:
+            limit = DEPS_LIMIT
+        elif not re.match(r"^[0-9]{1,4}$", limit) or not 1 <= int(limit) <= DEPS_LIMIT_MAX:
+            raise BadRequest("limit must be 1 to %d" % DEPS_LIMIT_MAX)
+        self.send_json(plat.deps(program, scope=scope, topic=topic, step=step, limit=int(limit)))
 
     def api_brief(self, q):
         plat = self.platform(q)
@@ -3075,7 +3377,7 @@ class Handler(BaseHTTPRequestHandler):
         unit = series_unit(q)
         lo, hi = series_range(q)
         n = series_points(q)
-        plats = sorted(self.server.registry.refresh().values(), key=lambda p: (p.name, p.id))
+        plats = sorted(self.server.registry.monitored().values(), key=lambda p: (p.name, p.id))
         args = ["projects", unit, lo, hi, n]
         vers = sorted("%s:%s" % (p.id, p.tree_version()) for p in plats)
         version = hashlib.sha1("|".join(vers).encode()).hexdigest()[:16]
@@ -3405,9 +3707,13 @@ POST_ROUTES = {"/api/token/rotate": Handler.api_token_rotate, "/api/control": Ha
                "/api/whatif": Handler.api_whatif, "/api/draft": Handler.api_draft_post,
                "/api/draft/check": Handler.api_draft_check, "/api/draft/submit": Handler.api_draft_submit,
                "/api/cloud": Handler.api_cloud_post, "/api/hub/action": Handler.api_hub_action,
-               "/api/chat": Handler.api_chat_post, "/api/tokens": Handler.api_tokens_post}
+               "/api/chat": Handler.api_chat_post, "/api/tokens": Handler.api_tokens_post,
+               "/api/monitor": Handler.api_monitor}
 POST_NO_TOKEN = frozenset({"/api/whatif", "/api/draft/check"})
 DRAFT_ROUTES = frozenset({"/api/draft", "/api/draft/check", "/api/draft/submit"})
+# OWNER-UX § 6c.2 D: routes whose `p` is not a project of this server's monitoring (the switch itself; the hub's
+# remote ids, while its local platform goes through Registry.get)
+MONITOR_FREE = frozenset({"/api/monitor", "/api/hub/action", "/api/hub/platform"})
 HUB_ACTION_ROUTE = "/api/hub/action"  # FEATURES § 12.7: body up to DRAFT_POST_MAX (a draft can ride in it)
 # Claude Code http hooks (FEATURES § 12.3): own checks (loopback peer, account secret), no write token or Origin
 HOOK_ROUTE = "/api/hooks/event"
@@ -3433,7 +3739,7 @@ ROUTE_PERMS = {
     "POST /api/action": "by action", "POST /api/control": "by op", "POST /api/policy": "by set",
     "POST /api/draft": "editor.drafts", "POST /api/draft/submit": "by target", "POST /api/cloud": "by action",
     "POST /api/chat": "by target", "POST /api/hub/action": "by verb", "POST /api/token/rotate": "admin.rotate",
-    "POST /api/tokens": "admin.tokens",
+    "POST /api/tokens": "admin.tokens", "POST /api/monitor": "view.monitor",
 }
 
 
@@ -3631,7 +3937,7 @@ def accounts_view():
 def sessions_view(registry, account=None, all_=False, events=None):
     """sessions.collect over the registry's platform roots, `last_event` joined from EVENTS (§ 12.3)."""
     acc = accounts_mod()
-    roots = [p.root for p in registry.refresh().values()]
+    roots = [p.root for p in registry.monitored().values()]
     try:
         data = sessions_mod().collect(account, all_, roots=roots)
     except acc.AccountsError as e:
@@ -3677,9 +3983,12 @@ def dump_head():
             "tz": loop_config.display_tz(warn=False), "remote_control": remote_cap()}
 
 
-def dump_row(plat, locks):
-    """An /api/platforms row plus the hub card figures (runner, done/total, running ids, wait, pace, finish)."""
-    row = plat.summary(locks)
+def dump_row(plat, locks, registry=None):
+    """An /api/platforms row plus the hub card figures (runner, done/total, running ids, wait, pace, finish); an
+    unmonitored project (OWNER-UX § 6c.2 D) is only {id, name, monitored: false}."""
+    if registry is not None and not registry.is_monitored(plat.id):
+        return platform_row(registry, plat)
+    row = dict(plat.summary(locks), monitored=True)
     row.update({"runner": row["runner_active"], "done": row["steps_done"], "total": row["steps_total"],
                 "running": [row["step"]] if row.get("step") else [], "wait": None, "pace": None, "finish": None})
     try:
@@ -3698,7 +4007,7 @@ def dump_row(plat, locks):
 def dump_summary(registry):
     plats = registry.refresh()
     locks = _proc_lock_keys()
-    out = dict(dump_head(), platforms=[dump_row(p, locks) for p in sorted(plats.values(), key=lambda p: p.name)])
+    out = dict(dump_head(), platforms=[dump_row(p, locks, registry) for p in sorted(plats.values(), key=lambda p: p.name)])
     out.update(dump_accounts(registry))
     return out
 

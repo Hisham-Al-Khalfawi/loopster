@@ -509,9 +509,10 @@ def read_log(path, offset=0):
     return ev, t.offset
 
 
-def last_events(path, n, chunk=256 << 10):
+def last_events(path, n, chunk=256 << 10, keep=None, since=None):
     """The last `n` typed events of a loop.log, reading back from its end in chunks (never the whole 2 MB file
-    unless it needs to). Events whose program is named only earlier in the file than the chunk read keep None."""
+    unless it needs to). Events whose program is named only earlier in the file than the chunk read keep None.
+    `keep(event)` keeps only matching events; with `since` (epoch s) reading stops once a chunk starts before it."""
     try:
         size = os.path.getsize(path)
     except OSError:
@@ -533,7 +534,10 @@ def last_events(path, n, chunk=256 << 10):
         e = next((i for i, l in enumerate(lines) if l.startswith(_WORKER_END)), len(lines))
         t.in_worker = start > 0 and e < b
         ev = t._events(lines)
-        if len(ev) >= n or start == 0:
+        before = since is not None and any(e.get("t") is not None and e["t"] < since for e in ev)
+        if keep is not None:
+            ev = [e for e in ev if keep(e)]
+        if len(ev) >= n or start == 0 or before:
             return ev[-n:] if n > 0 else []
         chunk *= 2
 

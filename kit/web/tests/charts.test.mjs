@@ -557,3 +557,36 @@ test("colsParse: hidden columns kept, junk shows every column", () => {
     assert.deepEqual(C.colsParse(raw, keys), { state: true, reading: true, worktok: true });
   }
 });
+
+// 4.4 S001 (OWNER-UX § 3): one Charts panel, groups in a fixed order, every chart in exactly one group slot.
+test("chart groups follow the OWNER-UX § 3 order and no chart slot repeats", () => {
+  assert.deepEqual(C.CHART_GROUPS.map((g) => g.title),
+    ["Progress", "Time", "Tokens and usage", "Models", "Quality", "Timeline", "Activity"]);
+  const slots = C.CHART_GROUPS.flatMap((g) => g.slots);
+  assert.equal(new Set(slots).size, slots.length);
+  for (const s of ["pg", "ov-burndown", "ov-burnup", "ov-completion", "det-done", "det-avg", "det-remaining", "det-current",
+    "ov-pace-time", "ov-pace", "ov-phases", "det-tokens", "ov-tokens-hour", "ov-cost", "det-rungs", "ov-mix", "ov-mix-time",
+    "det-quality", "det-trial", "det-verify"]) assert.ok(slots.includes(s), s);
+  assert.equal(C.chartGroupOf("det-current"), "time");
+  assert.equal(C.chartGroupOf("ov-cost"), "tokens");
+  assert.equal(C.chartGroupOf("det-trial"), "quality");
+  assert.equal(C.chartGroupOf("nope"), null);
+  assert.equal(C.chartGroupDom(C.CHART_GROUPS[5]), "timeline");
+  assert.equal(C.chartGroupDom(C.CHART_GROUPS[1]), "cg-time");
+  assert.equal(C.chartSlotChip("det-trial"), "trial");
+  assert.equal(C.chartSlotChip("det-done"), "time");
+  assert.equal(C.chartSlotChip("ov-burndown"), "");
+});
+
+test("verify results per rung count passed and reopened attempts, empty without marks", () => {
+  assert.deepEqual(C.verifyByRung([]), []);
+  assert.deepEqual(C.verifyByRung([{ rung: "opus-high", verify: "" }, { rung: "opus-high" }]), []);
+  assert.deepEqual(C.verifyByRung([
+    { rung: "opus-high", verify: "✓" }, { rung: "sonnet-medium", verify: "✗✓" },
+    { rung: "opus-high", verify: "!?" }, { rung: "", verify: "✓" },
+  ]), [
+    { rung: "opus-high", passed: 1, reopened: 1, unchecked: 1 },
+    { rung: "sonnet-medium", passed: 1, reopened: 1, unchecked: 0 },
+    { rung: "unknown", passed: 1, reopened: 0, unchecked: 0 },
+  ]);
+});
