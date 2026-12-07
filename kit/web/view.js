@@ -493,6 +493,8 @@
     // An ⓘ tip (OWNER-UX § 6b) after a control: a small button that shows or hides one line of help under it.
     var tipN = 0;
     function tipAfter(holder, label, text) {
+      var LT = win.LoopTips; // 4.6 S002: the shared ⓘ popover (tips.js); the old help line only without it
+      if (LT && LT.attach(null, label, text, { into: holder })) return doc.createTextNode("");
       var b = el("button", "view-tip-btn", "i"), t = el("p", "view-tip muted", text);
       tipN += 1;
       b.type = "button"; t.id = "view-tip-" + tipN; t.hidden = true;
@@ -654,8 +656,19 @@
       node.classList.add("settings-item");
       node.setAttribute("data-tab", tab); node.setAttribute("data-key", key);
       items.push({ tab: tab, label: label, key: key, tip: tip || "", node: node, dyn: !!dyn });
+      itemTip(node, label, tip, key);
       node.appendChild(el("p", "settings-where muted", whereStored(kind || "browser", applies)));
       return node;
+    }
+    // Every Settings item has an ⓘ tip (OWNER-UX § 6b, 4.6 S002): an item drawn without one gets its search text
+    // as the tip, after its first label (or heading, or summary).
+    function itemTip(node, label, tip, key) {
+      var LT = win.LoopTips;
+      if (!LT || !tip || node.querySelector(".tip-btn, .view-tip-btn")) return;
+      var first = node.querySelector("label, summary, h3, h4, .lbl") || node.firstElementChild;
+      if (!first) return;
+      if (/^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(first.tagName)) LT.attach(first, label, tip, { docId: key });
+      else LT.attach(null, label, tip, { into: first, docId: key });
     }
     // The tabs app.js fills from the controls data (4.5 S009w: Warnings, This project, Machine, Access): the box
     // of a built tab, emptied, its rows out of the search; null before the dialog is built or on /hub, /sessions.

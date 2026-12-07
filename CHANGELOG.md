@@ -2,6 +2,21 @@
 
 All notable changes to Loopster are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 4.6.0 — 2026-12-07
+
+The web dashboard explains itself. Every control has an ⓘ tip that says what it does, when to use it and what to watch out for, and the documentation opens inside the dashboard. The tips, the command line and the settings reference all read their text from one place, so they never disagree. Nothing changes how your loops run.
+
+### Added
+
+- **ⓘ tips.** An ⓘ button beside every control: the Controls drawer, the ⚙ Settings tabs, the chips, the time zone, the program editor, the hub, the alert events and the Warnings filters and actions. It opens a small box with what the control does, when to use it and its effect, and More shows the default, the allowed range, an example and any caution. A control you cannot use right now says why. Open a tip with Enter or a click, close it with Escape or a click elsewhere.
+- **Docs in the dashboard.** A 📖 Docs item in the left panel opens the documentation in a dialog: a page list, a table of contents, search, links you can share, a switch between the Linux/macOS and the Windows commands, and the page's theme and text size. Tips and card dialogs have a "Learn more →" link to the matching page. Set-up installs the public documentation pages and images next to the kit, so the viewer works offline.
+- **Help on the command line.** `controls.py explain <name>` prints the full help of a setting, runner action, request, preset or machine policy key, and `controls.py show --hints` adds a one-line description under each setting.
+
+### Changed
+
+- The settings reference (`docs/controls.md`) takes each setting's meaning and each preset's intent from the same help text as the tips.
+- New API routes: `/api/docs`, `/api/docs/<page>` and `/docs/images/<file>` (read, no token needed; only the installed public pages). `/api/config` also carries the help text of runner actions, requests, presets and settings.
+
 ## 4.5.0 — 2026-12-07
 
 Steps are easier to follow on the web page. You can see your plan usage like on claude.ai, when each step finished, steps inserted under other steps nested below them, live time counters, and coloured state dots. You can also see what a step is doing or did, how it went, and watch a running step live. A new Warnings section lists what may need you before it becomes a problem. Settings move into one ⚙ Settings dialog, the top bar stays fixed, and the logo is bigger, with more settings. Every new setting keeps the earlier behaviour by default. The Live screen is off until you turn it on.

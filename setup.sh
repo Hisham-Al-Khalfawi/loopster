@@ -88,6 +88,24 @@ done
 if [ -d "$SRC/kit/win" ]; then for f in "$SRC"/kit/win/*.ps1; do if [ -f "$f" ]; then cp "$f" "$KIT/"; fi; done; fi
 for f in uninstall.sh uninstall.ps1; do if [ -f "$SRC/$f" ]; then cp "$SRC/$f" "$KIT/$f"; fi; done
 cp "$SRC/VERSION" "$KIT/VERSION"
+# the docs for the web dashboard's Docs viewer (OWNER-UX § 6g): the public pages (the export allowlist's
+# `+ docs/<page>.md` lines when this is the source tree; every docs/*.md in a public tree) and docs/images/, never
+# docs/release, docs/web or docs/reviews; installed fresh so a page removed upstream goes too
+if [ -d "$SRC/docs" ]; then
+  rm -rf "$KIT/docs"; mkdir -p "$KIT/docs/images"
+  if [ -f "$SRC/tools/export_manifest.txt" ]; then
+    docpages="$(sed -n 's|^+ docs/\([A-Za-z0-9_-]*\)\.md$|\1|p' "$SRC/tools/export_manifest.txt")"
+  else
+    docpages="$(for f in "$SRC"/docs/*.md; do if [ -f "$f" ]; then basename "$f" .md; fi; done)"
+  fi
+  for p in $docpages; do if [ -f "$SRC/docs/$p.md" ]; then cp "$SRC/docs/$p.md" "$KIT/docs/$p.md"; fi; done
+  for f in "$SRC"/docs/images/* "$SRC"/docs/images/*/*; do
+    case "$f" in
+      *.png|*.jpg|*.jpeg|*.gif|*.webp)
+        if [ -f "$f" ]; then rel="${f#"$SRC"/docs/images/}"; mkdir -p "$KIT/docs/images/$(dirname "$rel")"; cp "$f" "$KIT/docs/images/$rel"; fi ;;
+    esac
+  done
+fi
 chmod +x "$KIT"/*.sh "$KIT"/*.py
 # the loop-kit command (FEATURES § 8.1): <kit home>/SOURCE for `loop-kit update`, and a link in LOOP_BIN_DIR
 # (environment, then config.env, default ~/.local/bin); an existing file there that is not a link is left alone

@@ -35,6 +35,7 @@ class RouteTableTest(unittest.TestCase):
 
     def test_every_route_has_a_row(self):
         routes = ["GET " + r for r in loop_web.ROUTES] + ["POST " + r for r in loop_web.POST_ROUTES] + \
+                 ["GET " + r for r in loop_web.PREFIX_ROUTES] + \
                  ["POST " + loop_web.HOOK_ROUTE, "POST " + loop_web.CHANNEL_REPLY_ROUTE]
         unmapped = [r for r in routes if r not in loop_web.ROUTE_PERMS]
         self.assertEqual(unmapped, [], "routes without a permission row")

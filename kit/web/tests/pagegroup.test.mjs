@@ -16,7 +16,8 @@ test("the Page group's order per page", () => {
   const keys = (p) => P.pageItems(p).map((x) => x.key);
   // 4.5 S009v (OWNER-UX § 6k.4 2): ⚙ Settings between the lock and 🎛 Controls; Time zone and View left the group
   // 4.5 S009f: the Live screen item after Controls (hidden unless the project turns it on)
-  assert.deepEqual(keys("index"), ["conn", "monitor", "lock", "settings", "controls", "live", "alerts", "sessions", "hosts"]);
+  // 4.6 S004 (OWNER-UX § 6g): 📖 Docs after the alerts (the top bar keeps only ☰, the brand and the selector)
+  assert.deepEqual(keys("index"), ["conn", "monitor", "lock", "settings", "controls", "live", "alerts", "docs", "sessions", "hosts"]);
   assert.deepEqual(keys("hub"), ["conn", "lock", "settings", "sessions", "dashboard"]);
   assert.deepEqual(keys("sessions"), ["conn", "settings", "hosts", "dashboard"]);
   assert.deepEqual(keys("nope"), []);

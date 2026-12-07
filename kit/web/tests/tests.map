@@ -108,6 +108,8 @@ kit/web/stale.js                test_live,test_hub_page
 kit/web/depmap.js               test_server
 kit/web/brief.js                test_server,test_brief_views
 kit/web/view.js                 test_server
+kit/web/tips.js                 test_server,test_controls_help
+kit/web/docs.js                 test_server,test_docs_web
 kit/web/explain.js              test_server
 kit/web/cardlog.js              test_server
 kit/web/filters.js              test_server
@@ -123,8 +125,8 @@ kit/web/*                       test_server,test_drawer_page,test_status_control
 
 # The loop-kit command, setup, the demo
 kit/bin/*                       test_loop_kit_cli,test_config,test_controls_api,test_limit_time,test_live,test_loop_os,test_sandbox
-setup.sh                        test_loop_kit_cli
-setup.ps1                       test_loop_kit_cli
+setup.sh                        test_loop_kit_cli,test_docs_web
+setup.ps1                       test_loop_kit_cli,test_docs_web
 uninstall.sh                    test_loop_kit_cli
 uninstall.ps1                   test_loop_kit_cli
 kit/demo/*                      test_demo,test_loop_kit_cli
@@ -150,6 +152,7 @@ kit/selftest.map                -
 kit/make_bootstrap.sh           -
 tools/public/gitignore          test_worktrees
 tools/screenshots/README.md     test_sandbox
+tools/gen_controls_ref.py       test_gen_controls_ref
 tools/*                         -
 docs/*                          -
 loop/*                          -

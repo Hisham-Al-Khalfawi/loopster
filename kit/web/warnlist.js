@@ -13,6 +13,11 @@
   "use strict";
 
   var SEEN_KEY = "loop.warnings.seen", MACHINE = "-";
+  // ⓘ tip (tips.js, OWNER-UX § 6b) appended into `box`; nothing when the page has no LoopTips (Node tests).
+  function tip(box, label, key) {
+    var LT = typeof window !== "undefined" && window.LoopTips;
+    if (LT && LT.attach) LT.attach(null, label, function () { return LT.lookup(key); }, { into: box, id: key });
+  }
   var TIP = "Warnings: things to keep an eye on or act on before they stop a loop: plan usage near its limit, " +
     "paused or unmonitored projects, long or costly steps, stale records. Problems lists what stops or blocks a loop now.";
   var SEV_OPTIONS = [["warn", "warn: act or watch closely"], ["info", "info: keep an eye on it"]];
@@ -173,6 +178,7 @@
       clr.addEventListener("click", function () { if (o.onFilter) o.onFilter({ wproj: "", wkind: "", wsev: "", wseen: "" }); });
       bar.appendChild(clr);
     }
+    tip(bar, "Warning filters", "panel:warn-filters");
     root.appendChild(bar);
     var count = mk("p", "muted small wn-count", "showing " + v.shown.length + " of " + v.total);
     count.id = pre + "-count"; count.setAttribute("aria-live", "polite"); root.appendChild(count);
@@ -217,6 +223,7 @@
       sb.title = x.seen ? "Lists this warning again" : "Hides this warning in this browser until its reason changes";
       sb.addEventListener("click", function () { if (x.seen) { if (o.onUnsee) o.onUnsee(w.id); } else if (o.onSeen) o.onSeen(w); });
       acts.appendChild(sb);
+      tip(acts, "Warning actions", "panel:warn-actions");
       li.appendChild(acts);
       ul.appendChild(li);
     });

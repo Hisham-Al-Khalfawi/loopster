@@ -4,15 +4,18 @@
   python3 tools/gen_controls_ref.py           rewrite the part between the gen_controls_ref markers
   python3 tools/gen_controls_ref.py --check   exit 1 when that part is out of date, when a catalogue key,
                                               preset, policy key or controls.py command is missing from the
-                                              page, or when a catalogue key has no meaning below (writes nothing)
+                                              page, or when a catalogue key or preset has no help record
+                                              (writes nothing)
   python3 tools/gen_controls_ref.py --print   print the generated part to stdout
 
 What comes from the code (so the page follows every change): the keys with their group, type, range or
 choices, default, since and when they apply (CATALOGUE); the built-in presets (BUILTIN_PRESETS); the machine
 policy limits (POLICY_*); the runner and request actions (RUNNER_ACTIONS, REQUEST_ACTIONS) and every
-controls.py command with its help line (its argparse parser, built without running a command). What is
-written here: one meaning per key (MEANING), one intent per preset, one line per type. A new catalogue key
-without a MEANING entry fails --check, so the page cannot silently miss it.
+controls.py command with its help line (its argparse parser, built without running a command); the meaning
+of every key and the intent of every preset are their help records (CATALOGUE[key]["help"], ACTION_HELP:
+`what`, plus `caution` when set), the same text the dashboard tips and `controls.py explain` show. What is
+written here: one line per type, request and policy key. A catalogue key or preset without a help record
+fails (it is named), so the page cannot silently miss it.
 
 kit/controls.py is imported, never run: building the parser starts nothing. Standard library only; Linux,
 macOS and Windows.
@@ -37,136 +40,6 @@ import controls as C  # noqa: E402
 GROUPS = ("Time", "Runner", "Models", "Retries", "Budget", "Worker", "Safety", "Throughput", "Notifications",
           "Warnings")
 FORM_GROUPS = ("Time", "Models", "Budget", "Retries", "Worker", "Notifications")   # kit/web/app.js FORM_GROUPS
-
-MEANING = {
-    "SOFT_LIMIT": "Elapsed time after which the runner logs that the step is running long. Nothing is stopped.",
-    "ITERATION_TIMEOUT": "Safety cap of one attempt: a worker still running after this long is killed and the "
-                         "attempt counts as failed. Must be longer than `SOFT_LIMIT`.",
-    "LOOP_RELATIVE_CAP": "Kill an attempt that runs longer than this many times its step's `est:` (at least "
-                         "`LOOP_RELATIVE_CAP_FLOOR`, at most `ITERATION_TIMEOUT`). `0` = off.",
-    "LOOP_RELATIVE_CAP_FLOOR": "Shortest run time `LOOP_RELATIVE_CAP` allows an attempt.",
-    "PAUSE_SECONDS": "Seconds the runner waits between two attempts.",
-    "LOOP_RUN_WINDOWS": "Times of the week when new steps may start, e.g. `mon-fri 09:00-17:00; sat,sun "
-                        "10:00-14:00`. A running step is never cut. Empty = always.",
-    "LOOP_RUN_TZ": "Time zone of `LOOP_RUN_WINDOWS`. Empty = the runner's local time.",
-    "MAX_ITERATIONS": "Stop the runner (exit code 3) after this many attempts. `0` = no cap.",
-    "LOOP_ACTIVITY_MAX_MB": "The most stream data (MB before compression) kept per attempt for the step work view; "
-                            "a longer stream keeps its start and its final message.",
-    "LOOP_ACTIVITY_KEEP_DAYS": "Days a kept attempt stream stays (`loop/.state/activity/`, local only); older ones "
-                               "are removed, their summary and the removal date stay. The running program's are "
-                               "always kept. `0` = keep every stream.",
-    "LOOP_LIVE_VIEW": "`on` = the web page offers the Live screen and a screen button on every step (token with "
-                      "`view.live`); `off` = none of them, and their routes answer 404.",
-    "LOOP_LIVE_PARTIAL": "`on` = Claude Code workers run with `--include-partial-messages`, so the Live screen shows "
-                         "text word by word; bigger streams, counted in `LOOP_ACTIVITY_MAX_MB`.",
-    "LOOP_WARN_TIME_PCT": "Elapsed time of the running step, in % of its `est:`, at which the Warnings list "
-                          "says it runs long. No `est:`, no warning.",
-    "LOOP_WARN_TOKENS_PCT": "Tokens of the running step (or of the program's done steps), in % of their `tok:`, "
-                            "at which the Warnings list says they use many tokens.",
-    "LOOP_LADDER": "The rungs this loop may use, cheapest first. Escalation climbs it.",
-    "LOOP_DEFAULT_RUNG": "Rung of a step that has no `{rung:…}` tag.",
-    "LOOP_FLOOR_RUNG": "No step runs below this rung. Empty = no floor.",
-    "LOOP_CEILING_RUNG": "No step runs above this rung, retries included. Empty = no ceiling.",
-    "LOOP_ALLOWED_RUNGS": "Only these rungs are used; any other rung maps to the next allowed rung up, else down. "
-                          "Empty = every rung of the ladder.",
-    "LOOP_ESCALATE": "`1`: an attempt that ends without the step done retries one rung higher. `0`: always "
-                     "the planned rung.",
-    "LOOP_ESCALATE_BY": "How many rungs one escalation climbs.",
-    "LOOP_FABLE_FALLBACK": "Rung used while Fable is at its usage limit; the session continues on it at once.",
-    "LOOP_MODEL_SELECTION": "`0`: pass no `--model` / `--effort` to Claude Code (its own defaults), e.g. on "
-                            "an account without these models.",
-    "LOOP_RUNG_TRIAL": "Test whether steps do as well one rung below their tag: `alternate` shifts every second "
-                       "eligible step, `all` every eligible step. A shifted step that fails retries on its tag.",
-    "LOOP_RUNG_TRIAL_FLOOR": "The rung trial never shifts a step below this rung.",
-    "LOOP_RUNG_TRIAL_PIN_RE": "Steps whose text matches this POSIX extended regular expression "
-                              "(case-insensitive) are never shifted by the rung trial. Empty = no pin.",
-    "LOOP_DOWNGRADE_AT": "When the plan's weekly usage is at or above this percent, steps run one rung lower "
-                         "(not below the floor). `0` = off.",
-    "STALL_LIMIT": "Attempts without progress before a step counts as stuck.",
-    "LOOP_DIAGNOSE": "`1`: a stuck step gets a diagnose-and-fix step `<id>dx` before it is deferred. `0`: "
-                     "defer at once.",
-    "LOOP_TURN_BUDGET": "After this many turns a worker is told to hand off; the step continues in a fresh "
-                        "session on the same rung. `0` = off.",
-    "LOOP_MAX_CONTINUES": "Hand-offs of one step through the turn budget before a further one counts as a "
-                          "failed attempt.",
-    "LOOP_STEP_TOKEN_CAP": "Kill an attempt that has used more than this many times its step's `tok:`. "
-                           "`0` = off.",
-    "LOOP_PROGRAM_TOKEN_BUDGET": "Tokens the whole program may use; above it no new step starts. `0` = off.",
-    "LOOP_PROGRAM_COST_BUDGET": "Cost-equivalent in US dollars the whole program may use (as `status.py` "
-                                "prices it); above it no new step starts. `0` = off.",
-    "LOOP_DAY_TOKEN_CAP": "Tokens per calendar day; above it no new step starts until the next day. `0` = off.",
-    "LOOP_DAY_COST_CAP": "Cost-equivalent in US dollars per calendar day. `0` = off.",
-    "LOOP_GUARD_WEEKLY": "Start no new step while the plan's weekly usage is at or above this percent, to leave "
-                         "room for your own sessions. `0` = off.",
-    "LOOP_GUARD_5H": "The same for the plan's 5-hour window. `0` = off.",
-    "LOOP_GUARD_MAX_AGE": "Plan-usage readings older than this are ignored by the guards and the downgrade.",
-    "LIMIT_FALLBACK_WAIT": "Wait after a usage-limit message that names no reset time.",
-    "LIMIT_MAX_WAITS": "Stop the runner (exit code 6) after this many usage-limit waits in a row. `0` = no cap.",
-    "FABLE_FALLBACK_WAIT": "How long Fable is skipped after it hit its limit when no reset time is known.",
-    "ENV_BACKOFF_MAX": "Longest single wait between two retries of an environment fault (the waits double "
-                       "from 1 minute).",
-    "LOOP_MIN_FREE_MB": "Less free disk space than this (MB) is an environment fault. `0` = no check.",
-    "LOOP_WORKER_LEAN": "`1`: start workers with less context (the next five keys apply only then).",
-    "LOOP_WORKER_MCP": "MCP servers a lean worker keeps. Empty = none.",
-    "LOOP_WORKER_CLAUDEAI": "`0`: a lean worker gets no claude.ai connectors and account skills.",
-    "LOOP_WORKER_MEMORY": "`0`: a lean worker does not load the auto-memory index.",
-    "LOOP_WORKER_HOOKS": "`0`: a lean worker runs no user or project hooks (the kit's turn-budget hook still "
-                         "runs).",
-    "LOOP_WORKER_PLUGINS_DROP": "Plugins (the name before `@`) disabled for lean workers.",
-    "LOOP_BRIEF": "`0`: workers read the rules and Context loading as in 4.1 even when the program has a brief "
-                  "(`1`: they read the brief's shared part and their topic instead).",
-    "LOOP_KNOWLEDGE": "`0`: the project's knowledge files (`loop/knowledge/`) are left alone: briefs do not inline "
-                      "them, the runner does not report their stale entries and workers do not keep them current "
-                      "(`1`: used when `loop/knowledge/map.md` exists; a project without them is not affected).",
-    "LOOP_SANDBOX": "Worker confinement: `off` (no confinement, as in 3.x), `repo` (writes only in the "
-                    "repository, network allowlist), `strict` (reads limited too), `process` (whole worker under "
-                    "the sandbox runtime), `container` (Docker or Podman). See [Sandbox](sandbox.md).",
-    "LOOP_SANDBOX_NET": "Hosts shell commands may reach (`*.example.org` allowed); `*` = any host. Empty = no "
-                        "network for shell commands.",
-    "LOOP_SANDBOX_READ": "Extra readable folders in `strict`.",
-    "LOOP_SANDBOX_WRITE": "Extra writable folders.",
-    "LOOP_SANDBOX_DENY": "Extra folders a worker may not read, added to the built-in list.",
-    "LOOP_SANDBOX_IMAGE": "Container image of the `container` mode.",
-    "LOOP_SANDBOX_ENGINE": "Container engine of the `container` mode.",
-    "LOOP_SANDBOX_FIREWALL": "`1`: default-deny firewall inside the container (only `LOOP_SANDBOX_NET` and the "
-                             "Claude API).",
-    "LOOP_VERIFY": "After a step is done the runner checks it itself: `commands` runs the `Verify:` "
-                   "commands, `full` also asks a verifier session about the rest. A failed check reopens the "
-                   "step. See [Verification](verification.md).",
-    "LOOP_VERIFY_RUNG": "Rung of the verifier session.",
-    "LOOP_VERIFY_TIMEOUT": "Time limit of each checked command, and of the verifier session.",
-    "LOOP_VERIFY_SKIP_RE": "Steps whose text matches this regular expression are not verified. Empty = none "
-                           "skipped.",
-    "LOOP_PLAN_REVIEW": "`on`: programs installed or queued from now on start with a plan review step `S000r`. "
-                        "See [Plan checker](plan-checker.md).",
-    "LOOP_PLAN_REVIEW_RUNG": "Rung of the plan review step.",
-    "LOOP_PARALLEL": "Steps that may run at once, each in its own git worktree (steps tagged `par` or "
-                     "`after:`). `1` = one step at a time in file order, tags ignored. Capped by the machine "
-                     "policy's `max_active_workers`; a lower value lets running steps finish.",
-    "LOOP_WORKTREE_KEEP": "`1`: keep a parallel step's worktree and branch after its merge (debugging).",
-    "LOOP_LIMIT_FALLBACK": "Rung of another agent (e.g. `codex:gpt-6.2-sol-medium`) that runs cheap, checkable steps "
-                           "while Claude waits out a usage limit; empty = wait (3.x).",
-    "LOOP_LIMIT_FALLBACK_MAX_RUNG": "Highest planned rung a step may have to run on the limit fallback.",
-    "LOOP_BLOCK_AFTER": "How long the loop waits on one step (a fault only that step has) before it sets the step "
-                        "aside and runs the next step that does not depend on it. 0 = off: wait on the step as 4.1 "
-                        "did.",
-    "LOOP_AGENT_PRICES": "Prices for agents that report no cost: `<agent>:<model>=<in>/<out>[/<cached>]` in $ per "
-                         "million tokens, space-separated.",
-    "LOOP_NOTIFY": "`on`: send this platform's events to the channels set up in the machine file `notify.env` "
-                   "(`loop-kit notify setup <channel>`). `off` = the runner never calls the notifier.",
-    "LOOP_NOTIFY_CHANNELS": "Channels to use (`ntfy telegram email desktop webhook`); empty = every configured "
-                            "channel.",
-    "LOOP_NOTIFY_EVENTS": "Events sent: `step_done program_done all_done stuck deferred owner_queue verify_failed "
-                          "usage_wait env_fault runner_stopped merge_conflict limit_fallback blocked skip_ahead "
-                          "unblocked waiting_blocked`.",
-    "LOOP_NOTIFY_DETAIL": "`ids`: ids and counts only. `full`: also the step title, the reason line and the "
-                          "owner-queue line.",
-    "LOOP_NOTIFY_RATE": "Messages per hour per channel; events above it go out later as one digest.",
-    "LOOP_NOTIFY_DIGEST": "Shortest gap between two digests of held events.",
-    "LOOP_NOTIFY_QUIET": "Quiet hours `HH:MM-HH:MM` in `LOOP_TZ`: events are held and sent as one digest at the end; "
-                         "empty = none.",
-    "LOOP_NOTIFY_LABEL": "Name shown for this platform in messages; empty = the repository folder name.",
-}
 
 APPLIES = {
     "next": "next attempt",
@@ -206,13 +79,26 @@ TYPES = {
     "prices": "Space-separated `<agent>:<model>=<in>/<out>[/<cached>]` items ($ per million tokens).",
 }
 
-PRESET_INTENT = {
-    "Balanced": "The kit defaults: clears every changed setting (same as `reset`).",
-    "Economy": "Fewer tokens: expensive rungs only where a step's tag asks for them.",
-    "Quality": "No cheap rungs and fast escalation.",
-    "Night only": "Start steps only between 22:00 and 07:00 (the runner's local time).",
-    "Protect interactive": "Leave plan headroom for your own Claude Code sessions.",
-}
+def _text(rec):
+    """A help record's `what`, plus its `caution` when set: the same text the dashboard tip and `explain` show."""
+    if not rec:
+        return None
+    return rec["what"] + (" Caution: " + rec["caution"] if rec.get("caution") else "")
+
+
+def meaning(key):
+    return _text(C.CATALOGUE[key].get("help"))
+
+
+def intent(preset):
+    return _text(C.ACTION_HELP.get(preset))
+
+
+def missing_records():
+    """Catalogue keys and built-in presets without a help record in kit/controls.py."""
+    return ([k for k in C.CATALOGUE if not meaning(k)]
+            + ["preset " + n for n in C.BUILTIN_PRESETS if not intent(n)])
+
 
 # REQUEST_ACTIONS are the choices of `controls.py request <action>`: (arguments, what it does).
 REQUESTS = {
@@ -343,9 +229,9 @@ def usage(sp):
 
 def generate():
     out = [BEGIN, ""]
-    missing = [k for k in C.CATALOGUE if k not in MEANING]
+    missing = missing_records()
     if missing:
-        raise SystemExit("gen_controls_ref: no MEANING for %s (add one in tools/gen_controls_ref.py)"
+        raise SystemExit("gen_controls_ref: no help record for %s (add one in kit/controls.py)"
                          % ", ".join(missing))
     groups = [g for g in GROUPS if any(s["group"] == g for s in C.CATALOGUE.values())]
     groups += sorted({s["group"] for s in C.CATALOGUE.values()} - set(groups))
@@ -369,7 +255,7 @@ def generate():
             else:
                 web = "All settings (read only)"
             out.append("| `%s` | %s | %s | %s | %s | %s | %s | %s |" % (
-                key, cell(MEANING[key]), s["type"], range_text(s), code(s["default"]), cell(s["since"]),
+                key, cell(meaning(key)), s["type"], range_text(s), code(s["default"]), cell(s["since"]),
                 cell(APPLIES.get(s["applies"], s["applies"])), web))
         out.append("")
     out.append("## Value types\n")
@@ -393,7 +279,7 @@ def generate():
             what = "every changed setting removed"
         else:
             what = ", ".join("`%s=%s`" % (k, v) if v is not None else "`%s` unset" % k for k, v in vals.items())
-        out.append("| %s | %s | %s |" % (name, cell(what), cell(PRESET_INTENT.get(name, ""))))
+        out.append("| %s | %s | %s |" % (name, cell(what), cell(intent(name))))
     out.append("")
     out.append("## Machine policy\n")
     out.append("Limits shared by every loop on this machine, in `<kit home>/policy.json` (`LOOP_POLICY` "
@@ -441,6 +327,12 @@ def names_to_check():
 
 
 def main(argv):
+    missing = missing_records()
+    if missing:
+        for n in missing:
+            print("gen_controls_ref: no help record for %s (add one in kit/controls.py: CATALOGUE help or "
+                  "ACTION_HELP)" % n, file=sys.stderr)
+        return 1
     gen = generate()
     if "--print" in argv:
         sys.stdout.write(gen)

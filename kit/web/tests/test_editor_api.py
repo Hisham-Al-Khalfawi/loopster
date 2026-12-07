@@ -224,7 +224,14 @@ class RenderRoundTrip(unittest.TestCase):
         self.assertGreaterEqual(len(files), 8)
         for f in files:
             text = Path(f).read_text(encoding="utf-8")
-            d = common.draft_check(common.draft_parse(text))
+            d = common.draft_parse(text)
+            try:
+                d = common.draft_check(d)
+            except ValueError as e:
+                # an archived program may hold a step longer than the editor lets a draft save (written by
+                # workers, not the editor): the editor refuses to save it but must still render it back unchanged
+                if "templates" in Path(f).parts or "longer than" not in str(e):
+                    raise
             self.assertEqual(common.draft_render(d), text.rstrip("\n") + "\n", f)
 
     def test_limits_and_cleaning(self):

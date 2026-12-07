@@ -14,6 +14,12 @@
   };
 
   // ---------- small helpers ----------
+  // a catalogue help record (§ 6b: {what, when, effect, …}) or an older plain string, as one line
+  function helpLine(h) { return !h ? "" : typeof h === "string" ? h : [h.what, h.effect].filter(Boolean).join(" "); }
+  // ⓘ tips (OWNER-UX § 6b, 4.6 S002; tips.js): tipId(id) reads a page or action record when the popover opens
+  var LTP = window.LoopTips || null;
+  function tipId(id) { return function () { return LTP ? LTP.lookup(id) : null; }; }
+  function tipAdd(target, label, rec, opts) { return LTP ? LTP.attach(target, label, rec, opts) : null; }
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -88,6 +94,10 @@
       var v = $("brand-ver"); if (v && cfg && cfg.version) v.textContent = "v" + cfg.version; // next to the title
       S.cfgPlan = (cfg && cfg.plan) || null; // the logo's plan usage while no snapshot carries it
       setWarnPct(cfg && cfg.warn_usage_pct); // the machine's plan-usage warning level (4.5 S009t); repaints the logo
+      if (LTP && cfg && (cfg.action_help || cfg.setting_help)) { // the drawer's ⓘ tips (§ 6b): actions, and the
+        LTP.setActionHelp(cfg.action_help, cfg.setting_help); // settings of a platform whose kit predates its records
+        renderControls();
+      }
       S.cfgReadOnly = !!(cfg && cfg.read_only === true); renderMonitor(); // § 6c.2 D: read-only hides the switch
     }).catch(function () {});
   }
@@ -978,12 +988,16 @@
     usageBlock(body, usageNow());
   };
   function cdlTip(body, name, text) { // the card's ⓘ tip (§ 6b): a small button that shows or hides one help line
-    var row = el("p", "card-dlg-about muted"), b = el("button", "view-tip-btn", "i"), t = el("p", "view-tip muted", text);
+    var row = el("p", "card-dlg-about muted");
+    var LD = window.LoopDocs, more = LD && LD.learnLink ? LD.learnLink("web-dashboard#cards") : null; // § 6g: Learn more → the docs
+    if (LTP) { row.appendChild(el("span", null, "About this card ")); tipAdd(null, name, text, { into: row, doc: "web-dashboard#cards" }); if (more) { row.appendChild(document.createTextNode(" ")); row.appendChild(more); } body.insertBefore(row, body.firstChild); return; }
+    var b = el("button", "view-tip-btn", "i"), t = el("p", "view-tip muted", text);
     b.type = "button"; t.hidden = true; b.title = text;
     t.id = body.closest && body.closest("#card-dlg") ? "card-dlg-tip" : "pin-tip-" + (++CDL.tipSeq); // a pinned card's own id (4.4 S012)
     b.setAttribute("aria-label", "About: " + name); b.setAttribute("aria-expanded", "false"); b.setAttribute("aria-controls", t.id);
     b.addEventListener("click", function () { t.hidden = !t.hidden; b.setAttribute("aria-expanded", t.hidden ? "false" : "true"); });
     row.appendChild(el("span", null, "About this card ")); row.appendChild(b);
+    if (more) { row.appendChild(document.createTextNode(" ")); row.appendChild(more); }
     body.insertBefore(t, body.firstChild); body.insertBefore(row, t);
   }
   function cdlExplain(body, slot) { // the chart's explanation as the Charts panel shows it now (same view)
@@ -1114,6 +1128,7 @@
       });
       root.appendChild(b);
     });
+    tipAdd(null, "Views", tipId("chips"), { into: root, id: "chips" });
   }
 
   // ---------- extra sections built here (index.html stays fixed) ----------
@@ -5002,7 +5017,7 @@
       var nm = el("td", "name");
       nm.appendChild(el("span", "lbl", k.label || k.key));
       if (k.label && k.label !== k.key) nm.appendChild(el("span", "sub muted", k.key));
-      if (k.help) nm.title = String(k.help);
+      tipAdd(null, k.label || k.key, k.help || tipId(k.key), { into: nm, id: k.key });
       tr.appendChild(nm);
       var vc = el("td", "ctl-val", valueText(v.value));
       if (v.below && v.source === "overlay") vc.appendChild(el("span", "sub muted", "below: " + valueText(v.below.value) + " (" + (v.below.source || "default") + ")"));
@@ -5037,7 +5052,9 @@
   function ctlPanel(root, id, title, dflt) {
     var tab = setTab(root), sk = tab ? "s:" + id : id; // in ⚙ Settings: open unless long, own open state
     var det = el("details", "ctl-panel"); det.id = "ctl-p-" + id; det.open = ctlOpen(sk, tab ? !SET_CLOSED[id] : dflt);
-    det.appendChild(el("summary", null, title));
+    var sum = el("summary", null, title); det.appendChild(sum);
+    var pid = id.indexOf("form-") === 0 ? null : "panel:" + id;
+    tipAdd(null, title.replace(/ \(.*$/, ""), function () { return (pid && LTP && LTP.lookup(pid)) || PANEL_TIPS[id] || null; }, { into: sum, id: pid });
     det.addEventListener("toggle", function () {
       var m = {}; try { m = JSON.parse(load(LS_CTLOPEN) || "{}") || {}; } catch (e) { m = {}; }
       m[sk] = det.open; store(LS_CTLOPEN, JSON.stringify(m));
@@ -5150,7 +5167,9 @@
       b.disabled = true; b.title = why || "busy";
       if (why) { (reasons[why] = reasons[why] || []).push(label); }
     } else b.addEventListener("click", onClick);
-    parent.appendChild(b); return b;
+    parent.appendChild(b);
+    tipAdd(b, label, tipId(action), { why: why || null, docId: action }); // § 6b: what it does, and why it is disabled
+    return b;
   }
   // One runner state line for the Runner panel and the drawer head (DRAWER § 2.6 item 3).
   function runnerStateText(st, step, w) {
@@ -5752,11 +5771,11 @@
         }, off));
         var meta = [rangeHint(k), k.since ? "since " + k.since : "", "applies: " + appliesText(k.applies)].filter(Boolean).join(" · ");
         row.appendChild(el("div", "sub muted", meta));
-        if (k.help) row.title = String(k.help);
+        tipAdd(null, k.label || k.key, k.help || tipId(k.key), { into: head, why: gwhy, id: k.key });
         var msg = el("div", "ctl-fmsg ctl-err", f.errs[k.key] ? "✗ " + f.errs[k.key] : ""); msg.id = "ctl-f-" + k.key + "-msg";
         if (f.errs[k.key]) msg.setAttribute("role", "alert");
         row.appendChild(msg);
-        if (tab) markSetting(row, tab, k.label || k.key, k.key, k.help ? String(k.help) : "", "project", k.applies);
+        if (tab) markSetting(row, tab, k.label || k.key, k.key, helpLine(k.help || (LTP && LTP.lookup(k.key))), "project", k.applies);
         host.appendChild(row); drawn++;
       });
     });
@@ -5919,7 +5938,9 @@
     if (readOnly()) return b; // read-only server: no button (DRAWER § 2.8)
     if (aria) b.setAttribute("aria-label", aria);
     if (why || Q.busy) { b.disabled = true; b.title = why || "busy"; } else b.addEventListener("click", onClick);
-    parent.appendChild(b); return b;
+    parent.appendChild(b);
+    tipAdd(b, aria || label, tipId(action), { why: why || null, docId: action });
+    return b;
   }
   function qInput(parent, key, label, cls, area) {
     var lb = el("label", "ctl-q-lbl", label + " "), inp = el(area ? "textarea" : "input", cls || null);
@@ -7134,7 +7155,10 @@
     det.firstChild.appendChild(cnt);
     line(det, "muted small", "Alerts come from this page while any tab of it is open and stay on this machine. Pop-ups and sounds are off until you turn them on; settings are kept in this browser.");
     var tb = el("table", "alert-grid"), th = el("tr");
-    ["Event", "List", "Pop-up", "Sound"].forEach(function (h) { var c = el("th", null, h); c.scope = "col"; th.appendChild(c); });
+    ["Event", "List", "Pop-up", "Sound"].forEach(function (h, i) {
+      var c = el("th", null, h); c.scope = "col"; th.appendChild(c);
+      if (!i) tipAdd(null, "Alert events", function () { return LTP && LTP.lookup("panel:alert-grid"); }, { into: c, id: "panel:alert-grid" });
+    });
     var thead = el("thead"); thead.appendChild(th); tb.appendChild(thead);
     var tbody = el("tbody");
     LA.TYPES.forEach(function (t) {

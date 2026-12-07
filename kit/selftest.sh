@@ -3070,6 +3070,13 @@ if [ -f "$KIT/../setup.sh" ] && [ -f "$KIT/../claude-md/loop-kit-block.md" ]; th
   (unset LOOP_CONFIG LOOP_KIT_HOME; LOOP_BIN_DIR="$T/cfg-bin" CLAUDE_CONFIG_DIR="$T/cfg-fresh" "$KIT/../setup.sh" --no-test) >"$T/cfg-setup3.out" 2>&1
   check "setup: loop-kit linked into LOOP_BIN_DIR, SOURCE recorded, PATH hint printed" bash -c "[ \"\$(readlink '$T/cfg-bin/loop-kit')\" = '$T/cfg-fresh/loop-kit/bin/loop-kit' ] && [ \"\$(cat '$T/cfg-fresh/loop-kit/SOURCE')\" = \"\$(cd '$KIT/..' && pwd)\" ] && grep -qF 'is not on your PATH' '$T/cfg-setup3.out' && '$T/cfg-bin/loop-kit' --help | grep -q '^  uninstall'"
   check "config: a fresh install gets no config.env, only the example" bash -c "[ -f '$T/cfg-fresh/loop-kit/VERSION' ] && [ ! -e '$T/cfg-fresh/loop-kit/config.env' ] && [ -f '$T/cfg-fresh/loop-kit/config.env.example' ]"
+  # OWNER-UX § 6g: the Docs viewer's pages are exactly the export allowlist's public pages plus images/, never
+  # docs/release, docs/web or docs/reviews (nor a docs page the allowlist leaves out)
+  if [ -f "$KIT/../tools/export_manifest.txt" ]; then
+    { sed -n 's|^+ docs/\([A-Za-z0-9_-]*\.md\)$|\1|p' "$KIT/../tools/export_manifest.txt"; echo images; } | LC_ALL=C sort >"$T/cfg-docs.want"
+    (cd "$T/cfg-fresh/loop-kit/docs" 2>/dev/null && ls -A) | LC_ALL=C sort >"$T/cfg-docs.got"
+    check "setup: <kit home>/docs holds the allowlisted public pages and images only" bash -c "cmp -s '$T/cfg-docs.want' '$T/cfg-docs.got' && [ -f '$T/cfg-fresh/loop-kit/docs/README.md' ] && [ ! -e '$T/cfg-fresh/loop-kit/docs/release' ]"
+  fi
   (unset LOOP_CONFIG LOOP_KIT_HOME; LOOP_BIN_DIR="$T/cfg-bin" CLAUDE_CONFIG_DIR="$T/cfg-fresh" "$KIT/../setup.sh" --no-test --from-plugin) >"$T/cfg-setup4.out" 2>&1
   check "setup --from-plugin: kit and block installed, script-installed skills removed (the plugin provides them)" bash -c "grep -q 'skills: from the plugin' '$T/cfg-setup4.out' && [ ! -e '$T/cfg-fresh/skills/loop-program' ] && [ ! -e '$T/cfg-fresh/skills/loop-status' ] && grep -qF 'loopster:loop-program' '$T/cfg-fresh/CLAUDE.md'"
 fi

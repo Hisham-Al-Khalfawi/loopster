@@ -115,6 +115,8 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/depmap.js": ("depmap.js", "text/javascript; charset=utf-8"),
           "/brief.js": ("brief.js", "text/javascript; charset=utf-8"),
           "/view.js": ("view.js", "text/javascript; charset=utf-8"),
+          "/tips.js": ("tips.js", "text/javascript; charset=utf-8"),
+          "/docs.js": ("docs.js", "text/javascript; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/brand.js": ("brand.js", "text/javascript; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8")}
@@ -122,6 +124,70 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
 BRAND_IMAGES = ("lobster-body", "lobster-claws", "lobster", "wordmark",
                 "icon-16", "icon-32", "icon-64", "icon-180", "icon-256")
 STATIC.update({"/brand/%s.png" % n: ("brand/%s.png" % n, "image/png") for n in BRAND_IMAGES})
+# Docs in the dashboard (OWNER-UX § 6g, 4.6 S004): the public docs pages and images setup installs into
+# <kit home>/docs/ (LOOP_WEB_DOCS in tests), served read-only without a token from what is installed there only:
+# a page is a regular file <name>.md directly in that folder, an image a regular file of images/ (one sub-folder
+# level at most) with an image extension; names are checked against these patterns before any path is built.
+DOCS_ONLINE = "https://github.com/halkhalfawi-cpu/loopster/blob/main/docs/"
+DOCS_PAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
+DOCS_DIR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
+DOCS_IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.(png|jpg|jpeg|gif|webp)\Z")
+DOCS_IMAGE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif",
+                    "webp": "image/webp"}
+DOCS_MAX = 2 << 20  # bytes of one page or image
+
+
+def docs_dir():
+    return os.environ.get("LOOP_WEB_DOCS") or os.path.join(os.path.dirname(WEB), "docs")
+
+
+def docs_pages():
+    """{page name: path} of the installed pages (regular files, no links), README first, then by name."""
+    d = docs_dir()
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return {}
+    out = {}
+    for n in sorted(names, key=lambda x: (x != "README.md", x.lower())):
+        stem = n[:-3] if n.endswith(".md") else None
+        p = os.path.join(d, n)
+        if stem and DOCS_PAGE_RE.match(stem) and os.path.isfile(p) and not os.path.islink(p):
+            out[stem] = p
+    return out
+
+
+def docs_read(path):
+    with open(path, "rb") as f:
+        return f.read(DOCS_MAX).decode("utf-8", "replace")
+
+
+def docs_title(text, page):
+    """The first `# ` heading outside code blocks, else the page name."""
+    fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fence = not fence
+        elif not fence and line.startswith("# "):
+            return line[2:].strip().replace("`", "") or page
+    return page
+
+
+def docs_image(rest):
+    """The path of an installed image for the URL part after /docs/images/, or None."""
+    parts = rest.split("/")
+    if not 1 <= len(parts) <= 2 or not all(DOCS_DIR_RE.match(x) for x in parts[:-1]):
+        return None
+    m = DOCS_IMAGE_RE.match(parts[-1])
+    if not m:
+        return None
+    base = os.path.realpath(os.path.join(docs_dir(), "images"))
+    p = os.path.join(base, *parts)
+    if os.path.islink(p) or not os.path.isfile(p) or not os.path.realpath(p).startswith(base + os.sep):
+        return None
+    return p, DOCS_IMAGE_TYPES[m.group(1).lower()]
+
+
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 SECURITY_HEADERS = (("Content-Security-Policy", CSP), ("X-Content-Type-Options", "nosniff"),
@@ -1603,6 +1669,28 @@ def warn_usage_pct():
         except Exception:  # noqa: BLE001
             pass
     return C.warn_usage_pct()
+
+
+def action_help():
+    """The ⓘ records of the runner actions, requests, presets and policy keys (OWNER-UX § 6b, 4.6 S002): the kit's
+    controls.ACTION_HELP next to this server, {name: {kind, what, when, effect, default, range, example, caution}};
+    {} without one. The settings' records come with the catalogue."""
+    try:
+        C = kit_controls()
+        return {n: {f: str(r.get(f) or "") for f in ("kind",) + tuple(C.HELP_FIELDS)} for n, r in C.ACTION_HELP.items()}
+    except Exception:  # noqa: BLE001 — an older kit without the records: the page shows its own table only
+        return {}
+
+
+def setting_help():
+    """The ⓘ records of the settings in this server's kit catalogue, {key: {what, …, caution}}: the tips of a
+    platform whose installed kit is older than its records (4.6 S002); {} without a kit controls.py."""
+    try:
+        C = kit_controls()
+        return {k: {f: str((s.get("help") or {}).get(f) or "") for f in C.HELP_FIELDS}
+                for k, s in C.CATALOGUE.items() if isinstance(s.get("help"), dict)}
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 class OwnerQueueSeen:
@@ -3522,6 +3610,10 @@ class Handler(BaseHTTPRequestHandler):
             path, q = parts.path, parse_qs(parts.query, keep_blank_values=True)
             if path in STATIC:
                 return self.static(path)
+            if path.startswith(DOCS_PAGE_PREFIX):  # OWNER-UX § 6g: no token, read-only, allowlisted names
+                return self.docs_page(path[len(DOCS_PAGE_PREFIX):])
+            if path.startswith(DOCS_IMAGE_PREFIX):
+                return self.docs_image_file(path[len(DOCS_IMAGE_PREFIX):])
             route = ROUTES.get(path)
             if route is None:
                 return self.error(404, "not found")
@@ -3560,6 +3652,44 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(404, "not found")
         self.send(200, body, ctype=ctype, headers=(("Cache-Control", "no-cache"),), api=False)
 
+    def api_docs(self, q):
+        """GET /api/docs (OWNER-UX § 6g): the installed docs pages with their titles, and the online docs."""
+        pages = docs_pages()
+        rows = []
+        for page, p in pages.items():
+            try:
+                rows.append({"page": page, "title": docs_title(docs_read(p), page)})
+            except OSError:
+                continue
+        self.send_json({"pages": rows, "installed": bool(rows), "online": DOCS_ONLINE})
+
+    def docs_page(self, name):
+        """GET /api/docs/<page>: one installed page's Markdown; a missing one says so and gives the online page."""
+        path = docs_pages().get(name) if DOCS_PAGE_RE.match(name) else None
+        text = None
+        if path:
+            try:
+                text = docs_read(path)
+            except OSError:
+                text = None
+        if text is None:
+            online = DOCS_ONLINE + name + ".md" if DOCS_PAGE_RE.match(name) else DOCS_ONLINE
+            return self.send(404, json.dumps({"error": "This page is not installed with this kit version.",
+                                              "online": online}).encode())
+        self.send_json({"page": name, "title": docs_title(text, name), "text": text})
+
+    def docs_image_file(self, rest):
+        """GET /docs/images/<file>: an installed docs image."""
+        hit = docs_image(rest)
+        if hit is None:
+            return self.error(404, "not found")
+        try:
+            with open(hit[0], "rb") as f:
+                body = f.read(DOCS_MAX)
+        except OSError:
+            return self.error(404, "not found")
+        self.send(200, body, ctype=hit[1], headers=(("Cache-Control", "no-cache"),), api=False)
+
     def check_monitored(self, pid):
         """OWNER-UX § 6c.2 D: a request naming an unmonitored project (`p`) gets 409 before anything of it is read."""
         if pid is not None and not self.server.registry.is_monitored(pid):
@@ -3594,7 +3724,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"display_tz": loop_config.display_tz(warn=False),
                         "hub": getattr(self.server, "hub_poller", None) is not None,
                         "version": dump_kit_version(), "plan": plan, "usage": D.usage_view(plan),
-                        "warn_usage_pct": warn_usage_pct(),
+                        "warn_usage_pct": warn_usage_pct(), "action_help": action_help(), "setting_help": setting_help(),
                         "read_only": getattr(self.server, "auth", None) is None})
 
     def api_snapshot(self, q):
@@ -4352,7 +4482,10 @@ ROUTES = {"/api/notify": Handler.api_notify, "/api/platforms": Handler.api_platf
           "/api/activity": Handler.api_activity, "/api/diff": Handler.api_diff,
           "/api/step-reports": Handler.api_step_reports, "/api/step-report": Handler.api_step_report,
           "/api/live": Handler.api_live, "/api/live-history": Handler.api_live_history,
-          "/api/live-follow": Handler.api_live_follow}
+          "/api/live-follow": Handler.api_live_follow, "/api/docs": Handler.api_docs}
+# GET routes by prefix (OWNER-UX § 6g): the name after the prefix is checked against DOCS_PAGE_RE / docs_image
+DOCS_PAGE_PREFIX, DOCS_IMAGE_PREFIX = "/api/docs/", "/docs/images/"
+PREFIX_ROUTES = ("/api/docs/<page>", "/docs/images/<file>")
 # POST routes (CONTROLS § 6.6.1); POST_NO_TOKEN routes skip only the X-Loop-Token check (§ 9: what-if)
 POST_ROUTES = {"/api/token/rotate": Handler.api_token_rotate, "/api/control": Handler.api_control,
                "/api/action": Handler.api_action, "/api/policy": Handler.api_policy_post,
@@ -4393,6 +4526,7 @@ ROUTE_PERMS = {
     "GET /api/activity": "view.work", "GET /api/diff": "view.work",  # OWNER-UX § 6f: no token → 403
     "GET /api/live": "view.live", "GET /api/live-history": "view.live",  # § 6f.2: no token → 403, off → 404
     "GET /api/live-follow": "view.live",
+    "GET /api/docs": "none", "GET /api/docs/<page>": "none", "GET /docs/images/<file>": "none",  # § 6g
     "GET /api/step-reports": "none", "GET /api/step-report": "none",  # § 6f.1: commands only with view.work
     "GET /api/channel/poll": "outside", "POST /api/channel/reply": "outside", "POST /api/hooks/event": "outside",
     "POST /api/whatif": "none", "POST /api/draft/check": "none",

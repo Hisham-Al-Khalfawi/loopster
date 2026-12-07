@@ -109,11 +109,12 @@
     live: { label: "Live screen", icon: "⏵", tip: "Opens the Live screen: the running step's session as in a terminal, watch only (needs the token)" },
     alerts: { label: "Alerts", icon: "🔔", tip: "Mutes or unmutes alert sounds and pop-ups (and enables sound when the browser blocks it)" },
     sessions: { label: "Accounts and sessions", icon: "👥", tip: "Goes to the page of Claude accounts, their plan usage and their sessions" },
+    docs: { label: "Docs", icon: "📖", tip: "Opens the Loopster documentation inside this page: every page, search and the commands for your system" }, // 4.6 S004: § 6g
     hosts: { label: "Hosts", icon: "🖧", tip: "Goes to the page of other machines' loops, read over SSH" },
     dashboard: { label: "Dashboard", icon: "⌂", tip: "Goes back to this machine's dashboard of loops" }
   };
   var PAGE_ORDER = {
-    index: ["conn", "monitor", "lock", "settings", "controls", "live", "alerts", "sessions", "hosts"], // 4.5 S009f: live // 4.5 S009v: § 6k.4 2
+    index: ["conn", "monitor", "lock", "settings", "controls", "live", "alerts", "docs", "sessions", "hosts"], // 4.5 S009f: live // 4.5 S009v: § 6k.4 2
     hub: ["conn", "lock", "settings", "sessions", "dashboard"],
     sessions: ["conn", "settings", "hosts", "dashboard"]
   };

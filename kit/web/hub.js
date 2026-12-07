@@ -637,6 +637,7 @@
     rb.disabled = !unlocked() || c.loading;
     rb.addEventListener("click", function () { c.key = null; loadCtl(h, p); renderDetail(); });
     head.appendChild(rb); sec.appendChild(head);
+    hubTip(rb, "Refresh", rb.id, unlocked() ? (c.loading ? "loading" : null) : "Unlock to change");
     if (!unlocked()) {
       sec.appendChild(el("p", "muted", "Unlock with this hub's write token to see and use the controls of this project on " + hostName(h) + "."));
       return sec;
@@ -657,10 +658,25 @@
     var w = why || (H.ctl.busy ? "busy" : null);
     if (w) { x.disabled = true; x.title = w; }
     x.addEventListener("click", onClick);
-    parent.appendChild(x); return x;
+    parent.appendChild(x);
+    hubTip(x, label, id, w);
+    return x;
+  }
+  // ⓘ tips on the hub's controls (OWNER-UX § 6b, 4.6 S002): the kit's action records (/api/config action_help),
+  // else the page records of tips.js; a disabled button's tip says why.
+  var HUB_TIPS = { "hub-set-undo": "undo", "hub-set-reset": "reset", "hub-set-defaults": "save-defaults",
+    "hub-preset-apply": "panel:presets", "hub-preset-delete": "panel:presets", "hub-preset-save": "panel:presets",
+    "hub-ovr-set": "override", "hub-ovr-clear-all": "override", "hub-rq-note": "note", "hub-rq-append": "append-step",
+    "hub-rq-defer": "defer", "hub-rq-undefer": "undefer", "hub-rq-undo": "undo-step", "hub-q-program": "queue-program",
+    "hub-up-cancel": "upgrade", "hub-up-step": "upgrade", "hub-up-program": "upgrade", "hub-notify-test": "action:notify-test",
+    "hub-ctl-refresh": "hub:refresh", "hub-set-group": "panel:all", "hub-preset": "panel:presets", "hub-notify-channel": "panel:notify" };
+  function hubTip(x, label, id, why) {
+    var LT = window.LoopTips, key = id && (HUB_TIPS[id] || (id.indexOf("hub-set-edit-") === 0 ? "panel:all" : null));
+    if (LT && key) LT.attach(x, label, function () { return LT.lookup(key); }, { why: why || null, id: key });
   }
   function field(body, label, input) {
     var lb = el("label", "ctl-q-lbl", label + " "); lb.appendChild(input); body.appendChild(lb);
+    if (input && input.id) hubTip(input, label, input.id, null);
     body.appendChild(el("br")); return input;
   }
   function inp(id, value, ph) {
@@ -1454,6 +1470,7 @@
     if (win.LoopPanel) win.LoopPanel.mount({ page: "hub", pageOnly: true }); // the Page group (OWNER-UX § 6k.3 4)
     $("hub-ro").textContent = RO_ALL;
     get("/api/config").then(function (cfg) { // the Loopster version next to the title
+      if (window.LoopTips && cfg && cfg.action_help) window.LoopTips.setActionHelp(cfg.action_help); // ⓘ tips (§ 6b)
       var v = $("brand-ver"); if (v && cfg && cfg.version) v.textContent = "v" + cfg.version;
       var d = cfg && cfg.display_tz, m = d && d.mode !== "local" ? parseInt(d.offset_min, 10) : NaN;
       if (isFinite(m)) TZ = m;

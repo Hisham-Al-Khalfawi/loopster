@@ -229,6 +229,467 @@ CATALOGUE = {
 RUNG_KEYS = ("LOOP_DEFAULT_RUNG", "LOOP_FLOOR_RUNG", "LOOP_CEILING_RUNG", "LOOP_FABLE_FALLBACK",
              "LOOP_RUNG_TRIAL_FLOOR")
 
+# ---------------------------------------------------------------------------------------------- help records
+# OWNER-UX § 6b (4.6 S001): one help record per catalogue key, the single source of the web ⓘ tips, `explain`,
+# `show --hints` and the docs. Fields: what (never the label again), when, effect (what happens and when it
+# applies), default and range (filled from the catalogue spec by _attach_help), example, caution ("" = none).
+# Keys that carry an inline help=dict(...) above keep it.
+
+
+def _h(what, when, effect, example, caution=""):
+    return dict(what=what, when=when, effect=effect, example=example, caution=caution)
+
+
+_NEXT = "From the next attempt on."
+_START = "From the next attempt's start; a running attempt keeps the value it started with."
+_WAIT = "Checked before every attempt: while the limit is reached the runner waits and starts no new step."
+HELP = {
+    "SOFT_LIMIT": _h(
+        "How long a step may run before the runner writes in its log that the step is running long.",
+        "Match it to the size of your steps: raise it when your steps are planned longer than 15 minutes.",
+        _START + " Only a log line and the status change; nothing is stopped.",
+        "SOFT_LIMIT=25m"),
+    "ITERATION_TIMEOUT": _h(
+        "The safety cap of one attempt: a worker still running after this long is killed.",
+        "Raise it when long but healthy steps get killed; lower it to stop hung sessions sooner.",
+        _START + " A killed attempt counts as a failed attempt and the step is retried. Must be longer than "
+        "SOFT_LIMIT.",
+        "ITERATION_TIMEOUT=90m",
+        "A killed attempt loses its unsaved work in progress and the tokens it used."),
+    "LOOP_RELATIVE_CAP": _h(
+        "Kills an attempt that runs this many times longer than its step's expected time (`est:`); 0 turns it off.",
+        "Turn it on to stop runaway steps early instead of waiting for ITERATION_TIMEOUT.",
+        _START + " The cap is at least LOOP_RELATIVE_CAP_FLOOR and at most ITERATION_TIMEOUT; a step without "
+        "`est:` is not affected.",
+        "LOOP_RELATIVE_CAP=3",
+        "A killed attempt loses its unsaved work in progress."),
+    "LOOP_RELATIVE_CAP_FLOOR": _h(
+        "The shortest run time the relative cap (LOOP_RELATIVE_CAP) ever allows an attempt.",
+        "Raise it when short steps are killed too soon by the relative cap.",
+        _START + " Has no effect while LOOP_RELATIVE_CAP is 0.",
+        "LOOP_RELATIVE_CAP_FLOOR=30m"),
+    "PAUSE_SECONDS": _h(
+        "Seconds the runner rests between the end of one attempt and the start of the next.",
+        "Raise it to give the machine or the plan a breather between steps; the default suits most loops.",
+        "After the current attempt ends.",
+        "PAUSE_SECONDS=30"),
+    "LOOP_RUN_WINDOWS": _h(
+        "The times of the week when new steps may start; empty means at any time.",
+        "Use it to run the loop only at night, on weekends or outside your working hours.",
+        _WAIT + " A step that is already running is never cut off at the end of a window.",
+        "LOOP_RUN_WINDOWS=mon-fri 18:00-08:00; sat,sun 00:00-24:00"),
+    "LOOP_RUN_TZ": _h(
+        "The time zone the run windows (LOOP_RUN_WINDOWS) are read in; empty means the runner's local time.",
+        "Set it when the computer's clock zone differs from the zone you think in.",
+        _WAIT,
+        "LOOP_RUN_TZ=Europe/Berlin"),
+    "MAX_ITERATIONS": _h(
+        "Stops the runner after this many attempts (exit code 3); 0 means no cap.",
+        "Use it for a trial run of a few steps, or to limit an unattended night.",
+        "Counted from the runner's start; when the count is reached the runner stops after the attempt.",
+        "MAX_ITERATIONS=5"),
+    "LOOP_LADDER": _h(
+        "The list of model and effort pairs (rungs) this loop may use, cheapest first; retries climb it.",
+        "Change it to remove models your account does not have, or to add another agent's rung.",
+        _NEXT + " Every rung setting below must name a rung of this list.",
+        "LOOP_LADDER=sonnet-medium sonnet-high opus-medium opus-high opus-xhigh",
+        "Higher rungs use more tokens and cost more."),
+    "LOOP_DEFAULT_RUNG": _h(
+        "The rung a step runs on when its line has no `{rung:…}` tag.",
+        "Change it when your untagged steps are usually easier or harder than the default.",
+        _NEXT,
+        "LOOP_DEFAULT_RUNG=sonnet-high"),
+    "LOOP_FLOOR_RUNG": _h(
+        "No step runs below this rung, whatever its tag says; empty means no floor.",
+        "Set it when cheap rungs keep failing on your project.",
+        _NEXT,
+        "LOOP_FLOOR_RUNG=sonnet-high",
+        "Raises the cost of steps tagged lower."),
+    "LOOP_CEILING_RUNG": _h(
+        "No step runs above this rung, retries included; empty means no ceiling.",
+        "Set it to keep costs down or to save your strongest model for your own sessions.",
+        _NEXT,
+        "LOOP_CEILING_RUNG=opus-high",
+        "A hard step capped too low may fail and end up stuck."),
+    "LOOP_ALLOWED_RUNGS": _h(
+        "Only these rungs are used; a step tagged with another rung runs on the next allowed rung up, else down.",
+        "Use it to skip rungs your account lacks without editing the ladder.",
+        _NEXT + " Empty means every rung of the ladder.",
+        "LOOP_ALLOWED_RUNGS=sonnet-high opus-high"),
+    "LOOP_ESCALATE": _h(
+        "Whether an attempt that ends without finishing its step is retried one rung higher (1) or on the "
+        "planned rung (0).",
+        "Turn it off when you want every step to stay on its planned rung.",
+        _NEXT,
+        "LOOP_ESCALATE=0"),
+    "LOOP_ESCALATE_BY": _h(
+        "How many rungs one retry climbs when escalation is on.",
+        "Set 2 to reach a strong rung faster on hard projects.",
+        _NEXT,
+        "LOOP_ESCALATE_BY=2",
+        "Climbing faster costs more tokens per retry."),
+    "LOOP_FABLE_FALLBACK": _h(
+        "The rung used while Fable is at its usage limit; the work goes on there at once.",
+        "Change it when you prefer a cheaper or stronger stand-in for Fable.",
+        _NEXT,
+        "LOOP_FABLE_FALLBACK=opus-high"),
+    "LOOP_MODEL_SELECTION": _h(
+        "Whether the runner passes a model and effort to Claude Code (1) or leaves Claude Code's own "
+        "defaults (0).",
+        "Set 0 on an account that cannot pick these models.",
+        _NEXT + " With 0 every rung setting is ignored.",
+        "LOOP_MODEL_SELECTION=0"),
+    "LOOP_RUNG_TRIAL": _h(
+        "Tests whether steps do as well one rung below their tag: `alternate` shifts every second eligible "
+        "step, `all` every eligible one.",
+        "Turn it on to find out whether your tags are higher than they need to be.",
+        _NEXT + " A shifted step that fails retries on its own tag; the status table compares the results.",
+        "LOOP_RUNG_TRIAL=alternate",
+        "Some shifted steps need a second attempt, which costs time."),
+    "LOOP_RUNG_TRIAL_FLOOR": _h(
+        "The rung trial never moves a step below this rung.",
+        "Raise it when the trial shifts steps to rungs that are too weak.",
+        _NEXT + " Only used while LOOP_RUNG_TRIAL is on.",
+        "LOOP_RUNG_TRIAL_FLOOR=sonnet-high"),
+    "LOOP_RUNG_TRIAL_PIN_RE": _h(
+        "A pattern: steps whose text matches it are never moved by the rung trial (case-insensitive).",
+        "Add words for kinds of steps that must stay on their tag, such as security or release steps.",
+        _NEXT + " Empty means no step is pinned.",
+        "LOOP_RUNG_TRIAL_PIN_RE=(review|release|secur)"),
+    "LOOP_DOWNGRADE_AT": _h(
+        "When the plan's weekly usage reaches this percent, steps run one rung lower (not below the floor); "
+        "0 turns it off.",
+        "Set it to stretch the rest of the week's plan when usage runs high.",
+        _NEXT + " Needs a recent plan-usage reading (see LOOP_GUARD_MAX_AGE).",
+        "LOOP_DOWNGRADE_AT=70"),
+    "STALL_LIMIT": _h(
+        "How many failed attempts a step may have before it counts as stuck.",
+        "Raise it for flaky steps; lower it to give up sooner and save tokens.",
+        _NEXT + " A stuck step gets a diagnose step (LOOP_DIAGNOSE) or is deferred to the owner queue.",
+        "STALL_LIMIT=4",
+        "Every extra attempt uses tokens."),
+    "LOOP_DIAGNOSE": _h(
+        "Whether a stuck step first gets a diagnose-and-fix step `<id>dx` (1) or is deferred at once (0).",
+        "Turn it off when you prefer to look at stuck steps yourself.",
+        _NEXT,
+        "LOOP_DIAGNOSE=0"),
+    "LOOP_TURN_BUDGET": _h(
+        "After this many turns a worker is told to hand off; the step goes on in a fresh session on the same "
+        "rung. 0 turns it off.",
+        "Lower it to keep sessions small and cheap; raise it when steps get cut too often.",
+        _NEXT,
+        "LOOP_TURN_BUDGET=80"),
+    "LOOP_MAX_CONTINUES": _h(
+        "How many turn-budget hand-offs one step may have before a further one counts as a failed attempt.",
+        "Raise it for steps that legitimately need several sessions.",
+        _NEXT,
+        "LOOP_MAX_CONTINUES=6"),
+    "LOOP_STEP_TOKEN_CAP": _h(
+        "Kills an attempt that has used more than this many times its step's expected tokens (`tok:`); 0 turns "
+        "it off.",
+        "Turn it on to stop runaway steps before they burn a large share of the plan.",
+        _START + " A step without `tok:` is not affected.",
+        "LOOP_STEP_TOKEN_CAP=3",
+        "A killed attempt loses its unsaved work in progress."),
+    "LOOP_PROGRAM_TOKEN_BUDGET": _h(
+        "The most tokens the whole program may use; above it no new step starts. 0 turns it off.",
+        "Set it to cap what one program may spend.",
+        _WAIT + " Raise or clear it to let the program go on.",
+        "LOOP_PROGRAM_TOKEN_BUDGET=500M"),
+    "LOOP_PROGRAM_COST_BUDGET": _h(
+        "The most the whole program may cost, in US dollars as the status table prices it; 0 turns it off.",
+        "Set it to cap what one program may spend in money terms.",
+        _WAIT + " Raise or clear it to let the program go on.",
+        "LOOP_PROGRAM_COST_BUDGET=250"),
+    "LOOP_DAY_TOKEN_CAP": _h(
+        "The most tokens per calendar day; above it no new step starts until the next day. 0 turns it off.",
+        "Set it to spread a plan evenly over the days.",
+        _WAIT,
+        "LOOP_DAY_TOKEN_CAP=200M"),
+    "LOOP_DAY_COST_CAP": _h(
+        "The most cost per calendar day in US dollars; above it no new step starts until the next day. "
+        "0 turns it off.",
+        "Set it to limit daily spending.",
+        _WAIT,
+        "LOOP_DAY_COST_CAP=40"),
+    "LOOP_GUARD_WEEKLY": _h(
+        "No new step starts while the plan's weekly usage is at or above this percent; 0 turns it off.",
+        "Set it to keep room in your plan for your own Claude sessions.",
+        _WAIT + " The machine policy's plan guard may set a stricter value.",
+        "LOOP_GUARD_WEEKLY=85"),
+    "LOOP_GUARD_5H": _h(
+        "No new step starts while the plan's 5-hour window is at or above this percent; 0 turns it off.",
+        "Set it to keep room in the current session window for your own work.",
+        _WAIT + " The machine policy's plan guard may set a stricter value.",
+        "LOOP_GUARD_5H=80"),
+    "LOOP_GUARD_MAX_AGE": _h(
+        "Plan-usage readings older than this are ignored by the guards and the downgrade.",
+        "Raise it when usage readings arrive rarely; lower it to act only on fresh readings.",
+        _NEXT,
+        "LOOP_GUARD_MAX_AGE=1h"),
+    "LIMIT_FALLBACK_WAIT": _h(
+        "How long the runner waits after a usage-limit message that names no reset time.",
+        "Lower it to retry sooner, raise it to waste fewer tries.",
+        "At the next usage-limit wait.",
+        "LIMIT_FALLBACK_WAIT=1h"),
+    "LIMIT_MAX_WAITS": _h(
+        "Stops the runner (exit code 6) after this many usage-limit waits in a row; 0 means no cap.",
+        "Set it when you prefer the loop to stop rather than wait out limits for long.",
+        "Counted from the next usage-limit wait.",
+        "LIMIT_MAX_WAITS=3"),
+    "FABLE_FALLBACK_WAIT": _h(
+        "How long Fable is skipped after it hit its limit, when no reset time is known.",
+        "Lower it to try Fable again sooner.",
+        "At the next Fable limit; meanwhile steps run on LOOP_FABLE_FALLBACK.",
+        "FABLE_FALLBACK_WAIT=2h"),
+    "ENV_BACKOFF_MAX": _h(
+        "The longest single wait between two retries of an environment fault (the waits double from 1 minute).",
+        "Lower it to notice a fixed fault sooner; raise it to retry less often.",
+        "At the next environment-fault wait.",
+        "ENV_BACKOFF_MAX=10m"),
+    "LOOP_MIN_FREE_MB": _h(
+        "Less free disk space than this, in megabytes, counts as an environment fault; 0 turns the check off.",
+        "Lower it on a small disk; raise it when builds need much space.",
+        "Checked before every attempt; the loop waits until there is room again.",
+        "LOOP_MIN_FREE_MB=4096"),
+    "LOOP_WORKER_LEAN": _h(
+        "Starts workers with less context: the next five settings choose what a lean worker keeps.",
+        "Turn it on to save tokens when your Claude Code setup loads many tools, plugins or memory.",
+        _NEXT,
+        "LOOP_WORKER_LEAN=1",
+        "A lean worker cannot use what it does not load."),
+    "LOOP_WORKER_MCP": _h(
+        "The MCP servers a lean worker keeps; empty means none.",
+        "List the servers your steps really use.",
+        _NEXT + " Only used while LOOP_WORKER_LEAN is 1.",
+        "LOOP_WORKER_MCP=github playwright"),
+    "LOOP_WORKER_CLAUDEAI": _h(
+        "Whether a lean worker gets your claude.ai connectors and account skills (1) or not (0).",
+        "Set 0 when steps never need them.",
+        _NEXT + " Only used while LOOP_WORKER_LEAN is 1.",
+        "LOOP_WORKER_CLAUDEAI=0"),
+    "LOOP_WORKER_MEMORY": _h(
+        "Whether a lean worker loads the auto-memory index (1) or not (0).",
+        "Set 0 when the memory holds nothing the steps need.",
+        _NEXT + " Only used while LOOP_WORKER_LEAN is 1.",
+        "LOOP_WORKER_MEMORY=0"),
+    "LOOP_WORKER_HOOKS": _h(
+        "Whether a lean worker runs your user and project hooks (1) or not (0); the kit's own turn-budget hook "
+        "always runs.",
+        "Set 0 when your hooks are meant for interactive sessions only.",
+        _NEXT + " Only used while LOOP_WORKER_LEAN is 1.",
+        "LOOP_WORKER_HOOKS=0",
+        "Hooks that guard against unsafe commands are switched off too."),
+    "LOOP_WORKER_PLUGINS_DROP": _h(
+        "Plugins (the name before `@`) that lean workers start without.",
+        "List plugins that add context but do not help the steps.",
+        _NEXT + " Only used while LOOP_WORKER_LEAN is 1.",
+        "LOOP_WORKER_PLUGINS_DROP=superpowers"),
+    "LOOP_BRIEF": _h(
+        "Whether workers read the program's brief (1) instead of the full rules and context files (0).",
+        "Set 0 when a brief seems out of date and workers miss something.",
+        _NEXT + " Programs without a brief are not affected.",
+        "LOOP_BRIEF=0",
+        "With 0 every step reads more, which costs more tokens."),
+    "LOOP_KNOWLEDGE": _h(
+        "Whether the project's knowledge files under loop/knowledge/ are used and kept current (1) or left "
+        "alone (0).",
+        "Set 0 when you maintain those files yourself or do not want workers to edit them.",
+        _NEXT + " A project without knowledge files is not affected.",
+        "LOOP_KNOWLEDGE=0"),
+    "LOOP_SANDBOX": _h(
+        "How tightly workers are confined: `off` none, `repo` writes only in the repository, `strict` reads "
+        "limited too, `process` the whole worker, `container` a Docker or Podman container.",
+        "Turn it on when steps run commands you do not fully trust, or on a machine with private files.",
+        _START + " The status shows the mode each attempt ran in.",
+        "LOOP_SANDBOX=repo",
+        "Stricter modes can block tools a step needs (network, caches outside the repository); add them with "
+        "LOOP_SANDBOX_NET, _READ and _WRITE."),
+    "LOOP_SANDBOX_NET": _h(
+        "The hosts shell commands in the sandbox may reach; `*` means any host, empty means none.",
+        "Add the package registries and services your steps download from.",
+        _START + " Only used while LOOP_SANDBOX is on.",
+        "LOOP_SANDBOX_NET=pypi.org *.github.com",
+        "`*` lets commands send data anywhere."),
+    "LOOP_SANDBOX_READ": _h(
+        "Extra folders a worker may read in the `strict` mode.",
+        "Add folders outside the repository that steps must read, such as a shared data folder.",
+        _START,
+        "LOOP_SANDBOX_READ=/data/shared"),
+    "LOOP_SANDBOX_WRITE": _h(
+        "Extra folders a sandboxed worker may write to, besides the repository.",
+        "Add cache or output folders that your build tools write outside the repository.",
+        _START,
+        "LOOP_SANDBOX_WRITE=~/.cache/pip",
+        "A writable folder can be changed or emptied by a step."),
+    "LOOP_SANDBOX_DENY": _h(
+        "Extra folders a sandboxed worker may never read, added to the built-in list of private folders.",
+        "Add folders that hold secrets or private files.",
+        _START,
+        "LOOP_SANDBOX_DENY=~/private"),
+    "LOOP_SANDBOX_IMAGE": _h(
+        "The container image workers run in when LOOP_SANDBOX is `container`.",
+        "Change it to an image with the tools your project builds with.",
+        _START,
+        "LOOP_SANDBOX_IMAGE=my-worker:1"),
+    "LOOP_SANDBOX_ENGINE": _h(
+        "The container program of the `container` mode: `auto` picks Docker or Podman, whichever is found.",
+        "Set it when both are installed and you want a particular one.",
+        _START,
+        "LOOP_SANDBOX_ENGINE=podman"),
+    "LOOP_SANDBOX_FIREWALL": _h(
+        "Whether the container blocks every network address except LOOP_SANDBOX_NET and the Claude API (1).",
+        "Turn it on for the strongest network limit in the `container` mode.",
+        _START,
+        "LOOP_SANDBOX_FIREWALL=1",
+        "Steps that download from unlisted hosts fail."),
+    "LOOP_VERIFY": _h(
+        "Whether the runner checks a finished step itself: `commands` reruns its Verify commands, `full` also "
+        "asks a verifier session; `off` trusts the worker.",
+        "Turn it on when you want proof that each step really passes its checks.",
+        "After each step the worker marks done; a failed check reopens the step.",
+        "LOOP_VERIFY=commands",
+        "`full` starts an extra session per step, which costs tokens."),
+    "LOOP_VERIFY_RUNG": _h(
+        "The model and effort of the verifier session in the `full` mode.",
+        "Raise it when the verifier misses problems; lower it to save tokens.",
+        _NEXT,
+        "LOOP_VERIFY_RUNG=opus-medium"),
+    "LOOP_VERIFY_TIMEOUT": _h(
+        "The time limit of each checked command and of the verifier session.",
+        "Raise it when slow test suites time out during verification.",
+        _NEXT,
+        "LOOP_VERIFY_TIMEOUT=40m"),
+    "LOOP_VERIFY_SKIP_RE": _h(
+        "A pattern: steps whose text matches it are not verified; empty means every step is.",
+        "Skip steps whose checks cannot run again, such as release or install steps.",
+        _NEXT,
+        "LOOP_VERIFY_SKIP_RE=(release|install)"),
+    "LOOP_PLAN_REVIEW": _h(
+        "Whether new programs start with a plan review step `S000r` that checks and fixes the plan first.",
+        "Turn it on to catch unclear or oversized steps before the work starts.",
+        "For programs installed or queued from now on; a running program is not changed.",
+        "LOOP_PLAN_REVIEW=on",
+        "Adds one step per program, which costs time and tokens."),
+    "LOOP_PLAN_REVIEW_RUNG": _h(
+        "The model and effort of the plan review step.",
+        "Lower it for small programs; keep it high for large or risky ones.",
+        "For programs installed or queued from now on.",
+        "LOOP_PLAN_REVIEW_RUNG=opus-medium"),
+    "LOOP_PARALLEL": _h(
+        "How many steps may run at once, each in its own copy of the repository (only steps tagged `par` or "
+        "`after:`); 1 runs one step at a time in file order.",
+        "Raise it to finish independent steps sooner.",
+        _NEXT + " Capped by the machine policy's worker limit; lowering it lets running steps finish.",
+        "LOOP_PARALLEL=3",
+        "More steps at once use the plan faster and may meet merge conflicts."),
+    "LOOP_WORKTREE_KEEP": _h(
+        "Whether a parallel step's working copy and branch are kept after it is merged (1).",
+        "Turn it on only to look into a problem with parallel steps.",
+        _NEXT,
+        "LOOP_WORKTREE_KEEP=1",
+        "Kept copies take disk space until you remove them."),
+    "LOOP_LIMIT_FALLBACK": _h(
+        "Another agent's rung that runs cheap, checkable steps while Claude waits out a usage limit; empty "
+        "means wait.",
+        "Set it when you have another agent set up and want the loop to keep going during limits.",
+        "At the next usage limit.",
+        "LOOP_LIMIT_FALLBACK=codex:gpt-6.2-sol-medium",
+        "The other agent's usage may cost money."),
+    "LOOP_LIMIT_FALLBACK_MAX_RUNG": _h(
+        "The highest planned rung a step may have to run on the limit fallback agent.",
+        "Lower it to hand only easy steps to the other agent.",
+        _NEXT,
+        "LOOP_LIMIT_FALLBACK_MAX_RUNG=sonnet-medium"),
+    "LOOP_AGENT_PRICES": _h(
+        "Prices for agents that report no cost: `<agent>:<model>=<in>/<out>[/<cached>]` in $ per million "
+        "tokens.",
+        "Set it so the status table can price other agents' work.",
+        "In the next status report.",
+        "LOOP_AGENT_PRICES=codex:gpt-6.2-sol=1.25/10"),
+    "LOOP_BLOCK_AFTER": _h(
+        "How long the loop waits on one step with a problem only it has before it sets the step aside and "
+        "runs steps that do not depend on it; 0 means wait.",
+        "Lower it to keep the loop busy sooner; set 0 to always wait on the step.",
+        _NEXT + " A set-aside step is checked again later and runs once its problem is gone.",
+        "LOOP_BLOCK_AFTER=15m"),
+    "LOOP_NOTIFY": _h(
+        "Whether this project's events are sent to your notification channels.",
+        "Turn it on to hear about stuck steps or a finished program away from the computer.",
+        "At the next event. Channels are set up once per machine (`loop-kit notify setup <channel>`).",
+        "LOOP_NOTIFY=on",
+        "Messages leave this computer; LOOP_NOTIFY_DETAIL=full also sends step titles."),
+    "LOOP_NOTIFY_CHANNELS": _h(
+        "Which notification channels to use; empty means every channel set up on this machine.",
+        "List one channel when you want, say, only desktop messages from this project.",
+        "At the next event.",
+        "LOOP_NOTIFY_CHANNELS=ntfy desktop"),
+    "LOOP_NOTIFY_EVENTS": _h(
+        "Which events send a message.",
+        "Add `step_done` to follow every step; remove events you do not need.",
+        "At the next event.",
+        "LOOP_NOTIFY_EVENTS=program_done stuck env_fault"),
+    "LOOP_NOTIFY_DETAIL": _h(
+        "How much a message says: `ids` only ids and counts, `full` also the step title and the reason.",
+        "Use `full` when the channel is private to you.",
+        "At the next event.",
+        "LOOP_NOTIFY_DETAIL=full",
+        "`full` sends project text to the channel's service."),
+    "LOOP_NOTIFY_RATE": _h(
+        "The most messages per hour per channel; events above it are sent later as one summary.",
+        "Lower it when messages come too often.",
+        "At the next event.",
+        "LOOP_NOTIFY_RATE=3"),
+    "LOOP_NOTIFY_DIGEST": _h(
+        "The shortest gap between two summaries of held events.",
+        "Raise it to get fewer summary messages.",
+        "At the next summary.",
+        "LOOP_NOTIFY_DIGEST=3h"),
+    "LOOP_NOTIFY_QUIET": _h(
+        "Quiet hours: events in this time are held and sent as one summary at its end; empty means none.",
+        "Set it to sleep undisturbed.",
+        "At the next event.",
+        "LOOP_NOTIFY_QUIET=22:00-07:00"),
+    "LOOP_NOTIFY_LABEL": _h(
+        "The name messages use for this project; empty means the repository folder name.",
+        "Set a short, clear name when several projects send messages.",
+        "At the next event.",
+        "LOOP_NOTIFY_LABEL=shop site"),
+}
+
+
+def help_range(spec):
+    """Plain allowed-values text of one catalogue spec (the `range` field of its help record)."""
+    t = spec["type"]
+    if t in ("enum", "names") and spec.get("choices"):
+        return ", ".join(spec["choices"])
+    if t == "bool":
+        return "0 (off), 1 (on)"
+    if t == "percent":
+        return "0-100 (0 = off)"
+    if t in ("count", "money"):
+        return "0 (off) or up to " + ("10G" if spec.get("hi") == 10 ** 10 else str(spec.get("hi")))
+    if spec.get("lo") is not None or spec.get("hi") is not None:
+        return _range_text(spec).replace("–", "-")
+    return {"rung": "a rung of LOOP_LADDER" + (", or empty" if spec.get("empty_ok") else ""),
+            "rungs": "rungs of LOOP_LADDER, or empty", "ladder": "1-12 rungs, cheapest first",
+            "windows": "<days> HH:MM-HH:MM entries separated by ;, or empty", "tz": "UTC or a zone name, or empty",
+            "names": "names separated by spaces, or empty", "ere": "a regular expression, or empty",
+            "domains": "host names, *.<domain> or *, or empty", "paths": "absolute folders, or empty",
+            "image": "a container image name", "agentrung": "[<agent>:]<model>[-<effort>], or empty",
+            "clockrange": "HH:MM-HH:MM, or empty", "label": "up to 40 characters, or empty",
+            "prices": "<agent>:<model>=<in>/<out>[/<cached>] items, or empty"}.get(t, "")
+
+
+def _attach_help():
+    for key, spec in CATALOGUE.items():
+        rec = dict(spec.get("help") or HELP[key])
+        rec.setdefault("default", spec["default"])
+        rec.setdefault("range", help_range(spec))
+        rec.setdefault("caution", "")
+        spec["help"] = rec
+
+
 # ---------------------------------------------------------------------------------------------- validators
 
 FORBIDDEN = re.compile(r'[\n\r\x00"`$\\]')
@@ -283,6 +744,9 @@ def _range_text(spec):
     else:
         r = f"{lo if lo is not None else 0}–{hi}"
     return ("0, " + r) if spec.get("zero_ok") or t == "ratio" else r
+
+
+_attach_help()   # needs _range_text
 
 
 def _days(spec):
@@ -3619,6 +4083,192 @@ def default_loop_dir():
     return here if here.name == "loop" else Path.cwd() / "loop"
 
 
+# ---------------------------------------------------------------------------------------------- action help
+# OWNER-UX § 6b (4.6 S001): help records of the runner actions, requests, presets, machine policy keys and the
+# overlay commands, same fields as the catalogue records (`kind` says which list a name belongs to).
+
+
+def _a(kind, what, when, effect, example, caution="", default="", range_=""):
+    return dict(kind=kind, what=what, when=when, effect=effect, default=default, range=range_, example=example,
+                caution=caution)
+
+
+ACTION_HELP = {
+    # runner actions (CONTROLS § 8.1)
+    "resume": _a("runner action", "Lets the runner start again: clears a stop request so `loop/start.sh` may run.",
+                 "After you stopped the loop and want it to go on.",
+                 "At once; refused while a kit upgrade is being installed.", "controls.py resume"),
+    "stop-after-program": _a("runner action",
+                             "Stops the runner once the current program is finished and archived.",
+                             "When you want the loop to finish what it is doing and then rest.",
+                             "When the program ends; `--stay` keeps it stopped after a restart, `--cancel` undoes it.",
+                             "controls.py stop-after-program --stay"),
+    "pause": _a("runner action", "Holds the runner: no new step starts until a time, for some hours or until "
+                "released.",
+                "When you need the machine, the plan or the repository for a while.",
+                "At once for new steps; a running step finishes first.", "controls.py pause --hours 2",
+                range_="0.25-720 hours, or a time at most 30 days ahead, or --indefinite"),
+    "release": _a("runner action", "Ends a pause, so the runner starts the next step.",
+                  "When you are done with what the pause was for.", "At once.", "controls.py release"),
+    "kill": _a("runner action", "Kills the running step now, then retries it, retries one rung higher, defers it "
+               "or stops the runner.",
+               "When a step is clearly going wrong and should not use more time or tokens.",
+               "At once; you confirm with the running step's id.", "controls.py kill --mode retry --step S004",
+               "The step's unsaved work in progress is lost.", range_="retry, escalate, defer, stop"),
+    "upgrade": _a("runner action", "Installs the newer kit of this machine into this project's loop at the next "
+                  "step or program boundary.",
+                  "After you installed a new kit version on this machine.",
+                  "At the chosen boundary, between two steps; `--cancel` undoes it.",
+                  "controls.py upgrade --at program", range_="step, program"),
+    "schedule": _a("runner action", "Plans a pause, stop, resume or start of the runner, or a retry, resolve or "
+                   "skip of a blocked step, at a time or after a step.",
+                   "When something should happen while you are away.",
+                   "At the planned time or step.", "controls.py schedule add pause-at 22:00 --hours 8"),
+    # overlay commands
+    "reset": _a("command", "Clears every setting changed here, back to the kit and project defaults; rung "
+                "overrides stay.", "When the settings got muddled and you want a clean start.",
+                "From the next attempt on; `undo` brings the values back.", "controls.py reset"),
+    "undo": _a("command", "Reverts the last settings change that was not undone yet.",
+               "Right after a change you did not mean.", "From the next attempt on.", "controls.py undo"),
+    "override": _a("command", "Pins the rung of one step or topic of a program, whatever its tags say; `clear` removes the pin.",
+                   "When you know a step needs a stronger or cheaper model than planned.",
+                   "From that step's next attempt on.", "controls.py override set --target S004 --rung opus-high"),
+    # requests (CONTROLS § 1.4): applied by the runner between attempts, or at once when no runner runs
+    "note": _a("request", "Adds a note from you under a pending step, or for every remaining step.",
+               "When a step must know something its text does not say.",
+               "Applied between attempts and committed; the step reads it when it runs.",
+               "controls.py request note --step S005 --text \"use the staging database\""),
+    "append-step": _a("request", "Adds a new step after the last one, with the next free id.",
+                      "When the program misses a piece of work.",
+                      "Applied between attempts, checked like a planned step and committed.",
+                      "controls.py request append-step --text \"Fix the login typo. Verify: npm test\""),
+    "defer": _a("request", "Skips a pending step and lists it in the owner queue for you.",
+                "When a step should not run now (it waits for you or is no longer wanted).",
+                "Applied between attempts; steps after it go on.",
+                "controls.py request defer --step S006 --reason \"needs the new API key\""),
+    "undefer": _a("request", "Makes a skipped (deferred) step pending again, with fresh attempt counts.",
+                  "When what the step waited for is ready.", "Applied between attempts; the step runs in order.",
+                  "controls.py request undefer --step S006"),
+    "undo-step": _a("request", "Reverts a done step's commits and makes it pending again.",
+                    "When a finished step did the wrong thing.",
+                    "Applied between attempts; refused if later commits depend on it, unless forced.",
+                    "controls.py request undo-step --step S004",
+                    "The step's changes are reverted; `--force` may also revert work later steps built on."),
+    "queue-reorder": _a("request", "Puts the queued programs in a new order.", "When another program should run first.",
+                        "At once; the next program to start follows the new order.",
+                        "controls.py request queue-reorder --order b-docs a-api"),
+    "queue-hold": _a("request", "Holds a queued program: the runner skips it until you release it.",
+                     "When a program is not ready to start.", "At once.",
+                     "controls.py request queue-hold --entry 002-docs"),
+    "queue-release": _a("request", "Releases a held program, so it starts in its turn.", "When it is ready.",
+                        "At once.", "controls.py request queue-release --entry 002-docs"),
+    "queue-remove": _a("request", "Removes a queued program; it is kept aside and can be restored.",
+                       "When a program is no longer wanted.", "At once.",
+                       "controls.py request queue-remove --entry 002-docs"),
+    "queue-restore": _a("request", "Puts a removed program back into the queue.", "When you removed it by mistake.",
+                        "At once.", "controls.py request queue-restore --entry 002-docs"),
+    "queue-program": _a("request", "Checks a steps file and queues it as a new program (or installs it at once "
+                        "when the loop has nothing to do).", "When you wrote a new program.",
+                        "At once after the check; a failed check changes nothing.",
+                        "controls.py request queue-program --slug docs --text-file steps.md"),
+    "queue-edit": _a("request", "Replaces a queued program that has not started with new steps.",
+                     "When you edited a queued program in the program editor.",
+                     "At once; refused if the file changed since you opened it or the program has started.",
+                     "controls.py request queue-edit --entry 002-docs --sha256 <hash> --text-file steps.md"),
+    "save-defaults": _a("request", "Writes the settings changed here into the project file loop/models.conf.",
+                        "When the changed settings should become this project's defaults.",
+                        "Applied between attempts and committed; the values leave the changes list.",
+                        "controls.py request save-defaults"),
+    "retry-now": _a("request", "Checks a set-aside (blocked) step now instead of at its next check.",
+                    "After you fixed what blocked the step.", "Applied by the runner, also during its waits.",
+                    "controls.py request retry-now --step S007"),
+    "resolve": _a("request", "Marks a blocked step's problem as fixed, so it runs again next.",
+                  "When you fixed the problem and the step should not wait for its next check.",
+                  "Applied by the runner; with no runner, at once (a progress entry, committed).",
+                  "controls.py request resolve --step S007"),
+    "skip": _a("request", "Sets a pending step aside now, as if it had been blocked: the loop goes on with the "
+               "steps that do not depend on it.", "When a step cannot run yet and you do not want to wait.",
+               "Applied between attempts; refused when skip-ahead is off (LOOP_BLOCK_AFTER=0) or the step runs.",
+               "controls.py request skip --step S007 --reason \"server down\""),
+    # built-in presets (CONTROLS § 7.5)
+    "Balanced": _a("preset", "Goes back to the kit defaults: clears every changed setting (like reset).",
+                   "When you want the standard behaviour back.", "From the next attempt on.",
+                   "controls.py preset apply Balanced"),
+    "Economy": _a("preset", "Uses fewer tokens: strong rungs only where a step's tag asks for them, a token cap "
+                  "per step and a downgrade at 60 % weekly usage.", "When the plan is running low.",
+                  "From the next attempt on.", "controls.py preset apply Economy",
+                  "Hard steps may need more attempts."),
+    "Quality": _a("preset", "Uses no cheap rungs and climbs two rungs per retry.",
+                  "For important or difficult programs.", "From the next attempt on.",
+                  "controls.py preset apply Quality", "Uses more tokens."),
+    "Night only": _a("preset", "Starts steps only between 22:00 and 07:00, the runner's local time.",
+                     "When the computer or the plan is yours during the day.", "Checked before every attempt.",
+                     "controls.py preset apply \"Night only\""),
+    "Protect interactive": _a("preset", "Leaves plan room for your own Claude sessions: guards at 85 % weekly "
+                              "and 80 % of the 5-hour window, a downgrade at 70 %, no rung above opus-high.",
+                              "When you work in Claude yourself while the loop runs.", "Checked before every attempt.",
+                              "controls.py preset apply \"Protect interactive\""),
+    # machine policy (CONTROLS § 5): one file per machine, for every loop on it
+    "max_active_workers": _a("machine policy", "The most workers that may run at once on this machine, over "
+                             "every loop; a loop over the limit waits for a free slot.",
+                             "When several loops together slow the machine or use the plan too fast.",
+                             "Checked by every runner before each attempt.", "controls.py policy set "
+                             "max_active_workers 2", default="0 (no limit)", range_="0-%d" % POLICY_MAX_WORKERS),
+    "priority": _a("machine policy", "Which loops get a free worker slot first; loops not listed come last.",
+                   "When one project matters more than the others.", "At the next free slot.",
+                   "controls.py policy set priority shop-1a2b docs-3c4d", default="empty",
+                   range_="at most %d project ids" % POLICY_MAX_PRIORITY),
+    "plan_guard.weekly": _a("machine policy", "Like LOOP_GUARD_WEEKLY for every loop on this machine; the "
+                            "stricter of the two wins.", "To protect your plan on every project at once.",
+                            "Checked by every runner before each attempt.",
+                            "controls.py policy set plan_guard.weekly 85", default="0 (off)", range_="0-100"),
+    "plan_guard.five_hour": _a("machine policy", "Like LOOP_GUARD_5H for every loop on this machine; the "
+                               "stricter of the two wins.", "To protect the current window on every project.",
+                               "Checked by every runner before each attempt.",
+                               "controls.py policy set plan_guard.five_hour 80", default="0 (off)", range_="0-100"),
+    "remote_control": _a("machine policy", "How much another computer's hub may control the loops here: `off` "
+                         "nothing, `actions` runner actions and requests, `full` settings too.",
+                         "When you watch this machine from a hub and want to act from there.",
+                         "At the next request from a hub; only set on this machine, never remotely.",
+                         "controls.py policy set remote_control actions",
+                         "Anyone with access to the hub gets that control.", default="off",
+                         range_=", ".join(POLICY_REMOTE_CONTROL)),
+    "channel": _a("machine policy", "Whether the web page may send preview messages into terminal sessions on "
+                  "this machine.", "Turn it on only when you use that preview channel.", "At once.",
+                  "controls.py policy set channel on", "Text typed into a session is acted on by it.",
+                  default="off", range_=", ".join(POLICY_CHANNEL)),
+    "warn_usage_pct": _a("machine policy", "The plan usage (percent of a window) at which the logo and the Usage "
+                         "rows turn amber and the Warnings list warns; shown only, nothing is stopped.",
+                         "Lower it to be warned earlier, raise it for fewer warnings.", "At the next page refresh.",
+                         "controls.py policy set warn_usage_pct 80", default=str(WARN_USAGE_DEFAULT),
+                         range_="%d-%d" % WARN_USAGE_RANGE),
+}
+HELP_FIELDS = ("what", "when", "effect", "default", "range", "example", "caution")
+
+
+def help_record(name):
+    """(name, kind, record) for a catalogue key, action, request, preset or policy key; ControlError if unknown.
+    Keys match exactly first, then without regard to case."""
+    for n in (name, name.upper()):
+        if n in CATALOGUE:
+            return n, "setting (" + CATALOGUE[n]["group"] + ")", CATALOGUE[n]["help"]
+    low = {k.lower(): k for k in ACTION_HELP}
+    n = name if name in ACTION_HELP else low.get(name.lower())
+    if n is None:
+        raise ControlError(f"no help for {name!r}: a setting key, runner action, request, preset or policy key")
+    rec = ACTION_HELP[n]
+    return n, rec["kind"], {f: rec[f] for f in HELP_FIELDS}
+
+
+def explain_text(name):
+    n, kind, rec = help_record(name)
+    out = [f"{n} — {kind}"]
+    for f in HELP_FIELDS:
+        v = rec.get(f, "")
+        out.append(f"  {f + ':':<9} {v if v != '' else ('empty' if f == 'default' and n in CATALOGUE else '-')}")
+    return "\n".join(out)
+
+
 def show_data(loop_dir):
     eff, errors = effective(loop_dir, with_errors=True)
     return {"values": {k: {"value": v, "source": s} for k, (v, s) in eff.items()}, "errors": errors}
@@ -3635,7 +4285,7 @@ def main(argv=None):
                          "request, FEATURES § 12.7)")
     ap.add_argument("--actor", dest="g_actor", default=None,
                     help="audit actor (default the OS user; the web server passes web:<6 hex>)")
-    sub = ap.add_subparsers(dest="cmd", required=True, metavar="get|set|unset|reset|undo|log|preset|show|env|rung|window-next|override|request|apply|undo-plan|request-cancel|whatif|policy|resume|stop-after-program|pause|release|kill|upgrade|schedule")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="get|set|unset|reset|undo|log|preset|show|explain|env|rung|window-next|override|request|apply|undo-plan|request-cancel|whatif|policy|resume|stop-after-program|pause|release|kill|upgrade|schedule")
     sub.add_parser("resume", help="before loop/start.sh: refused during a kit upgrade; drops stop-after-program")
     p = sub.add_parser("stop-after-program", help="stop the runner once this program is archived")
     p.add_argument("--program", default="current", help="the active program's slug, or current")
@@ -3670,6 +4320,10 @@ def main(argv=None):
     p = sub.add_parser("show", help="every key with its effective value and source")
     p.add_argument("--json", action="store_true")
     p.add_argument("--full", action="store_true", help="with --json: catalogue, state, requests, audit, presets")
+    p.add_argument("--hints", action="store_true", help="a one-line what under each setting (OWNER-UX § 6b)")
+    p = sub.add_parser("explain", help="the help record of a setting key, runner action, request, preset or "
+                                       "policy key")
+    p.add_argument("name")
     sub.add_parser("undo", help="revert the last overlay change not yet undone")
     p = sub.add_parser("log", help="the last audit lines of loop/.state/controls.log")
     p.add_argument("--n", type=int, default=20)
@@ -3828,6 +4482,8 @@ def main(argv=None):
             else:
                 delete_preset(a.name)
                 print(f"preset {a.name!r} deleted")
+        elif a.cmd == "explain":
+            print(explain_text(a.name))
         elif a.cmd == "show":
             if a.full:
                 print(json.dumps(full_view(loop_dir), ensure_ascii=False))
@@ -3839,6 +4495,8 @@ def main(argv=None):
                 w = max(len(k) for k in CATALOGUE)
                 for k, d in data["values"].items():
                     print(f"{k:<{w}}  {d['source']:<11}  {d['value']}")
+                    if a.hints:
+                        print(f"{'':<{w}}  {CATALOGUE[k]['help']['what']}")
                 for e in data["errors"]:
                     print(f"error: {e}")
         elif a.cmd == "env":

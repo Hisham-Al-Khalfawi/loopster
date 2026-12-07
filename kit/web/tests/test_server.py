@@ -99,7 +99,7 @@ class ServerTest(unittest.TestCase):
 
     def test_static_routes_and_security_headers(self):
         for path, ctype in (("/", "text/html"), ("/charts.js", "text/javascript"), ("/explain.js", "text/javascript"), ("/cardlog.js", "text/javascript"), ("/filters.js", "text/javascript"), ("/nest.js", "text/javascript"), ("/worktime.js", "text/javascript"), ("/stepstate.js", "text/javascript"), ("/panel.js", "text/javascript"), ("/monitor.js", "text/javascript"), ("/app.js", "text/javascript"),
-                            ("/view.js", "text/javascript"), ("/brand.js", "text/javascript"),
+                            ("/view.js", "text/javascript"), ("/tips.js", "text/javascript"), ("/docs.js", "text/javascript"), ("/brand.js", "text/javascript"),
                             ("/brand/icon-32.png", "image/png"), ("/brand/lobster-claws.png", "image/png"),
                             ("/app.css", "text/css")):
             r, body = self.req("GET", path)

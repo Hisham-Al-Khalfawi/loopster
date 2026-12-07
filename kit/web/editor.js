@@ -354,9 +354,18 @@
     if (disabled) { b.disabled = true; if (typeof disabled === "string") b.title = disabled; }
     b.addEventListener("click", fn); parent.appendChild(b); return b;
   }
+  // ⓘ tips on the editor's fields (OWNER-UX § 6b, 4.6 S002): the page records of tips.js, keyed by field
+  var FIELD_TIPS = { "Title": "field:title", "Slug": "field:slug", "Section": "field:section", "Context": "field:context",
+    "Step": "field:step", "est": "field:est", "tok": "field:tok", "Files": "field:files", "Verify": "field:verify",
+    "Add note": "field:note", "Rung": "field:rung", "after:": "field:after", "par": "field:par" };
+  function fieldTip(after, label, into) {
+    var LT = window.LoopTips, key = FIELD_TIPS[label];
+    if (LT && key) LT.attach(after, label.replace(/:$/, ""), function () { return LT.lookup(key); }, into ? { into: into, id: key } : { id: key });
+  }
   function input(parent, label, value, set, opts) {
     opts = opts || {};
-    var lb = el("label", "ed-field" + (opts.cls ? " " + opts.cls : "")); lb.appendChild(el("span", "field-label", label));
+    var lb = el("label", "ed-field" + (opts.cls ? " " + opts.cls : "")), fl = el("span", "field-label", label); lb.appendChild(fl);
+    fieldTip(fl, label);
     var i = el(opts.area ? "textarea" : "input");
     if (!opts.area) i.type = "text";
     else i.rows = opts.rows || 2;
@@ -511,7 +520,7 @@
     } else {
       input(li, "Step", st.text, function (v) { st.text = v; }, { area: true, rows: 2, max: 4000, cls: "ed-wide" });
       var row = el("div", "ed-row");
-      var rl = el("label", "ed-field"); rl.appendChild(el("span", "field-label", "Rung"));
+      var rl = el("label", "ed-field"), rlab = el("span", "field-label", "Rung"); rl.appendChild(rlab); fieldTip(rlab, "Rung");
       var rs = el("select"), rungs = (E.ctx.ladder || []).slice();
       if (st.rung && rungs.indexOf(st.rung) < 0) rungs.push(st.rung);
       var r0 = el("option", null, "(none)"); r0.value = ""; rs.appendChild(r0);
@@ -524,10 +533,10 @@
       c.tokIn = input(row, "tok", st.tok, function (v) { setField(st, "tok", v.trim()); }, { max: 20, cls: "ed-num", ph: "auto" });
       var pl = el("label", "ed-check"), pc = el("input"); pc.type = "checkbox"; pc.checked = !!st.par;
       pc.addEventListener("change", function () { setField(st, "par", pc.checked); changed(); });
-      pl.appendChild(pc); pl.appendChild(doc.createTextNode(" par")); row.appendChild(pl);
+      pl.appendChild(pc); pl.appendChild(doc.createTextNode(" par")); row.appendChild(pl); fieldTip(null, "par", pl);
       var choices = afterChoices(E.d, si, ti);
       if (choices.length) {
-        var al = el("label", "ed-field"); al.appendChild(el("span", "field-label", "after:"));
+        var al = el("label", "ed-field"), alab = el("span", "field-label", "after:"); al.appendChild(alab); fieldTip(alab, "after:");
         var as = el("select"); as.multiple = true; as.size = Math.min(4, choices.length);
         choices.forEach(function (id) { var o = el("option", null, id); o.value = id; o.selected = (st.after || []).indexOf(id) >= 0; as.appendChild(o); });
         as.addEventListener("change", function () {

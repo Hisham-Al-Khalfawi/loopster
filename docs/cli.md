@@ -386,13 +386,13 @@ options:
 
 ```text
 usage: controls.py [-h] [--loop-dir LOOP_DIR] [--source {web,cli,hub}] [--actor G_ACTOR]
-                   get|set|unset|reset|undo|log|preset|show|env|rung|window-next|override|request|apply|undo-plan|request-cancel|whatif|policy|resume|stop-after-program|pause|release|kill|upgrade|schedule ...
+                   get|set|unset|reset|undo|log|preset|show|explain|env|rung|window-next|override|request|apply|undo-plan|request-cancel|whatif|policy|resume|stop-after-program|pause|release|kill|upgrade|schedule ...
 
 Loop controls: owner settings in loop/.state/controls.json (overlay). Precedence: default < env <
 models.conf < overlay.
 
 positional arguments:
-  get|set|unset|reset|undo|log|preset|show|env|rung|window-next|override|request|apply|undo-plan|request-cancel|whatif|policy|resume|stop-after-program|pause|release|kill|upgrade|schedule
+  get|set|unset|reset|undo|log|preset|show|explain|env|rung|window-next|override|request|apply|undo-plan|request-cancel|whatif|policy|resume|stop-after-program|pause|release|kill|upgrade|schedule
     resume              before loop/start.sh: refused during a kit upgrade; drops stop-after-
                         program
     stop-after-program  stop the runner once this program is archived
@@ -409,6 +409,8 @@ positional arguments:
     unset               remove KEY from the overlay
     reset               clear every overlay value (rung overrides are kept)
     show                every key with its effective value and source
+    explain             the help record of a setting key, runner action, request, preset or policy
+                        key
     undo                revert the last overlay change not yet undone
     log                 the last audit lines of loop/.state/controls.log
     preset              list|apply NAME|save NAME|delete NAME
@@ -523,12 +525,25 @@ options:
 `controls.py show --help`:
 
 ```text
-usage: controls.py show [-h] [--json] [--full]
+usage: controls.py show [-h] [--json] [--full] [--hints]
 
 options:
   -h, --help  show this help message and exit
   --json
   --full      with --json: catalogue, state, requests, audit, presets
+  --hints     a one-line what under each setting (OWNER-UX § 6b)
+```
+
+`controls.py explain --help`:
+
+```text
+usage: controls.py explain [-h] name
+
+positional arguments:
+  name
+
+options:
+  -h, --help  show this help message and exit
 ```
 
 `controls.py env --help`:

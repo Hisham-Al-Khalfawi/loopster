@@ -149,6 +149,34 @@ foreach ($f in 'uninstall.sh', 'uninstall.ps1') {
     $p = Join-Path $SRC $f; if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $KIT $f) -Force }
 }
 Copy-Item -LiteralPath (Join-Path $SRC 'VERSION') -Destination $verFile -Force
+# the docs for the web dashboard's Docs viewer (OWNER-UX § 6g): the public pages (the export allowlist's
+# `+ docs/<page>.md` lines when this is the source tree; every docs\*.md in a public tree) and docs\images\, never
+# docs\release, docs\web or docs\reviews; installed fresh so a page removed upstream goes too
+$docsSrc = Join-Path $SRC 'docs'
+if (Test-Path -LiteralPath $docsSrc -PathType Container) {
+    $docsDst = Join-Path $KIT 'docs'
+    if (Test-Path -LiteralPath $docsDst) { Remove-Item -LiteralPath $docsDst -Recurse -Force }
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $docsDst 'images'))
+    $manifest = Join-Path (Join-Path $SRC 'tools') 'export_manifest.txt'
+    if (Test-Path -LiteralPath $manifest) {
+        $docPages = @(Get-Content -LiteralPath $manifest | ForEach-Object { if ($_ -match '^\+ docs/([A-Za-z0-9_-]+)\.md$') { $Matches[1] } })
+    } else {
+        $docPages = @(Get-ChildItem -LiteralPath $docsSrc -File -Filter '*.md' | ForEach-Object { $_.BaseName })
+    }
+    foreach ($p in $docPages) {
+        $f = Join-Path $docsSrc "$p.md"
+        if (Test-Path -LiteralPath $f -PathType Leaf) { Copy-Item -LiteralPath $f -Destination (Join-Path $docsDst "$p.md") -Force }
+    }
+    $imgSrc = Join-Path $docsSrc 'images'
+    if (Test-Path -LiteralPath $imgSrc) {
+        Get-ChildItem -LiteralPath $imgSrc -File -Recurse -Depth 1 | Where-Object { $_.Extension -match '^\.(png|jpe?g|gif|webp)$' } | ForEach-Object {
+            $rel = [System.IO.Path]::GetRelativePath($imgSrc, $_.FullName)
+            $to = Join-Path (Join-Path $docsDst 'images') $rel
+            [void][System.IO.Directory]::CreateDirectory((Split-Path -Parent $to))
+            Copy-Item -LiteralPath $_.FullName -Destination $to -Force
+        }
+    }
+}
 if (-not $IsWindows) {
     $x = @(Get-ChildItem -LiteralPath $KIT -File | Where-Object { $_.Extension -in '.sh', '.py' } | ForEach-Object FullName)
     if ($x.Count) { & chmod +x @x }

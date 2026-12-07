@@ -825,6 +825,25 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 .view-tip-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .view-tip { font-size: 12px; margin: 2px 0 4px; padding: 4px 6px; border-left: 2px solid var(--border); }
 .view-tip[hidden] { display: none; }
+/* ⓘ tips on every control (OWNER-UX § 6b, 4.6 S002; tips.js): the button after a control and the one shared popover */
+.tip-btn { box-sizing: border-box; display: inline-block; width: 15px; height: 15px; padding: 0; margin: 0 4px; vertical-align: middle;
+  border: 1.5px solid currentColor; border-radius: 50%; background: none; color: var(--muted); font: bold 10px/12px Georgia, serif;
+  text-align: center; cursor: pointer; flex: none; }
+.tip-btn:hover, .tip-btn[aria-expanded="true"] { color: var(--text); }
+.tip-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+summary .tip-btn { margin-left: 6px; }
+.tip-pop { position: fixed; z-index: 1000; box-sizing: border-box; width: max-content; max-width: min(360px, calc(100vw - 16px));
+  padding: 8px 10px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .25); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.tip-pop[hidden] { display: none; }
+.tip-pop p { margin: 0 0 4px; }
+.tip-pop .tip-title { font-weight: 600; }
+.tip-pop .tip-why { color: var(--warn, #b26a00); }
+.tip-pop .tip-more { font-size: 12px; padding: 0; }
+.tip-pop dl { margin: 4px 0 0; font-size: 12px; }
+.tip-pop dt { font-weight: 600; color: var(--muted); }
+.tip-pop dd { margin: 0 0 4px; }
+.tip-pop .tip-caution { color: var(--warn, #b26a00); }
 .ctl-badge { margin-left: 6px; color: var(--accent); border-color: var(--accent); font-variant-numeric: tabular-nums; }
 .ctl-badge[hidden], .ctl-backdrop[hidden] { display: none; }
 .ctl-drawer {
@@ -1385,3 +1404,54 @@ html.live-open, html.live-open body { overflow: hidden; }
 .live .live-hist-more { margin: 0.3rem 0.5rem; align-self: flex-start; }
 dialog.live { max-width: none; max-height: none; width: auto; height: auto; margin: 0; border: 0; }
 dialog.live::backdrop { background: transparent; }
+/* Docs viewer (OWNER-UX § 6g, 4.6 S004; docs.js): a full-page layer over the dashboard; page list, page, table of
+   contents. Colours and text size come from the page's variables, so it follows the View settings. */
+.docs-view { position: fixed; inset: 0; z-index: 900; background: var(--bg); color: var(--text); display: flex; flex-direction: column; }
+.docs-view[hidden] { display: none; }
+html.docs-on body { overflow: hidden; }
+.docs-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.docs-title { font-size: 1.1em; margin: 0 8px 0 4px; }
+.docs-q { flex: 1 1 160px; min-width: 120px; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); color: var(--text); font: inherit; }
+.docs-os-l { color: var(--muted); font-size: .9em; }
+.docs-os { font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px; }
+.docs-close { margin-left: auto; }
+.docs-pages-btn { display: none; }
+.docs-body { flex: 1; display: grid; grid-template-columns: 220px minmax(0, 1fr) 220px; min-height: 0; }
+.docs-nav, .docs-toc { overflow: auto; padding: 12px; font-size: .9em; }
+.docs-nav { border-right: 1px solid var(--border); }
+.docs-toc { border-left: 1px solid var(--border); }
+.docs-nav ul, .docs-toc ul { list-style: none; margin: 0; padding: 0; }
+.docs-nav li, .docs-toc li { margin: 0 0 6px; }
+.docs-toc .docs-toc-3 { padding-left: 12px; }
+.docs-toc-h { font-weight: 600; margin: 0 0 8px; }
+.docs-nav a[aria-current="page"] { font-weight: 700; }
+.docs-page { overflow: auto; padding: 12px 24px 48px; line-height: 1.5; }
+.docs-page:focus { outline: none; }
+.docs-page a, .docs-nav a, .docs-toc a, .docs-learn { color: var(--accent); }
+.docs-page h1, .docs-page h2, .docs-page h3 { scroll-margin-top: 8px; line-height: 1.25; }
+.docs-page img { max-width: 100%; height: auto; border: 1px solid var(--border); border-radius: 4px; }
+.docs-page code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; background: var(--surface); padding: 0 3px; border-radius: 3px; }
+.docs-code { position: relative; margin: 8px 0 12px; }
+.docs-code pre { margin: 0; padding: 10px 12px; overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.docs-code pre code { background: none; padding: 0; white-space: pre; }
+.docs-code[data-lang]::before { content: attr(data-lang); position: absolute; left: 10px; top: -9px; font-size: .75em; color: var(--muted); background: var(--bg); padding: 0 4px; }
+.docs-copy { position: absolute; right: 6px; top: 6px; font: inherit; font-size: .8em; padding: 1px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); cursor: pointer; }
+.docs-table { overflow-x: auto; margin: 8px 0 12px; }
+.docs-table table { border-collapse: collapse; }
+.docs-table th, .docs-table td { border: 1px solid var(--border); padding: 4px 8px; vertical-align: top; }
+.docs-page blockquote { margin: 8px 0; padding: 0 12px; border-left: 3px solid var(--border); color: var(--muted); }
+.docs-results { list-style: none; padding: 0; }
+.docs-results li { margin: 0 0 12px; }
+.docs-results p { margin: 2px 0 0; }
+.docs-err { color: var(--bad); }
+.tip-learn { margin: 6px 0 0; }
+@media (max-width: 1024px) { .docs-body { grid-template-columns: 200px minmax(0, 1fr); } .docs-toc { display: none; } }
+@media (max-width: 700px) {
+  .docs-body { grid-template-columns: minmax(0, 1fr); }
+  .docs-pages-btn { display: inline-block; }
+  .docs-nav { display: none; border-right: 0; border-bottom: 1px solid var(--border); max-height: 40vh; }
+  .docs-view.docs-nav-open .docs-nav { display: block; }
+  .docs-view.docs-nav-open .docs-body { grid-template-rows: auto minmax(0, 1fr); }
+  .docs-page { padding: 12px; }
+  .docs-title { display: none; }
+}

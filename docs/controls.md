@@ -185,131 +185,131 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 
 | Key | Meaning | Type | Range or choices | Default | Since | Applies | Web |
 |---|---|---|---|---|---|---|---|
-| `SOFT_LIMIT` | Elapsed time after which the runner logs that the step is running long. Nothing is stopped. | duration | 1m–24h | `15m` | ≤3.0 | attempt start | Time settings |
-| `ITERATION_TIMEOUT` | Safety cap of one attempt: a worker still running after this long is killed and the attempt counts as failed. Must be longer than `SOFT_LIMIT`. | duration | 5m–24h | `60m` | ≤3.0 | attempt start | Time settings |
-| `LOOP_RELATIVE_CAP` | Kill an attempt that runs longer than this many times its step's `est:` (at least `LOOP_RELATIVE_CAP_FLOOR`, at most `ITERATION_TIMEOUT`). `0` = off. | ratio | 0, 1.0–20.0 | `0` | 3.7 | attempt start | Time settings |
-| `LOOP_RELATIVE_CAP_FLOOR` | Shortest run time `LOOP_RELATIVE_CAP` allows an attempt. | duration | 1m–24h | `20m` | 3.7 | attempt start | Time settings |
-| `PAUSE_SECONDS` | Seconds the runner waits between two attempts. | int | 0–3600 | `2` | ≤3.0 | next attempt | Time settings |
-| `LOOP_RUN_WINDOWS` | Times of the week when new steps may start, e.g. `mon-fri 09:00-17:00; sat,sun 10:00-14:00`. A running step is never cut. Empty = always. | windows | — | empty | 3.7 | next attempt; while waiting | Time settings |
-| `LOOP_RUN_TZ` | Time zone of `LOOP_RUN_WINDOWS`. Empty = the runner's local time. | tz | — | empty | 3.7 | next attempt; while waiting | Time settings |
+| `SOFT_LIMIT` | How long a step may run before the runner writes in its log that the step is running long. | duration | 1m–24h | `15m` | ≤3.0 | attempt start | Time settings |
+| `ITERATION_TIMEOUT` | The safety cap of one attempt: a worker still running after this long is killed. Caution: A killed attempt loses its unsaved work in progress and the tokens it used. | duration | 5m–24h | `60m` | ≤3.0 | attempt start | Time settings |
+| `LOOP_RELATIVE_CAP` | Kills an attempt that runs this many times longer than its step's expected time (`est:`); 0 turns it off. Caution: A killed attempt loses its unsaved work in progress. | ratio | 0, 1.0–20.0 | `0` | 3.7 | attempt start | Time settings |
+| `LOOP_RELATIVE_CAP_FLOOR` | The shortest run time the relative cap (LOOP_RELATIVE_CAP) ever allows an attempt. | duration | 1m–24h | `20m` | 3.7 | attempt start | Time settings |
+| `PAUSE_SECONDS` | Seconds the runner rests between the end of one attempt and the start of the next. | int | 0–3600 | `2` | ≤3.0 | next attempt | Time settings |
+| `LOOP_RUN_WINDOWS` | The times of the week when new steps may start; empty means at any time. | windows | — | empty | 3.7 | next attempt; while waiting | Time settings |
+| `LOOP_RUN_TZ` | The time zone the run windows (LOOP_RUN_WINDOWS) are read in; empty means the runner's local time. | tz | — | empty | 3.7 | next attempt; while waiting | Time settings |
 
 ### Runner
 
 | Key | Meaning | Type | Range or choices | Default | Since | Applies | Web |
 |---|---|---|---|---|---|---|---|
-| `MAX_ITERATIONS` | Stop the runner (exit code 3) after this many attempts. `0` = no cap. | int | 0–100000 | `0` | ≤3.0 | next attempt | Runner |
-| `LOOP_ACTIVITY_MAX_MB` | The most stream data (MB before compression) kept per attempt for the step work view; a longer stream keeps its start and its final message. | int | 1–500 | `20` | 4.5 | next attempt | All settings (read only) |
-| `LOOP_ACTIVITY_KEEP_DAYS` | Days a kept attempt stream stays (`loop/.state/activity/`, local only); older ones are removed, their summary and the removal date stay. The running program's are always kept. `0` = keep every stream. | int | 0–3650 | `30` | 4.5 | next attempt | All settings (read only) |
-| `LOOP_LIVE_VIEW` | `on` = the web page offers the Live screen and a screen button on every step (token with `view.live`); `off` = none of them, and their routes answer 404. | enum | `off`, `on` | `off` | 4.5 | next attempt | All settings (read only) |
-| `LOOP_LIVE_PARTIAL` | `on` = Claude Code workers run with `--include-partial-messages`, so the Live screen shows text word by word; bigger streams, counted in `LOOP_ACTIVITY_MAX_MB`. | enum | `off`, `on` | `off` | 4.5 | attempt start | All settings (read only) |
+| `MAX_ITERATIONS` | Stops the runner after this many attempts (exit code 3); 0 means no cap. | int | 0–100000 | `0` | ≤3.0 | next attempt | Runner |
+| `LOOP_ACTIVITY_MAX_MB` | The most stream data kept for one attempt (megabytes before compression) for the step work view. | int | 1–500 | `20` | 4.5 | next attempt | All settings (read only) |
+| `LOOP_ACTIVITY_KEEP_DAYS` | How many days the kept work stream of each attempt stays for the step work view and the Live screen; 0 keeps every stream. Caution: A removed stream cannot be replayed again; its summary and the step's commits stay. With 0 the streams grow without limit (each one capped by LOOP_ACTIVITY_MAX_MB). | int | 0–3650 | `30` | 4.5 | next attempt | All settings (read only) |
+| `LOOP_LIVE_VIEW` | Whether the web page offers the Live screen: the running step's session as it happens, and a screen button on every step that shows its whole session. Caution: The screen needs a token that holds the Live screen permission; secrets in the stream are masked. | enum | `off`, `on` | `off` | 4.5 | next attempt | All settings (read only) |
+| `LOOP_LIVE_PARTIAL` | Whether workers send their text word by word (partial messages), so the Live screen shows it as it is written. Caution: Other agents ignore it. | enum | `off`, `on` | `off` | 4.5 | attempt start | All settings (read only) |
 
 ### Models
 
 | Key | Meaning | Type | Range or choices | Default | Since | Applies | Web |
 |---|---|---|---|---|---|---|---|
-| `LOOP_LADDER` | The rungs this loop may use, cheapest first. Escalation climbs it. | ladder | — | `haiku-low sonnet-medium sonnet-high sonnet-xhigh opus-medium opus-high opus-xhigh fable-high` | ≤3.0 | next attempt | Models settings |
-| `LOOP_DEFAULT_RUNG` | Rung of a step that has no `{rung:…}` tag. | rung | a ladder rung | `opus-medium` | ≤3.0 | next attempt | Models settings |
-| `LOOP_FLOOR_RUNG` | No step runs below this rung. Empty = no floor. | rung | a ladder rung, or empty | empty | ≤3.0 | next attempt | Models settings |
-| `LOOP_CEILING_RUNG` | No step runs above this rung, retries included. Empty = no ceiling. | rung | a ladder rung, or empty | empty | 3.7 | next attempt | Models settings |
-| `LOOP_ALLOWED_RUNGS` | Only these rungs are used; any other rung maps to the next allowed rung up, else down. Empty = every rung of the ladder. | rungs | ladder rungs, or empty | empty | 3.7 | next attempt | Models settings |
-| `LOOP_ESCALATE` | `1`: an attempt that ends without the step done retries one rung higher. `0`: always the planned rung. | bool | `0`, `1` | `1` | ≤3.0 | next attempt | Models settings |
-| `LOOP_ESCALATE_BY` | How many rungs one escalation climbs. | int | 1–2 | `1` | 3.7 | next attempt | Models settings |
-| `LOOP_FABLE_FALLBACK` | Rung used while Fable is at its usage limit; the session continues on it at once. | rung | a ladder rung | `opus-xhigh` | ≤3.0 | next attempt | Models settings |
-| `LOOP_MODEL_SELECTION` | `0`: pass no `--model` / `--effort` to Claude Code (its own defaults), e.g. on an account without these models. | bool | `0`, `1` | `1` | ≤3.0 | next attempt | Models settings |
-| `LOOP_RUNG_TRIAL` | Test whether steps do as well one rung below their tag: `alternate` shifts every second eligible step, `all` every eligible step. A shifted step that fails retries on its tag. | enum | `off`, `alternate`, `all` | `off` | 3.1 | next attempt | Models settings |
-| `LOOP_RUNG_TRIAL_FLOOR` | The rung trial never shifts a step below this rung. | rung | a ladder rung | `sonnet-medium` | 3.1 | next attempt | Models settings |
-| `LOOP_RUNG_TRIAL_PIN_RE` | Steps whose text matches this POSIX extended regular expression (case-insensitive) are never shifted by the rung trial. Empty = no pin. | ere | — | `(^\|[^a-z])(recon\|plan\|design\|expand\|review\|audit\|verif\|record\|release\|migrat\|secur\|secret\|credential\|auth\|permission\|crypt\|diagnos)` | 3.1 | next attempt | Models settings |
-| `LOOP_DOWNGRADE_AT` | When the plan's weekly usage is at or above this percent, steps run one rung lower (not below the floor). `0` = off. | percent | 0–100 | `0` | 3.7 | next attempt | Models settings |
+| `LOOP_LADDER` | The list of model and effort pairs (rungs) this loop may use, cheapest first; retries climb it. Caution: Higher rungs use more tokens and cost more. | ladder | — | `haiku-low sonnet-medium sonnet-high sonnet-xhigh opus-medium opus-high opus-xhigh fable-high` | ≤3.0 | next attempt | Models settings |
+| `LOOP_DEFAULT_RUNG` | The rung a step runs on when its line has no `{rung:…}` tag. | rung | a ladder rung | `opus-medium` | ≤3.0 | next attempt | Models settings |
+| `LOOP_FLOOR_RUNG` | No step runs below this rung, whatever its tag says; empty means no floor. Caution: Raises the cost of steps tagged lower. | rung | a ladder rung, or empty | empty | ≤3.0 | next attempt | Models settings |
+| `LOOP_CEILING_RUNG` | No step runs above this rung, retries included; empty means no ceiling. Caution: A hard step capped too low may fail and end up stuck. | rung | a ladder rung, or empty | empty | 3.7 | next attempt | Models settings |
+| `LOOP_ALLOWED_RUNGS` | Only these rungs are used; a step tagged with another rung runs on the next allowed rung up, else down. | rungs | ladder rungs, or empty | empty | 3.7 | next attempt | Models settings |
+| `LOOP_ESCALATE` | Whether an attempt that ends without finishing its step is retried one rung higher (1) or on the planned rung (0). | bool | `0`, `1` | `1` | ≤3.0 | next attempt | Models settings |
+| `LOOP_ESCALATE_BY` | How many rungs one retry climbs when escalation is on. Caution: Climbing faster costs more tokens per retry. | int | 1–2 | `1` | 3.7 | next attempt | Models settings |
+| `LOOP_FABLE_FALLBACK` | The rung used while Fable is at its usage limit; the work goes on there at once. | rung | a ladder rung | `opus-xhigh` | ≤3.0 | next attempt | Models settings |
+| `LOOP_MODEL_SELECTION` | Whether the runner passes a model and effort to Claude Code (1) or leaves Claude Code's own defaults (0). | bool | `0`, `1` | `1` | ≤3.0 | next attempt | Models settings |
+| `LOOP_RUNG_TRIAL` | Tests whether steps do as well one rung below their tag: `alternate` shifts every second eligible step, `all` every eligible one. Caution: Some shifted steps need a second attempt, which costs time. | enum | `off`, `alternate`, `all` | `off` | 3.1 | next attempt | Models settings |
+| `LOOP_RUNG_TRIAL_FLOOR` | The rung trial never moves a step below this rung. | rung | a ladder rung | `sonnet-medium` | 3.1 | next attempt | Models settings |
+| `LOOP_RUNG_TRIAL_PIN_RE` | A pattern: steps whose text matches it are never moved by the rung trial (case-insensitive). | ere | — | `(^\|[^a-z])(recon\|plan\|design\|expand\|review\|audit\|verif\|record\|release\|migrat\|secur\|secret\|credential\|auth\|permission\|crypt\|diagnos)` | 3.1 | next attempt | Models settings |
+| `LOOP_DOWNGRADE_AT` | When the plan's weekly usage reaches this percent, steps run one rung lower (not below the floor); 0 turns it off. | percent | 0–100 | `0` | 3.7 | next attempt | Models settings |
 
 ### Retries
 
 | Key | Meaning | Type | Range or choices | Default | Since | Applies | Web |
 |---|---|---|---|---|---|---|---|
-| `STALL_LIMIT` | Attempts without progress before a step counts as stuck. | int | 1–20 | `3` | ≤3.0 | next attempt | Retries settings |
-| `LOOP_DIAGNOSE` | `1`: a stuck step gets a diagnose-and-fix step `<id>dx` before it is deferred. `0`: defer at once. | bool | `0`, `1` | `1` | 3.7 | next attempt | Retries settings |
+| `STALL_LIMIT` | How many failed attempts a step may have before it counts as stuck. Caution: Every extra attempt uses tokens. | int | 1–20 | `3` | ≤3.0 | next attempt | Retries settings |
+| `LOOP_DIAGNOSE` | Whether a stuck step first gets a diagnose-and-fix step `<id>dx` (1) or is deferred at once (0). | bool | `0`, `1` | `1` | 3.7 | next attempt | Retries settings |
 
 ### Budget
 
 | Key | Meaning | Type | Range or choices | Default | Since | Applies | Web |
 |---|---|---|---|---|---|---|---|
-| `LOOP_TURN_BUDGET` | After this many turns a worker is told to hand off; the step continues in a fresh session on the same rung. `0` = off. | int | 0, 10–1000 | `50` | 3.1 | next attempt | Budget settings |
-| `LOOP_MAX_CONTINUES` | Hand-offs of one step through the turn budget before a further one counts as a failed attempt. | int | 0–50 | `4` | 3.1 | next attempt | Budget settings |
-| `LOOP_STEP_TOKEN_CAP` | Kill an attempt that has used more than this many times its step's `tok:`. `0` = off. | ratio | 0, 1.0–50.0 | `0` | 3.7 | attempt start | Budget settings |
-| `LOOP_PROGRAM_TOKEN_BUDGET` | Tokens the whole program may use; above it no new step starts. `0` = off. | count | 0–10G | `0` | 3.7 | next attempt; while waiting | Budget settings |
-| `LOOP_PROGRAM_COST_BUDGET` | Cost-equivalent in US dollars the whole program may use (as `status.py` prices it); above it no new step starts. `0` = off. | money | 0–1000000 | `0` | 3.7 | next attempt; while waiting | Budget settings |
-| `LOOP_DAY_TOKEN_CAP` | Tokens per calendar day; above it no new step starts until the next day. `0` = off. | count | 0–10G | `0` | 3.7 | next attempt; while waiting | Budget settings |
-| `LOOP_DAY_COST_CAP` | Cost-equivalent in US dollars per calendar day. `0` = off. | money | 0–1000000 | `0` | 3.7 | next attempt; while waiting | Budget settings |
-| `LOOP_GUARD_WEEKLY` | Start no new step while the plan's weekly usage is at or above this percent, to leave room for your own sessions. `0` = off. | percent | 0–100 | `0` | 3.7 | next attempt; while waiting | Budget settings |
-| `LOOP_GUARD_5H` | The same for the plan's 5-hour window. `0` = off. | percent | 0–100 | `0` | 3.7 | next attempt; while waiting | Budget settings |
+| `LOOP_TURN_BUDGET` | After this many turns a worker is told to hand off; the step goes on in a fresh session on the same rung. 0 turns it off. | int | 0, 10–1000 | `50` | 3.1 | next attempt | Budget settings |
+| `LOOP_MAX_CONTINUES` | How many turn-budget hand-offs one step may have before a further one counts as a failed attempt. | int | 0–50 | `4` | 3.1 | next attempt | Budget settings |
+| `LOOP_STEP_TOKEN_CAP` | Kills an attempt that has used more than this many times its step's expected tokens (`tok:`); 0 turns it off. Caution: A killed attempt loses its unsaved work in progress. | ratio | 0, 1.0–50.0 | `0` | 3.7 | attempt start | Budget settings |
+| `LOOP_PROGRAM_TOKEN_BUDGET` | The most tokens the whole program may use; above it no new step starts. 0 turns it off. | count | 0–10G | `0` | 3.7 | next attempt; while waiting | Budget settings |
+| `LOOP_PROGRAM_COST_BUDGET` | The most the whole program may cost, in US dollars as the status table prices it; 0 turns it off. | money | 0–1000000 | `0` | 3.7 | next attempt; while waiting | Budget settings |
+| `LOOP_DAY_TOKEN_CAP` | The most tokens per calendar day; above it no new step starts until the next day. 0 turns it off. | count | 0–10G | `0` | 3.7 | next attempt; while waiting | Budget settings |
+| `LOOP_DAY_COST_CAP` | The most cost per calendar day in US dollars; above it no new step starts until the next day. 0 turns it off. | money | 0–1000000 | `0` | 3.7 | next attempt; while waiting | Budget settings |
+| `LOOP_GUARD_WEEKLY` | No new step starts while the plan's weekly usage is at or above this percent; 0 turns it off. | percent | 0–100 | `0` | 3.7 | next attempt; while waiting | Budget settings |
+| `LOOP_GUARD_5H` | No new step starts while the plan's 5-hour window is at or above this percent; 0 turns it off. | percent | 0–100 | `0` | 3.7 | next attempt; while waiting | Budget settings |
 | `LOOP_GUARD_MAX_AGE` | Plan-usage readings older than this are ignored by the guards and the downgrade. | duration | 1m–24h | `30m` | 3.7 | next attempt; while waiting | Budget settings |
-| `LIMIT_FALLBACK_WAIT` | Wait after a usage-limit message that names no reset time. | duration | 1m–12h | `30m` | ≤3.0 | next attempt | Budget settings |
-| `LIMIT_MAX_WAITS` | Stop the runner (exit code 6) after this many usage-limit waits in a row. `0` = no cap. | int | 0–1000 | `0` | ≤3.0 | next attempt | Budget settings |
-| `FABLE_FALLBACK_WAIT` | How long Fable is skipped after it hit its limit when no reset time is known. | duration | 0–48h | `5h` | ≤3.0 | next attempt | Budget settings |
-| `ENV_BACKOFF_MAX` | Longest single wait between two retries of an environment fault (the waits double from 1 minute). | duration | 1m–24h | `30m` | ≤3.0 | next attempt | Budget settings |
-| `LOOP_MIN_FREE_MB` | Less free disk space than this (MB) is an environment fault. `0` = no check. | int | 0–1048576 | `2048` | ≤3.0 | next attempt | Budget settings |
+| `LIMIT_FALLBACK_WAIT` | How long the runner waits after a usage-limit message that names no reset time. | duration | 1m–12h | `30m` | ≤3.0 | next attempt | Budget settings |
+| `LIMIT_MAX_WAITS` | Stops the runner (exit code 6) after this many usage-limit waits in a row; 0 means no cap. | int | 0–1000 | `0` | ≤3.0 | next attempt | Budget settings |
+| `FABLE_FALLBACK_WAIT` | How long Fable is skipped after it hit its limit, when no reset time is known. | duration | 0–48h | `5h` | ≤3.0 | next attempt | Budget settings |
+| `ENV_BACKOFF_MAX` | The longest single wait between two retries of an environment fault (the waits double from 1 minute). | duration | 1m–24h | `30m` | ≤3.0 | next attempt | Budget settings |
+| `LOOP_MIN_FREE_MB` | Less free disk space than this, in megabytes, counts as an environment fault; 0 turns the check off. | int | 0–1048576 | `2048` | ≤3.0 | next attempt | Budget settings |
 
 ### Worker
 
 | Key | Meaning | Type | Range or choices | Default | Since | Applies | Web |
 |---|---|---|---|---|---|---|---|
-| `LOOP_WORKER_LEAN` | `1`: start workers with less context (the next five keys apply only then). | bool | `0`, `1` | `0` | 3.1 | next attempt | Worker settings |
-| `LOOP_WORKER_MCP` | MCP servers a lean worker keeps. Empty = none. | names | — | empty | 3.1 | next attempt | Worker settings |
-| `LOOP_WORKER_CLAUDEAI` | `0`: a lean worker gets no claude.ai connectors and account skills. | bool | `0`, `1` | `1` | 3.1 | next attempt | Worker settings |
-| `LOOP_WORKER_MEMORY` | `0`: a lean worker does not load the auto-memory index. | bool | `0`, `1` | `1` | 3.1 | next attempt | Worker settings |
-| `LOOP_WORKER_HOOKS` | `0`: a lean worker runs no user or project hooks (the kit's turn-budget hook still runs). | bool | `0`, `1` | `1` | 3.1 | next attempt | Worker settings |
-| `LOOP_WORKER_PLUGINS_DROP` | Plugins (the name before `@`) disabled for lean workers. | names | — | empty | 3.1 | next attempt | Worker settings |
-| `LOOP_BRIEF` | `0`: workers read the rules and Context loading as in 4.1 even when the program has a brief (`1`: they read the brief's shared part and their topic instead). | bool | `0`, `1` | `1` | 4.2 | next attempt | Worker settings |
-| `LOOP_KNOWLEDGE` | `0`: the project's knowledge files (`loop/knowledge/`) are left alone: briefs do not inline them, the runner does not report their stale entries and workers do not keep them current (`1`: used when `loop/knowledge/map.md` exists; a project without them is not affected). | bool | `0`, `1` | `1` | 4.2 | next attempt | Worker settings |
+| `LOOP_WORKER_LEAN` | Starts workers with less context: the next five settings choose what a lean worker keeps. Caution: A lean worker cannot use what it does not load. | bool | `0`, `1` | `0` | 3.1 | next attempt | Worker settings |
+| `LOOP_WORKER_MCP` | The MCP servers a lean worker keeps; empty means none. | names | — | empty | 3.1 | next attempt | Worker settings |
+| `LOOP_WORKER_CLAUDEAI` | Whether a lean worker gets your claude.ai connectors and account skills (1) or not (0). | bool | `0`, `1` | `1` | 3.1 | next attempt | Worker settings |
+| `LOOP_WORKER_MEMORY` | Whether a lean worker loads the auto-memory index (1) or not (0). | bool | `0`, `1` | `1` | 3.1 | next attempt | Worker settings |
+| `LOOP_WORKER_HOOKS` | Whether a lean worker runs your user and project hooks (1) or not (0); the kit's own turn-budget hook always runs. Caution: Hooks that guard against unsafe commands are switched off too. | bool | `0`, `1` | `1` | 3.1 | next attempt | Worker settings |
+| `LOOP_WORKER_PLUGINS_DROP` | Plugins (the name before `@`) that lean workers start without. | names | — | empty | 3.1 | next attempt | Worker settings |
+| `LOOP_BRIEF` | Whether workers read the program's brief (1) instead of the full rules and context files (0). Caution: With 0 every step reads more, which costs more tokens. | bool | `0`, `1` | `1` | 4.2 | next attempt | Worker settings |
+| `LOOP_KNOWLEDGE` | Whether the project's knowledge files under loop/knowledge/ are used and kept current (1) or left alone (0). | bool | `0`, `1` | `1` | 4.2 | next attempt | Worker settings |
 
 ### Safety
 
 | Key | Meaning | Type | Range or choices | Default | Since | Applies | Web |
 |---|---|---|---|---|---|---|---|
-| `LOOP_SANDBOX` | Worker confinement: `off` (no confinement, as in 3.x), `repo` (writes only in the repository, network allowlist), `strict` (reads limited too), `process` (whole worker under the sandbox runtime), `container` (Docker or Podman). See [Sandbox](sandbox.md). | enum | `off`, `repo`, `strict`, `process`, `container` | `off` | 4.0 | attempt start | Worker settings |
-| `LOOP_SANDBOX_NET` | Hosts shell commands may reach (`*.example.org` allowed); `*` = any host. Empty = no network for shell commands. | domains | — | empty | 4.0 | attempt start | Worker settings |
-| `LOOP_SANDBOX_READ` | Extra readable folders in `strict`. | paths | — | empty | 4.0 | attempt start | Worker settings |
-| `LOOP_SANDBOX_WRITE` | Extra writable folders. | paths | — | empty | 4.0 | attempt start | Worker settings |
-| `LOOP_SANDBOX_DENY` | Extra folders a worker may not read, added to the built-in list. | paths | — | empty | 4.0 | attempt start | Worker settings |
-| `LOOP_SANDBOX_IMAGE` | Container image of the `container` mode. | image | — | `loop-kit-worker:4` | 4.0 | attempt start | Worker settings |
-| `LOOP_SANDBOX_ENGINE` | Container engine of the `container` mode. | enum | `auto`, `docker`, `podman` | `auto` | 4.0 | attempt start | Worker settings |
-| `LOOP_SANDBOX_FIREWALL` | `1`: default-deny firewall inside the container (only `LOOP_SANDBOX_NET` and the Claude API). | bool | `0`, `1` | `0` | 4.0 | attempt start | Worker settings |
-| `LOOP_VERIFY` | After a step is done the runner checks it itself: `commands` runs the `Verify:` commands, `full` also asks a verifier session about the rest. A failed check reopens the step. See [Verification](verification.md). | enum | `off`, `commands`, `full` | `off` | 4.0 | next attempt | All settings (read only) |
-| `LOOP_VERIFY_RUNG` | Rung of the verifier session. | rung | a ladder rung | `sonnet-medium` | 4.0 | next attempt | All settings (read only) |
-| `LOOP_VERIFY_TIMEOUT` | Time limit of each checked command, and of the verifier session. | duration | 1m–4h | `20m` | 4.0 | next attempt | All settings (read only) |
-| `LOOP_VERIFY_SKIP_RE` | Steps whose text matches this regular expression are not verified. Empty = none skipped. | ere | — | empty | 4.0 | next attempt | All settings (read only) |
-| `LOOP_PLAN_REVIEW` | `on`: programs installed or queued from now on start with a plan review step `S000r`. See [Plan checker](plan-checker.md). | enum | `off`, `on` | `off` | 4.0 | next program | All settings (read only) |
-| `LOOP_PLAN_REVIEW_RUNG` | Rung of the plan review step. | rung | a ladder rung | `opus-high` | 4.0 | next program | All settings (read only) |
+| `LOOP_SANDBOX` | How tightly workers are confined: `off` none, `repo` writes only in the repository, `strict` reads limited too, `process` the whole worker, `container` a Docker or Podman container. Caution: Stricter modes can block tools a step needs (network, caches outside the repository); add them with LOOP_SANDBOX_NET, _READ and _WRITE. | enum | `off`, `repo`, `strict`, `process`, `container` | `off` | 4.0 | attempt start | Worker settings |
+| `LOOP_SANDBOX_NET` | The hosts shell commands in the sandbox may reach; `*` means any host, empty means none. Caution: `*` lets commands send data anywhere. | domains | — | empty | 4.0 | attempt start | Worker settings |
+| `LOOP_SANDBOX_READ` | Extra folders a worker may read in the `strict` mode. | paths | — | empty | 4.0 | attempt start | Worker settings |
+| `LOOP_SANDBOX_WRITE` | Extra folders a sandboxed worker may write to, besides the repository. Caution: A writable folder can be changed or emptied by a step. | paths | — | empty | 4.0 | attempt start | Worker settings |
+| `LOOP_SANDBOX_DENY` | Extra folders a sandboxed worker may never read, added to the built-in list of private folders. | paths | — | empty | 4.0 | attempt start | Worker settings |
+| `LOOP_SANDBOX_IMAGE` | The container image workers run in when LOOP_SANDBOX is `container`. | image | — | `loop-kit-worker:4` | 4.0 | attempt start | Worker settings |
+| `LOOP_SANDBOX_ENGINE` | The container program of the `container` mode: `auto` picks Docker or Podman, whichever is found. | enum | `auto`, `docker`, `podman` | `auto` | 4.0 | attempt start | Worker settings |
+| `LOOP_SANDBOX_FIREWALL` | Whether the container blocks every network address except LOOP_SANDBOX_NET and the Claude API (1). Caution: Steps that download from unlisted hosts fail. | bool | `0`, `1` | `0` | 4.0 | attempt start | Worker settings |
+| `LOOP_VERIFY` | Whether the runner checks a finished step itself: `commands` reruns its Verify commands, `full` also asks a verifier session; `off` trusts the worker. Caution: `full` starts an extra session per step, which costs tokens. | enum | `off`, `commands`, `full` | `off` | 4.0 | next attempt | All settings (read only) |
+| `LOOP_VERIFY_RUNG` | The model and effort of the verifier session in the `full` mode. | rung | a ladder rung | `sonnet-medium` | 4.0 | next attempt | All settings (read only) |
+| `LOOP_VERIFY_TIMEOUT` | The time limit of each checked command and of the verifier session. | duration | 1m–4h | `20m` | 4.0 | next attempt | All settings (read only) |
+| `LOOP_VERIFY_SKIP_RE` | A pattern: steps whose text matches it are not verified; empty means every step is. | ere | — | empty | 4.0 | next attempt | All settings (read only) |
+| `LOOP_PLAN_REVIEW` | Whether new programs start with a plan review step `S000r` that checks and fixes the plan first. Caution: Adds one step per program, which costs time and tokens. | enum | `off`, `on` | `off` | 4.0 | next program | All settings (read only) |
+| `LOOP_PLAN_REVIEW_RUNG` | The model and effort of the plan review step. | rung | a ladder rung | `opus-high` | 4.0 | next program | All settings (read only) |
 
 ### Throughput
 
 | Key | Meaning | Type | Range or choices | Default | Since | Applies | Web |
 |---|---|---|---|---|---|---|---|
-| `LOOP_PARALLEL` | Steps that may run at once, each in its own git worktree (steps tagged `par` or `after:`). `1` = one step at a time in file order, tags ignored. Capped by the machine policy's `max_active_workers`; a lower value lets running steps finish. | int | 1–8 | `1` | 4.1 | next attempt | All settings (read only) |
-| `LOOP_WORKTREE_KEEP` | `1`: keep a parallel step's worktree and branch after its merge (debugging). | bool | `0`, `1` | `0` | 4.1 | next attempt | All settings (read only) |
-| `LOOP_LIMIT_FALLBACK` | Rung of another agent (e.g. `codex:gpt-6.2-sol-medium`) that runs cheap, checkable steps while Claude waits out a usage limit; empty = wait (3.x). | agentrung | — | empty | 4.1 | next attempt | All settings (read only) |
-| `LOOP_LIMIT_FALLBACK_MAX_RUNG` | Highest planned rung a step may have to run on the limit fallback. | rung | a ladder rung | `sonnet-high` | 4.1 | next attempt | All settings (read only) |
-| `LOOP_AGENT_PRICES` | Prices for agents that report no cost: `<agent>:<model>=<in>/<out>[/<cached>]` in $ per million tokens, space-separated. | prices | — | empty | 4.1 | next attempt | All settings (read only) |
-| `LOOP_BLOCK_AFTER` | How long the loop waits on one step (a fault only that step has) before it sets the step aside and runs the next step that does not depend on it. 0 = off: wait on the step as 4.1 did. | duration | 0, 5s–24h | `5m` | 4.2 | next attempt | All settings (read only) |
+| `LOOP_PARALLEL` | How many steps may run at once, each in its own copy of the repository (only steps tagged `par` or `after:`); 1 runs one step at a time in file order. Caution: More steps at once use the plan faster and may meet merge conflicts. | int | 1–8 | `1` | 4.1 | next attempt | All settings (read only) |
+| `LOOP_WORKTREE_KEEP` | Whether a parallel step's working copy and branch are kept after it is merged (1). Caution: Kept copies take disk space until you remove them. | bool | `0`, `1` | `0` | 4.1 | next attempt | All settings (read only) |
+| `LOOP_LIMIT_FALLBACK` | Another agent's rung that runs cheap, checkable steps while Claude waits out a usage limit; empty means wait. Caution: The other agent's usage may cost money. | agentrung | — | empty | 4.1 | next attempt | All settings (read only) |
+| `LOOP_LIMIT_FALLBACK_MAX_RUNG` | The highest planned rung a step may have to run on the limit fallback agent. | rung | a ladder rung | `sonnet-high` | 4.1 | next attempt | All settings (read only) |
+| `LOOP_AGENT_PRICES` | Prices for agents that report no cost: `<agent>:<model>=<in>/<out>[/<cached>]` in $ per million tokens. | prices | — | empty | 4.1 | next attempt | All settings (read only) |
+| `LOOP_BLOCK_AFTER` | How long the loop waits on one step with a problem only it has before it sets the step aside and runs steps that do not depend on it; 0 means wait. | duration | 0, 5s–24h | `5m` | 4.2 | next attempt | All settings (read only) |
 
 ### Notifications
 
 | Key | Meaning | Type | Range or choices | Default | Since | Applies | Web |
 |---|---|---|---|---|---|---|---|
-| `LOOP_NOTIFY` | `on`: send this platform's events to the channels set up in the machine file `notify.env` (`loop-kit notify setup <channel>`). `off` = the runner never calls the notifier. | enum | `off`, `on` | `off` | 4.1 | next attempt | Notifications settings |
-| `LOOP_NOTIFY_CHANNELS` | Channels to use (`ntfy telegram email desktop webhook`); empty = every configured channel. | names | — | empty | 4.1 | next attempt | Notifications settings |
-| `LOOP_NOTIFY_EVENTS` | Events sent: `step_done program_done all_done stuck deferred owner_queue verify_failed usage_wait env_fault runner_stopped merge_conflict limit_fallback blocked skip_ahead unblocked waiting_blocked`. | names | — | `program_done all_done stuck deferred owner_queue env_fault runner_stopped blocked waiting_blocked` | 4.1 | next attempt | Notifications settings |
-| `LOOP_NOTIFY_DETAIL` | `ids`: ids and counts only. `full`: also the step title, the reason line and the owner-queue line. | enum | `ids`, `full` | `ids` | 4.1 | next attempt | Notifications settings |
-| `LOOP_NOTIFY_RATE` | Messages per hour per channel; events above it go out later as one digest. | int | 1–60 | `6` | 4.1 | next attempt | Notifications settings |
-| `LOOP_NOTIFY_DIGEST` | Shortest gap between two digests of held events. | duration | 1m–24h | `1h` | 4.1 | next attempt | Notifications settings |
-| `LOOP_NOTIFY_QUIET` | Quiet hours `HH:MM-HH:MM` in `LOOP_TZ`: events are held and sent as one digest at the end; empty = none. | clockrange | — | empty | 4.1 | next attempt | Notifications settings |
-| `LOOP_NOTIFY_LABEL` | Name shown for this platform in messages; empty = the repository folder name. | label | — | empty | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY` | Whether this project's events are sent to your notification channels. Caution: Messages leave this computer; LOOP_NOTIFY_DETAIL=full also sends step titles. | enum | `off`, `on` | `off` | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY_CHANNELS` | Which notification channels to use; empty means every channel set up on this machine. | names | — | empty | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY_EVENTS` | Which events send a message. | names | — | `program_done all_done stuck deferred owner_queue env_fault runner_stopped blocked waiting_blocked` | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY_DETAIL` | How much a message says: `ids` only ids and counts, `full` also the step title and the reason. Caution: `full` sends project text to the channel's service. | enum | `ids`, `full` | `ids` | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY_RATE` | The most messages per hour per channel; events above it are sent later as one summary. | int | 1–60 | `6` | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY_DIGEST` | The shortest gap between two summaries of held events. | duration | 1m–24h | `1h` | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY_QUIET` | Quiet hours: events in this time are held and sent as one summary at its end; empty means none. | clockrange | — | empty | 4.1 | next attempt | Notifications settings |
+| `LOOP_NOTIFY_LABEL` | The name messages use for this project; empty means the repository folder name. | label | — | empty | 4.1 | next attempt | Notifications settings |
 
 ### Warnings
 
 | Key | Meaning | Type | Range or choices | Default | Since | Applies | Web |
 |---|---|---|---|---|---|---|---|
-| `LOOP_WARN_TIME_PCT` | Elapsed time of the running step, in % of its `est:`, at which the Warnings list says it runs long. No `est:`, no warning. | int | 100–1000 | `150` | 4.5 | next attempt | All settings (read only) |
-| `LOOP_WARN_TOKENS_PCT` | Tokens of the running step (or of the program's done steps), in % of their `tok:`, at which the Warnings list says they use many tokens. | int | 100–1000 | `150` | 4.5 | next attempt | All settings (read only) |
+| `LOOP_WARN_TIME_PCT` | How long a running step may take, in percent of its expected time (`est:`), before the Warnings list says it is running long. | int | 100–1000 | `150` | 4.5 | next attempt | All settings (read only) |
+| `LOOP_WARN_TOKENS_PCT` | How many tokens a step may use, in percent of its expected tokens (`tok:`), before the Warnings list says it uses many tokens. | int | 100–1000 | `150` | 4.5 | next attempt | All settings (read only) |
 
 ## Value types
 
@@ -346,11 +346,11 @@ A preset changes several settings in one step (one History entry, undone by one 
 
 | Preset | Settings | Intent |
 |---|---|---|
-| Balanced | every changed setting removed | The kit defaults: clears every changed setting (same as `reset`). |
-| Economy | `LOOP_CEILING_RUNG=opus-high`, `LOOP_FABLE_FALLBACK=opus-high`, `LOOP_DOWNGRADE_AT=60`, `LOOP_STEP_TOKEN_CAP=3`, `LOOP_ESCALATE_BY=1` | Fewer tokens: expensive rungs only where a step's tag asks for them. |
-| Quality | `LOOP_FLOOR_RUNG=opus-medium`, `LOOP_CEILING_RUNG` unset, `LOOP_DOWNGRADE_AT=0`, `LOOP_ESCALATE_BY=2`, `LOOP_RUNG_TRIAL=off` | No cheap rungs and fast escalation. |
-| Night only | `LOOP_RUN_WINDOWS=daily 22:00-07:00`, `LOOP_RUN_TZ` unset | Start steps only between 22:00 and 07:00 (the runner's local time). |
-| Protect interactive | `LOOP_GUARD_WEEKLY=85`, `LOOP_GUARD_5H=80`, `LOOP_DOWNGRADE_AT=70`, `LOOP_CEILING_RUNG=opus-high` | Leave plan headroom for your own Claude Code sessions. |
+| Balanced | every changed setting removed | Goes back to the kit defaults: clears every changed setting (like reset). |
+| Economy | `LOOP_CEILING_RUNG=opus-high`, `LOOP_FABLE_FALLBACK=opus-high`, `LOOP_DOWNGRADE_AT=60`, `LOOP_STEP_TOKEN_CAP=3`, `LOOP_ESCALATE_BY=1` | Uses fewer tokens: strong rungs only where a step's tag asks for them, a token cap per step and a downgrade at 60 % weekly usage. Caution: Hard steps may need more attempts. |
+| Quality | `LOOP_FLOOR_RUNG=opus-medium`, `LOOP_CEILING_RUNG` unset, `LOOP_DOWNGRADE_AT=0`, `LOOP_ESCALATE_BY=2`, `LOOP_RUNG_TRIAL=off` | Uses no cheap rungs and climbs two rungs per retry. Caution: Uses more tokens. |
+| Night only | `LOOP_RUN_WINDOWS=daily 22:00-07:00`, `LOOP_RUN_TZ` unset | Starts steps only between 22:00 and 07:00, the runner's local time. |
+| Protect interactive | `LOOP_GUARD_WEEKLY=85`, `LOOP_GUARD_5H=80`, `LOOP_DOWNGRADE_AT=70`, `LOOP_CEILING_RUNG=opus-high` | Leaves plan room for your own Claude sessions: guards at 85 % weekly and 80 % of the 5-hour window, a downgrade at 70 %, no rung above opus-high. |
 
 ## Machine policy
 
@@ -416,6 +416,7 @@ Queued under `loop/.state/requests/` and applied by one writer between steps (`a
 | `unset` | remove KEY from the overlay |
 | `reset` | clear every overlay value (rung overrides are kept) |
 | `show` | every key with its effective value and source |
+| `explain` | the help record of a setting key, runner action, request, preset or policy key |
 | `undo` | revert the last overlay change not yet undone |
 | `log` | the last audit lines of loop/.state/controls.log |
 | `preset` | list\|apply NAME\|save NAME\|delete NAME |

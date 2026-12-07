@@ -1,7 +1,7 @@
 # Release check: installs a published release the way a new user does, on a clean Windows runner,
 # from the release `.zip` (not from this checkout): download, check SHA-256, unpack, setup (with its
 # self-test), check the install, demo (web page loads), status table, uninstall.
-# Run it by hand after a release: Actions > Release check > Run workflow (tag, e.g. v4.5.0).
+# Run it by hand after a release: Actions > Release check > Run workflow (tag, e.g. v4.6.0).
 # No secrets: the workflow token downloads the release; a fake `claude` first on PATH makes any call
 # to the real Claude Code fail the job.
 name: Release check
@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to check (e.g. v4.5.0)
+        description: Release tag to check (e.g. v4.6.0)
         required: true
-        default: v4.5.0
+        default: v4.6.0
 
 permissions:
   contents: read
