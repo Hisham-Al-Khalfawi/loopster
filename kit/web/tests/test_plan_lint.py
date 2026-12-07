@@ -386,5 +386,124 @@ class Needs(unittest.TestCase):
     def test_no_needs_key_without_needs(self):
         self.assertNotIn("needs", plan_lint.lint(prog(step("S001"))))
 
+
+class Tiers(unittest.TestCase):
+    """FEATURES § 21.6 (S023): E10 tier tags, E11 vendors:, E12 local-only, E13 caps:, W13 unknown cap word, E5 max."""
+    CONF = {"cx": {"type": "codex"}, "localai": {"type": "codex", "oss": "ollama"}}
+
+    def setUp(self):
+        sys.path.insert(0, str(KIT / "engine"))
+        import tiers
+        self.tiers = tiers
+        self.m = tiers.load(None, agent_conf={}, ladder=plan_lint.LADDER)
+        mixed, _ = tiers.parse("t2 = claude:sonnet-medium localai:qwen3-coder\n"
+                               "t4 = claude:opus-medium cx:gpt-6.2-sol-medium\n", self.CONF, plan_lint.LADDER)
+        self.mixed = tiers.TierMap(mixed, [], plan_lint.LADDER, self.CONF)
+
+    def lint(self, tag, tmap=None, installed=None):
+        return plan_lint.lint(prog(step("S001", tag=tag)), tmap=tmap or self.m, installed=installed)
+
+    def codes(self, r, kind="errors"):
+        return [(x["id"], x["step"]) for x in r[kind]]
+
+    def test_tier_tags_are_clean(self):
+        for t in ("t1", "t2", "t3", "t4", "t5", "t6", "t5-xhigh", "t3-xhigh", "t4-high"):
+            r = self.lint("{tier:%s est:7m tok:2M}" % t)
+            self.assertEqual((r["errors"], r["warnings"]), ([], []), t)
+
+    def test_tier_counts_as_tag_no_e4(self):
+        r = self.lint("{tier:t4 est:7m tok:2M}")
+        self.assertNotIn("E4", [x["id"] for x in r["errors"]])
+
+    def test_e10_unknown_tier(self):
+        for t in ("t7", "t0", "x4", "t4-huge"):
+            r = self.lint("{tier:%s est:7m tok:2M}" % t)
+            self.assertIn(("E10", "S001"), self.codes(r), t)
+        self.assertIn("unknown tier", self.lint("{tier:t7 est:7m tok:2M}")["errors"][0]["msg"])
+
+    def test_e10_tier_and_rung(self):
+        r = self.lint("{tier:t4 rung:opus-medium est:7m tok:2M}")
+        self.assertIn(("E10", "S001"), self.codes(r))
+        self.assertIn("both", [x for x in r["errors"] if x["id"] == "E10"][0]["msg"])
+
+    def test_e10_effort_off_ladder(self):
+        r = self.lint("{tier:t1-high est:7m tok:2M}")
+        e = [x for x in r["errors"] if x["id"] == "E10"]
+        self.assertTrue(e)
+        self.assertIn("haiku-high", e[0]["msg"])
+        self.assertIn("LOOP_LADDER", e[0]["msg"])
+
+    def test_e5_max_in_tier(self):
+        for t in ("t5-max", "t4-ultra"):
+            r = self.lint("{tier:%s est:7m tok:2M}" % t)
+            self.assertIn(("E5", "S001"), self.codes(r), t)
+            self.assertNotIn(("E10", "S001"), self.codes(r), t)
+
+    def test_e11_vendor_undefined(self):
+        r = self.lint("{tier:t4 vendors:nosuch est:7m tok:2M}")
+        e = [x for x in r["errors"] if x["id"] == "E11"]
+        self.assertTrue(e)
+        self.assertIn("nosuch", e[0]["msg"])
+        self.assertIn("not defined", e[0]["msg"])
+
+    def test_e11_vendor_not_installed(self):
+        r = self.lint("{tier:t4 vendors:claude,cx est:7m tok:2M}", tmap=self.mixed, installed=lambda a: a == "claude")
+        e = [x for x in r["errors"] if x["id"] == "E11"]
+        self.assertEqual(len(e), 1)
+        self.assertIn("cx", e[0]["msg"])
+        self.assertIn("not installed", e[0]["msg"])
+        # no installed check (installed=None) -> only the definition counts
+        self.assertEqual(self.lint("{tier:t4 vendors:claude,cx est:7m tok:2M}", tmap=self.mixed)["errors"], [])
+
+    def test_e11_vendors_without_candidate(self):
+        r = self.lint("{tier:t4 vendors:gemini est:7m tok:2M}", tmap=self.mixed)
+        e = [x for x in r["errors"] if x["id"] == "E11"]
+        self.assertTrue(e)
+        self.assertIn("no candidate", e[0]["msg"])
+
+    def test_e12_local_only(self):
+        r = self.lint("{tier:t4 local-only est:7m tok:2M}", tmap=self.mixed)
+        e = [x for x in r["errors"] if x["id"] == "E12"]
+        self.assertEqual(len(e), 1)
+        self.assertIn("local-only but no local candidate at t4 or above", e[0]["msg"])
+        self.assertIn("loop-kit tiers set t4", e[0]["msg"])
+        self.assertEqual(self.lint("{tier:t2 local-only est:7m tok:2M}", tmap=self.mixed)["errors"], [])
+        self.assertIn(("E12", "S001"), self.codes(self.lint("{rung:opus-medium local-only est:7m tok:2M}")))
+
+    def test_e13_caps(self):
+        self.assertEqual(self.lint("{tier:t4 caps:browser est:7m tok:2M}")["errors"], [])
+        r = self.lint("{tier:t2 local-only caps:subagents est:7m tok:2M}", tmap=self.mixed)
+        e = [x for x in r["errors"] if x["id"] == "E13"]
+        self.assertEqual(len(e), 1)
+        self.assertIn("subagents", e[0]["msg"])
+        r = self.lint("{tier:t4 vendors:cx caps:subagents est:7m tok:2M}", tmap=self.mixed)
+        self.assertIn(("E13", "S001"), self.codes(r))
+
+    def test_w13_unknown_cap(self):
+        r = self.lint("{tier:t4 caps:telepathy est:7m tok:2M}")
+        self.assertIn(("W13", "S001"), self.codes(r, "warnings"))
+        self.assertNotIn(("E13", "S001"), self.codes(r))
+
+    def test_done_steps_not_checked(self):
+        r = plan_lint.lint(prog(step("S001", tag="{tier:t9 vendors:nosuch est:7m tok:2M}", mark="x")), tmap=self.m)
+        self.assertEqual(r["errors"], [])
+
+    def test_rung_of_other_agent_in_map_is_valid(self):
+        r = self.lint("{rung:cx:gpt-6.2-sol-medium est:7m tok:2M}", tmap=self.mixed)
+        self.assertEqual(r["errors"], [])
+
+    def test_cli_loop_dir_tiers_conf(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "tiers.conf").write_text("t4 = claude:opus-medium\n")
+        f = d / "TASKS.md"
+        f.write_text(prog(step("S001", tag="{tier:t4 local-only est:7m tok:2M}")))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = plan_lint.main(["check", str(f), "--loop-dir", str(d)])
+        self.assertEqual(rc, plan_lint.ERRORS_EXIT)
+        self.assertIn("plan_lint: error E12 S001: local-only but no local candidate at t4 or above", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

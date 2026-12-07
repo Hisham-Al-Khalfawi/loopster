@@ -188,7 +188,7 @@ def _find(sessions, sid):
 def _account(label):
     label = label or accounts.DEFAULT
     try:
-        accs = accounts.load()
+        accs = accounts.claude_accounts(accounts.load())
         accounts.find(label, accs)
     except accounts.AccountsError as e:
         raise CloudError(str(e))

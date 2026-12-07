@@ -18,8 +18,9 @@
 
 From Python: collect(loop_dir, program=None, build_prefix=None, now=None) returns the dict --json prints.
 
-Markdown sections, in order: Build (only with more than one program), Done, Done by model · effort, Done
-steps, Current step, Remaining, Remaining by model · effort, Quality; then the estimate sources. A step is shown by its
+Markdown sections, in order: Build (only with more than one program), Done, Done by provider, Done by
+provider · model · effort, Done by account, Done by person, Done steps, Current step, Remaining, Remaining by
+model · effort, Quality; then the estimate sources. A step is shown by its
 name (its text up to the first ": ", else the first sentence), never cut.
 
 Definitions
@@ -33,10 +34,14 @@ Definitions
   that did not finish them (no_progress, handoff, killed, blocked) / done steps; Critical and Important
   defects (PROGRESS `- Defect:` lines) per 10 done steps, counted against the named step's finishing rung.
 - Trial (rung trial, same sources): per arm of the step's done row (shifted, control, pinned, off; rows from
-  before the trial count as off): done steps, retry rate, Critical+Important per 10, median tokens and cost-eq.
+  before the trial count as off): done steps, retry rate, Critical+Important per 10, median tokens and cost
   per step (summed over all the step's attempts).
 - Tokens = all tokens processed (input + output + cache writes + cache reads, every model in the session).
-  Cost-eq. = the CLI's list-price figure: a common unit for how much allowance different models use.
+  Cost = list-price equivalent: what these tokens cost at the provider's public prices, a common unit for how
+  much allowance different models use, not a bill. "n/a" = no price known; "*" = some attempts unpriced.
+- By provider / account / person (FEATURES § 19.4): Success % = attempts that finished their step / counted
+  attempts; Retry % = finished steps that needed more than one attempt / finished steps. A person is the
+  attempt's actor, else the program's Queued-by: line; Controls = their control actions in the audit logs.
 """
 import hashlib
 import json
@@ -80,6 +85,11 @@ try:  # kit 4.7: tests level per step (OWNER-UX § 6n.1); an older loop/engine/ 
     import testlevel as TL  # noqa: E402
 except ImportError:  # pragma: no cover
     TL = None
+try:  # kit 4.8: provider-neutral rows (FEATURES § 19.4); an older loop/engine/ has none and shows no such tables
+    import overview as OV  # noqa: E402
+    import attempts as AT  # noqa: E402
+except ImportError:  # pragma: no cover
+    OV = AT = None
 
 
 def problems_of(loop_dir, now):
@@ -383,6 +393,9 @@ def to_int(v):
 
 # outcomes that finished the step: "done_orphan" = an attempt the runner did not see end, found done on restart
 DONE_OUTCOMES = ("done", "done_orphan")
+# § 19.2: outcomes that are not counted in Success % and Retry % (the overview engine's list)
+NOT_COUNTED = OV.NOT_COUNTED if OV is not None else ("limit", "limit_fable", "owner_kill", "env_fault", "blocked",
+                                                     "interrupted", "continue", "waiting")
 
 # records that are not an attempt at the step: waits for a limit or the environment, the Fable fallback
 NOT_ATTEMPTS = ("limit", "limit_fable", "env_fault")
@@ -803,6 +816,32 @@ def controls_lines(c):
 
 
 # ---- computation ------------------------------------------------------------------------------------
+_TIER_MAPS = {}
+
+
+def tag_tier(tag):
+    """The tier (t1…t6) of a `{tier:t4 …}` / `{tier:t5-xhigh …}` tag; None for a rung tag or no tag."""
+    m = re.match(r"^(t[1-6])(?:-[a-z]+)?$", str((tag or {}).get("tier") or ""))
+    return m.group(1) if m else None
+
+
+def tier_start(loop_dir, tier):
+    """The rung a tier tag starts on (engine/tiers.py and the platform's tiers.conf); None without the engine."""
+    try:
+        lm._attempts_module()
+        import tiers  # noqa: E402  (engine/ is on the path now)
+        if loop_dir not in _TIER_MAPS:
+            _TIER_MAPS[loop_dir] = tiers.load(loop_dir)
+        return _TIER_MAPS[loop_dir].resolve(tier)["start"]
+    except Exception:  # noqa: BLE001 - an older or partial install: the default rung
+        return None
+
+
+def ftier(tier, rung_text):
+    """'t4 · opus · medium' for a tier-tagged step (§ 21.6), the rung text alone otherwise."""
+    return "%s · %s" % (tier, rung_text) if tier else rung_text
+
+
 def annotate(loop_dir, steps, recs, cal, drung, rw_map=None, rw_pending=False):
     """Adds planned rung, expected secs/tokens and the attempt totals of `recs` (one program) to each step;
     `rw` = its reading and working time (FEATURES § 17.4, lm.rw_level over `rw_map`: the sidecar or the
@@ -811,7 +850,8 @@ def annotate(loop_dir, steps, recs, cal, drung, rw_map=None, rw_pending=False):
     for r in recs:
         by_step.setdefault(r.get("step"), []).append(r)
     for st in steps:
-        rung = st["tag"].get("rung") or drung
+        st["tier"] = tag_tier(st["tag"])          # FEATURES § 21.6: shown only for a tier-tagged step
+        rung = st["tag"].get("rung") or (tier_start(loop_dir, st["tag"].get("tier")) if st["tier"] else None) or drung
         st["rung"] = rung
         rs = by_step.get(st["id"], [])
         first = rs[0] if rs else None
@@ -824,8 +864,10 @@ def annotate(loop_dir, steps, recs, cal, drung, rw_map=None, rw_pending=False):
         st["blocked_secs"] = sum(to_int(r.get("blocked_secs")) or 0 for r in rs if r.get("returned"))
         toks = [r.get("tokens_total") for r in rs if isinstance(r.get("tokens_total"), int)]
         st["tokens"] = sum(toks) if toks else None
-        costs = [r.get("cost_usd") for r in rs if isinstance(r.get("cost_usd"), (int, float))]
-        st["cost"] = sum(costs) if costs else None
+        cs = lm.cost_sum(rs)  # engine/prices.cost_of (FEATURES § 20.2): the one cost definition
+        st["cost"] = cs["usd"]
+        if cs["partial"]:
+            st["cost_priced"] = "%d of %d attempts priced" % (cs["priced"], cs["total"])
         st["tracked"] = bool(rs)
         tries = [r for r in rs if r.get("outcome") not in NOT_ATTEMPTS]
         st["rungs_tried"] = list(dict.fromkeys(r.get("rung") for r in tries if r.get("rung")))
@@ -917,6 +959,58 @@ def compute(program_arg=None, build=None):
     return collect(HERE, program_arg, build)
 
 
+def _agent_conf():
+    try:
+        _a, agents = lm._attempts_module()
+        return agents.load_conf()
+    except Exception:  # noqa: BLE001  (a broken agents.conf never stops the status)
+        return {}
+
+
+def who_rows(loop_dir, program, recs, vrecs, now):
+    """FEATURES § 19.4: {providers, accounts, people} row objects (§ 19.2 row sums with names) over the
+    program's attempts RECS and verifier lines VRECS, grouped and priced by the overview engine
+    (attempts.normalise, prices.cost_of), so the CLI and the web give the same figures. Empty lists without
+    engine/overview.py (an older loop)."""
+    if OV is None:
+        return {"providers": [], "accounts": [], "people": [], "model_ids": {}}
+    conf = _agent_conf()
+    src = OV.Aggregate(loop_dir, None, conf)
+    progs = {}
+    try:
+        progs = OV.people.programs(loop_dir)
+    except Exception:  # noqa: BLE001
+        pass
+    meta = {}  # account -> {agents, providers}
+    model_ids = {}  # rung -> set of model ids
+    for r in sorted(list(recs) + list(vrecs), key=lambda x: num(x.get("ended")) or num(x.get("started"))):
+        src.add(r, progs)
+        n = AT.normalise(r, conf)
+        m = meta.setdefault(n["account"], {"agents": set(), "providers": set()})
+        m["agents"].add(n["agent"])
+        m["providers"].add(n["provider"])
+        if not r.get("kind") and n.get("model_id"):
+            model_ids.setdefault(r.get("rung") or "?", set()).add(n["model_id"])
+    state = os.environ.get("LOOP_WEB_STATE") or os.path.join(_w_kit_home(), "web", "state")
+    try:
+        pinfo = OV.people_info([loop_dir], state, None, None, project_only=True)
+    except Exception:  # noqa: BLE001
+        pinfo = {}
+    f = {"since": None, "until": int(now) + OV.HOUR, "provider": "all"}
+    t = OV.rows([(OV.LOCAL, "this", program, src)], [], pinfo, f)
+    for a in t["accounts"]:
+        m = meta.get(a["label"]) or {"agents": set(), "providers": set()}
+        a["agent"] = ", ".join(sorted(m["agents"])) or None
+        a["provider"] = ", ".join(sorted(m["providers"])) or None
+        a.pop("server", None)
+        a.pop("plan", None)
+    mine = {a for a, i in pinfo.items() if program in ((i.get("programs") or {}).get("slugs") or ())}
+    ppl = [p for p in t["people"] if p["attempts"] or p["cost_attempts"]
+           or (p["actor"] in mine and p["actor"] != AT.UNKNOWN_ACTOR)]
+    return {"providers": t["providers"], "accounts": t["accounts"], "people": ppl,
+            "model_ids": {k: sorted(v) for k, v in model_ids.items()}}
+
+
 def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=None, facts=None):
     """Every status figure of the loop in `loop_dir`: the dict `status.py --json` prints (None when there is
     no active or archived program). `program`: an archived program's slug; `build_prefix`: the build's
@@ -976,32 +1070,58 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         g["done"] += 1 if r.get("outcome") in DONE_OUTCOMES else 0
         g["secs"] += work_secs(r)
         g["tokens"] += num(r.get("tokens_total"))
-        g["cost"] += num(r.get("cost_usd"))
-        if r.get("cost_source") != "none":  # FEATURES § 6.7: an agent that reports no cost shows "—", not $0
+        c = lm.cost_usd(r)
+        g["cost"] += c or 0.0
+        g["n_attempts"] = g.get("n_attempts", 0) + 1
+        if c is not None:  # FEATURES § 6.7 / § 20.2: an attempt without a known cost shows "—" / "n/a", not $0
             g["priced"] = True
+            g["n_priced"] = g.get("n_priced", 0) + 1
     # the verifier sessions (kind: verify, FEATURES § 2.5): tokens and cost in the totals and the per-rung
     # share under their own rung, never in attempts, time, pace or calibration
     vrecs = [r for r in lm.load_spend(metrics_paths) if r.get("kind") and r.get("program") == program]
     for r in vrecs:
         g = rungs.setdefault(r.get("rung") or "?", {"attempts": 0, "done": 0, "secs": 0, "tokens": 0, "cost": 0.0})
         g["tokens"] += num(r.get("tokens_total"))
-        g["cost"] += num(r.get("cost_usd"))
+        g["cost"] += lm.cost_usd(r) or 0.0
         g["priced"] = True
     verify_tokens = sum(num(r.get("tokens_total")) for r in vrecs)
-    verify_cost = sum(num(r.get("cost_usd")) for r in vrecs)
+    verify_cost = sum(lm.cost_usd(r) or 0.0 for r in vrecs)
     for k, g in rungs.items():
         g["base_context_median"] = base_ctx_median([r for r in recs if (r.get("rung") or "?") == k])
         g["agent"] = rung_agent(k)
         if g["attempts"] and not g.pop("priced", False):
             g["cost"] = None
         g.pop("priced", None)
+        n_att, n_pri = g.pop("n_attempts", 0), g.pop("n_priced", 0)
+        if g["cost"] is not None and n_pri < n_att:  # the § 17.4 `*` rule
+            g["cost_priced"] = "%d of %d attempts priced" % (n_pri, n_att)
     tok_all = sum(g["tokens"] for g in rungs.values()) or 0
     cost_all = sum(g["cost"] or 0.0 for g in rungs.values()) or 0.0
     for s in left:
         rungs.setdefault(s["rung"], {"attempts": 0, "done": 0, "secs": 0, "tokens": 0, "cost": 0.0, "base_context_median": None,
                                      "agent": rung_agent(s["rung"])})
     left_tok_all = sum((s["est_tokens"] or 0) for s in left)
+    who = who_rows(loop_dir, program, recs, vrecs, now)
+    conf = _agent_conf() if AT is not None else {}
+    counted, fin = {}, {}
+    for r in sorted(recs, key=lambda x: num(x.get("ended")) or num(x.get("started"))):
+        sk = r.get("step")
+        if r.get("outcome") not in NOT_COUNTED:
+            counted[sk] = counted.get(sk, 0) + 1
+        if r.get("outcome") in DONE_OUTCOMES:
+            f = fin.setdefault(r.get("rung") or "?", [0, 0])
+            f[0] += 1
+            f[1] += 1 if counted.get(sk, 0) > 1 else 0
     for k, g in rungs.items():
+        ident = AT.identity(k, conf) if AT is not None else {"provider": rung_agent(k), "model": k, "effort": None}
+        g["provider"], g["model"], g["effort"] = ident["provider"], ident["model"], ident["effort"]
+        g["model_ids"] = who["model_ids"].get(k, [])
+        mine = [r for r in recs if (r.get("rung") or "?") == k]
+        g["counted"] = sum(1 for r in mine if r.get("outcome") not in NOT_COUNTED)
+        g["finished"] = sum(1 for r in mine if r.get("outcome") in DONE_OUTCOMES)
+        g["steps"], g["retried_steps"] = fin.get(k, [0, 0])
+        g["success_rate"] = (g["finished"] / g["counted"]) if g["counted"] else None
+        g["retry_rate"] = (g["retried_steps"] / g["steps"]) if g["steps"] else None
         g["pct_tokens"] = (g["tokens"] / tok_all) if tok_all else None
         g["pct_cost"] = (g["cost"] / cost_all) if cost_all and g["cost"] is not None else None
         g["rw"] = lm.rw_level([r for r in recs if (r.get("rung") or "?") == k], rw_map)
@@ -1015,9 +1135,11 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         return (a / b) if a and b else None
     done_steps = [{
         "id": s["id"], "topic": s["section"], "title": s["full_title"], "name": s["name"], "rung": s["final_rung"],
+        "tier": s.get("tier"),
         "rungs_tried": s["rungs_tried"], "attempts": s["attempts"], "secs": s["secs"], "est_secs": s["est_secs"],
         "pace": ratio(s["est_secs"], s["secs"]), "tokens": s["tokens"], "est_tokens": s["est_tokens"],
         "token_ratio": ratio(s["tokens"], s["est_tokens"]), "cost": s["cost"],
+        "cost_priced": s.get("cost_priced"),
         "base_context_median": s["base_context_median"], "continues": s["continues"],
         "outcome": "done" if s["done"] else "deferred", "blocked_secs": s.get("blocked_secs") or 0,
         "verify": s.get("verify") or "", "rw": s["rw"], "tests": s.get("tests"), "tests_from": s.get("tests_from"),
@@ -1062,6 +1184,7 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         est = st["est_secs"] if st else None
         cur = {"id": sid, "title": st["title"] if st else "", "section": st["section"] if st else "",
                "rung": cur_kv.get("rung"), "base_rung": cur_kv.get("base_rung"), "attempt": cur_kv.get("attempt"),
+               "tier": cur_kv.get("tier") or (st.get("tier") if st else None),
                "resumed": cur_kv.get("resumed") == "1", "started": started, "elapsed": elapsed, "est_secs": est,
                "est_tokens": st["est_tokens"] if st else None, "est_src": st["est_src"] if st else None,
                "prior_secs": st["secs"] if st else None, "prior_tokens": st["tokens"] if st else None,
@@ -1165,6 +1288,7 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         "fable_fallbacks": fable_fb, "limit_waits": len(waits), "limit_wait_secs": wait_secs,
         "env_faults": env_faults,
         "rungs": rungs, "tokens_all": tok_all, "cost_all": cost_all,
+        "providers": who["providers"], "accounts": who["accounts"], "people": who["people"],
         "done_rw": lm.rw_merge(s["rw"] for s in done),
         "verify_sessions": len(vrecs), "verify_tokens": verify_tokens, "verify_cost": verify_cost,
         "current": cur, "running": running, "remaining_steps": len(left), "remaining_expected_secs": max(rem_est, 0),
@@ -1345,7 +1469,7 @@ def render_done(out, d):
         ["Done steps: actual time", fdur(d["done_actual_secs"])],
         ["Done steps: expected time", fdur(d["done_expected_secs"])],
         ["Pace (expected ÷ actual)", pace_text(d["pace"])],
-        ["Done steps: tokens", "%s (cost-eq. %s)" % (ftok(d["done_tokens"]), fcost(d["done_cost"]))],
+        ["Done steps: tokens", "%s (cost %s)" % (ftok(d["done_tokens"]), fcost(d["done_cost"]))],
     ] + rw_rows(d.get("done_rw")) + [
         ["Done steps: expected tokens", ftok(d["done_tokens_expected"])],
         ["Tokens vs expected", token_text(d["token_ratio"])],
@@ -1376,15 +1500,68 @@ def render_done(out, d):
     rw_note(out, rw_rows(d.get("done_rw")), [1])
 
 
+def frate(a, b):
+    return fpct(a / b) if b else "n/a"
+
+
+def fcost_row(r):
+    """A § 19.2 row's cost: "n/a" when no attempt is priced, "*" when only some are."""
+    c = r.get("cost_usd")
+    if c is None:
+        return "n/a"
+    return fcost(c) + ("*" if (r.get("cost_priced") or 0) < (r.get("cost_attempts") or 0) else "")
+
+
+def fread(r):
+    return frw_pct(r.get("rw"))
+
+
+def render_done_by_provider(out, d):
+    if not d.get("providers"):
+        return
+    section(out, "Done by provider")
+    rows = [[cell(r.get("name") or r["provider"]), r["attempts"], r["steps"], frate(r["finished"], r["counted"]),
+             frate(r["retried_steps"], r["steps"]), fdur(r["secs"]), ftok(r["tokens"]), fcost_row(r), fread(r)]
+            for r in d["providers"]]
+    table(out, ["Provider", "Attempts", "Steps", "Success %", "Retry %", "Time", "Tokens", "Cost", "Read %"], rows)
+
+
 def render_done_by_rung(out, d):
-    section(out, "Done by model · effort")
-    rows = [[frung(k), g["attempts"], g["done"], fdur(g["secs"]), ftok(g["tokens"]), fpct(g["pct_tokens"]),
-             "—" if g["cost"] is None else fcost(g["cost"]), fpct(g["pct_cost"]), fctx(g.get("base_context_median")),
+    section(out, "Done by provider · model · effort")
+    rows = [[g.get("provider") or rung_agent(k), frung(k), g["attempts"], g["done"],
+             frate(g.get("finished") or 0, g.get("counted") or 0), frate(g.get("retried_steps") or 0, g.get("steps") or 0),
+             fdur(g["secs"]), ftok(g["tokens"]), fpct(g["pct_tokens"]),
+             "—" if g["cost"] is None else fcost(g["cost"]) + ("*" if g.get("cost_priced") else ""), fpct(g["pct_cost"]), fctx(g.get("base_context_median")),
              frw_one(g.get("rw"), "read_secs", True), frw_one(g.get("rw"), "work_secs", True), frw_pct(g.get("rw"))]
             for k, g in d["rungs"].items()]
-    table(out, ["Model · effort", "Attempts", "Steps done", "Time", "Tokens", "% tokens", "Cost-eq.", "% cost", "Base ctx",
-                "Reading", "Working", "Read %"], rows)
-    rw_note(out, rows, [9, 10, 11])
+    table(out, ["Provider", "Model · effort", "Attempts", "Steps done", "Success %", "Retry %", "Time", "Tokens", "% tokens",
+                "Cost", "% cost", "Base ctx", "Reading", "Working", "Read %"], rows)
+    rw_note(out, rows, [12, 13, 14])
+
+
+def render_done_by_account(out, d):
+    if not d.get("accounts"):
+        return
+    section(out, "Done by account")
+    rows = []
+    for r in d["accounts"]:
+        label = r["label"]
+        if r.get("agent") and r["agent"] != "claude":
+            label = "%s (%s)" % (label, r["agent"])
+        rows.append([cell(label), cell(r.get("provider") or "n/a"), r["attempts"], r["steps"],
+                     frate(r["finished"], r["counted"]), frate(r["retried_steps"], r["steps"]), fdur(r["secs"]),
+                     ftok(r["tokens"]), fcost_row(r), fread(r)])
+    table(out, ["Account", "Provider", "Attempts", "Steps", "Success %", "Retry %", "Time", "Tokens", "Cost", "Read %"],
+          rows)
+
+
+def render_done_by_person(out, d):
+    if not d.get("people"):
+        return
+    section(out, "Done by person")
+    rows = [[cell(r["name"]), (r.get("programs") or {}).get("count", 0), r["attempts"], r["steps"], fdur(r["secs"]),
+             ftok(r["tokens"]), fcost_row(r), sum((r.get("controls") or {}).values())] for r in d["people"]]
+    table(out, ["Person", "Programs", "Attempts", "Steps", "Time", "Tokens", "Cost", "Controls"], rows)
 
 
 HOW_WIDTH = 60  # the "How it went" cell: verdict and top reason, cut to fit
@@ -1456,11 +1633,11 @@ def render_done_steps(out, d, all_steps):
         out.append("No finished step yet.")
         return
     shown = rows if all_steps else rows[-DONE_ROWS:]
-    trows = [[x["id"], x["topic"] or "—", x["name"] or "—", frung(x["rung"]), frungs(x["rungs_tried"]), x["attempts"],
+    trows = [[x["id"], x["topic"] or "—", x["name"] or "—", ftier(x.get("tier"), frung(x["rung"])), frungs(x["rungs_tried"]), x["attempts"],
               ftime_blocked(x["secs"], x.get("blocked_secs")), fdur(x["est_secs"]), fratio(x["pace"]), ftok(x["tokens"]),
               frw_pair(x.get("rw"), "read_secs", "work_secs", True), frw_pair(x.get("rw"), "read_tokens", "work_tokens", False),
               frw_pct(x.get("rw")), ftok(x["est_tokens"]),
-              fpct(x["token_ratio"], 0), fcost(x["cost"]), fctx(x.get("base_context_median")),
+              fpct(x["token_ratio"], 0), fcost(x["cost"]) + ("*" if x.get("cost_priced") else ""), fctx(x.get("base_context_median")),
               x.get("tests") or "—",
               x["outcome"] + (" " + x["verify"] if x.get("verify") else "")
               + (" guard " + x["guard"] if x.get("guard") else "")] for x in shown]
@@ -1469,7 +1646,7 @@ def render_done_steps(out, d, all_steps):
         for r, x in zip(trows, shown):
             r.append(how_text(x.get("how")))
     table(out, ["Step", "Topic", "Title", "Model · effort", "Rungs tried", "Attempts", "Time", "Expected", "Pace",
-                "Tokens", "Read · work", "Read · work tok.", "Read %", "Expected tokens", "% of expected", "Cost-eq.",
+                "Tokens", "Read · work", "Read · work tok.", "Read %", "Expected tokens", "% of expected", "Cost",
                 "Base ctx", "Tests", "Outcome"] + (["How it went"] if hows else []), trows)
     rw_note(out, trows, [10, 11, 12])
     if hows:
@@ -1504,7 +1681,7 @@ def render_current(out, d):
     if not c:
         out.append("No step is running%s." % (" (waiting: %s)" % d["wait"] if d["wait"] else ""))
         return
-    rung = frung(c["rung"])
+    rung = ftier(c.get("tier"), frung(c["rung"]))
     if c["rung"] != c["base_rung"]:
         rung += " (planned %s)" % frung(c["base_rung"])
     rung += ", attempt %s%s" % (c["attempt"], ", resumed" if c["resumed"] else "")
@@ -1690,7 +1867,10 @@ def render(d, all_steps=False):
         out += [""] + bl[:-1]
     render_build(out, d)
     render_done(out, d)
+    render_done_by_provider(out, d)
     render_done_by_rung(out, d)
+    render_done_by_account(out, d)
+    render_done_by_person(out, d)
     render_done_steps(out, d, all_steps)
     render_current(out, d)
     render_remaining(out, d)
@@ -1698,7 +1878,7 @@ def render(d, all_steps=False):
     render_quality(out, d)
     render_trial(out, d)
     out.append("")
-    out.append("Expected values from: %s. Tokens = input + output + cache writes + cache reads; cost-eq. = list price, a common unit across models." % (", ".join(d["estimate_sources"]) or "n/a"))
+    out.append("Expected values from: %s. Tokens = input + output + cache writes + cache reads; Cost = list-price equivalent at the provider's public prices, a common unit across models (n/a = no price known)." % (", ".join(d["estimate_sources"]) or "n/a"))
     return "\n".join(out)
 
 
@@ -1720,7 +1900,7 @@ def render_trial(out, d):
     t = d.get("trial") or {}
     section(out, "Trial")
     if t.get("rows"):
-        table(out, ["Arm", "Done", "Retry rate", "Crit+Imp /10", "Median tokens / step", "Median cost-eq. / step"],
+        table(out, ["Arm", "Done", "Retry rate", "Crit+Imp /10", "Median tokens / step", "Median cost / step"],
               [[r["arm"], r["done"], "%.1f%%" % r["retry_rate"], "%.1f" % r["defects_per_10"], ftok(r["median_tokens"]),
                 fcost(r["median_cost"])] for r in t["rows"]])
     else:
@@ -1730,17 +1910,23 @@ def render_trial(out, d):
 CALIBRATION_NO_DATA = "no finished steps yet: use the defaults in loop/TASKS.template.md"
 
 
+CALIBRATION_COST_NOTE = ("Rows are per provider · model · effort; Tier = the tier that lists the rung (loop/tiers.conf). "
+                         "Cost = the median list-price equivalent per finished step (n/a when unpriced).")
+
+
 def render_calibration(rows):
     if not rows:
         return CALIBRATION_NO_DATA
     out = []
-    table(out, ["Rung", "Done", "Min median", "Min p75", "Tokens median", "Tokens p75", "Turns median",
-                "Turns p75", "Note"],
-          [[frung(r["rung"]), r["done"], "%.1f" % r["minutes_median"], "%.1f" % r["minutes_p75"],
+    table(out, ["Rung", "Tier", "Done", "Min median", "Min p75", "Tokens median", "Tokens p75", "Turns median",
+                "Turns p75", "Cost", "Note"],
+          [[frung(r["rung"]), r.get("tier") or "—", r["done"], "%.1f" % r["minutes_median"], "%.1f" % r["minutes_p75"],
             ftok(r["tokens_median"]), ftok(r["tokens_p75"]),
             "n/a" if r["turns_median"] is None else r["turns_median"],
             "n/a" if r["turns_p75"] is None else r["turns_p75"],
-            "few data" if r["few_data"] else ""] for r in rows])
+            fcost(r.get("cost_median")), "few data" if r["few_data"] else ""] for r in rows])
+    out.append("")
+    out.append(CALIBRATION_COST_NOTE)
     return "\n".join(out)
 
 

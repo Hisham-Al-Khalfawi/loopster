@@ -3,8 +3,10 @@
     python3 loop/engine/plan_lint.py check <steps-file> [--ladder "<rung> …"] [--metrics <metrics.jsonl>]…
                                           [--loop-dir <loop>] [--allow-untagged] [--json]
 
-Errors E1–E9 and warnings W1–W12 as the tables in FEATURES § 3.1 (W9: § 14.1; E8, E9, W10, W11: stage gates,
-OWNER-UX § 6.2; W12: a `needs:` item of an unknown kind, OWNER-UX § 6d.2). The open steps' `needs:` items are listed
+Errors E1–E13 and warnings W1–W13 as the tables in FEATURES § 3.1 (W9: § 14.1; E8, E9, W10, W11: stage gates,
+OWNER-UX § 6.2; W12: a `needs:` item of an unknown kind, OWNER-UX § 6d.2; E10–E13, W13: tiers and the step keys
+`vendors:`, `local-only`, `caps:`, FEATURES § 21.6, checked against the platform's `tiers.conf` (--loop-dir) and the
+adapters; E11 also asks whether a `vendors:` agent is installed here). The open steps' `needs:` items are listed
 too (`plan_lint: note S005: needs: bwrap, gh:repo`; --json "needs": [{step, line, needs}]) so the planner can check them
 with `loop-kit doctor --needs <list>` before handing off. A gate step (`{gate}`) needs no Verify: and no rung (E3, E4, W7, W8 do not apply) and is never a
 W9 barrier. Only open steps (`- [ ]`) are checked for E3, E4,
@@ -40,7 +42,7 @@ TEXT_MAX = 1500
 
 STEPISH_RE = re.compile(r"^- \[[ x~]\] \*\*")
 TAG_KEYS = ("rung", "est", "tok", "after")
-TAG_START_RE = re.compile(r"\{\s*(?:(?:rung|est|tok|after|needs|tests)\s*:|par\b|gate\b)")
+TAG_START_RE = re.compile(r"\{\s*(?:(?:rung|tier|est|tok|after|needs|tests|vendors|caps)\s*:|par\b|gate\b|local-only\b)")
 EST_RE = re.compile(r"^(?=\d)(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$")   # 3.x durations: 12m, 1h30m, 90s
 TOK_RE = re.compile(r"^\d+(?:\.\d+)?[kKmMgG]$")
 ID_RE = re.compile(r"^S[0-9a-z]+$")
@@ -56,6 +58,7 @@ SECTION_T_RE = re.compile(r"^T\d")
 BARRIER_KW_RE = re.compile(r"^(?:review|release|install|record|archive|plan|spec|recon)\b", re.I)
 BARRIER_WORDS = 4
 LEAD_SKIP_RE = re.compile(r"^(?:\s*(?:\[[^\]]*\]|\{[^}]*\}))*")    # refs and tag before the text
+TIER_MAX_RE = re.compile(r"^t[1-6]-(max|ultra)$")
 W9_MSG = "no `after:`/`par`: depends on every earlier step, skip-ahead cannot pass it"
 
 
@@ -87,6 +90,8 @@ def _parse_tag(body):
             tag["par"] = True
         elif w == "gate":
             tag["gate"] = True
+        elif w == "local-only":                  # FEATURES § 21.4 step keys
+            tag["local_only"] = True
         elif not sep:
             pass                                   # bare words (`pin`, the trial's pinned steps) are not keys
         elif sep and key == "after":
@@ -102,6 +107,12 @@ def _parse_tag(body):
             tag["tests"] = val
             if val not in TEST_LEVELS:
                 bad.append(f"tests:{val} is not one of {', '.join(TEST_LEVELS)}")
+        elif sep and key == "tier":
+            tag["tier"] = val
+        elif sep and key in ("vendors", "caps"):
+            tag[key] = [x for x in val.split(",") if x]
+            if not tag[key]:
+                bad.append(f"{key}: lists nothing")
         elif sep and key in ("rung", "est", "tok"):
             tag[key] = val
             if key == "est" and not EST_RE.match(val):
@@ -215,10 +226,125 @@ def _lint_gates(text, steps, header_mode, err, warn):
             warn("W11", sid, g["line"], "a stage gate in a program whose header says `Questions: upfront`")
 
 
-def lint(text, ladder=None, records=None, allow_untagged=False):
-    """{"errors": [...], "warnings": [...]}, each item {id, step, line, msg}."""
+def _lint_tier(s, tag, tmap, installed, err, warn):
+    """E5/E10–E13/W13 of one open step (FEATURES § 21.6); returns the rung the step starts on (for W1), or None."""
+    import tiers
+    from agents import base
+    tier, rung = tag.get("tier"), tag["rung"]
+    start = rung
+    if tier and rung:
+        err("E10", s.id, s.line_no, f"tier:{tier} and rung:{rung} both in the tag (keep one)")
+        return None
+    if tier:
+        if TIER_MAX_RE.match(tier):
+            err("E5", s.id, s.line_no, f"tier:{tier}: max effort is never used (none low medium high xhigh)")
+            return None
+        if not tiers.TIER_RE.match(tier):
+            err("E10", s.id, s.line_no, f"tier:{tier}: unknown tier (t1 … t6, optionally -none|low|medium|high|xhigh)")
+            return None
+        t, effort = tiers.TIER_RE.match(tier).groups()
+        if effort:
+            off = []
+            for c in tmap.tiers[t]:
+                try:
+                    c2 = tmap._with_effort(c, effort)
+                except tiers.TierError:
+                    continue
+                if common.rung_agent(c2) == "claude" and c2 not in tmap._ladder:
+                    off.append(c2)
+            if off:
+                err("E10", s.id, s.line_no, f"tier:{tier}: Claude candidate {', '.join(off)} not on LOOP_LADDER "
+                    f"(use another effort, or add it to LOOP_LADDER)")
+                return None
+        try:
+            r = tmap.resolve(tier)
+        except tiers.TierError as e:
+            err("E10", s.id, s.line_no, str(e))
+            return None
+        start = r["start"]
+    keys = tiers.keys_of(tag)
+    if not keys or not start:
+        return start
+    try:
+        r = tmap.resolve(tier or rung)
+    except tiers.TierError:
+        return start
+    t0 = r["tier"]
+    pool = list(r["candidates"])
+    for t in tiers.TIERS[tiers.TIERS.index(t0) + 1:]:
+        pool += [c for c in tmap.tiers[t] if c not in pool]
+    ag = tiers._agents()
+    fix = f"(add one: loop-kit tiers set {t0} …)"
+    vend = keys.get("vendors") or []
+    if vend:
+        bad_v = False
+        for a in vend:
+            if ag.efforts_of(a, tmap.conf) is None:
+                err("E11", s.id, s.line_no, f"vendors:{a}: agent {a} is not defined (built in: claude codex gemini "
+                    f"qwen, or a section of agents.conf)")
+                bad_v = True
+            elif installed is not None and not installed(a):
+                err("E11", s.id, s.line_no, f"vendors:{a}: agent {a} is not installed on this machine "
+                    f"(install it, or drop it from vendors:)")
+                bad_v = True
+        if bad_v:
+            return start
+        pool = [c for c in pool if common.rung_agent(c) in vend]
+        if not pool:
+            err("E11", s.id, s.line_no, f"vendors:{','.join(vend)} but no candidate of these agents at {t0} or above {fix}")
+            return start
+    if keys.get("local_only"):
+        pool = [c for c in pool if tiers.is_local(common.rung_agent(c), tmap.conf)]
+        if not pool:
+            err("E12", s.id, s.line_no, f"local-only but no local candidate at {t0} or above {fix}")
+            return start
+    for cap in keys.get("caps") or []:
+        if cap not in base.CAPS:
+            warn("W13", s.id, s.line_no, f"caps:{cap}: unknown ability (known: {' '.join(base.CAPS)})")
+            continue
+        has = []
+        for c in pool:
+            try:
+                if cap in ag.get(common.rung_agent(c), tmap.conf).caps:
+                    has.append(c)
+            except ag.AgentError:
+                pass
+        if not has:
+            err("E13", s.id, s.line_no, f"caps:{cap} but no allowed candidate at {t0} or above declares it {fix}")
+    return start
+
+
+def _installed_check(conf):
+    """agent name -> True when its CLI is on PATH here (no `--version` run, no tokens); cached."""
+    import shutil
+    seen = {}
+
+    def f(name):
+        if name not in seen:
+            import agents
+            try:
+                a = agents.get(name, conf)
+                exe = a.default_bin[0] if a.default_bin else name
+            except agents.AgentError:
+                exe = name
+            seen[name] = bool(shutil.which(exe))
+        return seen[name]
+    return f
+
+
+def lint(text, ladder=None, records=None, allow_untagged=False, tmap=None, installed=None):
+    """{"errors": [...], "warnings": [...]}, each item {id, step, line, msg}. TMAP = the platform's tier map
+    (engine/tiers.py; None = the built-in map over LADDER, loaded only when a step has a tier or step keys);
+    INSTALLED(agent) -> bool for E11 (None = no installed check)."""
     ladder = list(ladder or LADDER)
     errors, warnings, needed = [], [], []
+    _tm = [tmap]
+
+    def tm():
+        if _tm[0] is None:
+            import tiers
+            _tm[0] = tiers.load(None, ladder=ladder)
+        return _tm[0]
 
     def err(rule, sid, line, msg):
         errors.append({"id": rule, "step": sid, "line": line, "msg": msg})
@@ -275,20 +401,26 @@ def lint(text, ladder=None, records=None, allow_untagged=False):
             err("E3", s.id, s.line_no, "no 'Verify:' clause")
         elif not CODE_RE.search(s.verify or ""):
             warn("W7", s.id, s.line_no, "Verify: clause has no runnable command (checked only with LOOP_VERIFY=full)")
-        if tag is None or not tag["rung"]:
+        start = tag["rung"] if tag else None
+        tiered = bool(tag and (tag.get("tier") or tag.get("vendors") or tag.get("caps") or tag.get("local_only")))
+        if tag is None or not (tag["rung"] or tag.get("tier")):
             if allow_untagged:
-                warn("W8", s.id, s.line_no, "no {rung:…} tag: runs on LOOP_DEFAULT_RUNG")
+                warn("W8", s.id, s.line_no, "no {rung:…} or {tier:…} tag: runs on LOOP_DEFAULT_RUNG")
             else:
-                err("E4", s.id, s.line_no, "no {rung:…} tag")
-        else:
+                err("E4", s.id, s.line_no, "no {rung:…} or {tier:…} tag")
+        elif tag["rung"] and not tag.get("tier"):
             r = tag["rung"]
-            if r.endswith("-max"):
+            if r.endswith("-max") or r.endswith("-ultra"):
                 err("E5", s.id, s.line_no, f"rung {r}: max effort is never a rung")
-            elif r not in ladder:
+                tiered = False
+            elif r not in ladder and (":" not in r or not any(r in c for c in tm().tiers.values())):
                 err("E5", s.id, s.line_no, f"rung {r} not on the ladder ({' '.join(ladder)})")
+                tiered = False
+        if tiered:
+            start = _lint_tier(s, tag, tm(), installed, err, warn)
         for b in bad:
             err("E7", s.id, s.line_no, b)
-        if tag is not None and tag["rung"] and (not tag["est"] or not tag["tok"]):
+        if tag is not None and (tag["rung"] or tag.get("tier")) and (not tag["est"] or not tag["tok"]):
             warn("W8", s.id, s.line_no, "no " + " or ".join(k + ":" for k in ("est", "tok") if not tag[k]) + " (estimates fall back to calibration)")
         em = EST_RE.match(tag["est"]) if tag and tag["est"] else None
         est = (int(em.group(1) or 0) * 60 + int(em.group(2) or 0) + int(em.group(3) or 0) / 60.0) if em else None
@@ -297,11 +429,11 @@ def lint(text, ladder=None, records=None, allow_untagged=False):
             warn("W2", s.id, s.line_no, f"est {tag['est']} above {EST_MAX_MIN}m")
         if len(s.line) > TEXT_MAX:
             warn("W2", s.id, s.line_no, f"step text {len(s.line)} characters (above {TEXT_MAX})")
-        c = cal.get(tag["rung"]) if tag and tag["rung"] else None
+        c = cal.get(start) if start else None
         if c and est is not None and not (c["min"][0] <= est <= c["min"][1]):
-            warn("W1", s.id, s.line_no, f"est {tag['est']} outside {tag['rung']} p25–p75 {c['min'][0]:.0f}–{c['min'][1]:.0f}m")
+            warn("W1", s.id, s.line_no, f"est {tag['est']} outside {start} p25–p75 {c['min'][0]:.0f}–{c['min'][1]:.0f}m")
         if c and c["tok"] and tok is not None and not (c["tok"][0] <= tok <= c["tok"][1]):
-            warn("W1", s.id, s.line_no, f"tok {tag['tok']} outside {tag['rung']} p25–p75 {_fmt_tok(c['tok'][0])}–{_fmt_tok(c['tok'][1])}")
+            warn("W1", s.id, s.line_no, f"tok {tag['tok']} outside {start} p25–p75 {_fmt_tok(c['tok'][0])}–{_fmt_tok(c['tok'][1])}")
         if tag and (tag["par"] or tag["after"]) and INSERTS_RE.search(s.line):
             warn("W6", s.id, s.line_no, "{par}/after: on a step that may insert steps (such steps run alone)")
         # W9 also spares the wrap-up steps after a step-inserting step of the same section: they wait for the
@@ -348,6 +480,12 @@ def lint(text, ladder=None, records=None, allow_untagged=False):
     return res
 
 
+def _needs_tiers(text):
+    """True when an open step's tag names a tier, a step key or another agent's rung (so the map is needed)."""
+    return bool(re.search(r"^- \[ \] .*\{[^}]*(?:\btier:|\bvendors:|\bcaps:|\blocal-only\b|rung:[a-z][a-z0-9_-]*:)",
+                          text, re.M))
+
+
 def render(result):
     out = []
     for kind, key in (("error", "errors"), ("warning", "warnings")):
@@ -384,7 +522,13 @@ def main(argv=None):
         return USAGE_EXIT
     paths = list(a.metrics) + (history_files(a.loop_dir) if a.loop_dir else [])
     ladder = a.ladder.split() if a.ladder else None
-    res = lint(text, ladder=ladder, records=load_records(paths), allow_untagged=a.allow_untagged)
+    tmap = installed = None
+    if _needs_tiers(text):
+        import tiers
+        tmap = tiers.load(a.loop_dir, ladder=ladder)
+        installed = _installed_check(tmap.conf)
+    res = lint(text, ladder=ladder, records=load_records(paths), allow_untagged=a.allow_untagged, tmap=tmap,
+               installed=installed)
     common.emit(res, a.json, render(res))
     return ERRORS_EXIT if res["errors"] else 0
 

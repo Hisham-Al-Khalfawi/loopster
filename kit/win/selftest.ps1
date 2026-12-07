@@ -45,6 +45,7 @@
 #   5    kit 4.0 machine config parsed, never run, env wins      -> 5cfg (lib.ps1 loop_config_get)
 #   5c parallel  parallel steps in worktrees, merge-back        -> parallel (run_loop.ps1 par_*, S005)
 #   5d agents    other agents as rungs, limit fallback          -> agents (run_loop.ps1 agent_*, fallback_ok, S011)
+#   4.8 providers  provider-neutral data end to end, both shells -> providers (run_loop.ps1 account_prep, attempt_actor, S007)
 #   5e notify    notification hooks, asynchronous, off = no call -> notify (run_loop.ps1 notify_*, S015)
 #   5f schedule  scheduled controls fired by the runner          -> schedule (run_loop.ps1 schedule_due, S033)
 #   5g t3        T3 commands, owner-only ACLs, Windows scheduler -> t3 (loop-kit.ps1, loop_os.private_dir, S041)
@@ -88,6 +89,8 @@ $Sections = [ordered]@{
     brief    = 'program briefs: new_program -Brief, stale check, prompt and environment, metrics, promotion, archive; knowledge pointers, LOOP_KNOWLEDGE (4.2 S030, S037)'
     parallel = 'parallel steps in worktrees: dispatch, handoff records, per-worker caps, merge-back, conflicts, crash recovery (5c parallel)'
     agents   = 'other agents as rungs: mixed ladder, LOOP_LIMIT_FALLBACK while Claude waits (5d agents)'
+    vendors  = 'vendor-neutral mapping in the runner: tier tags, step keys, LOOP_VENDOR_POLICY, the usage-limit chain, the 4.7 golden run (4.8 S022)'
+    providers = 'provider-neutral data end to end: fake Claude, Codex, Gemini and Qwen CLIs, costs, people, no key value anywhere (4.8 providers)'
     notify   = 'notification hooks: asynchronous emit, events, LOOP_NOTIFY=off makes no call (5e notify)'
     schedule = 'scheduled controls in the runner: stop and pause after a step (5f schedule)'
     t3       = 'loop-kit.ps1 accounts, sessions, cloud, schedule, scheduler, chat; owner-only ACLs on their machine files (5g t3)'
@@ -342,7 +345,7 @@ try {
         "VERSION '$kv' KIT_VERSION '$((Get-Content -Raw loop/KIT_VERSION -ErrorAction SilentlyContinue))'"; 'ls-files loop/:'; git ls-files loop/ | Select-Object -First 30
         'git status --short:'; git status --short; 'git diff --stat:'; git diff --stat }
     Check '1b install ships the agent adapters (loop/engine/agents/), committed, cli.py runs and leaves the tree clean' {
-        git ls-files --error-unmatch loop/engine/agents/__init__.py loop/engine/agents/base.py loop/engine/agents/claude.py loop/engine/agents/cli.py loop/engine/agents/codex.py loop/engine/agents/gemini.py loop/engine/agents/custom.py loop/engine/fallback.py loop/engine/notify.py *> $null
+        git ls-files --error-unmatch loop/engine/agents/__init__.py loop/engine/agents/base.py loop/engine/agents/claude.py loop/engine/agents/cli.py loop/engine/agents/codex.py loop/engine/agents/gemini.py loop/engine/agents/qwen.py loop/engine/agents/custom.py loop/engine/fallback.py loop/engine/notify.py *> $null
         $ok = $LASTEXITCODE -eq 0
         $j = (& $Python loop/engine/agents/cli.py rung codex:gpt-6.2-sol-high --json | Out-String) | ConvertFrom-Json
         $ok -and ($j.agent -eq 'codex') -and ($j.model -eq 'gpt-6.2-sol') -and ($j.effort -eq 'high') -and (IsClean)
@@ -2716,7 +2719,7 @@ print("STEP_DONE %s" % sid)
     Check 'limit fallback: metrics carry agent and fallback; the forced verification passed; the failed fallback is not counted' {
         $rs = AgRows agfb
         $sig = @($rs | ForEach-Object { "$($_.step)/$($_.outcome)/$(if (AgHas $_ 'agent') { $_.agent } else { '-' })/$(if (AgHas $_ 'fallback') { $_.fallback } else { '-' })" }) -join ' '
-        ($sig -ceq 'S001/limit/-/- S001/done/stub/True S002/done/-/- S003/limit/-/- S003/fallback_failed/stub/True S003/done/-/-') -and
+        ($sig -ceq 'S001/limit/claude/- S001/done/stub/True S002/done/claude/- S003/limit/claude/- S003/fallback_failed/stub/True S003/done/claude/-') -and
         ($rs[1].verify -eq 'pass') -and ($rs[-1].attempt -eq 1) -and ($rs[1].model -eq 'm1') -and ($rs[1].cost_source -eq 'none')
     } { Get-Content (Join-Path (AgArch agfb) 'metrics.jsonl') }
     Check 'limit fallback: fallback-skip cleared once the step is done; tree clean' { -not (Test-Path loop/.state/fallback-skip/S003) -and (IsClean) } { git status --short }
@@ -2737,7 +2740,404 @@ print("STEP_DONE %s" % sid)
         $l.Contains('not finished on stub:m1; next attempt escalates to sonnet-medium') -and (Get-Content -Raw (Join-Path (AgArch agmix) 'metrics.jsonl')).Contains('"rung":"stub:m1"')
     } { $r.Out; $a; $l }
     [System.IO.File]::WriteAllText((Join-Path $PWD 'loop/models.conf'), $keep)
+    # 4.8 S006 (FEATURES 20.5): a fake qwen behind an agents.conf section of type qwen (OpenAI-compatible mode): the runner
+    # starts it with --auth-type openai, OPENAI_BASE_URL / OPENAI_MODEL and the section's key_env copied into
+    # OPENAI_API_KEY in the worker only; the Claude-style stream-json gives agent, provider and tokens; no key in a file.
+    @'
+import json, os, re, subprocess, sys
+DN = subprocess.DEVNULL
+if sys.argv[1:2] == ["--version"]:
+    print("0.29.6"); sys.exit(0)
+told = "STEP_DONE" in sys.stdin.read()
+p = os.path.join("loop", "TASKS.md")
+s = open(p, encoding="utf-8", newline="").read()
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]+)\*\*", s); sid = m.group(1) if m else "-"
+k = os.environ.get("OPENAI_API_KEY", "")
+with open(os.environ["FAKE_ARGS"], "a") as f:
+    f.write("qwen %s %s %s url=%s model=%s key=%s\n" % (sid, " ".join(sys.argv[1:]), "prompt" if told else "noprompt",
+            os.environ.get("OPENAI_BASE_URL", ""), os.environ.get("OPENAI_MODEL", ""),
+            "copied" if k and k == os.environ.get("QW_TEST_KEY") else "none"))
+open(p, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \]", "- [x]", s, count=1))
+subprocess.run(["git", "add", p], stdout=DN, check=True)
+subprocess.run(["git", "commit", "-qm", "step %s [%s]" % (sid, sid)], stdout=DN, check=True)
+for o in ({"type": "system", "subtype": "init", "session_id": "q-1", "model": "deepseek-chat"},
+          {"type": "assistant", "session_id": "q-1", "message": {"model": "deepseek-chat", "content": [{"type": "text", "text": "STEP_DONE " + sid}]}},
+          {"type": "result", "subtype": "success", "session_id": "q-1", "is_error": False, "num_turns": 2, "result": "STEP_DONE " + sid,
+           "usage": {"input_tokens": 1200, "output_tokens": 300, "cache_read_input_tokens": 200, "total_tokens": 1500}}):
+    print(json.dumps(o))
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/fake_qwen.py') -Encoding utf8NoBOM
+    $fq = (Join-Path $T 'bin/fake_qwen.py') -replace '\\', '/'
+    [System.IO.File]::AppendAllText((Join-Path $kh 'agents.conf'), "[dsq]`ntype     = qwen`nprovider = deepseek`ncommand  = '$py' '$fq'`nbase_url = https://api.deepseek.com`nkey_env  = QW_TEST_KEY`n")
+    [System.IO.File]::AppendAllText((Join-Path $PWD 'loop/models.conf'), "LOOP_LADDER=`"dsq:deepseek-chat sonnet-medium opus-high opus-xhigh`"`nLOOP_DEFAULT_RUNG=`"sonnet-medium`"`n")
+    $r = AgRun agqw "- [ ] **S001** {rung:dsq:deepseek-chat est:1m tok:1k} On Qwen Code. Verify: ``true`` exits 0.`n" @{ QW_TEST_KEY = 'sk-SENTINEL-qwen-91b4' }  # gitleaks:allow (synthetic sentinel)
+    [System.IO.File]::WriteAllText((Join-Path $PWD 'loop/models.conf'), $keep)
+    $l = $r.Log; $a = AgArgs
+    Check "qwen agent: a type qwen section runs the fake qwen with --auth-type openai, base URL, model and the copied key; the step is done (rc=$($r.Code))" {
+        ($r.Code -eq 0) -and (($a -join ' ') -ceq 'qwen S001 -o stream-json --approval-mode yolo --auth-type openai -m deepseek-chat -p Follow the loop worker instructions given on standard input. prompt url=https://api.deepseek.com model=deepseek-chat key=copied')
+    } { $r.Out; $a; $l }
+    Check 'qwen agent: the metrics line has agent dsq, provider deepseek, model deepseek-chat and the stream''s 1500 tokens; the key is in no file' {
+        $x = @(AgRows agqw)[-1]
+        ($x.agent -ceq 'dsq') -and ($x.provider -ceq 'deepseek') -and ($x.model -ceq 'deepseek-chat') -and ($x.outcome -ceq 'done') -and ($x.tokens_total -eq 1500) -and
+        -not (@(Get-ChildItem -Recurse -File -Force -Path @('.', $kh) -ErrorAction SilentlyContinue | Select-String -SimpleMatch 'sk-SENTINEL-qwen-91b4' -List -ErrorAction SilentlyContinue).Count)
+    } { Get-Content (Join-Path (AgArch agqw) 'metrics.jsonl'); $l }
     $env:LOOP_CLAUDE_BIN = $fixed.LOOP_CLAUDE_BIN; $env:FAKE_ARGS = $null; $env:FAKE_N = $null
+  }
+  'vendors' {
+    # 4.8 S022 (FEATURES 21.3-21.4; the twin of selftest.sh section vendors): a fake Claude and a fake local agent `stub`
+    # (agents.conf, cost = local, caps = browser) behind a tier map with stub second in t2 and t4. Under
+    # LOOP_VENDOR_POLICY=switch-first: S001 (tier:t2 vendors:stub) starts on stub:m1 (vendor switch, not allowed: vendors);
+    # S002 (caps:images) fits no candidate: blocked at once, owner-queue line, probe `tiers.py can-run`; S003 (Claude,
+    # after:S001: skip ahead) adds images to stub, the probe passes and S002 runs on stub; S004 fails on Claude and its
+    # retry switches to stub:m2; S005 meets Claude's usage limit and the chain sends it to stub:m2. Then the golden run:
+    # no tiers.conf, default policy, rung tags: the same rungs, escalation and log lines as 4.7.
+    @'
+import os, re, subprocess, sys
+DN = subprocess.DEVNULL
+if sys.argv[1:2] == ["--version"]:
+    print("vd-stub 1.0"); sys.exit(0)
+p = os.path.join("loop", "TASKS.md")
+s = open(p, encoding="utf-8", newline="").read()
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]+)\*\*", s)
+sid = os.environ.get("LOOP_STEP_ID") or (m.group(1) if m else "-")
+vd = os.environ["VD"]
+with open(vd, "a") as f:
+    f.write("stub %s %s\n" % (sid, sys.argv[2]))
+if sid in os.environ.get("VD_SFAIL", "").split() and not os.path.exists(vd + ".s" + sid):
+    open(vd + ".s" + sid, "w").close(); print("STEP_INCOMPLETE %s" % sid); sys.exit(0)
+open(p, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % sid, "- [x] **%s**" % sid, s, count=1))
+subprocess.run(["git", "add", p], stdout=DN, check=True)
+subprocess.run(["git", "commit", "-qm", "feat: %s [%s]" % (sid, sid)], stdout=DN, check=True)
+print("STEP_DONE %s" % sid)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/vd_stub.py') -Encoding utf8NoBOM
+    @'
+import os, re, subprocess, sys
+DN = subprocess.DEVNULL
+prompt = sys.stdin.read() if sys.stdin is not None and not sys.stdin.isatty() else ""
+p = os.path.join("loop", "TASKS.md")
+s = open(p, encoding="utf-8", newline="").read()
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]+)\*\*", s)
+sk = re.search(r"this session does step (S[0-9a-z]+)", prompt)
+sid = os.environ.get("LOOP_STEP_ID") or (sk.group(1) if sk else (m.group(1) if m else "-"))
+a = sys.argv[1:]
+mo = a[a.index("--model") + 1] if "--model" in a else "-"
+ef = a[a.index("--effort") + 1] if "--effort" in a else "-"
+vd = os.environ["VD"]
+with open(vd, "a") as f:
+    f.write("claude %s %s %s\n" % (sid, mo, ef))
+if sid in os.environ.get("VD_FAIL", "").split() and not os.path.exists(vd + "." + sid):
+    open(vd + "." + sid, "w").close(); print("STEP_INCOMPLETE %s" % sid); sys.exit(0)
+if sid in os.environ.get("VD_LIMIT", "").split() and not os.path.exists(vd + ".l" + sid):
+    open(vd + ".l" + sid, "w").close(); print("You've hit your usage limit"); sys.stdout.flush(); sys.exit(1)
+if sid == "S003":
+    c = os.path.join(os.environ["LOOP_KIT_HOME"], "agents.conf")
+    t = open(c, encoding="utf-8").read().replace("caps    = browser\n", "caps    = browser images\n")
+    open(c, "w", encoding="utf-8", newline="").write(t)
+open(p, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % sid, "- [x] **%s**" % sid, s, count=1))
+subprocess.run(["git", "add", p], stdout=DN, check=True)
+subprocess.run(["git", "commit", "-qm", "feat: %s [%s]" % (sid, sid)], stdout=DN, check=True)
+print("STEP_DONE %s" % sid)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/vd_claude.py') -Encoding utf8NoBOM
+    $kh = $env:LOOP_KIT_HOME; New-Item -ItemType Directory -Path $kh -Force | Out-Null
+    $py = $Python -replace '\\', '/'; $st = (Join-Path $T 'bin/vd_stub.py') -replace '\\', '/'
+    [System.IO.File]::WriteAllText((Join-Path $kh 'agents.conf'), "[stub]`ntype    = custom`ncommand = '$py' '$st' {prompt_file} {model}`nversion = '$py' '$st' --version`ncost    = local`ncaps    = browser`n")
+    $env:LOOP_CLAUDE_BIN = Join-Path $T 'bin/vd_claude.py'; $env:VD = Join-Path $T 'vd.args'
+    $md = [char]0xB7; $ar = [char]0x2192; $em = [char]0x2014
+    BaseRepo -Ready
+    function VdArch { param([string]$Name) $d = @(Get-ChildItem loop/archive -Directory -Filter "*-$Name" -ErrorAction SilentlyContinue); if ($d.Count) { $d[-1].FullName } else { Join-Path $PWD 'loop' } }
+    function VdRows { param([string]$Name) @(Get-Content (Join-Path (VdArch $Name) 'metrics.jsonl') -ErrorAction SilentlyContinue | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { -not ($_.PSObject.Properties.Name -contains 'kind') -or $_.kind -ceq 'attempt' }) }
+    function VdGet { param($Row, [string]$K, [string]$D = '-') if ($Row.PSObject.Properties.Name -contains $K -and $null -ne $Row.$K) { "$($Row.$K)" } else { $D } }
+    function VdArgs { (@(Get-Content -LiteralPath $env:VD -ErrorAction SilentlyContinue | Where-Object { $_ }) -join ' ') }
+    function VdRun { # <program> <steps text> <env hashtable>: installs the program, runs the runner, returns @{Code; Out; Log}
+        param([string]$Name, [string]$Steps, [hashtable]$E = @{})
+        [System.IO.File]::WriteAllText((Join-Path $T "$Name.md"), "# Loop tasks - $Name`n`n## Context loading`n- none`n`n## T1`n`n$Steps")
+        # plan_lint E13 refuses caps:images while no candidate declares it: declare it for the plan check only, the run sees `browser`
+        $ac = Join-Path $kh 'agents.conf'; $ab = [System.IO.File]::ReadAllText($ac)
+        [System.IO.File]::WriteAllText($ac, $ab.Replace("caps    = browser`n", "caps    = browser images`n"))
+        [void](Invoke-KitScript loop/new_program.ps1 $Name (Join-Path $T "$Name.md") -NoStart)
+        [System.IO.File]::WriteAllText($ac, $ab)
+        Set-Content -LiteralPath $env:VD -Value $null
+        $n0 = LogLines
+        $E['STALL_LIMIT'] = '9'; foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $E[$k]) }
+        $r = Invoke-KitScript loop/run_loop.ps1
+        foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $null) }
+        return [pscustomobject]@{ Code = $r.Code; Out = $r.Out; Log = ((@(Get-Content loop/loop.log | Select-Object -Skip $n0)) -join "`n") }
+    }
+    [System.IO.File]::WriteAllText((Join-Path $PWD 'loop/tiers.conf'), "t2 = claude:sonnet-medium stub:m1`nt4 = claude:opus-medium stub:m2`n")
+    git add loop/tiers.conf; git commit -qm tiers -- loop/tiers.conf
+    $steps = "- [ ] **S001** {tier:t2 vendors:stub est:1m tok:1k} Local. Verify: ``true`` exits 0.`n" +
+        "- [ ] **S002** {tier:t2 vendors:stub caps:images est:1m tok:1k after:S001} Images. Verify: ``true`` exits 0.`n" +
+        "- [ ] **S003** {rung:sonnet-medium est:1m tok:1k after:S001} Claude. Verify: ``true`` exits 0.`n" +
+        "- [ ] **S004** {tier:t4 est:1m tok:1k after:S003} Fails once. Verify: ``true`` exits 0.`n" +
+        "- [ ] **S005** {tier:t4 est:1m tok:1k after:S004} Limit. Verify: ``true`` exits 0.`n"
+    $r = VdRun vdp $steps @{ LOOP_VENDOR_POLICY = 'switch-first'; VD_FAIL = 'S004'; VD_LIMIT = 'S005'; LIMIT_FALLBACK_WAIT = '12s'; LOOP_BLOCK_AFTER = '1h'; ENV_BACKOFF_MAX = '1s' }
+    $l = $r.Log; $a = VdArgs
+    Check "vendors: the program finishes (rc=$($r.Code))" { $r.Code -eq 0 } { $r.Out; $l }
+    Check 'vendors: attempts land on stub:m1, Claude, stub:m1 after the probe, Claude then stub:m2 (switch-first), Claude then stub:m2 (limit chain)' {
+        $a -ceq 'stub S001 m1 claude S003 sonnet medium stub S002 m1 claude S004 opus medium stub S004 m2 claude S005 opus medium stub S005 m2'
+    } { $a; $l }
+    Check 'vendors: log lines (vendor switch with its reason, fits no candidate, step done ... agent=stub ... tier=t2)' {
+        $l.Contains("vendor switch: S001 sonnet-medium $ar stub:m1 (not allowed: vendors)") -and $l.Contains('vendor: S002 fits no candidate (vendors:stub caps:images)') -and
+        $l.Contains("vendor switch: S004 opus-medium $ar stub:m2 (retry, switch-first)") -and $l.Contains("vendor switch: S005 opus-medium $ar stub:m2 (usage limit)") -and
+        ($l -cmatch "(?m)^.*step done: S001 .* $md agent=stub $md tier=t2$") -and ($l -cmatch '(?m)^.*step done: S003 .*[0-9]$')
+    } { $l }
+    Check 'vendors switch-first: the not-finished line points at the vendor switch, never at a rung the retry does not use (S016b)' {
+        $l.Contains('step S004 not finished on opus-medium; next attempt: see vendor switch.') -and -not ($l -cmatch 'S004 not finished.*escalates to')
+    } { $l }
+    $oq = [System.IO.File]::ReadAllText((Join-Path $PWD 'loop/OWNER_QUEUE.md'))
+    $pg = [System.IO.File]::ReadAllText((Join-Path (VdArch vdp) 'PROGRESS.md'))
+    Check 'vendors: S002 blocked as an owner action with the can-run probe and an owner-queue line' {
+        $pg.Contains("S002 $em BLOCKED") -and $oq.Contains("S002 fits no candidate (vendors:stub caps:images): add a candidate to loop/tiers.conf") -and $oq.Contains('tiers.py can-run S002')
+    } { $oq; $l }
+    Check 'vendors: metrics record agent, rung and tier per attempt; the rung-tagged step has no tier' {
+        $sig = @(VdRows vdp | ForEach-Object { "$($_.step)/$(VdGet $_ 'agent' 'claude')/$($_.rung)/$(VdGet $_ 'tier')/$($_.outcome)" }) -join ' '
+        $sig -ceq 'S001/stub/stub:m1/t2/done S003/claude/sonnet-medium/-/done S002/stub/stub:m1/t2/done S004/claude/opus-medium/t4/no_progress S004/stub/stub:m2/t4/done S005/claude/opus-medium/t4/limit S005/stub/stub:m2/t4/done'
+    } { @(VdRows vdp | ForEach-Object { "$($_.step)/$(VdGet $_ 'agent' 'claude')/$($_.rung)/$(VdGet $_ 'tier')/$($_.outcome)" }) }
+    Check 'vendors: tree clean' { IsClean } { git status --short }
+    # the golden run: no tiers.conf, default policy, a rung tag that fails once and a t4 tag: exactly the 4.7 rungs and lines
+    git rm -q loop/tiers.conf; git commit -qm 'no tiers' -- loop/tiers.conf
+    $r = VdRun vdg ("- [ ] **S001** {rung:sonnet-xhigh est:1m tok:1k} Fails once. Verify: ``true`` exits 0.`n" +
+        "- [ ] **S002** {tier:t4 est:1m tok:1k} Tier. Verify: ``true`` exits 0.`n") @{ VD_FAIL = 'S001' }
+    $l = $r.Log; $a = VdArgs
+    Check "vendors golden: the default map and policy escalate as 4.7 (sonnet-xhigh $ar opus-medium), the t4 step runs opus-medium, no vendor line (rc=$($r.Code))" {
+        ($r.Code -eq 0) -and ($a -ceq 'claude S001 sonnet xhigh claude S001 opus medium claude S002 opus medium') -and
+        $l.Contains('step S001 not finished on sonnet-xhigh; next attempt escalates to opus-medium.') -and -not $l.Contains('vendor') -and
+        ($l -cmatch '(?m)^.*step done: S001 .*[0-9]$') -and ($l -cmatch "(?m)^.*step done: S002 .* $md tier=t4$")
+    } { $r.Out; $a; $l }
+    Check "vendors golden: rung-tagged attempts carry no tier field; the t4 step's line has tier t4" {
+        (@(VdRows vdg | ForEach-Object { "$($_.step)/$($_.rung)/$(VdGet $_ 'tier')" }) -join ' ') -ceq 'S001/sonnet-xhigh/- S001/opus-medium/- S002/opus-medium/t4'
+    } { Get-Content (Join-Path (VdArch vdg) 'metrics.jsonl') }
+    # the rung trial across vendors (4.8 S016a, 21.5): LOOP_RUNG_TRIAL=all with LOOP_RUNG_TRIAL_VENDORS=1 runs the shifted
+    # arm on the tier's stub candidate (trial: "vendor"); S002 fails there and retries on the tier's first candidate (no
+    # escalation); the pinned review step stays on Claude. Then LOOP_RUNG_TRIAL_VENDORS=0: the 4.7 shift one rung down.
+    [System.IO.File]::WriteAllText((Join-Path $PWD 'loop/tiers.conf'), "t4 = claude:opus-medium stub:m2`n")
+    git add loop/tiers.conf; git commit -qm tiers -- loop/tiers.conf
+    $r = VdRun vdt ("- [ ] **S001** {tier:t4 est:1m tok:1k} Vendor trial. Verify: ``true`` exits 0.`n" +
+        "- [ ] **S002** {tier:t4 est:1m tok:1k} Fails on stub. Verify: ``true`` exits 0.`n" +
+        "- [ ] **S003** {tier:t4 est:1m tok:1k} Review. Verify: ``true`` exits 0.`n") @{ LOOP_RUNG_TRIAL = 'all'; LOOP_RUNG_TRIAL_VENDORS = '1'; VD_SFAIL = 'S002' }
+    $l = $r.Log; $a = VdArgs; $tr = [System.IO.File]::ReadAllText((Join-Path $PWD 'loop/.state/trial'))
+    Check "vendors trial: shifted steps run on stub:m2, the failed trial retries on opus-medium, the pinned step on Claude (rc=$($r.Code))" {
+        ($r.Code -eq 0) -and ($a -ceq 'stub S001 m2 stub S002 m2 claude S002 opus medium claude S003 opus medium') -and
+        ($l -cmatch '(?m)^.*trial: S001 vendor opus-medium -> stub:m2$') -and $l.Contains("vendor switch: S002 stub:m2 $ar opus-medium (rung trial failed)") -and
+        ($tr -cmatch '(?m)^vdt S001 shifted opus-medium stub:m2 t4$') -and ($tr -cmatch '(?m)^vdt S003 pinned opus-medium$')
+    } { $r.Out; $a; $l; $tr }
+    Check 'vendors trial: metrics carry trial vendor on the trial attempts only, trial_arm and tier' {
+        (@(VdRows vdt | ForEach-Object { "$($_.step)/$($_.rung)/$(VdGet $_ 'trial')/$(VdGet $_ 'trial_arm')/$(VdGet $_ 'tier')" }) -join ' ') -ceq
+            'S001/stub:m2/vendor/shifted/t4 S002/stub:m2/vendor/shifted/t4 S002/opus-medium/-/shifted/t4 S003/opus-medium/-/pinned/t4'
+    } { Get-Content (Join-Path (VdArch vdt) 'metrics.jsonl') }
+    $r = VdRun vdt0 "- [ ] **S001** {tier:t4 est:1m tok:1k} Shift. Verify: ``true`` exits 0.`n" @{ LOOP_RUNG_TRIAL = 'all'; LOOP_RUNG_TRIAL_VENDORS = '0' }
+    $l = $r.Log; $a = VdArgs; $tr = [System.IO.File]::ReadAllText((Join-Path $PWD 'loop/.state/trial'))
+    Check "vendors trial off: LOOP_RUNG_TRIAL_VENDORS=0 keeps the 4.7 shift one rung down on Claude (rc=$($r.Code))" {
+        ($r.Code -eq 0) -and ($a -ceq 'claude S001 sonnet xhigh') -and ($l -cmatch '(?m)^.*trial: S001 shifted opus-medium -> sonnet-xhigh$') -and
+        -not $l.Contains('vendor') -and ($tr -cmatch '(?m)^vdt0 S001 shifted opus-medium$')
+    } { $r.Out; $a; $l; $tr }
+    # 4.8 S016b: the usage-limit chain keeps 6.5 guard 3: S001 (prose-only Verify:) meets Claude's limit and waits for
+    # Claude (no switch to stub:m2); S002 runs on a Qwen Code agent `qw` whose effort a system settings file refuses: the
+    # adapter's note is logged as `effort: S002 ...`; and the switch-first not-finished line of the first run.
+    @'
+import os, re, subprocess, sys
+DN = subprocess.DEVNULL
+if sys.argv[1:2] == ["--version"]:
+    print("0.29.6"); sys.exit(0)
+sys.stdin.read()
+p = os.path.join("loop", "TASKS.md")
+s = open(p, encoding="utf-8", newline="").read()
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]+)\*\*", s)
+sid = os.environ.get("LOOP_STEP_ID") or (m.group(1) if m else "-")
+with open(os.environ["VD"], "a") as f:
+    f.write("qwen %s\n" % sid)
+open(p, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % sid, "- [x] **%s**" % sid, s, count=1))
+subprocess.run(["git", "add", p], stdout=DN, check=True)
+subprocess.run(["git", "commit", "-qm", "feat: %s [%s]" % (sid, sid)], stdout=DN, check=True)
+print('{"type":"system","subtype":"init","session_id":"q-1","model":"m3"}')
+print('{"type":"result","subtype":"success","session_id":"q-1","is_error":false,"num_turns":1,"result":"STEP_DONE %s","usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}' % sid)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/vd_qwen.py') -Encoding utf8NoBOM
+    $qw = (Join-Path $T 'bin/vd_qwen.py') -replace '\\', '/'
+    [System.IO.File]::AppendAllText((Join-Path $kh 'agents.conf'), "`n[qw]`ntype    = qwen`ncommand = '$py' '$qw'`n")
+    [System.IO.File]::WriteAllText((Join-Path $PWD 'loop/tiers.conf'), "t4 = claude:opus-medium stub:m2 qw:m3-high`n")
+    git add loop/tiers.conf; git commit -qm tiers -- loop/tiers.conf
+    $r = VdRun vdx ("- [ ] **S001** {tier:t4 est:1m tok:1k} Prose. Verify: the page reads well.`n" +
+        "- [ ] **S002** {tier:t4 vendors:qw est:1m tok:1k after:S001} Qwen. Verify: ``true`` exits 0.`n") @{ VD_LIMIT = 'S001'; LIMIT_FALLBACK_WAIT = '5s'; QWEN_CODE_SYSTEM_SETTINGS_PATH = (Join-Path $T 'qw-system.json') }
+    $l = $r.Log; $a = VdArgs
+    Check "vendors guard 3: a prose-only Verify: waits for Claude in the usage limit, no chain attempt (rc=$($r.Code))" {
+        ($r.Code -eq 0) -and ($a -ceq 'claude S001 opus medium claude S001 opus medium qwen S002') -and
+        ($l -cmatch '(?m)^.*vendor: S001 waits for Claude in the usage limit \(its Verify: clause has no command check\)$') -and -not $l.Contains('vendor switch: S001')
+    } { $r.Out; $a; $l }
+    Check 'vendors effort: the adapter''s note is logged as an effort: line for the step' {
+        $l -cmatch '(?m)^.*effort: S002 qw:m3 not applied \(a system settings file exists\)$'
+    } { $l }
+    $env:LOOP_CLAUDE_BIN = $fixed.LOOP_CLAUDE_BIN; $env:VD = $null
+  }
+  'providers' {
+    # 4.8 S007 (FEATURES 20.1-20.5; the twin of selftest.sh section providers): one scratch program of four steps, each on
+    # another agent: Claude (the stand-in, reported cost), Codex (account cx-team, its key_env copied into CODEX_API_KEY),
+    # Gemini (an unpriced model, account gm-home whose folder goes into GEMINI_CLI_HOME) and Qwen Code (a type qwen section
+    # for DeepSeek with its own key_env). Every metrics line has provider, model, model_id, effort, agent, account and
+    # actor = the program's Queued-by:; costs per provider ("n/a" = null for the unpriced model); status.py --json,
+    # people.py and /api/snapshot carry them; no sentinel key value is in any file, log or page.
+    @'
+import json, os, re, subprocess, sys
+DN = subprocess.DEVNULL
+kind = sys.argv[1]
+if sys.argv[2:3] == ["--version"]:
+    print(kind + " 9.9.9"); sys.exit(0)
+told = "STEP_DONE" in sys.stdin.read()
+p = os.path.join("loop", "TASKS.md")
+s = open(p, encoding="utf-8", newline="").read()
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]+)\*\*", s); sid = m.group(1) if m else "-"
+same = lambda a, b: "copied" if os.environ.get(a) and os.environ.get(a) == os.environ.get(b) else "none"
+k = {"codex": same("CODEX_API_KEY", "PV_CX"), "qwen": same("OPENAI_API_KEY", "PV_QW"),
+     "gemini": "home=" + os.path.basename(os.environ.get("GEMINI_CLI_HOME", "none").rstrip("/\\"))}[kind]
+with open(os.environ["FAKE_ARGS"], "a") as f:
+    f.write("%s %s %s %s\n" % (kind, sid, "prompt" if told else "noprompt", k))
+open(p, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \]", "- [x]", s, count=1))
+subprocess.run(["git", "add", p], stdout=DN, check=True)
+subprocess.run(["git", "commit", "-qm", "step %s [%s]" % (sid, sid)], stdout=DN, check=True)
+done = "STEP_DONE " + sid
+out = {"codex": [{"type": "thread.started", "thread_id": "th-1"}, {"type": "turn.started"},
+                 {"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": done}},
+                 {"type": "turn.completed", "usage": {"input_tokens": 1000, "cached_input_tokens": 200, "output_tokens": 100, "reasoning_output_tokens": 10}}],
+       "gemini": [{"type": "init", "session_id": "g-1", "model": "gemini-9-exp"},
+                  {"type": "message", "role": "assistant", "content": done, "delta": True},
+                  {"type": "result", "status": "success", "stats": {"total_tokens": 900, "input_tokens": 800, "output_tokens": 100, "cached": 0, "input": 800,
+                   "duration_ms": 10, "tool_calls": 0, "models": {"gemini-9-exp": {"total_tokens": 900, "input_tokens": 800, "output_tokens": 100, "cached": 0, "input": 800}}}}],
+       "qwen": [{"type": "system", "subtype": "init", "session_id": "q-1", "model": "deepseek-chat"},
+                {"type": "assistant", "session_id": "q-1", "message": {"model": "deepseek-chat", "content": [{"type": "text", "text": done}]}},
+                {"type": "result", "subtype": "success", "session_id": "q-1", "is_error": False, "num_turns": 2, "result": done,
+                 "usage": {"input_tokens": 1200, "output_tokens": 300, "cache_read_input_tokens": 200, "total_tokens": 1500}}]}[kind]
+for o in out:
+    print(json.dumps(o))
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/pv_agent.py') -Encoding utf8NoBOM
+    # the checks' reader: cost per provider through engine/prices.cost_of, and the web (a test server on a free port, its
+    # token read at run time and never printed): /api/snapshot saved, every page and answer searched for the sentinel
+    @'
+import json, os, subprocess, sys, time, urllib.request
+kit, what = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(kit, "engine"))
+if what == "cost":
+    import prices
+    rows = [json.loads(l) for l in open(sys.argv[3]) if l.strip()]
+    rows = [r for r in rows if not r.get("kind")]
+    for r in rows:
+        c = prices.cost_of(r)
+        print(r["step"], r["provider"], c["source"], "none" if c["usd"] is None else ("%.6f" % c["usd"]), c["price_date"] or "-")
+    print("sum", prices.sum_costs(rows)["text"])
+    sys.exit(0)
+state, out = sys.argv[3], sys.argv[4]
+os.makedirs(state, exist_ok=True)
+srv = subprocess.Popen([sys.executable, "-B", os.path.join(kit, "web", "loop_web.py"), "--port", "0", "--root", os.getcwd(),
+                        "--pid-file", os.path.join(state, "pid")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       env=dict(os.environ, LOOP_WEB_STATE=state))
+try:
+    end, port = time.time() + 30, 0
+    while not port and time.time() < end and srv.poll() is None:
+        try:
+            port = int(open(os.path.join(state, "pid")).read().split()[1])
+        except (OSError, IndexError, ValueError):
+            time.sleep(0.1)
+    tok = open(os.path.join(state, "token")).read().strip()
+    get = lambda path: urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%d%s" % (port, path),
+                                              headers={"X-Loop-Token": tok}), timeout=20).read().decode("utf-8")
+    root = os.path.realpath(os.getcwd())
+    pid = [x["id"] for x in json.loads(get("/api/platforms")) if os.path.realpath(x["root"]) == root][0]
+    pages = {p: get(p) for p in ("/", "/sessions", "/api/platforms", "/api/snapshot?p=" + pid, "/api/log?p=" + pid,
+                                 "/api/tree?p=" + pid, "/api/accounts", "/api/sessions")}
+    open(out, "w").write(pages["/api/snapshot?p=" + pid])
+    print("pages", len(pages), "sentinel", sum(1 for v in pages.values() if "SENTINEL" in v))
+except Exception as e:  # noqa: BLE001 - the check reports it
+    print("error", e)
+finally:
+    srv.terminate()
+    try:
+        srv.wait(10)
+    except subprocess.TimeoutExpired:
+        srv.kill()
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/pv_read.py') -Encoding utf8NoBOM
+    $kh = $env:LOOP_KIT_HOME; $gh = Join-Path $T 'gemhome'; New-Item -ItemType Directory -Path $kh, $gh -Force | Out-Null
+    $py = $Python -replace '\\', '/'; $pa = (Join-Path $T 'bin/pv_agent.py') -replace '\\', '/'; $rd = Join-Path $T 'bin/pv_read.py'
+    [System.IO.File]::WriteAllText((Join-Path $kh 'agents.conf'), "[codex]`ntype    = codex`ncommand = '$py' '$pa' codex`n`n[gemini]`ntype    = gemini`ncommand = '$py' '$pa' gemini`n`n[dsq]`ntype     = qwen`nprovider = deepseek`ncommand  = '$py' '$pa' qwen`nbase_url = https://api.deepseek.com`nkey_env  = PV_QW`n")
+    [System.IO.File]::WriteAllText((Join-Path $kh 'accounts.conf'), "[cx-team]`nagent   = codex`nkey_env = PV_CX`n`n[gm-home]`nagent      = gemini`nconfig_dir = $($gh -replace '\\', '/')`n")
+    # owner-only, as the runner requires of accounts.conf (POSIX chmod 600, Windows icacls): loop_os.owner_only
+    & $Python -B -c "import sys; sys.path.insert(0, sys.argv[1]); import loop_os; sys.exit(0 if all(loop_os.owner_only(f) for f in sys.argv[2:]) else 1)" $Kit (Join-Path $kh 'agents.conf') (Join-Path $kh 'accounts.conf')
+    $keyCx = 'sk-SENTINEL-pv-codex-5d1a'; $keyQw = 'sk-SENTINEL-pv-qwen-3f7b'  # gitleaks:allow (synthetic sentinel)
+    $env:FAKE_ARGS = Join-Path $T 'pv-args.log'
+    BaseRepo -Ready
+    [System.IO.File]::AppendAllText((Join-Path $PWD 'loop/models.conf'), "LOOP_LADDER=`"sonnet-medium codex:gpt-5-codex-medium gemini:gemini-9-exp dsq:deepseek-chat opus-high`"`nLOOP_DEFAULT_RUNG=`"sonnet-medium`"`n")
+    git commit -qm ladder -- loop/models.conf
+    [System.IO.File]::WriteAllText((Join-Path $T 'pvmix.md'), "# Loop tasks - pvmix`n`n## Context loading`n- none`n`n## T1`n`n" +
+        "- [ ] **S001** {rung:sonnet-medium est:1m tok:1k} On Claude. Verify: ``true`` exits 0.`n- [ ] **S002** {rung:codex:gpt-5-codex-medium est:1m tok:1k} On Codex. Verify: ``true`` exits 0.`n" +
+        "- [ ] **S003** {rung:gemini:gemini-9-exp est:1m tok:1k} On Gemini. Verify: ``true`` exits 0.`n- [ ] **S004** {rung:dsq:deepseek-chat est:1m tok:1k} On Qwen Code. Verify: ``true`` exits 0.`n")
+    $env:LOOP_CONTROLS_ACTOR = 'pv-owner'; [void](Invoke-KitScript loop/new_program.ps1 pvmix (Join-Path $T 'pvmix.md') -NoStart); $env:LOOP_CONTROLS_ACTOR = $null
+    Set-Content -LiteralPath $env:FAKE_ARGS -Value $null
+    $E = @{ LOOP_ACCOUNTS = 'codex=cx-team gemini=gm-home'; PV_CX = $keyCx; PV_QW = $keyQw; STALL_LIMIT = '9' }
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $E[$k]) }
+    $r = Invoke-KitScript loop/run_loop.ps1
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $null) }
+    $arch = @(Get-ChildItem loop/archive -Directory -Filter '*-pvmix' -ErrorAction SilentlyContinue)
+    $pvm = if ($arch.Count) { Join-Path $arch[-1].FullName 'metrics.jsonl' } else { Join-Path $PWD 'loop/metrics.jsonl' }
+    $all = @(Get-Content -LiteralPath $pvm -ErrorAction SilentlyContinue | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
+    $rows = @($all | Where-Object { -not ($_.PSObject.Properties.Name -contains 'kind') })
+    $a = @(Get-Content -LiteralPath $env:FAKE_ARGS -ErrorAction SilentlyContinue | Where-Object { $_ })
+    Check "providers: the four-agent program finishes, each step on its own agent (rc=$($r.Code))" {
+        ($r.Code -eq 0) -and $arch.Count -and ((Get-Content -Raw (Join-Path $arch[-1].FullName 'TASKS.md')) -cmatch '(?m)^Queued-by: pv-owner\r?$') -and
+        (($a -join '|') -ceq 'codex S002 prompt copied|gemini S003 prompt home=gemhome|qwen S004 prompt copied')
+    } { $r.Out; $a; Get-Content loop/loop.log -Tail 25 }
+    Check 'providers: every metrics line has agent, provider, model, model_id, effort, account and actor (Queued-by)' {
+        $keys = 'agent', 'provider', 'model', 'model_id', 'effort', 'account', 'actor'
+        $okKeys = @($all | Where-Object { $n = $_.PSObject.Properties.Name; @($keys | Where-Object { $n -notcontains $_ }).Count -eq 0 -and $_.actor -ceq 'pv-owner' }).Count -eq $all.Count
+        $sig = @($rows | ForEach-Object { "$($_.step)/$($_.agent)/$($_.provider)/$($_.model)/$(if ($null -eq $_.effort) { 'null' } else { $_.effort })/$($_.account)" }) -join ' '
+        $okKeys -and ($rows.Count -eq 4) -and ($rows[2].model_id -ceq 'gemini-9-exp') -and
+        ($sig -ceq 'S001/claude/claude/sonnet/medium/default S002/codex/openai/gpt-5-codex/medium/cx-team S003/gemini/google/gemini-9-exp/null/gm-home S004/dsq/deepseek/deepseek-chat/null/default')
+    } { Get-Content -LiteralPath $pvm }
+    $cost = @(& $Python -B $rd $Kit cost $pvm 2>&1)
+    Check 'providers: cost per provider (Claude reported, Codex and DeepSeek priced with a price date, Gemini n/a, sum partial *)' {
+        ($cost -ccontains 'S001 claude reported 0.010000 -') -and @($cost -cmatch '^S002 openai priced 0\.00\d+ \d{4}-\d\d-\d\d$').Count -and
+        ($cost -ccontains 'S003 google none none -') -and @($cost -cmatch '^S004 deepseek priced 0\.000\d+ \d{4}-').Count -and @($cost -cmatch '^sum \$0\.01\d*\*$').Count
+    } { $cost }
+    $env:PV_CX = $keyCx; $le = @(& $Python -B loop/engine/accounts.py launch-env --agent codex --choice 'codex=cx-team' 2>&1); $lrc = $LASTEXITCODE; $env:PV_CX = $null
+    Check "providers: accounts launch-env gives env_from CODEX_API_KEY PV_CX (a name), never the value (rc=$lrc)" {
+        ($lrc -eq 0) -and ($le -ccontains 'account=cx-team') -and ($le -ccontains 'env_from CODEX_API_KEY PV_CX') -and -not (($le -join ' ').Contains('SENTINEL'))
+    } { $le }
+    $stj = (& $Python -B loop/status.py --json 2>&1 | Out-String)
+    Check "providers: status.py --json carries each rung's agent and cost (Gemini null = n/a; the total counts the priced ones)" {
+        $d = $stj | ConvertFrom-Json; $g = $d.rungs
+        ($g.'sonnet-medium'.agent -ceq 'claude') -and ([math]::Abs($g.'sonnet-medium'.cost - 0.01) -lt 1e-9) -and ($g.'codex:gpt-5-codex-medium'.agent -ceq 'codex') -and
+        ($g.'codex:gpt-5-codex-medium'.cost -gt 0) -and ($null -eq $g.'gemini:gemini-9-exp'.cost) -and ($g.'dsq:deepseek-chat'.agent -ceq 'dsq') -and
+        ($g.'dsq:deepseek-chat'.cost -gt 0) -and ($d.cost_all -gt 0.01)
+    } { $stj }
+    # 4.8 S014 (FEATURES 19.4): the Done by provider / account / person rows; rungs carry provider, model, effort
+    Check 'providers: status.py --json has provider, account and person rows (claude reported, openai and deepseek priced, google n/a; cx-team, gm-home; pv-owner 4)' {
+        $d = $stj | ConvertFrom-Json; $pv = @{}; foreach ($r in $d.providers) { $pv[$r.provider] = $r.cost_usd }
+        $ac = @($d.accounts | ForEach-Object { $_.label }); $pp = @($d.people | Where-Object { $_.actor -ceq 'pv-owner' })
+        $g = $d.rungs.'codex:gpt-5-codex-medium'
+        ([math]::Abs($pv['claude'] - 0.01) -lt 1e-9) -and ($pv['openai'] -gt 0) -and ($pv['deepseek'] -gt 0) -and ($null -eq $pv['google']) -and
+        ($pv.ContainsKey('google')) -and ($ac -ccontains 'default') -and ($ac -ccontains 'cx-team') -and ($ac -ccontains 'gm-home') -and
+        ($pp.Count -eq 1) -and ($pp[0].attempts -eq 4) -and ($g.provider -ceq 'openai') -and ($g.model -ceq 'gpt-5-codex') -and ($g.effort -ceq 'medium')
+    } { $stj }
+    $ppl = (& $Python -B loop/engine/people.py --loop loop --json 2>&1 | Out-String)
+    Check 'providers: people.py lists pv-owner with the program''s four attempts' {
+        $d = $ppl | ConvertFrom-Json; $rs = if ($d -is [array]) { $d } elseif ($d.PSObject.Properties.Name -contains 'people') { $d.people } else { $d.rows }
+        $p = @($rs | Where-Object { $_.actor -ceq 'pv-owner' }); ($p.Count -eq 1) -and ($p[0].attempts -eq 4)
+    } { $ppl }
+    $snapf = Join-Path $T 'pv.snap.json'; $web = @(& $Python -B $rd $Kit web (Join-Path $T 'pvweb') $snapf 2>&1)
+    Check "providers: /api/snapshot's token panel costs every provider through the one cost definition (= status.py cost_all) and names the Gemini and DeepSeek models; no page or API answer has a key value" {
+        $t = (Get-Content -Raw -LiteralPath $snapf | ConvertFrom-Json).tokens; $st = $stj | ConvertFrom-Json
+        $m = @{}; foreach ($x in $t.models) { $m[$x[0]] = $x[1] }
+        ($web -ccontains 'pages 8 sentinel 0') -and ([math]::Abs($t.cost - $st.cost_all) -lt 1e-9) -and ($t.cost -gt 0.01) -and ($t.cost -lt 0.02) -and
+        ($t.sessions -eq 4) -and ($m['gemini-9-exp'] -eq 900) -and ($m['deepseek-chat'] -eq 1500)
+    } { $web; Get-Content -LiteralPath $snapf -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    # 4.8 S013 (FEATURES 19.3): the snapshot's providers, models, accounts and people rows (one aggregate with /api/overview)
+    Check 'providers: /api/snapshot carries the project''s providers, models, accounts and people rows (one attempt per provider, four for pv-owner)' {
+        $sn = Get-Content -Raw -LiteralPath $snapf | ConvertFrom-Json
+        $pv = @{}; foreach ($x in $sn.providers) { $pv[$x.provider] = $x.attempts }
+        $po = @($sn.people | Where-Object { $_.actor -ceq 'pv-owner' }); $ac = @($sn.accounts | ForEach-Object { $_.label })
+        ($pv.Count -eq 4) -and ($pv['claude'] -eq 1) -and ($pv['openai'] -eq 1) -and ($pv['google'] -eq 1) -and ($pv['deepseek'] -eq 1) -and
+        (@($sn.models).Count -eq 4) -and ($po.Count -eq 1) -and ($po[0].attempts -eq 4) -and ($ac -ccontains 'cx-team') -and ($ac -ccontains 'gm-home')
+    } { Get-Content -LiteralPath $snapf -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    Check 'providers: no key value in any file under the scratch platform, the kit home, the web state or the run''s output' {
+        -not (@(Get-ChildItem -Recurse -File -Force -Path @('.', $kh, (Join-Path $T 'pvweb')) -ErrorAction SilentlyContinue | Select-String -SimpleMatch 'SENTINEL' -List -ErrorAction SilentlyContinue).Count) -and
+        -not $r.Out.Contains('SENTINEL') -and -not (($a -join ' ').Contains('SENTINEL')) -and (IsClean)
+    } { @(Get-ChildItem -Recurse -File -Force -Path @('.', $kh) -ErrorAction SilentlyContinue | Select-String -SimpleMatch 'SENTINEL' -List -ErrorAction SilentlyContinue | ForEach-Object Path); git status --short }
+    $env:FAKE_ARGS = $null
   }
   'notify' {
     # 5e. kit 4.1 notifications in run_loop.ps1 (S015, FEATURES 7.4, 7.10; the twins of selftest.sh section notify): a

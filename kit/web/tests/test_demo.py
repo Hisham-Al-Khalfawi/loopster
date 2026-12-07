@@ -58,7 +58,7 @@ class DemoBuildTest(unittest.TestCase):
     def test_status_cli_prints_the_full_table(self):
         r = run(KIT / "status.py", "--loop", self.shop)
         self.assertEqual(r.returncode, 0, r.stderr)
-        for head in ("**Done**", "**Done by model · effort**", "**Done steps**", "**Remaining**", "Deferred steps"):
+        for head in ("**Done**", "**Done by provider · model · effort**", "**Done steps**", "**Remaining**", "Deferred steps"):
             self.assertIn(head, r.stdout)
 
     def test_logs_archive_queue_and_plan_warnings(self):

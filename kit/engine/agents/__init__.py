@@ -2,9 +2,10 @@
 `<kit home>/agents.conf` (parsed, never sourced; a repository cannot define an agent).
 
 agents.conf is INI-like: `[<name>]` sections of `key = value` lines, `#` comments. `type` is claude, codex,
-gemini or custom; `efforts` lists the effort words a rung of that agent may end in (`none` = no efforts).
-Built-in adapters: claude (S008), codex and gemini (S009); a section of type codex/gemini may set `command`
-(the binary and fixed leading arguments) and, for codex, `oss = ollama|lmstudio`. A section of type custom is a
+gemini, qwen or custom; `efforts` lists the effort words a rung of that agent may end in (`none` = no efforts).
+Built-in adapters: claude (S008), codex and gemini (S009), qwen (4.8 S006); a section of type codex/gemini/qwen may
+set `command` (the binary and fixed leading arguments), for codex `oss = ollama|lmstudio`, for qwen `provider`,
+`base_url` and `key_env` (Qwen Code's OpenAI-compatible mode, FEATURES § 20.5). A section of type custom is a
 command template (custom.py, S010)."""
 import os
 import re
@@ -18,10 +19,11 @@ import common  # noqa: E402
 
 BUILTIN_EFFORTS = {
     "claude": common.CLAUDE_EFFORTS,
-    "codex": ("low", "medium", "high", "xhigh", "max", "ultra"),
-    "gemini": (),
+    "codex": ("none", "low", "medium", "high", "xhigh", "max", "ultra"),
+    "gemini": common.EFFORT_SCALE,       # FEATURES § 21.2: through a per-attempt settings file
+    "qwen": common.EFFORT_SCALE,
 }
-TYPES = ("claude", "codex", "gemini", "custom")
+TYPES = ("claude", "codex", "gemini", "qwen", "custom")
 SECTION_RE = re.compile(r"^\[([a-z][a-z0-9_-]{0,31})\]\s*$")
 KEY_RE = re.compile(r"^([a-z_]+)\s*=\s*(.*?)\s*$")
 
@@ -104,8 +106,16 @@ def parse_rung(rung, conf=None):
 
 
 def get(name, conf=None):
-    """The adapter instance for agent NAME."""
+    """The adapter instance for agent NAME; an agents.conf `caps =` replaces its abilities (§ 21.4)."""
     conf = conf if conf is not None else load_conf()
+    a = _get(name, conf)
+    sec = conf.get(name) or {}
+    if "caps" in sec:
+        a.caps = tuple(w for w in sec["caps"].replace(",", " ").split() if w)
+    return a
+
+
+def _get(name, conf):
     sec = conf.get(name) or {}
     kind = sec.get("type", name if name in BUILTIN_EFFORTS else None)
     if kind == "claude":
@@ -116,11 +126,17 @@ def get(name, conf=None):
             import shlex
             a.default_bin = tuple(shlex.split(sec["command"]))
         return a
-    if kind in ("codex", "gemini"):
+    if kind in ("codex", "gemini", "qwen"):
         if kind == "codex":
             from agents import codex
             try:
                 a = codex.Codex(oss=sec.get("oss", ""))
+            except ValueError as e:
+                raise AgentError(f"agents.conf [{name}]: {e}")
+        elif kind == "qwen":
+            from agents import qwen
+            try:
+                a = qwen.Qwen(sec)
             except ValueError as e:
                 raise AgentError(f"agents.conf [{name}]: {e}")
         else:

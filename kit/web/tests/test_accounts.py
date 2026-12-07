@@ -94,7 +94,8 @@ class ParseTest(Base):
     def test_no_file_gives_the_current_default(self):
         r = accounts.read(self.tmp / "missing.conf", env=self.env)
         self.assertFalse(r["exists"])
-        self.assertEqual(r["accounts"], [{"label": "default", "config_dir": str(self.home / ".claude"),
+        self.assertEqual(r["accounts"], [{"label": "default", "agent": "claude", "provider": "claude",
+                                          "config_dir": str(self.home / ".claude"), "key_env": "",
                                           "note": "", "default": True}])
         env = dict(self.env, CLAUDE_CONFIG_DIR=str(self.home / ".claude-work"))
         r = accounts.read(self.tmp / "missing.conf", env=env)
@@ -253,6 +254,152 @@ class StatuslineTest(Base):
         legacy, per = self.run_sl(str(self.home / ".claude-play"))
         self.assertFalse(legacy.exists())
         self.assertEqual(self.files(per), [])
+
+
+SENTINEL = "sk-SENTINEL-4f1d9e-never-printed"
+
+
+class AgentAccountsTest(Base):
+    """FEATURES § 20.3: accounts of every agent — `agent =`, `key_env =` (a NAME), launch_env, the grouped list."""
+
+    def setUp(self):
+        super().setUp()
+        (self.kit / "agents.conf").write_text("[deepseek]\ntype = custom\ncommand = ds {prompt_file}\n")
+        (self.home / ".codex-team").mkdir()
+        (self.home / ".gem-b").mkdir()
+        old = os.environ.get("LOOP_KIT_HOME")
+        os.environ["LOOP_KIT_HOME"] = str(self.kit)      # agents.conf is read through the agents registry
+        self.addCleanup(lambda: os.environ.__setitem__("LOOP_KIT_HOME", old) if old is not None
+                        else os.environ.pop("LOOP_KIT_HOME", None))
+        self.write("[default]\nconfig_dir = ~/.claude\n[work]\nconfig_dir = ~/.claude-work\n"
+                   "[codex-team]\nagent = codex\nconfig_dir = ~/.codex-team\n"
+                   "[gem-key]\nagent = gemini\nkey_env = GEMINI_KEY_B\nnote = second key\n")
+
+    def test_agent_and_key_env_parse(self):
+        r = self.read()
+        self.assertEqual(r["errors"], [])
+        by = {a["label"]: a for a in r["accounts"]}
+        self.assertEqual(by["work"]["agent"], "claude")
+        self.assertEqual(by["codex-team"]["provider"], "openai")
+        self.assertEqual(by["gem-key"]["provider"], "google")
+        self.assertIsNone(by["gem-key"]["config_dir"])
+        self.assertEqual(by["gem-key"]["key_env"], "GEMINI_KEY_B")
+
+    def test_bad_agent_entries_refused(self):
+        self.write("[default]\nconfig_dir = ~/.claude\n"
+                   "[a1]\nagent = nosuch\nkey_env = X_KEY\n"          # 3: unknown agent
+                   "[a2]\nagent = gemini\nkey_env = lower_case\n"     # 6: not a NAME
+                   "[a3]\nagent = codex\n"                             # 8: neither dir nor key
+                   "[a4]\nagent = deepseek\nconfig_dir = ~/.gem-b\n"  # 10: custom: no folder variable
+                   "[a5]\nagent = deepseek\nkey_env = DS_KEY\n")      # 12: custom: no key variable
+        r = self.read()
+        self.assertEqual([a["label"] for a in r["accounts"]], ["default"])
+        text = "\n".join(r["errors"])
+        for want in ("line 4: agent 'nosuch'", "line 8: key_env must be a variable NAME", "line 9: an account of codex",
+                     "line 13: agent deepseek has no folder variable", "line 16: agent deepseek takes no API key"):
+            self.assertIn(want, text)
+
+    def test_launch_env_default_is_todays_environment(self):
+        for agent in ("claude", "codex", "gemini"):
+            self.assertEqual(accounts.launch_env(agent, "", env=self.env),
+                             {"account": "default", "env": {}, "env_from": {}})
+        self.assertEqual(accounts.launch_env("codex", "claude=work", env=self.env)["account"], "default")
+
+    def test_launch_env_folder_and_key_names_only(self):
+        accs = self.read()["accounts"]
+        r = accounts.launch_env("claude", "claude=work codex=codex-team", accs, env=self.env)
+        self.assertEqual(r, {"account": "work", "env": {"CLAUDE_CONFIG_DIR": str(self.home / ".claude-work")},
+                             "env_from": {}})
+        r = accounts.launch_env("codex", "claude=work codex=codex-team", accs, env=self.env)
+        self.assertEqual(r["env"], {"CODEX_HOME": str(self.home / ".codex-team")})
+        env = dict(self.env, GEMINI_KEY_B=SENTINEL)
+        r = accounts.launch_env("gemini", "gemini=gem-key", accs, env=env)
+        self.assertEqual(r, {"account": "gem-key", "env": {}, "env_from": {"GEMINI_API_KEY": "GEMINI_KEY_B"}})
+        self.assertNotIn(SENTINEL, json.dumps(r))
+
+    def test_launch_env_fails_closed(self):
+        accs = self.read()["accounts"]
+        with self.assertRaisesRegex(accounts.AccountsError, "account gone not in accounts.conf"):
+            accounts.launch_env("claude", "claude=gone", accs, env=self.env)
+        with self.assertRaisesRegex(accounts.AccountsError, "belongs to agent codex"):
+            accounts.launch_env("claude", "claude=codex-team", accs, env=self.env)
+        with self.assertRaisesRegex(accounts.AccountsError, "GEMINI_KEY_B is not set"):
+            accounts.launch_env("gemini", "gemini=gem-key", accs, env=self.env)
+        with self.assertRaises(accounts.AccountsError):
+            accounts.parse_choice("claude=work claude=play")
+        accounts.check_choice("claude=work codex=codex-team", accs)
+        with self.assertRaisesRegex(accounts.AccountsError, "belongs to agent claude"):
+            accounts.check_choice("codex=work", accs)
+
+    def test_sessions_stay_claude_only(self):
+        accs = self.read()["accounts"]
+        self.assertEqual([a["label"] for a in accounts.claude_accounts(accs)], ["default", "work"])
+        self.assertEqual(accounts.label_for(str(self.home / ".codex-team"), accs), None)
+
+    def cli(self, *args, env=None):
+        e = dict(env or self.env)
+        return subprocess.run([sys.executable, "-B", str(KIT / "engine" / "accounts.py")] + list(args),
+                              capture_output=True, text=True, env=e, stdin=subprocess.DEVNULL)
+
+    def test_list_groups_by_provider_and_never_prints_a_key(self):
+        env = dict(self.env, GEMINI_KEY_B=SENTINEL)
+        r = self.cli("list", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = r.stdout
+        self.assertNotIn(SENTINEL, out + r.stderr)
+        self.assertLess(out.index("Anthropic"), out.index("OpenAI"))
+        self.assertLess(out.index("OpenAI"), out.index("Google"))
+        self.assertIn("gem-key  [gemini]  key in $GEMINI_KEY_B", out)
+        self.assertIn("plan usage: n/a", out)
+        self.assertIn("set up", out)
+        j = json.loads(self.cli("list", "--json", env=env).stdout)
+        gk = [a for a in j["accounts"] if a["label"] == "gem-key"][0]
+        self.assertEqual((gk["provider"], gk["agent"], gk["key_env"], gk["plan_usage"], gk["set_up"]),
+                         ("google", "gemini", "GEMINI_KEY_B", None, True))
+
+    def test_launch_env_cli(self):
+        env = dict(self.env, GEMINI_KEY_B=SENTINEL)
+        r = self.cli("launch-env", "--agent", "gemini", "--choice", "gemini=gem-key", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["account=gem-key", "env_from GEMINI_API_KEY GEMINI_KEY_B"])
+        r = self.cli("launch-env", "--agent", "claude", "--choice", "claude=gone", env=env)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout.strip(), "error=account gone not in accounts.conf")
+
+    def test_add_with_agent_and_key_env(self):
+        r = self.cli("add", "ds2", "--agent", "gemini", "--key-env", "GEMINI_KEY_C", "--note", "third")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("[ds2]\nagent = gemini\nkey_env = GEMINI_KEY_C\nnote = third\n", self.conf.read_text())
+        r = self.cli("add", "ds3", "--agent", "gemini", "--key-env", "sk-live-1234")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("variable NAME", r.stderr)
+        r = self.cli("add", "ds4", "--agent", "gemini")
+        self.assertNotEqual(r.returncode, 0)
+
+
+class LoopAccountsSettingTest(Base):
+    """FEATURES § 20.3: LOOP_ACCOUNTS in the controls catalogue; `set` refuses unknown labels and other agents'."""
+
+    def test_syntax_and_existence(self):
+        import controls
+        self.assertEqual(controls.validate_value("LOOP_ACCOUNTS", ""), "")
+        self.assertEqual(controls.validate_value("LOOP_ACCOUNTS", " claude=work  codex=team "), "claude=work codex=team")
+        for bad in ("work", "claude=Work", "claude=a claude=b", "Claude=work"):
+            with self.assertRaises(controls.ControlError):
+                controls.validate_value("LOOP_ACCOUNTS", bad)
+        (self.home / ".codex-team").mkdir()
+        self.write("[work]\nconfig_dir = %s\n[codex-team]\nagent = codex\nconfig_dir = %s\n"
+                   % (self.home / ".claude-work", self.home / ".codex-team"))
+        old = os.environ.get("LOOP_KIT_HOME")
+        os.environ["LOOP_KIT_HOME"] = str(self.kit)
+        self.addCleanup(lambda: os.environ.__setitem__("LOOP_KIT_HOME", old) if old is not None
+                        else os.environ.pop("LOOP_KIT_HOME", None))
+        controls._check_accounts_exist("claude=work codex=codex-team")
+        with self.assertRaisesRegex(controls.ControlError, "no account 'gone'"):
+            controls._check_accounts_exist("claude=gone")
+        with self.assertRaisesRegex(controls.ControlError, "belongs to agent codex"):
+            controls._check_accounts_exist("claude=codex-team")
+        self.assertEqual(controls.CATALOGUE["LOOP_ACCOUNTS"]["default"], "")
 
 
 if __name__ == "__main__":

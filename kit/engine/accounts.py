@@ -17,9 +17,13 @@ the `[default]` entry, else `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
 API: read(path, env) -> {accounts, errors, exists}; load(); env_for(label); label_for(config_dir);
 plan_usage(label). CLI (also `loop-kit accounts`):
   accounts.py list [--json]
-  accounts.py add <label> <config dir> [--note <text>]
+  accounts.py add <label> [<config dir>] [--agent <a>] [--key-env <NAME>] [--note <text>]
   accounts.py remove <label>
   accounts.py test [<label>]
+  accounts.py launch-env --agent <a> --choice "<LOOP_ACCOUNTS>"   (runners, FEATURES § 20.3)
+
+Every agent (§ 20.3): `agent =` (default claude) and `key_env =` (the NAME of the variable holding the account's
+API key; the value is never read, stored or printed here). config_dir goes into the adapter's `config_env`.
 """
 import argparse
 import json
@@ -37,7 +41,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))  # kit folder: loop_config, loop_os
 
 LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}\Z")
-KEYS = ("config_dir", "note")
+KEYS = ("agent", "config_dir", "key_env", "note")
+AGENT_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")
+KEY_ENV_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}\Z")   # the NAME of a variable; its value is never read here
+CLAUDE = "claude"
 MAX_ACCOUNTS = 10            # besides default
 NOTE_MAX = 80
 DEFAULT = "default"
@@ -46,7 +53,7 @@ HOOK_PATH = "/api/hooks/event"
 # the 3.7 controls FORBIDDEN characters; a backslash is a path separator on Windows
 FORBIDDEN = re.compile(r'[\n\r\x00"`$]' if os.name == "nt" else r'[\n\r\x00"`$\\]')
 HEADER = ("# Loopster accounts (FEATURES § 12.1): label -> CLAUDE_CONFIG_DIR. Parsed, never sourced.\n"
-          "# Edit with `loop-kit accounts add|remove`, or by hand (keys: config_dir, note).\n")
+          "# Edit with `loop-kit accounts add|remove`, or by hand (keys: agent, config_dir, key_env, note).\n")
 
 
 class AccountsError(Exception):
@@ -140,10 +147,30 @@ def _sections(text):
     return out
 
 
-def parse(text, env=None):
-    """(accounts, errors) from accounts.conf TEXT. accounts: default first, then the file's order."""
+def agent_facts(agent, agent_conf=None):
+    """{config_env, key_vars, provider} of AGENT (FEATURES § 20.3) from its adapter; None for an agent that is
+    neither built in nor in agents.conf. Reads agents.conf (names only), never a key or a login."""
+    if agent == CLAUDE and not agent_conf:
+        return {"config_env": "CLAUDE_CONFIG_DIR", "key_vars": ["ANTHROPIC_API_KEY"], "provider": "claude"}
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import agents
+    import attempts
+    try:
+        conf = agents.load_conf() if agent_conf is None else agent_conf
+        ad = agents.get(agent, conf)
+    except Exception:
+        return None
+    return {"config_env": ad.config_env, "key_vars": list(ad.key_vars),
+            "provider": attempts.provider_of(agent, conf), "key_env": getattr(ad, "key_env", "") or "",
+            "placeholder_key": getattr(ad, "placeholder_key", "") or ""}
+
+
+def parse(text, env=None, agent_conf=None):
+    """(accounts, errors) from accounts.conf TEXT. accounts: default first, then the file's order. Each account:
+    label, agent, provider, config_dir (None when it has none), key_env (a NAME or ""), note, default."""
     errors, listed, default = [], [], None
-    seen = set()
+    seen, facts = set(), {}
     for label, n, keys, errs in _sections(text):
         if label is None:
             errors += errs
@@ -160,36 +187,68 @@ def parse(text, env=None):
         if errs:
             errors += errs
             continue
+        agent, aline = keys.get("agent", (CLAUDE, n))
         value, vline = keys.get("config_dir", ("", n))
+        key_env, kline = keys.get("key_env", ("", n))
         note = keys.get("note", ("", n))[0]
         try:
-            if "config_dir" not in keys:
+            if not AGENT_RE.match(agent):
+                vline = aline
+                raise AccountsError("bad agent %r" % agent)
+            if label == DEFAULT and agent != CLAUDE:
+                vline = aline
+                raise AccountsError("[default] is Claude's default account (agent = claude)")
+            if agent not in facts:
+                facts[agent] = agent_facts(agent, agent_conf)
+            fa = facts[agent]
+            if fa is None:
+                vline = aline
+                raise AccountsError("agent %r is not built in or defined in agents.conf" % agent)
+            if key_env:
+                if not KEY_ENV_RE.match(key_env):
+                    vline = kline
+                    raise AccountsError("key_env must be a variable NAME like DEEPSEEK_API_KEY_2 (A-Z, 0-9, _)")
+                if not fa["key_vars"]:
+                    vline = kline
+                    raise AccountsError("agent %s takes no API key variable (no key_env)" % agent)
+            if "config_dir" in keys:
+                if not fa["config_env"]:
+                    raise AccountsError("agent %s has no folder variable: use key_env only" % agent)
+                cdir = check_dir(value, env)
+            elif agent == CLAUDE:
                 raise AccountsError("no config_dir = line")
-            cdir = check_dir(value, env)
+            elif not key_env:
+                raise AccountsError("an account of %s needs config_dir or key_env" % agent)
+            else:
+                cdir = None
             if len(note) > NOTE_MAX or any(ord(c) < 32 for c in note):
                 vline = keys["note"][1]
                 raise AccountsError("note: at most %d characters, no control characters" % NOTE_MAX)
         except AccountsError as e:
             errors.append("accounts.conf line %d: %s" % (vline, e))
             continue
-        acc = {"label": label, "config_dir": cdir, "note": note, "default": label == DEFAULT, "line": vline}
+        acc = {"label": label, "agent": agent, "provider": fa["provider"], "config_dir": cdir, "key_env": key_env,
+               "note": note, "default": label == DEFAULT, "line": vline}
         if label == DEFAULT:
             default = acc
         else:
             listed.append(acc)
     if default is None:
-        default = {"label": DEFAULT, "config_dir": default_dir(env), "note": "", "default": True, "line": 0}
-    accounts, dirs = [default], {_real(default["config_dir"]): DEFAULT}
+        default = {"label": DEFAULT, "agent": CLAUDE, "provider": "claude", "config_dir": default_dir(env),
+                   "key_env": "", "note": "", "default": True, "line": 0}
+    accounts, dirs, per_agent = [default], {_real(default["config_dir"]): DEFAULT}, {}
     for acc in listed:
         where = "accounts.conf line %d" % acc["line"]
-        r = _real(acc["config_dir"])
-        if r in dirs:
+        r = _real(acc["config_dir"]) if acc["config_dir"] else None
+        if r is not None and r in dirs:
             errors.append("%s: [%s] uses the same directory as [%s]" % (where, acc["label"], dirs[r]))
             continue
-        if len(accounts) > MAX_ACCOUNTS:
-            errors.append("%s: at most %d accounts besides default" % (where, MAX_ACCOUNTS))
+        if per_agent.get(acc["agent"], 0) >= MAX_ACCOUNTS:
+            errors.append("%s: at most %d accounts of %s besides its default" % (where, MAX_ACCOUNTS, acc["agent"]))
             continue
-        dirs[r] = acc["label"]
+        per_agent[acc["agent"]] = per_agent.get(acc["agent"], 0) + 1
+        if r is not None:
+            dirs[r] = acc["label"]
         accounts.append(acc)
     for acc in accounts:
         acc.pop("line", None)
@@ -260,6 +319,98 @@ def env_for(label, accounts=None, env=None):
     return env
 
 
+def claude_accounts(accounts):
+    """The Claude accounts of ACCOUNTS (sessions, hooks and plan usage stay Claude-only, § 12)."""
+    return [a for a in accounts if a.get("agent", CLAUDE) == CLAUDE]
+
+
+def parse_choice(value):
+    """LOOP_ACCOUNTS (`<agent>=<label> …`) -> {agent: label}; AccountsError on bad syntax or a repeated agent."""
+    out = {}
+    for item in (value or "").split():
+        agent, sep, label = item.partition("=")
+        if not sep or not AGENT_RE.match(agent) or not LABEL_RE.match(label):
+            raise AccountsError("%r: <agent>=<label> expected, e.g. claude=work codex=codex-team" % item)
+        if agent in out:
+            raise AccountsError("agent %s named twice" % agent)
+        out[agent] = label
+    return out
+
+
+def check_choice(value, accounts=None):
+    """controls.py set: every label of LOOP_ACCOUNTS exists and belongs to the agent it is named for."""
+    accounts = load() if accounts is None else accounts
+    for agent, label in parse_choice(value).items():
+        acc = find(label, accounts)
+        if acc.get("agent", CLAUDE) != agent:
+            raise AccountsError("account %s belongs to agent %s, not %s" % (label, acc.get("agent", CLAUDE), agent))
+
+
+def launch_env(agent, choice="", accounts=None, env=None, agent_conf=None):
+    """What an attempt of AGENT needs from its account (FEATURES § 20.3): {account, env, env_from}.
+    CHOICE is LOOP_ACCOUNTS. No account named for AGENT: the agent's default, i.e. today's environment unchanged
+    ({account: default, env: {}, env_from: {}}). env = {config variable: folder}; env_from = {the agent's key
+    variable: the account's key_env NAME}: the runner copies the value in the child's environment, so a key
+    never passes through this function, a file, argv or JSON. An agents.conf section with its own `key_env`
+    (type qwen, § 20.5) gives that name for every account of it; an account's key_env wins. AccountsError (fail
+    closed) when the label is not in accounts.conf, belongs to another agent, or is not set up, or when the
+    section's key variable is not set."""
+    label = parse_choice(choice).get(agent)
+    if not label or label == DEFAULT:
+        out = {"account": DEFAULT, "env": {}, "env_from": {}}
+        if agent != CLAUDE or agent_conf:
+            _section_key(agent, agent_conf, out, env)
+        return out
+    accounts = load(env=env) if accounts is None else accounts
+    try:
+        acc = find(label, accounts)
+    except AccountsError:
+        raise AccountsError("account %s not in accounts.conf" % label)
+    if acc.get("agent", CLAUDE) != agent:
+        raise AccountsError("account %s belongs to agent %s, not %s" % (label, acc.get("agent", CLAUDE), agent))
+    fa = agent_facts(agent, agent_conf) or {"config_env": "", "key_vars": []}
+    out = {"account": label, "env": {}, "env_from": {}}
+    if not acc.get("key_env"):
+        _section_key(agent, agent_conf, out, env, fa)
+    if acc["config_dir"]:
+        if not fa["config_env"]:
+            raise AccountsError("agent %s has no folder variable for account %s" % (agent, label))
+        out["env"][fa["config_env"]] = acc["config_dir"]
+    if acc.get("key_env"):
+        e = os.environ if env is None else env
+        if not e.get(acc["key_env"]):          # only "is it set": the value is not kept or returned
+            raise AccountsError("account %s: variable %s is not set" % (label, acc["key_env"]))
+        for dst in fa["key_vars"]:
+            out["env_from"][dst] = acc["key_env"]
+    return out
+
+
+def _section_key(agent, agent_conf, out, env=None, fa=None):
+    """The agents.conf section's own key_env (§ 20.5) into OUT's env_from: names only; AccountsError when the
+    variable is not set or empty (the value is only tested, never kept). A local server's section without one:
+    its placeholder key (not a secret) into OUT's env, which both runners apply before env_from."""
+    fa = fa if fa is not None else agent_facts(agent, agent_conf)
+    name = (fa or {}).get("key_env") or ""
+    if not name:
+        if (fa or {}).get("placeholder_key"):
+            for dst in fa["key_vars"]:
+                out["env"][dst] = fa["placeholder_key"]
+        return
+    e = os.environ if env is None else env
+    if not e.get(name):
+        raise AccountsError("agent %s: variable %s is not set" % (agent, name))
+    for dst in fa["key_vars"]:
+        out["env_from"][dst] = name
+
+
+def set_up(acc, env=None):
+    """True when the account's folder exists or its key variable is set and non-empty (§ 20.3); nothing else."""
+    e = os.environ if env is None else env
+    if acc.get("config_dir") and os.path.isdir(acc["config_dir"]):
+        return True
+    return bool(acc.get("key_env") and e.get(acc["key_env"]))
+
+
 def label_for(config_dir, accounts=None):
     """The label whose directory resolves to CONFIG_DIR; default when unset; None for an unlisted one."""
     accounts = load() if accounts is None else accounts
@@ -267,7 +418,7 @@ def label_for(config_dir, accounts=None):
         return DEFAULT
     r = _real(expand(config_dir))
     for a in accounts:
-        if _real(a["config_dir"]) == r:
+        if a.get("agent", CLAUDE) == CLAUDE and a["config_dir"] and _real(a["config_dir"]) == r:
             return a["label"]
     return None
 
@@ -410,13 +561,20 @@ def usage_text(pu):
     return "plan usage: %s · %s%s" % (" · ".join(parts), _age(age), " (old)" if age and age > STALE else "")
 
 
+def row_of(a, kit, env=None):
+    """One account as the list, `--json` and `/api/accounts` show it: names only, never a key or a login.
+    plan_usage is Claude-only (§ 12.4, § 20.3): None for other agents (shown as "n/a")."""
+    claude = a.get("agent", CLAUDE) == CLAUDE
+    return {"label": a["label"], "agent": a.get("agent", CLAUDE), "provider": a.get("provider", "claude"),
+            "provider_name": _provider_title(a.get("provider", "claude")),
+            "config_dir": tilde(a["config_dir"]) if a["config_dir"] else None, "key_env": a.get("key_env", ""),
+            "note": a["note"], "default": a["default"], "set_up": set_up(a, env),
+            "plan_usage": plan_usage(a["label"], kit) if claude else None, "plan_usage_supported": claude}
+
+
 def _rows(kit):
     r = read()
-    rows = []
-    for a in r["accounts"]:
-        rows.append({"label": a["label"], "config_dir": tilde(a["config_dir"]), "note": a["note"],
-                     "default": a["default"], "plan_usage": plan_usage(a["label"], kit)})
-    return rows, r["errors"]
+    return [row_of(a, kit) for a in r["accounts"]], r["errors"]
 
 
 def cmd_list(args):
@@ -425,13 +583,33 @@ def cmd_list(args):
     if args.json:
         print(json.dumps({"accounts": rows, "errors": errors}, indent=1))
         return 0
+    order = []
     for row in rows:
-        head = "%s%s  %s" % (row["label"], " (default)" if row["default"] else "", row["config_dir"])
-        print(head + ("  — " + row["note"] if row["note"] else ""))
-        print("  " + usage_text(row["plan_usage"]))
+        if row["provider"] not in order:
+            order.append(row["provider"])
+    for prov in order:
+        print("%s:" % _provider_title(prov))
+        for row in (r for r in rows if r["provider"] == prov):
+            where = " · ".join(x for x in (row["config_dir"] or "", "key in $" + row["key_env"] if row["key_env"]
+                                           else "") if x)
+            head = "  %s%s  [%s]  %s" % (row["label"], " (default)" if row["default"] else "", row["agent"], where)
+            print(head + ("  — " + row["note"] if row["note"] else ""))
+            print("    %s · %s" % ("set up" if row["set_up"] else "not set up",
+                                   usage_text(row["plan_usage"]) if row["plan_usage_supported"]
+                                   else "plan usage: n/a"))
     for e in errors:
         print("error: " + e, file=sys.stderr)
     return 0
+
+
+def _provider_title(pid):
+    try:
+        if str(HERE) not in sys.path:
+            sys.path.insert(0, str(HERE))
+        import attempts
+        return attempts.provider_name(pid)
+    except Exception:  # noqa: BLE001 — no attempts module: the id
+        return pid
 
 
 def cmd_add(args):
@@ -441,7 +619,15 @@ def cmd_add(args):
     r = read(path)
     if any(a["label"] == args.label for a in r["accounts"]):
         raise AccountsError("account %r already exists (remove it first)" % args.label)
-    cdir = check_dir(args.config_dir)
+    agent = args.agent or CLAUDE
+    key_env = args.key_env or ""
+    if not AGENT_RE.match(agent):
+        raise AccountsError("bad agent %r" % agent)
+    if key_env and not KEY_ENV_RE.match(key_env):
+        raise AccountsError("--key-env takes a variable NAME like DEEPSEEK_API_KEY_2 (A-Z, 0-9, _), never a key")
+    if not args.config_dir and not key_env:
+        raise AccountsError("give a config dir, --key-env <NAME>, or both")
+    cdir = check_dir(args.config_dir) if args.config_dir else None
     note = args.note or ""
     if "\n" in note or "\r" in note or "#" in note:
         raise AccountsError("note: one line, without #")
@@ -450,13 +636,18 @@ def cmd_add(args):
     if not text.endswith("\n"):
         text += "\n"
     start = text.count("\n") + 2
-    text += "\n[%s]\nconfig_dir = %s\n" % (args.label, tilde(cdir)) + ("note = %s\n" % note if note else "")
+    text += "\n[%s]\n" % args.label + ("agent = %s\n" % agent if agent != CLAUDE else "")
+    text += ("config_dir = %s\n" % tilde(cdir) if cdir else "") + ("key_env = %s\n" % key_env if key_env else "")
+    text += "note = %s\n" % note if note else ""
     accs, errs = parse(text)
     if not any(a["label"] == args.label for a in accs):
         mine = [e for e in errs if int(re.search(r"line (\d+)", e).group(1)) >= start] or errs
         raise AccountsError(mine[0] if mine else "the entry was not accepted")
     write_conf(path, text)
-    print("added account %s: %s" % (args.label, tilde(cdir)))
+    print("added account %s (%s): %s" % (args.label, agent, " · ".join(
+        x for x in (tilde(cdir) if cdir else "", "key in $" + key_env if key_env else "") if x)))
+    if agent != CLAUDE:
+        return 0
     sl, _ = settings_facts(cdir)
     if sl:
         print("Its settings.json already runs this kit's status line.")
@@ -504,7 +695,8 @@ def _child(argv, env):
 
 def cmd_test(args):
     r = read()
-    accs = [find(args.label, r["accounts"])] if args.label else r["accounts"]
+    claude = claude_accounts(r["accounts"])      # `test` runs claude: Claude accounts only
+    accs = [find(args.label, claude)] if args.label else claude
     kit = kit_home()
     bad = 0
     for a in accs:
@@ -539,25 +731,51 @@ def cmd_test(args):
     return 1 if bad else 0
 
 
+def cmd_launch_env(args):
+    """Runner helper: the attempt's account. Text: `account=<label>`, then `env <K> <V>` and `env_from <DST> <SRC>`
+    lines (names, folders; never a key value). Exit 1 + `error=<reason>` (fail closed: an environment fault)."""
+    try:
+        r = launch_env(args.agent, args.choice)
+    except AccountsError as e:
+        print("error=%s" % str(e).replace("\n", " "))
+        return 1
+    if args.json:
+        print(json.dumps(r))
+        return 0
+    print("account=%s" % r["account"])
+    for k, v in r["env"].items():
+        print("env %s %s" % (k, v))
+    for k, v in r["env_from"].items():
+        print("env_from %s %s" % (k, v))
+    return 0
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="loop-kit accounts", description="Claude accounts (CLAUDE_CONFIG_DIR) the "
+    ap = argparse.ArgumentParser(prog="loop-kit accounts", description="Accounts of every agent (FEATURES § 20.3) the "
                                  "kit shows: list, add, remove, test. File: <kit home>/accounts.conf.")
-    sub = ap.add_subparsers(dest="cmd", metavar="list|add|remove|test")
+    sub = ap.add_subparsers(dest="cmd", metavar="list|add|remove|test|launch-env")
     p = sub.add_parser("list", help="the accounts and their plan usage")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("add", help="add an account (prints the statusLine entry for its settings.json)")
     p.add_argument("label")
-    p.add_argument("config_dir")
+    p.add_argument("config_dir", nargs="?", default="")
     p.add_argument("--note", default="")
+    p.add_argument("--agent", default=CLAUDE, help="the agent this account is for (default claude)")
+    p.add_argument("--key-env", default="", help="the NAME of the variable that holds this account's API key")
     p = sub.add_parser("remove", help="remove an account entry (never its directory)")
     p.add_argument("label")
     p = sub.add_parser("test", help="run claude --version and claude agents --json for each account")
     p.add_argument("label", nargs="?")
+    p = sub.add_parser("launch-env", help="(runners) the account of one attempt of AGENT under LOOP_ACCOUNTS")
+    p.add_argument("--agent", required=True)
+    p.add_argument("--choice", default="", help="the LOOP_ACCOUNTS value")
+    p.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     if not args.cmd:
         args = ap.parse_args(["list"] + list(argv or sys.argv[1:]))
     try:
-        return {"list": cmd_list, "add": cmd_add, "remove": cmd_remove, "test": cmd_test}[args.cmd](args)
+        return {"list": cmd_list, "add": cmd_add, "remove": cmd_remove, "test": cmd_test,
+                "launch-env": cmd_launch_env}[args.cmd](args)
     except AccountsError as e:
         print("accounts: " + str(e), file=sys.stderr)
         return 1

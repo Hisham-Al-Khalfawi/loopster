@@ -42,8 +42,8 @@ fi
 
 mkdir -p "$loop"
 files=(lib.sh run_loop.sh start.sh watchdog.sh autostart.sh new_program.sh detach.sh waitpid.sh turn_budget.sh loop_guard.sh loop_metrics.py loop_os.py lean_settings.py status.py dashboard.py controls.py loop_config.py upgrade_helper.sh PROMPT.md PROGRESS.template.md
-       TASKS.template.md models.conf.template engine/__init__.py engine/common.py engine/sandbox.py engine/verify.py engine/plan_lint.py engine/needs.py engine/signin.py engine/testlevel.py engine/fulltest.py engine/pitfalls.py engine/guard.py engine/plan_review.py engine/schedule.py engine/deps.py engine/gates.py engine/connectivity.py engine/blocked.py engine/parking.py engine/problems.py engine/worktrees.py engine/fallback.py engine/notify.py engine/scheduled.py engine/brief.py engine/knowledge.py engine/readwork.py engine/activity.py engine/warns.py engine/step_report.py
-       engine/agents/__init__.py engine/agents/base.py engine/agents/claude.py engine/agents/cli.py engine/agents/codex.py engine/agents/gemini.py engine/agents/custom.py VERIFY_PROMPT.md)
+       TASKS.template.md models.conf.template engine/__init__.py engine/common.py engine/sandbox.py engine/verify.py engine/plan_lint.py engine/needs.py engine/signin.py engine/testlevel.py engine/fulltest.py engine/pitfalls.py engine/guard.py engine/plan_review.py engine/schedule.py engine/deps.py engine/gates.py engine/connectivity.py engine/blocked.py engine/parking.py engine/problems.py engine/worktrees.py engine/fallback.py engine/notify.py engine/scheduled.py engine/brief.py engine/knowledge.py engine/readwork.py engine/attempts.py engine/accounts.py engine/people.py engine/overview.py engine/prices.py engine/activity.py engine/warns.py engine/step_report.py engine/tiers.py tiers.conf.template
+       engine/agents/__init__.py engine/agents/base.py engine/agents/claude.py engine/agents/cli.py engine/agents/codex.py engine/agents/gemini.py engine/agents/qwen.py engine/agents/custom.py VERIFY_PROMPT.md)
 execs=(run_loop.sh start.sh watchdog.sh autostart.sh new_program.sh detach.sh waitpid.sh turn_budget.sh loop_guard.sh loop_metrics.py loop_os.py lean_settings.py status.py dashboard.py controls.py loop_config.py upgrade_helper.sh)
 # Installed kit version (kit 3.7): the version gate of the controls reads it. The installed kit holds
 # VERSION next to this script; the source tree holds it one level up.
@@ -79,6 +79,12 @@ if [ ! -f "$loop/models.conf" ]; then
   echo "created loop/models.conf (model ladder; default rung opus-medium)"
 fi
 paths+=("loop/models.conf")
+# Per-platform tier map (kit 4.8, FEATURES § 21.3): created once, never overwritten (the platform may add vendors).
+if [ ! -f "$loop/tiers.conf" ]; then
+  cp "$KIT/tiers.conf.template" "$loop/tiers.conf"
+  echo "created loop/tiers.conf (tier map; Claude only)"
+fi
+paths+=("loop/tiers.conf")
 command -v python3 >/dev/null 2>&1 || echo "note: python3 not found — the loop runs, but without metrics or loop/status.py" >&2
 
 if [ ! -f "$loop/RULES.md" ]; then

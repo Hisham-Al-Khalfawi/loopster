@@ -417,6 +417,9 @@
       if (H.view) renderDetail(); // the host's level may have changed (or arrived after the drill-down opened)
     }).catch(function (e) {
       if (SW) { if (e && e.http) SW.alive(); else SW.lose(); } // an HTTP error is an answer: the notice says it
+      if (onOverview() && e && e.http === 404 && /not a hub/.test(e.message)) { // 4.8 S009: no remote servers here
+        H.notHub = true; hubParts(false); setConn(true, "live"); if (SW) SW.snapshot(); return; // overview.js shows the rest
+      }
       setConn(false, "connection lost");
       if (e && e.name === "AbortError") return; // the banner says it
       notice(/not a hub/.test(e.message) ? "This server is not a hub. Start it with `loop-kit hub start`." : e.message);
@@ -426,6 +429,11 @@
       win.clearTimeout(H.timer);
       H.timer = win.setTimeout(loadHosts, HOSTS_EVERY);
     });
+  }
+  // The hub parts live on the Overview page (4.8 S009, FEATURES § 19.1); a server without --hub hides them.
+  function onOverview() { return !!$("ov-root"); }
+  function hubParts(on) {
+    ["hub-ro", "hub-chart", "hub-hosts"].forEach(function (id) { var n = $(id); if (n) n.hidden = !on; });
   }
   function renderOverview() {
     var hosts = (H.data && H.data.hosts) || [];
@@ -1318,7 +1326,7 @@
     if (!v) return;
     var h = hostOf(v.h), d = H.plat;
     var nav = el("div", "panel-head");
-    var back = el("button", "chip hub-back", "← All hosts"); back.type = "button";
+    var back = el("button", "chip hub-back", onOverview() ? "← Overview" : "← All hosts"); back.type = "button";
     back.addEventListener("click", function () { win.location.hash = ""; });
     nav.appendChild(back);
     var snap = d && d.snapshot, title = hostName(h) + " › " + ((snap && snap.program) ? v.p + " — " + str(snap.program) : v.p);
@@ -1489,7 +1497,8 @@
     loadWarnings(); win.setInterval(function () { if (doc.visibilityState !== "hidden") loadWarnings(); }, 60000); // § 6k.2
     win.setInterval(tickUpdated, 1000);
     // the logo (§ 6c.2 A): no selected project, every monitored project of this machine; remote hosts do not count
-    if (win.LoopBrand && win.LoopBrand.watchLogo) win.LoopBrand.watchLogo(get);
+    // the Overview (4.8 S009, § 19.1) keeps the brand colours: overview.js paints it, never a state
+    if (!onOverview() && win.LoopBrand && win.LoopBrand.watchLogo) win.LoopBrand.watchLogo(get);
   }
   if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", start); else start();
   return api;

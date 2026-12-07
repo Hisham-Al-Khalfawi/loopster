@@ -314,7 +314,7 @@ def collect(account=None, all_=False, roots=None, env=None, now=None, accounts_p
     errors = []
     try:
         r = accounts.read(accounts_path, env)
-        accs, errors = r["accounts"], list(r["errors"])
+        accs, errors = accounts.claude_accounts(r["accounts"]), list(r["errors"])   # § 20.3: Claude-only
     except accounts.AccountsError as e:
         accs, _ = accounts.parse("", env)
         errors = [str(e)]

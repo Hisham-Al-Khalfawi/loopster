@@ -326,6 +326,38 @@
       }
     },
 
+    // ---------- Providers, Models and People (4.8 S013, FEATURES § 19.3) ----------
+    "det-providers": {
+      caption: "Tokens and cost of this project's attempts over time, stacked by AI provider, and each provider's attempts by outcome.",
+      howToRead: [
+        "The first two charts have one bar per hour (ranges up to 2 days) or per day; each colour is one provider.",
+        "The third chart has one bar per provider: attempts that finished, that failed, and that did not count (a usage-limit wait, an owner kill, a fault).",
+        "Cost is the list-price equivalent: what the tokens cost at the provider's public prices; a subscription is not billed this way."
+      ],
+      uses: ["tokens"],
+      rightNow: function (view, data) { return pgPanel(view, data, "provider"); }
+    },
+    "det-models": {
+      caption: "Tokens and cost of this project's attempts over time, stacked by provider · model · effort, and each one's attempts by outcome.",
+      howToRead: [
+        "One colour per provider · model · effort; at most 8, the rest are summed as Other.",
+        "The outcome bars show how often each model finished its attempts: a long failed part means retries.",
+        "Cost is the list-price equivalent at the provider's public prices."
+      ],
+      uses: ["tokens"],
+      rightNow: function (view, data) { return pgPanel(view, data, "model"); }
+    },
+    "det-people": {
+      caption: "Tokens and cost of this project's attempts over time, stacked by the person who queued the program, and each person's attempts by outcome.",
+      howToRead: [
+        "A person is the computer user who queued or started a program, or a web token by its label.",
+        "A program's steps count for the person who queued it.",
+        "Cost is the list-price equivalent at the provider's public prices."
+      ],
+      uses: ["tokens"],
+      rightNow: function (view, data) { return pgPanel(view, data, "person"); }
+    },
+
     // ---------- Models (4.4 S004) ----------
     "det-rungs": {
       caption: "Time, tokens and cost-equivalent spent by each model · effort (rung), over all its attempts.",
@@ -531,8 +563,103 @@
           DAYS[new Date(+bd * 1000).getUTCDay()] + " " + new Date(+bd * 1000).getUTCDate() + " (" + days[bd] + ")" +
           (quiet ? "; " + plural(quiet, "hour") + " of the day with no step done" : "") + ".";
       }
+    },
+
+    // ---------- Overview page graphs (4.8 S011, FEATURES § 19.1 item 5) ----------
+    // data for tokens/cost/steps: {unit: hour|day, tz, by, buckets, series: [{name, values, total}]} (overview.js stackData)
+    "ovw-tokens": {
+      caption: "Tokens of the attempts in the range, per hour or per day, stacked by the breakdown you pick.",
+      howToRead: [
+        "One bar per hour (ranges up to 2 days) or per day, in the display time zone; up: tokens.",
+        "Each colour is one project, provider, model, account or person (the Breakdown picker); at most 8, the rest are summed as Other.",
+        "A label keeps its colour in the tokens, cost and steps charts. Click a legend entry to hide it."
+      ],
+      rightNow: function (view, data) { return ovStack(view, data, "tokens"); }
+    },
+    "ovw-cost": {
+      caption: "What the attempts in the range cost at the providers' prices, per hour or per day, stacked by the breakdown.",
+      howToRead: [
+        "One bar per hour or per day; up: cost in US dollars of the priced attempts.",
+        "Attempts without a price (an unknown model) are left out; the tables show how many were priced.",
+        "On a subscription plan this is a cost-equivalent: nothing is billed per token."
+      ],
+      rightNow: function (view, data) { return ovStack(view, data, "cost"); }
+    },
+    "ovw-steps": {
+      caption: "Steps finished in the range, per hour or per day, stacked by the breakdown.",
+      howToRead: [
+        "One bar per hour or per day; up: steps whose finishing attempt ended in that hour or day.",
+        "A step counts once, for the project, provider, model, account or person of the attempt that finished it.",
+        "Empty days are waits, stops or nights; compare with the tokens chart to see heavy steps."
+      ],
+      rightNow: function (view, data) { return ovStack(view, data, "steps"); }
+    },
+    "ovw-pace": {
+      caption: "Pace per project: expected time ÷ actual time of the steps finished in each hour or day.",
+      howToRead: [
+        "One line per project; across: time, up: pace. 1.00× means as expected, above is faster, below is slower.",
+        "A point appears only where the project finished timed steps; gaps are hours or days without one.",
+        "Several low points in a row mean the steps are larger than their estimates."
+      ],
+      rightNow: function (view, data) {
+        var lines = ((data && data.lines) || []).filter(function (l) { return l && (l.points || []).some(function (p) { return p && num(p[1]); }); });
+        if (!lines.length) return "No project finished a timed step in the range.";
+        var parts = lines.slice(0, 4).map(function (l) {
+          var pts = l.points.filter(function (p) { return p && num(p[1]); }), last = pts[pts.length - 1];
+          return l.name + " " + ratio(last[1]) + " (" + paceWord(last[1]) + ")";
+        });
+        return "Latest pace: " + parts.join("; ") + (lines.length > 4 ? "; and " + plural(lines.length - 4, "more project") : "") + ".";
+      }
+    },
+    // data: overview.js planGraph → {mode: line|bar|none, lines: [{name, points}], current: [{account, five_hour, seven_day}]}
+    "ovw-plan": {
+      caption: "Plan usage of each account: the 5-hour and weekly limits in % over time, from samples the server keeps.",
+      howToRead: [
+        "Solid lines are the weekly %, dashed lines the 5-hour %; up to 100 % (the limit).",
+        "The server samples each account at most every 10 minutes and keeps 90 days; with fewer than two samples the chart shows bars of the current values.",
+        "Only providers that publish plan usage (Claude) have figures; other accounts are left out."
+      ],
+      rightNow: function (view, data) {
+        var cur = ((data && data.current) || []).filter(function (c) { return c && (num(c.five_hour) || num(c.seven_day)); });
+        if (!cur.length) return "No account with plan usage figures yet.";
+        var top = cur.reduce(function (a, c) { return !a || (c.seven_day || 0) > (a.seven_day || 0) ? c : a; }, null);
+        return plural(cur.length, "account") + " with plan usage; " + cur.slice(0, 3).map(function (c) {
+          return c.account + ": weekly " + (num(c.seven_day) ? Math.round(c.seven_day) + " %" : "n/a") + ", 5-hour " + (num(c.five_hour) ? Math.round(c.five_hour) + " %" : "n/a");
+        }).join("; ") + (cur.length > 1 ? "; highest weekly use: " + top.account : "") + ".";
+      }
     }
   };
+  // tokens/cost/steps over time: the total, the largest series and the busiest bucket
+  var OV_BY = { provider: "provider", project: "project", model: "model", account: "account", person: "person" };
+  // Project page panels (§ 19.3): data = {by, unit, tz, buckets, series (tokens), rows: [{name, attempts, finished, counted}]}
+  function pgPanel(view, data, by) {
+    var rows = ((data && data.rows) || []).filter(function (r) { return r && num(r.attempts) && r.attempts > 0; });
+    if (!rows.length) return "No attempts in the range yet.";
+    var att = rows.reduce(function (a, r) { return a + r.attempts; }, 0), cnt = rows.reduce(function (a, r) { return a + (r.counted || 0); }, 0);
+    var fin = rows.reduce(function (a, r) { return a + (r.finished || 0); }, 0);
+    var out = plural(att, "attempt") + " across " + plural(rows.length, OV_BY[by] || by) + (cnt ? "; " + pct(fin / cnt) + " of the counted ones finished" : "") + ".";
+    return (data.series && data.series.length ? ovStack(view, data, "tokens") + " " : "") + out;
+  }
+  function ovStack(view, data, field) {
+    var series = ((data && data.series) || []).filter(function (s) { return s && num(s.total) && s.total > 0; });
+    var fmt = field === "cost" ? money : field === "tokens" ? tokens : function (v) { return String(Math.round(v)); };
+    var noun = field === "cost" ? "No priced attempt" : field === "tokens" ? "No tokens" : "No step finished";
+    if (!series.length) return noun + " in the range.";
+    var total = series.reduce(function (a, s) { return a + s.total; }, 0), top = series[0];
+    series.forEach(function (s) { if (s.total > top.total) top = s; });
+    var b = (data.buckets || []), sums = b.map(function (t, i) { return series.reduce(function (a, s) { var v = (s.values || [])[i]; return a + (num(v) ? v : 0); }, 0); });
+    var pk = -1; sums.forEach(function (v, i) { if (v > 0 && (pk < 0 || v > sums[pk])) pk = i; });
+    var unit = data.unit === "hour" ? "hour" : "day", by = OV_BY[data.by] || "series";
+    var out = (field === "cost" ? money(total) : field === "tokens" ? tokens(total) + " tokens" : plural(Math.round(total), "step") + " finished") +
+      " over " + plural(b.length, unit) + " across " + plural(series.length, by === "series" ? "series" : by, by === "series" ? "series" : null);
+    if (series.length > 1) out += "; " + top.name + " is the largest at " + pct(top.total / total) + " (" + fmt(top.total) + ")";
+    if (pk >= 0 && num(b[pk])) {
+      var d = new Date((b[pk] + (+(data.tz != null ? data.tz : view && view.tz) || 0) * 60) * 1000);
+      var day = d.getUTCDate() + " " + ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getUTCMonth()];
+      out += "; busiest " + unit + " " + (unit === "hour" ? day + " " + hm(d.getUTCHours(), 0, view && view.clock) : day) + " (" + fmt(sums[pk]) + ")";
+    }
+    return out + ".";
+  }
 
   // explain(slot, view, data) → what to show at the view's level; null when the slot has no texts.
   // Off: nothing (the chart keeps its aria-label). Short: caption + right now. Full: also How to read.

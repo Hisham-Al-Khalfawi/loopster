@@ -329,6 +329,7 @@ class Doctor:
         if not roots:
             self.add("platforms", OK, "no platform found (pass --repo <path> to check one)")
         min_free = None
+        tier_roots = []
         for root in roots:
             name = Path(root).name
             lv_path = Path(root) / "loop" / "KIT_VERSION"
@@ -344,13 +345,58 @@ class Doctor:
                          f"fix the key in {root}/loop/models.conf or the overlay (loop-kit controls show)")
             else:
                 self.add(f"config {name}", OK, "models.conf and overlay valid")
+            tier_roots.append((root, name, vals))
             self.check_sandbox(root, name, vals)
             self.check_disk(root, name, vals)
             min_free = vals.get("LOOP_MIN_FREE_MB", min_free)
             if e.os == "windows":
                 self.check_win_paths(root, name)
         self.check_agents()
+        for root, name, vals in tier_roots:
+            self.check_tiers(root, name, vals)
         self.check_autostart()
+
+    def check_tiers(self, root, name, vals):
+        """FEATURES § 21.3–21.4 (S024): a tier of the platform's loop/tiers.conf whose candidates are all missing
+        (no candidate's agent installed: the `agent <name>` rows of check_agents, `claude code` for Claude);
+        `pinned` with LOOP_LIMIT_FALLBACK set (the fallback is ignored); a LOOP_LADDER that mixes agents."""
+        if (vals.get("LOOP_VENDOR_POLICY") or "") == "pinned" and (vals.get("LOOP_LIMIT_FALLBACK") or "").strip():
+            self.add(f"vendor policy {name}", WARN, "LOOP_VENDOR_POLICY=pinned ignores LOOP_LIMIT_FALLBACK "
+                     "(a usage limit is waited out)", "unset LOOP_LIMIT_FALLBACK, or choose another LOOP_VENDOR_POLICY")
+        others = []
+        for r in str(vals.get("LOOP_LADDER") or "").split():
+            a = r.split(":", 1)[0] if ":" in r else "claude"
+            if a != "claude" and a not in others:
+                others.append(a)
+        if others:
+            self.add(f"ladder {name}", WARN, f"LOOP_LADDER mixes agents ({', '.join(others)})",
+                     "move those agents into loop/tiers.conf (loop-kit controls tiers set <tier> …) and keep "
+                     "LOOP_LADDER for Claude")
+        f = Path(root) / "loop" / "tiers.conf"
+        if not f.is_file():
+            return
+        status = {r["check"]: r["status"] for r in self.results}
+        ok = lambda a: status.get("claude code" if a == "claude" else f"agent {a}") == OK  # noqa: E731
+        missing = []
+        try:
+            text = f.read_text(encoding="utf-8")
+        except OSError as ex:
+            self.add(f"tiers {name}", WARN, f"cannot read tiers.conf: {ex}")
+            return
+        for line in text.splitlines():
+            line = re.sub(r"#.*$", "", line)
+            m = re.match(r"^\s*(t[1-6])\s*=(.*)$", line)
+            if not m:
+                continue
+            agents_ = [i.split(":", 1)[0] if ":" in i else "claude" for i in m.group(2).split()]
+            if agents_ and not any(ok(a) for a in agents_):
+                missing.append(f"{m.group(1)} ({', '.join(dict.fromkeys(agents_))})")
+        if missing:
+            self.add(f"tiers {name}", WARN, "no installed candidate for " + "; ".join(missing),
+                     "install one of those agents, or loop-kit controls tiers set <tier> <candidates> "
+                     "(or reset <tier>)")
+        else:
+            self.add(f"tiers {name}", OK, "every tier in tiers.conf has an installed candidate")
 
     def check_sandbox(self, root, name, vals):
         mode = vals.get("LOOP_SANDBOX") or "off"
@@ -394,17 +440,29 @@ class Doctor:
                      "move the repository to a shorter path")
 
     def check_agents(self):
+        """Each agents.conf agent: `<bin> --version` through cli.py check; a type qwen section also its base_url and
+        whether its key_env variable is set (the name and set / not set only, FEATURES § 20.5). The built-in qwen
+        agent without a section is checked when LOOP_LIMIT_FALLBACK names it."""
         e = self.env
         conf = e.kit_home() / "agents.conf"
-        if not conf.is_file():
+        fb = re.findall(r"(?:^|\s)qwen:", self.env.setting("LOOP_LIMIT_FALLBACK", "") or "")
+        tiered = self.tier_agents()
+        if not conf.is_file() and not fb and not tiered:
             return
-        try:
-            import agents
-            names = list(agents.parse_conf(conf.read_text(encoding="utf-8")))
-        except Exception as ex:  # noqa: BLE001
-            self.add("agents.conf", FAIL, str(ex), f"fix {conf}")
-            return
-        self.add("agents.conf", OK, f"{len(names)} agent(s)")
+        import agents
+        secs = {}
+        if conf.is_file():
+            try:
+                secs = agents.parse_conf(conf.read_text(encoding="utf-8"))
+            except Exception as ex:  # noqa: BLE001
+                self.add("agents.conf", FAIL, str(ex), f"fix {conf}")
+                return
+            self.add("agents.conf", OK, f"{len(secs)} agent(s)")
+        names = list(secs) + (["qwen"] if fb and "qwen" not in secs else [])
+        names += [n for n in tiered if n not in names]
+        for n, sec in secs.items():
+            if sec.get("type") == "qwen":
+                self.check_qwen_section(n, sec, conf)
         cli = e.kit / "engine" / "agents" / "cli.py"
         for n in names:
             rc, out = e.run([sys.executable or "python3", "-B", str(cli), "check", "--agent", n], timeout=30)
@@ -417,6 +475,48 @@ class Doctor:
             else:
                 self.add(f"agent {n}", WARN, r.get("reason") or "not installed or not signed in",
                          f"install and sign in to the {n} CLI, or remove [{n}] from {conf}")
+
+    def tier_agents(self):
+        """Agents other than claude that a platform's loop/tiers.conf names (FEATURES § 21.6: the planner reads the
+        installed agents from `doctor --json`), in first-seen order; [] when no platform has a tiers.conf."""
+        out = []
+        for root in self.env.platforms:
+            f = Path(root) / "loop" / "tiers.conf"
+            if not f.is_file():
+                continue
+            try:
+                text = f.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            for line in text.splitlines():
+                line = re.sub(r"#.*$", "", line)
+                if "=" not in line:
+                    continue
+                for item in line.split("=", 1)[1].split():
+                    n = item.split(":", 1)[0] if ":" in item else "claude"
+                    if n != "claude" and re.match(r"^[a-z][a-z0-9_-]{0,31}$", n) and n not in out:
+                        out.append(n)
+        return out
+
+    def check_qwen_section(self, n, sec, conf):
+        from agents import qwen
+        try:
+            url = qwen.check_base_url(sec.get("base_url", ""))
+        except ValueError as ex:
+            self.add(f"agent {n} base_url", FAIL, str(ex), f"fix base_url in [{n}] of {conf}")
+        else:
+            self.add(f"agent {n} base_url", OK, url or "none (Qwen Code's own sign-in or settings)")
+        name = (sec.get("key_env") or "").strip()
+        if not name:
+            return
+        if not qwen.NAME_RE.match(name):
+            self.add(f"agent {n} key", FAIL, "key_env is not a variable name",
+                     f"key_env = the NAME of the variable that holds the key, in [{n}] of {conf}")
+        elif self.env.environ.get(name):
+            self.add(f"agent {n} key", OK, f"{name} set")
+        else:
+            self.add(f"agent {n} key", WARN, f"{name} not set",
+                     f"set {name} in the environment the runner starts from")
 
     def check_autostart(self):
         e = self.env
@@ -502,6 +602,17 @@ class Doctor:
                          f"edit {conf} (loop-kit accounts list shows the accounts; each config_dir must exist)")
             else:
                 self.add("t3 accounts.conf", OK, f"{len(r['accounts']) - 1} extra account(s)")
+                # each extra account (§ 20.3): folder or key variable set; names only, never a value
+                for a in r["accounts"][1:]:
+                    agent = a.get("agent") or "claude"
+                    if accounts.set_up(a, env=e.environ):
+                        self.add(f"t3 account {a['label']}", OK, f"{agent}: set up")
+                    elif a.get("key_env"):
+                        self.add(f"t3 account {a['label']}", WARN, f"{agent}: variable {a['key_env']} is not set",
+                                 f"set {a['key_env']} in the runner's environment")
+                    else:
+                        self.add(f"t3 account {a['label']}", WARN, f"{agent}: no folder and no key variable",
+                                 f"loop-kit accounts add {a['label']} <dir> --agent {agent}")
         else:
             self.add("t3 accounts.conf", OK, "absent (accounts not used)")
         # tokens.json (FEATURES § 13.2): parsed with the kit's own reader; never a hash or a secret printed

@@ -157,7 +157,8 @@ class NewProgramTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.repo = self.tmp / "plat"
         self.repo.mkdir()
-        self.env = dict(os.environ, HOME=str(self.tmp / "home"), GIT_CONFIG_NOSYSTEM="1")
+        self.env = dict(os.environ, HOME=str(self.tmp / "home"), GIT_CONFIG_NOSYSTEM="1",
+                        LOOP_CONTROLS_ACTOR="tester")  # Queued-by: tester (FEATURES § 20.4)
         for k in ("LOOP_TESTS_FINAL", "LOOP_TESTS_FINAL_RUNG", "LOOP_PLAN_REVIEW"):
             self.env.pop(k, None)
         for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "selftest@example.invalid"],
@@ -189,12 +190,12 @@ class NewProgramTests(unittest.TestCase):
     def test_off_by_default(self):
         self.new_program("demo", WITH_RELEASE)
         self.assertEqual((self.repo / "loop" / "TASKS.md").read_text(encoding="utf-8"),
-                         "<!-- program: demo -->\n" + WITH_RELEASE)
+                         "<!-- program: demo -->\nQueued-by: tester\n" + WITH_RELEASE)
 
     def test_program_and_build(self):
         self.new_program("demo", WITH_RELEASE, LOOP_TESTS_FINAL="program", LOOP_TESTS_FINAL_RUNG="opus-xhigh")
         tasks = (self.repo / "loop" / "TASKS.md").read_text(encoding="utf-8")
-        self.assertEqual(tasks, "<!-- program: demo -->\n" + fulltest.insert(WITH_RELEASE, rung="opus-xhigh")[0])
+        self.assertEqual(tasks, "<!-- program: demo -->\nQueued-by: tester\n" + fulltest.insert(WITH_RELEASE, rung="opus-xhigh")[0])
         # Queued while the queue is empty: build inserts it (at the end: no docs or release topic).
         self.new_program("two", PLAIN, LOOP_TESTS_FINAL="build")
         self.assertEqual(self.queued("two").count("**S002ft**"), 1)

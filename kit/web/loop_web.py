@@ -2,7 +2,7 @@
 """Loop web dashboard server (PLAN §§ 4-7, 10).
 
 A read-only HTTP server on 127.0.0.1 (port 8765 or --port) for every platform loop on this machine. Fixed
-routes only: "/", "/hub", "/hub.js", "/charts.js", "/explain.js", "/cardlog.js", "/filters.js", "/nest.js", "/worktime.js", "/stepstate.js", "/panel.js", "/drawer.js", "/alerts.js", "/stale.js", "/editor.js", "/brief.js", "/app.js", "/app.css" (static whitelist), "/api/platforms", "/api/snapshot?p=<id>",
+routes only: "/", "/overview", "/overview.js", "/hub" (302 to /overview), "/hub.js", "/charts.js", "/explain.js", "/cardlog.js", "/filters.js", "/nest.js", "/worktime.js", "/stepstate.js", "/panel.js", "/drawer.js", "/alerts.js", "/stale.js", "/editor.js", "/brief.js", "/app.js", "/app.css" (static whitelist), "/api/platforms", "/api/snapshot?p=<id>",
 "/api/tree?p=<id>" (ETag / 304), "/api/log?p=<id>&n=<lines>[&since=<epoch s>][&until=<epoch s>][&kind=<types>]", "/api/step?p=<id>&program=<key>&step=<id>",
 "/api/series", "/api/series/projects", "/api/timeline" (CHARTS § 5: chart series, ETag / 304),
 "/api/undo-plan?p=<id>&step=<id>" (FEATURES § 4.5: the undo dry run),
@@ -68,7 +68,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 sys.dont_write_bytecode = True  # never leave __pycache__ in a kit or platform folder
 WEB = os.path.dirname(os.path.abspath(__file__))
@@ -107,7 +107,8 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/alerts.js": ("alerts.js", "text/javascript; charset=utf-8"),
           "/stale.js": ("stale.js", "text/javascript; charset=utf-8"),
           "/editor.js": ("editor.js", "text/javascript; charset=utf-8"),
-          "/hub": ("hub.html", "text/html; charset=utf-8"),
+          "/overview": ("overview.html", "text/html; charset=utf-8"),
+          "/overview.js": ("overview.js", "text/javascript; charset=utf-8"),
           "/hub.js": ("hub.js", "text/javascript; charset=utf-8"),
           "/sessions": ("sessions.html", "text/html; charset=utf-8"),
           "/sessions.js": ("sessions.js", "text/javascript; charset=utf-8"),
@@ -121,6 +122,19 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/brand.js": ("brand.js", "text/javascript; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8")}
+
+
+def hub_redirect(query):
+    """FEATURES § 19.1: where an old `/hub?<query>` link lands: `/overview`, `host` → `server` and, with a host,
+    `p` → `project`; other keys are dropped (the hub page moved into the Overview, 4.8 S009)."""
+    q = parse_qs(query or "", keep_blank_values=False)
+    host = (q.get("host") or [""])[0]
+    keep = [("server", host)] if host else []
+    if host and (q.get("p") or [""])[0]:
+        keep.append(("project", q["p"][0]))
+    return "/overview" + ("?" + urlencode(keep) if keep else "")
+
+
 # The brand images (OWNER-UX § 6c): logo layers (CSS masks), favicon and touch icon, served from web/brand/.
 BRAND_IMAGES = ("lobster-body", "lobster-claws", "lobster", "wordmark",
                 "icon-16", "icon-32", "icon-64", "icon-180", "icon-256")
@@ -523,6 +537,29 @@ def tests_capable(loop):
         return False
 
 
+CTL_TIER_RE = re.compile(r"^t[1-6]$")
+CTL_CANDIDATE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}:[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}$|^[a-z][a-z0-9.-]{0,63}$")
+
+
+def tiers_args(data):
+    """controls.py argv of POST /api/control {op: "tiers"} (FEATURES § 21.3, S024): verb set with `tier` and
+    `candidates` (1–6 `<agent>:<model>[-<effort>]`), verb reset with an optional `tier`. The shape is checked
+    here; controls.py validates the candidates against the platform's agents and ladder."""
+    verb = data.get("verb")
+    if verb not in ("set", "reset"):
+        raise field_error("bad verb", "verb")
+    tier = data.get("tier")
+    if verb == "reset" and tier is None:
+        return ["tiers", "reset"]
+    tier = ctl_match(tier, CTL_TIER_RE, "tier")
+    if verb == "reset":
+        return ["tiers", "reset", "--", tier]
+    cands = data.get("candidates")
+    if not isinstance(cands, list) or not 1 <= len(cands) <= 6:
+        raise field_error("give 1 to 6 candidates", "candidates")
+    return ["tiers", "set", "--", tier] + [ctl_match(c, CTL_CANDIDATE_RE, "candidates") for c in cands]
+
+
 def override_args(data, tests_ok):
     """controls.py argv of POST /api/control {op: override} (CONTROLS § 7.3, OWNER-UX § 6n.1): verb set with
     `rung` and/or `tests`; verb clear with `kind` rung (the default, as before 4.7) or tests, for one `target`
@@ -592,6 +629,7 @@ def child_env():
 class Platform:
     """One platform loop: a repository root with loop/run_loop.sh. Every method only reads."""
 
+    overview_rows = None  # the registry's OverviewCache rows: the snapshot's providers/models/accounts/people (§ 19.3)
     warn_source = None  # the registry's Warnings.summary: the snapshot's `warnings` (OWNER-UX § 6k.2)
 
     def __init__(self, root, found):
@@ -806,6 +844,11 @@ class Platform:
         snap["tree_version"] = version
         snap["log_offset"] = self.log_offset()
         snap["problems"] = self.snapshot_problems(st)
+        if self.overview_rows is not None:  # FEATURES § 19.3: the § 19.2 rows of this project over all its history
+            try:
+                snap.update(self.overview_rows(self))
+            except Exception:  # noqa: BLE001 — a broken aggregate never breaks the snapshot
+                pass
         if self.warn_source is not None:  # every project's and the machine's: the page refetches on a new sig
             snap["warnings"] = self.warn_source()
         return snap
@@ -1622,6 +1665,7 @@ class Registry:
         self._lock = threading.Lock()
         self.monitor = Monitor()
         self.warnings = Warnings(self)  # OWNER-UX § 6k.2 (4.5 S009k)
+        self.overview = OverviewCache()  # FEATURES § 19.2 (4.8 S008)
 
     def is_monitored(self, pid):
         return self.monitor.is_on(pid)
@@ -1636,11 +1680,14 @@ class Registry:
         anew once monitored; a watched one's streams end when it is turned off)."""
         plat = self.get(pid, any_state=True)
         self.monitor.set(pid, on, actor, plat.name)
+        if not on:  # § 19.2: an unmonitored project's overview cache is deleted (rebuilt when turned on)
+            self.overview.forget(pid)
         with self._lock:
             Hub.drop_clients(plat)
             if self.platforms.get(pid) is plat:
                 self.platforms[pid] = Platform(plat.root, plat.found)
                 self.platforms[pid].warn_source = self.warnings.summary
+                self.platforms[pid].overview_rows = self.overview_rows
         return on
 
     def discover(self):
@@ -1687,8 +1734,20 @@ class Registry:
                 else:
                     plats[pid] = Platform(root, sorted(set(how)))
                 plats[pid].warn_source = self.warnings.summary
+                plats[pid].overview_rows = self.overview_rows
             self.platforms, self._at = plats, time.time()
             return plats
+
+    def overview_rows(self, plat):
+        """FEATURES § 19.3: {providers, models, accounts, people} of PLAT over all its history (the § 19.2 row
+        objects), from the same aggregate as /api/overview; accounts only those this project used."""
+        ov = overview_mod()
+        f = ov.parse_query({"range": "all", "server": "local", "project": plat.id}, int(time.time()))
+        src = self.overview.aggregate(plat)
+        pinfo = ov.people_info([plat.loop], state_dir(), f["since"], f["until"], project_only=True)
+        r = ov.rows([("local", plat.id, plat.name, src)], overview_accounts(), pinfo, f)
+        r["accounts"] = [a for a in r["accounts"] if a.get("attempts")]
+        return r
 
     def get(self, pid, any_state=False):
         """The platform PID; MonitoringOff when its monitoring is off (unless ANY_STATE: POST /api/monitor)."""
@@ -3053,7 +3112,7 @@ class Handler(BaseHTTPRequestHandler):
         """POST /api/control: overlay changes through the platform's own controls.py (§ 9.2)."""
         plat, ver, full = self.write_platform(data)
         op = data.get("op")
-        if op not in ("set", "unset", "reset", "preset", "undo", "override"):
+        if op not in ("set", "unset", "reset", "preset", "undo", "override", "tiers"):
             raise field_error("bad op", "op")
         if not full:
             raise Conflict(needs_kit(ver))
@@ -3068,6 +3127,10 @@ class Handler(BaseHTTPRequestHandler):
             if verb not in ("apply", "save", "delete"):
                 raise field_error("bad verb", "verb")
             args = ["preset", verb, "--", ctl_match(data.get("name"), CTL_PRESET_RE, "name")]
+        elif op == "tiers":
+            if not os.path.isfile(os.path.join(plat.loop, "engine", "tiers.py")):
+                raise Conflict("this platform's kit has no tier map (needs kit 4.8)")
+            args = tiers_args(data)
         else:
             args = override_args(data, tests_capable(plat.loop))
         out = self.run_controls(plat, *args)
@@ -3700,6 +3763,9 @@ class Handler(BaseHTTPRequestHandler):
             path, q = parts.path, parse_qs(parts.query, keep_blank_values=True)
             if path in STATIC:
                 return self.static(path)
+            if path == "/hub":  # 4.8 S009: the hub page is part of the Overview now
+                return self.send(302, b"", ctype="text/plain; charset=utf-8",
+                                 headers=(("Location", hub_redirect(parts.query)),), api=False)
             if path.startswith(DOCS_PAGE_PREFIX):  # OWNER-UX § 6g: no token, read-only, allowlisted names
                 return self.docs_page(path[len(DOCS_PAGE_PREFIX):])
             if path.startswith(DOCS_IMAGE_PREFIX):
@@ -3793,6 +3859,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_platforms(self, q):
         self.send_json(platform_rows(self.server.registry))
+
+    def api_overview(self, q):
+        """FEATURES § 19.2: every monitored project, server, account, model, provider and person (no token)."""
+        try:
+            f = overview_mod().parse_query(q, int(time.time()), overview_tz)
+        except ValueError as e:
+            raise field_error("bad %s" % e.args[0], e.args[0])
+        self.send_json(overview_answer(self.server.registry, getattr(self.server, "hub_poller", None), f))
 
     def api_monitor(self, data):
         """POST /api/monitor {p, on} (OWNER-UX § 6c.2 D, permission view.monitor): turn the dashboard's monitoring
@@ -4158,6 +4232,7 @@ class Handler(BaseHTTPRequestHandler):
         out = []
         for c in cards + poller.cards():
             c = dict(c)
+            c.pop("overview", None)  # § 19.2: served by /api/overview only
             ok = who is not None and who.holds("sessions.view")
             if ok and not c.get("local"):
                 ok = who.holds("hub.view") and who.in_scope("hub.view", host=c.get("name"))[0]
@@ -4311,9 +4386,9 @@ def token_panel(all_rows, st, plan, now):
             models[fam] = models.get(fam, 0) + n(r.get("tokens_total"))
     exp_left = n(b.get("expected_tokens_left"))
     return {
-        "spent": sum(n(r.get("tokens_total")) for r in rows) + live, "cost": sum(n(r.get("cost_usd")) for r in rows),
+        "spent": sum(n(r.get("tokens_total")) for r in rows) + live, "cost": sum(model.lm.cost_usd(r) or 0.0 for r in rows),
         "sessions": len(rows), "week_tokens": sum(n(r.get("tokens_total")) for r in in_week) + live,
-        "week_cost": sum(n(r.get("cost_usd")) for r in in_week), "week_start": w_start,
+        "week_cost": sum(model.lm.cost_usd(r) or 0.0 for r in in_week), "week_start": w_start,
         "week_known": bool(n(week.get("resets_at"))), "expected_build": done_exp + exp_left, "expected_left": exp_left,
         "projected_left": b.get("projected_tokens_left"), "efficiency": (done_spent / done_exp) if done_exp else None,
         "finished": len(last),
@@ -4557,7 +4632,7 @@ def old_kit_view(plat):
             "requests": {"pending": [], "failed": []}, "audit": [], "presets": {"builtin": [], "owner": []}}
 
 
-ROUTES = {"/api/notify": Handler.api_notify, "/api/platforms": Handler.api_platforms, "/api/config": Handler.api_config, "/api/snapshot": Handler.api_snapshot,
+ROUTES = {"/api/notify": Handler.api_notify, "/api/platforms": Handler.api_platforms, "/api/overview": Handler.api_overview, "/api/config": Handler.api_config, "/api/snapshot": Handler.api_snapshot,
           "/api/tree": Handler.api_tree, "/api/log": Handler.api_log, "/api/step": Handler.api_step,
           "/api/problems": Handler.api_problems, "/api/gates": Handler.api_gates, "/api/warnings": Handler.api_warnings, "/api/deps": Handler.api_deps, "/api/brief": Handler.api_brief,
           "/events": Handler.events, "/api/controls": Handler.api_controls, "/api/policy": Handler.api_policy,
@@ -4605,7 +4680,7 @@ CHANNEL_REPLY_ROUTE = "/api/channel/reply"
 # secret check (hook, channel); "any" = any valid token; a permission id; or "by <field>" = per request, see
 # `request_needs`. test_token_auth.py fails for a route of ROUTES or POST_ROUTES without a row here.
 ROUTE_PERMS = {
-    "GET /api/platforms": "none", "GET /api/config": "none", "GET /api/snapshot": "none", "GET /api/tree": "none",
+    "GET /api/platforms": "none", "GET /api/overview": "none", "GET /api/config": "none", "GET /api/snapshot": "none", "GET /api/tree": "none",
     "GET /api/log": "none", "GET /api/step": "none", "GET /api/series": "none", "GET /api/series/projects": "none",
     "GET /api/timeline": "none", "GET /api/notify": "none", "GET /api/controls": "none", "GET /api/policy": "none",
     "GET /api/schedule": "none", "GET /api/undo-plan": "none", "GET /events": "none", "GET /api/drafts": "none",
@@ -4822,12 +4897,18 @@ def accounts_view():
     ev = hookevents_mod()
     rows = []
     for a in accs:
+        claude = a.get("agent", "claude") == "claude"
         try:
-            hooks = ev.read_secret(a["label"]) is not None
+            hooks = claude and ev.read_secret(a["label"]) is not None
         except Exception:
             hooks = False
-        rows.append({"label": a["label"], "config_dir": acc.tilde(a["config_dir"]), "note": a["note"],
-                     "default": a["default"], "plan_usage": acc.plan_usage(a["label"], kit), "hooks": hooks})
+        if hasattr(acc, "row_of"):   # FEATURES § 20.3: agent, provider, key_env (a NAME), set_up; plan usage Claude-only
+            row = acc.row_of(a, kit)
+        else:
+            row = {"label": a["label"], "config_dir": acc.tilde(a["config_dir"]), "note": a["note"],
+                   "default": a["default"], "plan_usage": acc.plan_usage(a["label"], kit)}
+        row["hooks"] = hooks
+        rows.append(row)
     return {"accounts": rows, "errors": errors, "configured": configured}
 
 
@@ -4847,6 +4928,166 @@ def sessions_view(registry, account=None, all_=False, events=None):
 
 
 # ---- the dump (FEATURES § 10.3): what a hub reads over SSH; writes nothing -------------------------------
+# ---- overview (FEATURES § 19.2; 4.8 S008) ----------------------------------------------------------------------
+def overview_mod():
+    return _engine("overview")
+
+
+def overview_tz(t):
+    return loop_config.tz_offset(t, warn=False)
+
+
+class OverviewCache:
+    """Per project: the hourly aggregate (engine/overview.py, its file in $LOOP_WEB_STATE/overview/) and the
+    status.py figures of its cards, rebuilt only when the project's tree version changed."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.aggs = {}    # pid -> Aggregate
+        self.status = {}  # pid -> (tree version, collect() dict, finishes)
+
+    def path(self, pid):
+        return os.path.join(state_dir(), "overview", pid + ".json")
+
+    def aggregate(self, plat):
+        with self.lock:
+            a = self.aggs.get(plat.id)
+            if a is None or a.loop != plat.loop:
+                a = self.aggs[plat.id] = overview_mod().Aggregate(plat.loop, self.path(plat.id))
+            a.refresh()
+            return a
+
+    def figures(self, plat, active):
+        ver = plat.tree_version(active)
+        c = self.status.get(plat.id)
+        if c and c[0] == ver:
+            return c[1], c[2]
+        try:
+            st = plat.status(active) or {}
+        except Exception:  # noqa: BLE001 — a broken loop never fails the overview
+            st = {}
+        fin = overview_mod().finishes_of(plat.loop)
+        self.status[plat.id] = (ver, st, fin)
+        return st, fin
+
+    def forget(self, pid):
+        with self.lock:
+            self.aggs.pop(pid, None)
+            self.status.pop(pid, None)
+        try:
+            os.unlink(self.path(pid))
+        except OSError:
+            pass
+
+
+def overview_local(registry, f):
+    """[(card, Source, status, finishes, loop dir)] of the monitored local projects (f: server and project
+    filters) and the count of unmonitored ones. An unmonitored project is never opened."""
+    plats = registry.refresh()
+    mon = registry.monitored()
+    out = []
+    if f["server"] not in ("all", "local"):
+        return out, len(plats) - len(mon)
+    ov = overview_mod()
+    locks = _proc_lock_keys()
+    for p in sorted(mon.values(), key=lambda p: p.name):
+        if f["project"] not in ("all", p.id):
+            continue
+        row = p.summary(locks)
+        st, fin = registry.overview.figures(p, row["runner_active"])
+        src = registry.overview.aggregate(p)
+        out.append((ov.card(p.id, p.name, "local", row, st, src, f), src, st, fin, p.loop))
+    return out, len(plats) - len(mon)
+
+
+def overview_accounts():
+    """[{label, agent, provider, note, server, plan}] of this machine's accounts.conf (names only)."""
+    try:
+        view = accounts_view()
+    except Exception:  # noqa: BLE001
+        return []
+    return [{"label": a.get("label"), "agent": a.get("agent", "claude"), "provider": a.get("provider", "claude"),
+             "note": a.get("note") or "", "server": "local", "plan": a.get("plan_usage")} for a in view["accounts"]]
+
+
+def overview_answer(registry, poller, f, now=None):
+    ov = overview_mod()
+    now = int(time.time()) if now is None else int(now)
+    local, unmon = overview_local(registry, f)
+    sources = [("local", c["id"], c["name"], src) for c, src, _st, _fin, _d in local]
+    cards = [c for c, *_x in local]
+    accounts = overview_accounts() if f["server"] in ("all", "local") else []
+    pinfo = ov.people_info([d for *_x, d in local], state_dir(), f["since"], f["until"],
+                           project_only=f["project"] != "all") if local else {}
+    servers = [{"name": "local", "label": "This machine", "local": True, "reachable": True, "error": None,
+                "version": dump_kit_version(), "loops": overview_loops(c for c in cards), "age": 0}]
+    for card in (poller.cards() if poller is not None else []):
+        block = card.get("overview") if isinstance(card.get("overview"), dict) else None
+        servers.append({"name": card.get("name"), "label": card.get("name"), "local": False,
+                        "reachable": bool(card.get("ok")), "error": card.get("error"), "version": card.get("kit_version"),
+                        "loops": overview_loops(card.get("platforms") or []), "statistics": block is not None,
+                        "age": (now - int(card["updated"])) if isinstance(card.get("updated"), (int, float)) else None})
+        if f["server"] not in ("all", card.get("name")):
+            continue
+        if block is None:  # a kit older than 4.8: cards from the summary rows, no statistics
+            for r in card.get("platforms") or []:
+                if r.get("monitored") is False or f["project"] not in ("all", r.get("id")):
+                    continue
+                cards.append(ov.card(r.get("id"), r.get("name"), card.get("name"), r, None, None, f))
+            continue
+        rows = {r.get("id"): r for r in card.get("platforms") or [] if isinstance(r, dict)}
+        for pr in block.get("projects") or []:
+            if f["project"] not in ("all", pr.get("id")):
+                continue
+            src = ov.frozen(pr)
+            sources.append((card.get("name"), pr.get("id"), pr.get("name"), src))
+            c = dict({k: pr.get(k) for k in ("id", "name", "state", "steps_done", "steps_total", "current",
+                                              "pace", "finish")}, server=card.get("name"))
+            # the block's `facts` are per-step rows (§ 19.2 Steps/Retry); the state facts the page paints from
+            # come from the summary row of the same project
+            row = rows.get(pr.get("id")) or {}
+            c["facts"] = {k: row.get(k) for k in ov.FACT_KEYS if k in row}
+            c.update(ov.card_sums(src, f))
+            cards.append(c)
+        for a in block.get("accounts") or []:
+            accounts.append(dict(a, server=card.get("name")))
+        for p in block.get("people") or []:
+            if isinstance(p, dict) and isinstance(p.get("actor"), str):
+                i = pinfo.setdefault(p["actor"], {"programs": {"count": 0, "slugs": []}, "controls": {}})
+                pg = p.get("programs") if isinstance(p.get("programs"), dict) else {}
+                i["programs"]["count"] += pg.get("count") if isinstance(pg.get("count"), int) else 0
+                for k, n in (p.get("controls") or {}).items():
+                    if isinstance(n, int):
+                        i["controls"][k] = i["controls"].get(k, 0) + n
+    plan = ov.plan_samples(state_dir(), [a for a in accounts if a.get("server") == "local"], now, f["since"])
+
+    def pace(buckets, unit):
+        return ov.pace_series([(c["name"], st, fin) for c, _s, st, fin, _d in local], buckets, unit, overview_tz, f)
+    return ov.answer(sources, cards, servers, accounts, pinfo, f, now, loop_config.display_tz(warn=False), overview_tz,
+                     plan=plan, pace=pace, unmonitored=unmon)
+
+
+def overview_loops(rows):
+    """{running, paused, stopped, idle} of project cards or summary rows (the § 6c.2 B state)."""
+    ov = overview_mod()
+    out = {"running": 0, "paused": 0, "stopped": 0, "idle": 0}
+    for r in rows:
+        st = r.get("state") if isinstance(r.get("state"), dict) else ov.project_state(r)
+        k = (st or {}).get("state")
+        out["running" if k in ("running", "stopping") else k if k in ("paused", "stopped") else "idle"] += 1
+    return out
+
+
+def overview_dump(registry):
+    """The summary dump's `overview` block (§ 19.2): this machine's cards, buckets, accounts and people."""
+    ov = overview_mod()
+    f = ov.parse_query({}, int(time.time()))
+    f.update(since=None)
+    local, _n = overview_local(registry, f)
+    ppl = [{"actor": a, **i} for a, i in ov.people_info([d for *_x, d in local], state_dir(), None, None).items()]
+    return ov.dump_block([(c, src) for c, src, *_x in local], overview_accounts(), ppl, time.time())
+
+
 DUMP_SCOPE_RE = re.compile(r"(?:^|\s)--dump(?:\s+(summary|platform\s+([A-Za-z0-9._-]{1,120})))?\s*\Z")
 
 
@@ -4906,6 +5147,10 @@ def dump_summary(registry):
     locks = _proc_lock_keys()
     out = dict(dump_head(), platforms=[dump_row(p, locks, registry) for p in sorted(plats.values(), key=lambda p: p.name)])
     out.update(dump_accounts(registry))
+    try:  # FEATURES § 19.2: the hub's overview block (a failure never breaks the dump)
+        out["overview"] = overview_dump(registry)
+    except Exception:  # noqa: BLE001
+        pass
     return out
 
 

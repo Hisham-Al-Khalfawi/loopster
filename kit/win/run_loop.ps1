@@ -68,7 +68,7 @@ $runnerDefaults = [ordered]@{
     LOOP_PROGRAM_TOKEN_BUDGET = '0'; LOOP_PROGRAM_COST_BUDGET = '0'; LOOP_DAY_TOKEN_CAP = '0'; LOOP_DAY_COST_CAP = '0'
     LOOP_GUARD_WEEKLY = '0'; LOOP_GUARD_5H = '0'; LOOP_GUARD_MAX_AGE = '30m'
     LOOP_RELATIVE_CAP = '0'; LOOP_RELATIVE_CAP_FLOOR = '20m'; LOOP_STEP_TOKEN_CAP = '0'; LOOP_PARALLEL = '1'; LOOP_WORKTREE_KEEP = '0'
-    LOOP_LIMIT_FALLBACK = ''; LOOP_LIMIT_FALLBACK_MAX_RUNG = 'sonnet-high'; LOOP_AGENT_PRICES = ''
+    LOOP_LIMIT_FALLBACK = ''; LOOP_LIMIT_FALLBACK_MAX_RUNG = 'sonnet-high'; LOOP_AGENT_PRICES = ''; LOOP_ACCOUNTS = ''
     LOOP_NOTIFY = 'off'
     # Blocked steps and skip-ahead (kit 4.2, FEATURES 14.2-14.5): 0 = off, the 4.1 waits and step order.
     LOOP_BLOCK_AFTER = '5m'
@@ -80,6 +80,10 @@ $runnerDefaults = [ordered]@{
     LOOP_PITFALLS = 'on'; LOOP_PITFALLS_PROPOSE = '0'
     # In-session loop guard (kit 4.7, FEATURES 18.2): a worker hook beside the turn budget (LOOP_GUARD=0: none).
     LOOP_GUARD = '1'; LOOP_GUARD_REPEATS = '3'; LOOP_GUARD_NUDGES = '1'; LOOP_GUARD_STOP = 'off'
+    # Vendor-neutral mapping (kit 4.8, FEATURES 21.4): where a retry goes when tiers.conf lists other vendors.
+    LOOP_VENDOR_POLICY = 'same-vendor-first'
+    # Rung trial across vendors (kit 4.8, FEATURES 21.5): 1 = the shifted arm runs on the tier's other-vendor candidate.
+    LOOP_RUNG_TRIAL_VENDORS = '0'
 }
 # run_loop.sh takes the ladder keys from its own defaults (not the environment) before models.conf.
 $ladderKeys = 'LOOP_LADDER', 'LOOP_DEFAULT_RUNG', 'LOOP_FLOOR_RUNG', 'LOOP_ESCALATE', 'LOOP_FABLE_FALLBACK', 'LOOP_MODEL_SELECTION'
@@ -88,6 +92,7 @@ foreach ($k in $runnerDefaults.Keys) {
 }
 $script:TOKEN_CAP_EVERY = envv 'LOOP_TOKEN_CAP_EVERY' '30'
 $script:RUNNER_KEYS = @($runnerDefaults.Keys)
+$script:TIER = ''; $script:TIER_TAG = ''; $script:VENDOR_DEFER = ''; $script:TIERS_OTHER = $false; $script:PINNED_LOGGED = $false   # kit 4.8 (21.4)
 $script:TRIAL_PIN_RE_DEFAULT = '(^|[^a-z])(recon|plan|design|expand|review|audit|verif|record|release|migrat|secur|secret|credential|auth|permission|crypt|diagnos)'
 $pin = [Environment]::GetEnvironmentVariable('LOOP_RUNG_TRIAL_PIN_RE')
 $workerDefaults = [ordered]@{
@@ -291,6 +296,9 @@ function choose_rung {
     $re = '^- \[ \] \*\*' + [regex]::Escape($step) + '\*\*'
     foreach ($l in (Read-LoopLines $script:TASKS_FILE)) { if ($l -cmatch $re) { $script:STEP_LINE = $l; break } }
     $tag = step_tag_rung $script:STEP_LINE
+    # kit 4.8 (FEATURES 21.1): a tier tag starts the 4.7 rules on its Claude start; vendor_choose picks the candidate
+    $script:TIER_TAG = ''
+    if (-not $tag -and $script:STEP_LINE -cmatch '\{[^}]*tier:\s*(t[1-6](-[a-z]+)?)[^}]*\}') { $script:TIER_TAG = $Matches[1]; $tag = tier_claude $script:TIER_TAG }
     $script:BASE_RUNG = if ($tag) { $tag } else { $script:LOOP_DEFAULT_RUNG }
     if (-not (rung_valid $script:BASE_RUNG)) {
         loop_log "unknown rung '$($script:BASE_RUNG)' on step $step; using $($script:LOOP_DEFAULT_RUNG)"
@@ -321,6 +329,7 @@ function choose_rung {
         }
         $script:PLANNED_RUNG = $p.Planned; $script:RUNG = $p.Rung; $script:FABLE_FALLBACK_RUNG = $p.Fallback
         $script:ATTEMPT = $a.Counted + 1
+        if (-not (trial_vendor $a.Counted $a.Last $dx)) { vendor_choose $a.Counted $a.Last $dx }
         return
     }
     if ($script:HAVE_CONTROLS) { policy_fail }
@@ -335,6 +344,123 @@ function choose_rung {
     if ($r.StartsWith('fable-') -and $fb -eq '1') { $r = $script:LOOP_FABLE_FALLBACK }
     $script:RUNG = $r
     $script:ATTEMPT = $a.Counted + 1
+    if (-not (trial_vendor $a.Counted $a.Last $dx)) { vendor_choose $a.Counted $a.Last $dx }
+}
+
+# ---- vendor-neutral mapping (kit 4.8, FEATURES 21.4; run_loop.sh twin) -------------------------------------
+# tier_claude <tier tag>: the tier's Claude start on LOOP_LADDER (`tiers.py resolve`, claude= line), '' without one.
+function tier_claude {
+    param([string]$Tag)
+    if (-not $script:HAVE_PY -or -not [System.IO.File]::Exists((engine_path 'tiers.py'))) { return '' }
+    $r = Invoke-Py (engine_path 'tiers.py') @('resolve', $Tag, '--loop', $script:LOOP_DIR)
+    if ($r.Code -ne 0) { return '' }
+    return (kv_text $r.Out 'claude')
+}
+# tiers_settings: TIERS_OTHER when loop/tiers.conf names an agent other than Claude; a rung setting given as a tier
+# (LOOP_DEFAULT_RUNG=t4) becomes its tier's Claude start, so the 4.7 rung rules index the ladder as before.
+function tiers_settings {
+    $script:TIERS_OTHER = $false
+    $tf = [System.IO.Path]::Combine($script:LOOP_DIR, 'tiers.conf')
+    foreach ($l in (Read-LoopLines $tf)) {
+        if ($l -cmatch '^\s*#' -or $l -cnotmatch '^\s*t[1-6]\s*=') { continue }
+        $v = ($l -replace '#.*$', '') -replace '^[^=]*=', ''
+        foreach ($w in ($v.Trim() -split '\s+')) { if ($w.Contains(':') -and -not $w.StartsWith('claude:')) { $script:TIERS_OTHER = $true } }
+    }
+    foreach ($k in 'LOOP_DEFAULT_RUNG', 'LOOP_FLOOR_RUNG', 'LOOP_FABLE_FALLBACK', 'LOOP_LIMIT_FALLBACK_MAX_RUNG', 'LOOP_RUNG_TRIAL_FLOOR') {
+        $v = "$(Get-Variable -Scope Script -Name $k -ValueOnly -ErrorAction SilentlyContinue)"
+        if ($v -cnotmatch '^t[1-6](-[a-z]+)?$') { continue }
+        $r = tier_claude $v
+        if ($r) { Set-Variable -Scope Script -Name $k -Value $r }
+    }
+}
+# vendor_on: the step has a tier tag or a step key, tiers.conf names another vendor, or the policy is not the
+# default; otherwise nothing below runs and the 4.7 path is untouched.
+function vendor_on {
+    if (-not $script:HAVE_PY -or -not [System.IO.File]::Exists((engine_path 'tiers.py'))) { return $false }
+    if ($script:LOOP_VENDOR_POLICY -cne 'same-vendor-first' -or $script:TIERS_OTHER) { return $true }
+    return ($script:STEP_LINE -cmatch '\{[^}]*(tier:|vendors:|local-only|caps:)')
+}
+# vendor_query <why> [args]: `tiers.py next` for next_step -> [pscustomobject] Agent Rung Tier Switch From Defer Wait Err
+function vendor_query {
+    param([string]$Why, [string[]]$Extra = @())
+    $a = @('next', '--loop', $script:LOOP_DIR, '--step', $script:next_step, '--why', $Why, '--program', $script:program,
+        '--policy', $script:LOOP_VENDOR_POLICY, '--sandbox', $(if ($script:LOOP_SANDBOX) { $script:LOOP_SANDBOX } else { 'off' })) + $Extra
+    $r = Invoke-Py (engine_path 'tiers.py') $a
+    $o = "$($r.Out)"
+    $q = [pscustomobject]@{ Agent = (kv_text $o 'agent'); Rung = (kv_text $o 'rung'); Tier = (kv_text $o 'tier'); Switch = (kv_text $o 'switch')
+        From = (kv_text $o 'from'); Defer = (kv_text $o 'defer'); Wait = (kv_text $o 'wait'); Err = (kv_text $o 'error') }
+    if (-not ($q.Rung + $q.Defer + $q.Wait + $q.Err)) { $q.Err = cut_text (last_line "$o`n$($r.Err)") 200 }
+    return $q
+}
+# vendor_checkable: 6.5 guard 3 for the usage-limit chain (21.4): the step's Verify: clause gives a command check
+# (fallback.py checkable, the one parser). Not checkable -> logged once per step; it waits for Claude.
+$script:VCHECK_LOGGED = ''
+function vendor_checkable {
+    $f = engine_path 'fallback.py'
+    if (-not [System.IO.File]::Exists($f)) { return $false }
+    $r = Invoke-Py $f @('checkable', '--loop-dir', $script:LOOP_DIR, '--step', $script:next_step)
+    if ($r.Code -eq 0) { return $true }
+    if ($script:VCHECK_LOGGED -cne $script:next_step) {
+        loop_log "vendor: $($script:next_step) waits for Claude in the usage limit ($(("$($r.Out)".Trim()) -replace '^guard 3: ', ''))"
+    }
+    $script:VCHECK_LOGGED = $script:next_step
+    return $false
+}
+# esc_next <step> <counted> <escalate-to rung>: the tail of the `not finished` line. Under switch-first, when the next
+# attempt switches vendor (tiers.py next --why retry gives a switch), `next attempt: see vendor switch`; else the 4.7 text.
+function esc_next {
+    param([string]$Step, [long]$Counted, [string]$EscTo)
+    if ($script:LOOP_VENDOR_POLICY -ceq 'switch-first' -and (vendor_on)) {
+        $keep = $script:next_step; $script:next_step = $Step
+        try { $q = vendor_query 'retry' @('--planned', $EscTo, '--last', $script:RUNG, '--counted', "$Counted", '--diagnosed', '0', '--escalate', '1') }
+        finally { $script:next_step = $keep }
+        if (-not $q.Err -and $q.Switch) { return 'next attempt: see vendor switch' }
+    }
+    return "next attempt escalates to $EscTo"
+}
+# vendor_choose <counted> <last rung> <diagnosed 0|1>: after the 4.7 choice the tier map, the step keys and
+# LOOP_VENDOR_POLICY decide the candidate (21.4). Sets TIER (tier-tagged steps) and VENDOR_DEFER (no candidate fits).
+function vendor_choose {
+    param([long]$Counted, [string]$Last, [string]$Dx)
+    $script:VENDOR_DEFER = ''; $script:TIER = ''
+    if (-not (vendor_on)) { return }
+    $why = if ($Counted -gt 0) { 'retry' } else { 'start' }
+    $esc = if ($script:LOOP_ESCALATE -eq '1' -and $script:LOOP_MODEL_SELECTION -eq '1') { '1' } else { '0' }
+    $q = vendor_query $why @('--planned', $script:PLANNED_RUNG, '--last', $(if ($Last) { $Last } else { '-' }), '--counted', "$Counted", '--diagnosed', $Dx, '--escalate', $esc)
+    if ($q.Err) { loop_log "vendor: $($script:next_step) $($script:EM) tiers.py next failed ($($q.Err)); runs on $($script:RUNG)"; return }
+    if ($script:TIER_TAG) { $script:TIER = $q.Tier }
+    if ($q.Defer) { $script:VENDOR_DEFER = $q.Defer; return }
+    if (-not $q.Rung) { return }
+    if ($q.Rung -ceq $script:PLANNED_RUNG) {   # back to the 4.7 rung from another vendor (S025): still a switch
+        if ($q.Switch -and $q.From -and $q.From.Contains(':') -and $q.From.Split(':')[0] -cne $q.Rung.Split(':')[0]) {
+            loop_log "vendor switch: $($script:next_step) $($q.From) $([char]0x2192) $($q.Rung) ($($q.Switch))"
+        }
+        return
+    }
+    $from = if ($q.From) { $q.From } else { $script:RUNG }
+    if ($q.Switch) { loop_log "vendor switch: $($script:next_step) $from $([char]0x2192) $($q.Rung) ($($q.Switch))" }
+    $script:PLANNED_RUNG = $q.Rung; $script:RUNG = $q.Rung
+    if ($script:RUNG.StartsWith('fable-') -and (fable_blocked)) { $script:RUNG = $script:FABLE_FALLBACK_RUNG }
+}
+# vendor_no_claude: the step's keys leave Claude out (local-only, or vendors: without claude); its verifier session
+# (a Claude session, 2.3) gives way to `commands` (21.4)
+function vendor_no_claude {
+    if ($script:STEP_LINE -cmatch '\{[^}]*local-only') { return $true }
+    if ($script:STEP_LINE -cnotmatch '\{[^}]*vendors:\s*([A-Za-z0-9_.,-]+)[^}]*\}') { return $false }
+    return -not (@($Matches[1] -split ',') -ccontains 'claude')
+}
+# vendor_block <step>: no candidate fits (21.4): logged, blocked at once as an owner action with the probe
+# `tiers.py can-run <id>`; never run on a wrong agent. Without the blocked-steps engine the step is deferred.
+function vendor_block {
+    param([string]$Id)
+    $keys = $script:VENDOR_DEFER
+    loop_log "vendor: $Id fits no candidate ($keys)"
+    $t = if ($script:TIER) { $script:TIER } else { '<tier>' }
+    $script:OWNER_WHAT = "$Id fits no candidate ($keys): add a candidate to loop/tiers.conf (loop-kit tiers set $t $([char]0x2026)) or change the step's keys"
+    if (-not (block_on)) { defer_step $Id "fits no candidate ($keys)" "add a candidate to loop/tiers.conf or change the step's keys"; return }
+    $script:BLOCK_NOPARK = $true; $script:BLOCK_BY = ''
+    [void](owner_block '' "python3 -B loop/engine/tiers.py can-run $Id --loop loop")
+    $script:BLOCK_NOPARK = $false
 }
 
 # ---- controls (kit 3.7) ---------------------------------------------------------------------------
@@ -379,6 +505,9 @@ function load_controls {
     if ($script:LOOP_GUARD_REPEATS -cnotmatch '^[0-9]+$') { $script:LOOP_GUARD_REPEATS = '3' }
     if ($script:LOOP_GUARD_NUDGES -cnotmatch '^[0-9]+$') { $script:LOOP_GUARD_NUDGES = '1' }
     if ($script:LOOP_GUARD_STOP -cnotin 'on', 'off') { $script:LOOP_GUARD_STOP = 'off' }
+    if ($script:LOOP_VENDOR_POLICY -cnotin 'same-vendor-first', 'switch-first', 'pinned') { $script:LOOP_VENDOR_POLICY = 'same-vendor-first' }
+    if ($script:LOOP_RUNG_TRIAL_VENDORS -cnotin '0', '1') { $script:LOOP_RUNG_TRIAL_VENDORS = '0' }
+    tiers_settings
     $script:TIMEOUT_SECS = to_seconds $script:ITERATION_TIMEOUT
     $script:SOFT_SECS = to_seconds $script:SOFT_LIMIT
 }
@@ -621,7 +750,8 @@ function verify_after_done {
     $script:VERIFY_REC = @("verify=$res", "verify_secs=$secs", "verify_checks=$n")
     if ($vrung) {
         $mf = [ordered]@{ kind = 'verify'; program = $script:program; step = $id; rung = $vrung
-            tokens_total = $(if ($vtok) { $vtok } else { '0' }); cost_usd = $vcost; secs = ($vsecs -split '\.')[0]; result = $vres }
+            tokens_total = $(if ($vtok) { $vtok } else { '0' }); cost_usd = $vcost; secs = ($vsecs -split '\.')[0]; result = $vres
+            account = $script:ATTEMPT_ACCOUNT; actor = (attempt_actor) }
         [void](metrics_record '-' $mf)
     }
     $md = [char]0xB7; $q = ''; $qf = $script:LOOP_OWNER_QUEUE
@@ -701,6 +831,8 @@ function run_worker {
     $script:AGENT_FAULT = ''
     $agentRung = $script:RUNG.Contains(':')
     $agentEnv = @{}
+    $acct = account_prep $(if ($agentRung) { $script:RUNG.Split(':')[0] } else { 'claude' })
+    if (-not $acct) { [System.IO.File]::WriteAllText($Out, "agent: $($script:AGENT_FAULT)`n", $script:Utf8NoBom); return 125 }
     if ($agentRung) {
         # a rung of another agent (kit 4.1, FEATURES § 6.2): argv, env and stdin from engine/agents/cli.py launch
         Add-LoopText $script:CURRENT_FILE "out=$Out`n"
@@ -748,6 +880,9 @@ function run_worker {
     foreach ($k in $agentEnv.Keys) { $psi.Environment[$k] = $agentEnv[$k] }
     foreach ($k in $script:PAR_ENV.Keys) { $psi.Environment[$k] = $script:PAR_ENV[$k] }
     foreach ($k in $script:BRIEF_ENV.Keys) { $psi.Environment[$k] = $script:BRIEF_ENV[$k] }
+    # FEATURES § 20.3: the account's folder variable, and each key variable copied by NAME in the child only
+    foreach ($k in $acct.Env.Keys) { $psi.Environment[$k] = $acct.Env[$k] }
+    foreach ($k in $acct.EnvFrom.Keys) { $psi.Environment[$k] = [Environment]::GetEnvironmentVariable($acct.EnvFrom[$k]) }
     if ($IsWindows) {
         $psi.Environment['PYTHONUTF8'] = '1'
         $gb = Find-GitBash; if ($gb) { $psi.Environment['CLAUDE_CODE_GIT_BASH_PATH'] = $gb }
@@ -828,6 +963,7 @@ function run_worker {
             Remove-Item -LiteralPath $errPath -Force -ErrorAction SilentlyContinue
         }
         Remove-Item -LiteralPath "$Out.prompt" -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath "$Out.settings" -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -841,6 +977,29 @@ function rung_split {
     if ($r.Code -ne 0) { return $null }
     try { $o = $r.Out | ConvertFrom-Json -ErrorAction Stop } catch { return $null }
     return @{ agent = [string]$o.agent; model = [string]$o.model; effort = [string]$o.effort }
+}
+# account_prep <agent>: the attempt's account (FEATURES § 20.3) from accounts.py launch-env under LOOP_ACCOUNTS:
+# @{Env (folder variable); EnvFrom (key variable NAME -> NAME)} and ATTEMPT_ACCOUNT; $null = fail closed with
+# AGENT_FAULT (an environment fault of kind agent). Empty LOOP_ACCOUNTS: no call for Claude, the default account
+# (today); another agent still asks launch-env, for its agents.conf section's own key_env (4.8 S006, § 20.5).
+function account_prep {
+    param([string]$Agent)
+    $script:ATTEMPT_ACCOUNT = 'default'
+    $res = @{ Env = @{}; EnvFrom = @{} }
+    $f = [System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'accounts.py')
+    if (-not $script:LOOP_ACCOUNTS) {
+        if ($Agent -eq 'claude' -or -not $script:HAVE_PY -or -not [System.IO.File]::Exists($f)) { return $res }
+    } elseif (-not $script:HAVE_PY -or -not [System.IO.File]::Exists($f)) { $script:AGENT_FAULT = "$Agent unavailable (LOOP_ACCOUNTS needs python3 and engine/accounts.py)"; return $null }
+    $r = Invoke-Py $f @('launch-env', '--agent', $Agent, '--choice', $script:LOOP_ACCOUNTS, '--json')
+    $o = $null; if ($r.Code -eq 0) { try { $o = $r.Out | ConvertFrom-Json -ErrorAction Stop } catch { $o = $null } }
+    if (-not $o) {
+        $why = "$($r.Out)".Trim(); if ($why.StartsWith('error=')) { $why = $why.Substring(6) } elseif (-not $why) { $why = "accounts.py launch-env exited $($r.Code)" }
+        $script:AGENT_FAULT = "$Agent unavailable ($why)"; return $null
+    }
+    $script:ATTEMPT_ACCOUNT = [string]$o.account
+    if ($o.env) { foreach ($p in $o.env.PSObject.Properties) { $res.Env[$p.Name] = [string]$p.Value } }
+    if ($o.env_from) { foreach ($p in $o.env_from.PSObject.Properties) { $res.EnvFrom[$p.Name] = [string]$p.Value } }
+    return $res
 }
 # agent_launch_prep <output file>: @{Argv; Env; Stdin (bytes or $null)} for a rung of another agent, or $null with
 # AGENT_FAULT = "<agent> unavailable (<reason>)". In 4.1 other agents run only with LOOP_SANDBOX=off (§ 6.6).
@@ -861,12 +1020,14 @@ function agent_launch_prep {
     foreach ($k in $script:BRIEF_ENV.Keys) { $la += "--env=$k=$($script:BRIEF_ENV[$k])" }
     if ($script:SKIP_PROMPT) { $la += "--env=LOOP_STEP_ID=$($script:next_step)" }
     if ("$($script:LOOP_KNOWLEDGE)" -eq '0') { $la += '--env=LOOP_KNOWLEDGE=0' }   # 16.5
+    $la += "--settings-dir=$Out.settings"   # 21.2: Gemini/Qwen effort file, removed after the attempt
     $r = agents_cli $la
     try { $o = $r.Out | ConvertFrom-Json -ErrorAction Stop } catch { $o = $null }
     if ($r.Code -ne 0 -or -not $o -or -not @($o.argv).Count) {
         $why = if ($o -and $o.reason) { [string]$o.reason } else { "cli.py launch exited $($r.Code)" }
         $script:AGENT_FAULT = "$($sp.agent) unavailable ($why)"; return $null
     }
+    foreach ($n in @($o.notes)) { if ("$n") { loop_log "effort: $($script:next_step) $(("$n") -replace '^effort: ', '')" } }   # S016b
     $env = @{}; if ($o.env) { foreach ($p in $o.env.PSObject.Properties) { $env[$p.Name] = [string]$p.Value } }
     $stdin = $null; if ($o.stdin) { $stdin = [System.IO.File]::ReadAllBytes([string]$o.stdin) }
     return @{ Argv = @($o.argv | ForEach-Object { [string]$_ }); Env = $env; Stdin = $stdin }
@@ -1001,6 +1162,22 @@ function tests_apply {
         if ($r.Code -eq 0 -and $o) { $script:BRIEF_PROMPT += "`n`n$o" }
     }
 }
+# The attempt record (FEATURES 20.1): the account label (20.3) and the person (20.4) every metrics line counts for,
+# passed as record pairs; loop_metrics.py record fills agent, provider, model, model_id and effort itself.
+$script:ATTEMPT_ACCOUNT = 'default'; $script:ATTEMPT_ACTOR = 'unknown'
+# attempt_actor: the active program's `Queued-by:` (20.4; header lines only, cheap), else unknown; also kept in
+# $script:ATTEMPT_ACTOR.
+function attempt_actor {
+    $a = 'unknown'
+    try {
+        foreach ($l in @(Get-Content -LiteralPath $script:TASKS_FILE -TotalCount 40 -Encoding UTF8 -ErrorAction Stop)) {
+            if ($l.StartsWith('## ')) { break }
+            if ($l -cmatch '^Queued-by:[ \t]*([A-Za-z0-9_.:@-]{1,64})[ \t]*$') { $a = $Matches[1]; break }
+        }
+    } catch { }
+    $script:ATTEMPT_ACTOR = $a
+    return $a
+}
 function record_attempt {
     param([string]$Outcome, [string[]]$Extra = @(), [switch]$NoNotify)
     if (-not $script:HAVE_PY) { return }
@@ -1012,6 +1189,7 @@ function record_attempt {
         attempt = $script:ATTEMPT; resumed = $script:resume_used; rc = $script:rc; started = $script:start; ended = (now_s); secs = $script:elapsed
         est_secs = $script:est_secs; est_tokens = $script:est_tokens; est_source = $script:est_src; outcome = $Outcome; continues = $k.Conts
         tag_rung = $script:BASE_RUNG; trial_arm = $(if ($script:TRIAL_ARM) { $script:TRIAL_ARM } else { 'off' })
+        account = $script:ATTEMPT_ACCOUNT; actor = (attempt_actor)
     }
     if ($script:LOOP_SANDBOX -and $script:LOOP_SANDBOX -ne 'off') { $f['sandbox'] = $script:LOOP_SANDBOX }
     if ($script:RUNG.Contains(':')) {
@@ -1019,6 +1197,8 @@ function record_attempt {
         if ($sp) { $f['model'] = $sp.model; $f['effort'] = $sp.effort; $f['agent'] = $sp.agent }
     }
     if ($script:FALLBACK_ATTEMPT) { $f['fallback'] = '1' }
+    if ($script:TIER) { $f['tier'] = $script:TIER }   # kit 4.8 (21.1): tier-tagged steps only
+    if ($script:TRIAL_ARM -ceq 'shifted') { $tv = trial_vendor_rung; if ($tv.Count -ge 1 -and $tv[0] -ceq $script:RUNG) { $f['trial'] = 'vendor' } }   # 21.5
     if ($script:TESTS_LEVEL) { $f['tests'] = $script:TESTS_LEVEL; $f['tests_from'] = $script:TESTS_FROM }   # kit 4.7 (6n.1)
     # loop guard (FEATURES 18.3): its four fields, only when it fired in this attempt (state written since start)
     $grec = @(); $gs = $GUARD_STATE   # par_finish's own value when it calls (a parallel worker's file), else the script's
@@ -2309,6 +2489,8 @@ function trial_pinned {
 }
 # trial_arm <counted> <continues>: TRIAL_ARM (shifted|control|pinned|off), decided at the step's first attempt
 # and kept in .state/trial ("<program> <step> <arm> <tag rung>"); alternate counter .state/trial-seq.
+# kit 4.8 (FEATURES 21.5): with LOOP_RUNG_TRIAL_VENDORS=1 a shifted step whose tier has a candidate of another vendor
+# (`tiers.py next --why trial`) runs on it instead of one rung down; the line also carries "<candidate> <tier>".
 function trial_arm {
     param([long]$Cnt, [long]$Conts)
     $tf = [System.IO.Path]::Combine($script:STATE_DIR, 'trial'); $sf = [System.IO.Path]::Combine($script:STATE_DIR, 'trial-seq')
@@ -2327,8 +2509,47 @@ function trial_arm {
         $script:TRIAL_ARM = if ($seq % 2 -eq 0) { 'shifted' } else { 'control' }
         Write-LoopFile $sf "$($seq + 1)`n"
     }
-    Add-LoopText $tf "$($script:program) $($script:next_step) $($script:TRIAL_ARM) $($script:BASE_RUNG)`n"
-    if ($script:TRIAL_ARM -eq 'shifted') { loop_log "trial: $($script:next_step) shifted $($script:BASE_RUNG) -> $(rung_at ((rung_index $script:BASE_RUNG) - 1))" }
+    $vr = ''
+    if ($script:TRIAL_ARM -eq 'shifted' -and $script:LOOP_RUNG_TRIAL_VENDORS -eq '1' -and (vendor_on)) {
+        $q = vendor_query 'trial' @('--planned', $script:BASE_RUNG)
+        if (-not $q.Err -and $q.Rung) { $vr = "$($q.Rung) $(if ($q.Tier) { $q.Tier } else { '-' })" }
+    }
+    Add-LoopText $tf "$($script:program) $($script:next_step) $($script:TRIAL_ARM) $($script:BASE_RUNG)$(if ($vr) { " $vr" })`n"
+    if ($vr) { loop_log "trial: $($script:next_step) vendor $($script:BASE_RUNG) -> $($vr.Split(' ')[0])" }
+    elseif ($script:TRIAL_ARM -eq 'shifted') { loop_log "trial: $($script:next_step) shifted $($script:BASE_RUNG) -> $(rung_at ((rung_index $script:BASE_RUNG) - 1))" }
+}
+# trial_vendor_rung: @(candidate, tier) of the current step's vendor trial (.state/trial), or @()
+function trial_vendor_rung {
+    $v = @()
+    foreach ($l in (Read-LoopLines ([System.IO.Path]::Combine($script:STATE_DIR, 'trial')))) {
+        $f = @($l.Trim() -split '\s+')
+        if ($f.Count -ge 5 -and $f[0] -ceq $script:program -and $f[1] -ceq $script:next_step -and $f[2] -ceq 'shifted') { $v = @($f[4], $(if ($f.Count -ge 6) { $f[5] } else { '-' })) }
+    }
+    return ,$v
+}
+# trial_vendor <counted> <last rung> <diagnosed 0|1>: the vendor trial's choice instead of vendor_choose (21.5); the
+# first attempt runs on the stored candidate, a failed trial attempt retries on the tier's first candidate (no
+# escalation), later attempts escalate as usual. $false = not a vendor trial.
+function trial_vendor {
+    param([long]$Counted, [string]$Last, [string]$Dx)
+    if ($script:TRIAL_ARM -cne 'shifted' -or $Dx -eq '1') { return $false }
+    $v = trial_vendor_rung
+    if ($v.Count -lt 2) { return $false }
+    if ($Counted -eq 0) {
+        $script:VENDOR_DEFER = ''; $script:TIER = ''
+        $script:PLANNED_RUNG = $v[0]; $script:RUNG = $v[0]
+        if ($script:TIER_TAG -and $v[1] -cne '-') { $script:TIER = $v[1] }
+        return $true
+    }
+    if ($Last -cne $v[0]) { return $false }
+    $q = vendor_query 'start' @('--planned', $script:BASE_RUNG)
+    if ($q.Err -or -not $q.Rung) { return $false }
+    $script:VENDOR_DEFER = ''; $script:TIER = ''
+    if ($script:TIER_TAG) { $script:TIER = $q.Tier }
+    loop_log "vendor switch: $($script:next_step) $($v[0]) $([char]0x2192) $($q.Rung) (rung trial failed)"
+    $script:PLANNED_RUNG = $q.Rung; $script:RUNG = $q.Rung
+    if ($script:RUNG.StartsWith('fable-') -and (fable_blocked)) { $script:RUNG = $script:FABLE_FALLBACK_RUNG }
+    return $true
 }
 # trial_safety_check: after a `step done:` with the trial on, `loop_metrics.py trial-check` may stop it:
 # LOOP_RUNG_TRIAL="off" in loop/models.conf, one owner-queue line, one runner commit, log "trial stopped: <why>".
@@ -3131,6 +3352,8 @@ function par_dispatch { # <step id>: start the step on the lowest free worker id
     $n = 1; while ($script:PAR_WIDS -ccontains "w$n") { $n++ }
     $w = "w$n"; $script:next_step = $Id
     choose_rung
+    # kit 4.8 (21.4): no candidate fits: set aside like the serial path, never dispatched on a wrong agent
+    if ($script:VENDOR_DEFER) { vendor_block $Id; $script:FORCE_RUNG = ''; return $true }
     $ca = @('create', '--repo', $script:REPO_ROOT, '--step', $Id)
     if (@((par_keep) -split ',') -ccontains $Id) { $ca += '--reuse' }   # a kept worktree (14.3): dispatched into it again
     $r = par_engine 'worktrees' $ca
@@ -3224,6 +3447,7 @@ function par_worker_host {
     $rc = 1
     try { $rc = run_worker $Out $model $effort '' }
     catch { loop_log "worker host ${W}: $(cut_text $_.Exception.Message 200)$($script:WSFX)"; $rc = 1 }
+    Add-LoopText $f "account=$($script:ATTEMPT_ACCOUNT)`n"   # the runner records the attempt (FEATURES 20.3)
     Write-LoopFile "$f.rc" "$rc`n"
 }
 # Merge-back (FEATURES 5.5, S004). The runner holds the loop lock for its whole life and merges one DONE step at a
@@ -3280,7 +3504,8 @@ function par_verify {
     $script:VERIFY_REC = @("verify=$res", "verify_secs=$secs", "verify_checks=$n")
     if ($vrung) {
         $mf = [ordered]@{ kind = 'verify'; program = $script:program; step = $id; rung = $vrung
-            tokens_total = $(if ($vtok) { $vtok } else { '0' }); cost_usd = $vcost; secs = ($vsecs -split '\.')[0]; result = $vres }
+            tokens_total = $(if ($vtok) { $vtok } else { '0' }); cost_usd = $vcost; secs = ($vsecs -split '\.')[0]; result = $vres
+            account = $script:ATTEMPT_ACCOUNT; actor = (attempt_actor) }
         [void](metrics_record '-' $mf)
     }
     switch ($res) {
@@ -3365,6 +3590,7 @@ function par_finish { # <worker id>: its session ended; record the attempt, merg
     $script:ATTEMPT = int_of (kv_text $c 'attempt') 1; $script:start = int_of (kv_text $c 'started') (now_s); $script:PLANNED_RUNG = kv_text $c 'planned_rung'
     $script:TRIAL_ARM = kv_text $c 'trial_arm'; $script:est_secs = kv_text $c 'est_secs'; $script:est_tokens = kv_text $c 'est_tokens'; $script:est_src = kv_text $c 'est_source'
     $wt = kv_text $c 'worktree'; $it = kv_text $c 'iteration'; $par = kv_text $c 'parallel'; $before = kv_text $c 'before_sha'
+    $script:ATTEMPT_ACCOUNT = kv_text $c 'account'; if (-not $script:ATTEMPT_ACCOUNT) { $script:ATTEMPT_ACCOUNT = 'default' }
     $out = kv_text $c 'out'; if (-not $out -and $script:PAR_OUTS.ContainsKey($W)) { $out = $script:PAR_OUTS[$W] }
     $rcl = @(Read-LoopLines "$f.rc"); $script:rc = [int](int_of $(if ($rcl.Count) { $rcl[0].Trim() } else { '' }) 1)
     $script:resume_used = 0; $script:elapsed = (now_s) - $script:start; $script:WSFX = " $md worker=$W"; $script:MERGE_SECS = ''; $script:PAR_PROBE = ''
@@ -3476,12 +3702,12 @@ function par_finish { # <worker id>: its session ended; record the attempt, merg
             attempt_put $script:program $id $cnt $script:RUNG $noprog $waits $a.Conts
             $why = stuck_reason 'counted' $id $script:PLANNED_RUNG $cnt $noprog $waits '0'
             $escTo = ''   # the record's escalate_to (kit 4.5): the rung the next attempt runs on, when it escalates
-            if (-not $why -and $script:LOOP_ESCALATE -eq '1' -and $script:LOOP_MODEL_SELECTION -eq '1') {
+            if (-not $why -and $script:LOOP_ESCALATE -eq '1' -and $script:LOOP_MODEL_SELECTION -eq '1' -and (rung_valid $script:RUNG)) {
                 $up = policy_up $script:RUNG
                 if ($up -ne $script:RUNG) { $escTo = $up }
             }
             record_attempt $outcome (@(if ($killReason) { "kill_mode=$($killReason -replace '^owner_kill ', '')" }) + @($wx) + @($script:VERIFY_REC) + @("entry_status=$status", "escalate_to=$escTo"))
-            if ($escTo) { loop_log "step $id not finished on $($script:RUNG); next attempt escalates to $escTo.$($script:WSFX)" }
+            if ($escTo) { loop_log "step $id not finished on $($script:RUNG); $(esc_next $id $cnt $escTo).$($script:WSFX)" }
         }
         # the worktree goes; commits it made stay on loop/stale/<id>-<epoch> (engine/worktrees.py recover); a blocked
         # step's, or one whose block clock runs, stays (par_keep)
@@ -3549,7 +3775,7 @@ try {
     block_push
     Write-LoopFile ([System.IO.Path]::Combine($script:STATE_DIR, 'env-defaults')) $script:START_ENV_LINES
     $script:HAVE_CONTROLS = $false
-    $script:POLICY_FAILED = $false; $script:CONTROLS_FAILED = $false; $script:CONTROLS_ERR = ''
+    $script:POLICY_FAILED = $false; $script:PINNED_LOGGED = $false; $script:TIER = ''; $script:TIER_TAG = ''; $script:VENDOR_DEFER = ''; $script:TIERS_OTHER = $false; $script:CONTROLS_FAILED = $false; $script:CONTROLS_ERR = ''
     $script:LEAN_LOGGED = ''; $script:LEAN_PLUGIN_FILE = ''; $script:WORKER_HOOK_MISSING_LOGGED = $false; $script:JOB_WARNED = $false
     if (-not (Get-Python).Count) { loop_log 'controls: python3 missing; overlay ignored' }
     elseif (-not [System.IO.File]::Exists($script:CONTROLS_PY)) { loop_log 'controls: loop/controls.py missing; overlay ignored' }
@@ -3657,6 +3883,9 @@ try {
         if (needs_gate $script:next_step) { slot_release; $iteration--; $script:BLOCK_RECHECK = 'due'; continue }
         $script:BLOCK_WAITING = $false
         choose_rung
+        if ($script:VENDOR_DEFER) {   # kit 4.8 (21.4): no candidate fits: set aside, never run on a wrong agent
+            vendor_block $script:next_step; slot_release; $iteration--; $script:BLOCK_RECHECK = 'due'; $script:FORCE_RUNG = ''; continue
+        }
         $script:resume_used = 0
         # the first interruption is not counted: the resumed attempt keeps the interrupted attempt's rung
         if ($script:next_step -ceq $script:RESUME_STEP -and $script:RESUME_RUNG -and (rung_valid $script:RESUME_RUNG)) { $script:RUNG = $script:RESUME_RUNG }
@@ -3665,8 +3894,26 @@ try {
         # an ineligible one waits for Claude (never skipping ahead). Not reached with LOOP_LIMIT_FALLBACK empty.
         $script:FALLBACK_ATTEMPT = $false
         if ($script:CLAUDE_WAIT_END -gt 0) {
+            $vq = $null
+            if ((now_s) -lt $script:CLAUDE_WAIT_END -and -not $script:RUNG.Contains(':') -and -not $script:FORCE_RUNG -and $script:LOOP_VENDOR_POLICY -cne 'pinned' -and (vendor_on) `
+                -and -not [System.IO.File]::Exists([System.IO.Path]::Combine($script:STATE_DIR, 'fallback-skip', $script:next_step)) -and (vendor_checkable)) {
+                $vq = vendor_query 'limit' @('--planned', $script:RUNG, '--limited', 'claude')
+                if (-not $vq.Rung) { $vq = $null }
+            }
             if ((now_s) -ge $script:CLAUDE_WAIT_END) { $script:CLAUDE_WAIT_END = 0 }
-            elseif (fallback_ok) {
+            elseif ($script:RUNG.Contains(':') -and $script:RUNG.Split(':')[0] -cne 'claude') { }   # another agent's rung: Claude's limit does not hold it (S025)
+            elseif ($vq) {
+                # kit 4.8 (21.4): the usage-limit chain, first the tier's later candidates of other vendors
+                loop_log "vendor switch: $($script:next_step) $($script:RUNG) $([char]0x2192) $($vq.Rung) (usage limit)"
+                $script:RUNG = $vq.Rung; $script:FALLBACK_ATTEMPT = $true; $script:RESUME_SID = ''
+                notify_event 'limit_fallback' "$($script:next_step)" "$($script:CLAUDE_WAIT_END)"
+            } elseif ($script:LOOP_VENDOR_POLICY -ceq 'pinned' -and $script:LOOP_LIMIT_FALLBACK) {
+                if (-not $script:PINNED_LOGGED) { loop_log 'vendor: LOOP_VENDOR_POLICY=pinned ignores LOOP_LIMIT_FALLBACK; the usage limit is waited out' }
+                $script:PINNED_LOGGED = $true
+                slot_release; $iteration--; $script:FORCE_RUNG = ''
+                claude_wait
+                continue
+            } elseif (fallback_ok) {
                 $script:RUNG = $script:LOOP_LIMIT_FALLBACK; $script:FALLBACK_ATTEMPT = $true; $script:RESUME_SID = ''
                 loop_log "limit fallback: $(if ($script:next_step) { $script:next_step } else { '?' }) on $($script:RUNG) while Claude waits (until $(hhmm_utc $script:CLAUDE_WAIT_END))"
                 notify_event 'limit_fallback' "$($script:next_step)" "$($script:CLAUDE_WAIT_END)"
@@ -3706,6 +3953,7 @@ try {
         $script:start = now_s
         $cur = "program=$($script:program)`nstep=$($script:next_step)`nrung=$($script:RUNG)`nbase_rung=$($script:BASE_RUNG)`nattempt=$($script:ATTEMPT)`nresumed=$($script:resume_used)`nstarted=$($script:start)`nest_secs=$($script:est_secs)`nest_tokens=$($script:est_tokens)`nest_source=$($script:est_src)`nboot_id=$(boot_id)`nplanned_rung=$($script:PLANNED_RUNG)`ntrial_arm=$($script:TRIAL_ARM)`n"
         if ($script:RUNG.Contains(':')) { $cur += "agent=$($script:RUNG.Split(':')[0])`n" }
+        if ($script:TIER) { $cur += "tier=$($script:TIER)`n" }   # kit 4.8 (21.1)
         if ($script:SKIP_PROMPT) { $cur += "skip_ahead=1`nblocked=$($script:SKIP_REC[1].Substring(11))`n" }
         $cur += "tests=$($script:TESTS_LEVEL)`ntests_from=$($script:TESTS_FROM)`n"   # kit 4.7 (6n, 6n.1)
         Write-LoopFile $script:CURRENT_FILE $cur
@@ -3725,11 +3973,13 @@ try {
 
         $extracted = $false; $asfx = ''
         if ($script:RUNG.Contains(':')) {
-            # another agent (FEATURES § 6.2): its adapter writes the same txt and info files; prices for cost_source=priced
+            # another agent (FEATURES § 6.2): its adapter writes the same txt and info files; engine/prices.py prices it (§ 20.2)
             $sp = rung_split $script:RUNG; $script:R_AGENT = if ($sp) { $sp.agent } else { $script:RUNG.Split(':')[0] }; $asfx = " · agent=$($script:R_AGENT)"
             if ($sp) { $extracted = (agents_cli @('parse', '--agent', $sp.agent, '--raw', $out, '--txt', $txt, '--info', $script:info, '--rc', "$($script:rc)")).Code -eq 0 }
-            if ($extracted -and $script:LOOP_AGENT_PRICES) {
-                [void](Invoke-Py ([System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'fallback.py')) @('price', '--info', $script:info, '--rung', $script:RUNG, '--prices', $script:LOOP_AGENT_PRICES))
+            if ($extracted) {
+                $pargs = @('price', '--info', $script:info, '--rung', $script:RUNG)
+                if ($script:LOOP_AGENT_PRICES) { $pargs += @('--prices', $script:LOOP_AGENT_PRICES) }
+                [void](Invoke-Py ([System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'fallback.py')) $pargs)
             }
         } else {
             $script:R_AGENT = 'claude'
@@ -3836,7 +4086,8 @@ try {
             $iteration--
             $waitOf = if ($lmw -gt 0) { "$($script:limit_waits)/$lmw" } else { "$($script:limit_waits)" }
             # a Claude limit with LOOP_LIMIT_FALLBACK set: the next attempts decide between the fallback and the wait
-            if ($script:LOOP_LIMIT_FALLBACK -and -not $asfx) { $script:CLAUDE_WAIT_END = (now_s) + $waitS; $script:CLAUDE_WAIT_OF = $waitOf; continue }
+            # kit 4.8 (21.4): also when tiers.conf names another vendor (the usage-limit chain), never under pinned
+            if (($script:LOOP_LIMIT_FALLBACK -or ($script:TIERS_OTHER -and $script:LOOP_VENDOR_POLICY -cne 'pinned')) -and -not $asfx) { $script:CLAUDE_WAIT_END = (now_s) + $waitS; $script:CLAUDE_WAIT_OF = $waitOf; continue }
             loop_log "account usage limit reached; waiting $([long][math]::Floor(($waitS + 59) / 60)) min (until $(hhmm_utc ((now_s) + $waitS))), then retrying step $stepTxt (wait $waitOf)."
             $waitEnd = (now_s) + $waitS
             wait_state_set 'usage' "$waitEnd" 'usage limit'
@@ -3931,6 +4182,10 @@ try {
         # a fallback attempt runs with verification at least `commands` (FEATURES § 6.5 guard 3)
         $verifySave = $script:LOOP_VERIFY
         if ($script:FALLBACK_ATTEMPT -and $script:LOOP_VERIFY -ne 'full') { $script:LOOP_VERIFY = 'commands' }
+        if ($script:LOOP_VERIFY -ceq 'full' -and (vendor_no_claude)) {   # kit 4.8 (21.4): no Claude verifier session
+            $script:LOOP_VERIFY = 'commands'
+            if ($stepFinished) { loop_log "verify: $(if ($script:next_step) { $script:next_step } else { '?' }) on commands only (no allowed verifier)" }
+        }
         if ($stepFinished) { verify_after_done $beforeSha; if ($script:VERIFY_REOPENED) { $stepFinished = $false } }
         else { verify_after_done $beforeSha $false }
         $script:LOOP_VERIFY = $verifySave
@@ -3940,7 +4195,7 @@ try {
             attempt_put $script:program $script:next_step 0 '-'; interrupts_put $script:program $script:next_step 0
             if (-not $script:next_step.EndsWith('dx')) { Remove-Item -LiteralPath $script:BASELINE_FILE -Force -ErrorAction SilentlyContinue }
             if ($script:LOOP_LIMIT_FALLBACK) { Remove-Item -LiteralPath ([System.IO.Path]::Combine($script:STATE_DIR, 'fallback-skip', $script:next_step)) -Force -ErrorAction SilentlyContinue }
-            loop_log "step done: $stepTxt [$($script:program)] $([char]0x2014) $(progress_of $script:TASKS_FILE), $($script:elapsed)s; next: $(block_next_name)$asfx"
+            loop_log "step done: $stepTxt [$($script:program)] $([char]0x2014) $(progress_of $script:TASKS_FILE), $($script:elapsed)s; next: $(block_next_name)$asfx$(if ($script:TIER) { " $([char]0xB7) tier=$($script:TIER)" })"
             block_drop $script:next_step; $script:BLOCK_RECHECK = 'all'   # its restored parked branch goes; every blocked step is re-checked
             schedule_due   # pause-after-step / stop-after-step fire right after the tick (stop_check below exits)
             trial_safety_check
@@ -3988,7 +4243,7 @@ try {
                 attempt_put $script:program $script:next_step $cnt $script:RUNG $noprog $a.Waits $a.Conts
                 $why = stuck_reason 'counted' $script:next_step $script:PLANNED_RUNG $cnt $noprog $a.Waits $stuckMark
                 $escTo = ''   # the record's escalate_to (kit 4.5): the rung the next attempt runs on, when it escalates
-                if (-not $why -and $script:LOOP_ESCALATE -eq '1' -and $script:LOOP_MODEL_SELECTION -eq '1') {
+                if (-not $why -and $script:LOOP_ESCALATE -eq '1' -and $script:LOOP_MODEL_SELECTION -eq '1' -and (rung_valid $script:RUNG)) {
                     $up = policy_up $script:RUNG
                     if ($up -ne $script:RUNG) { $escTo = $up }
                 }
@@ -4002,7 +4257,7 @@ try {
                 elseif ($legacyBlocked) { record_attempt 'blocked' $ex }
                 elseif ((head_sha) -ne $beforeSha) { record_attempt 'handoff' (@("entry_status=$entSt") + $ex) }
                 else { record_attempt 'no_progress' $ex }
-                if ($escTo) { loop_log "step $stepTxt not finished on $($script:RUNG); next attempt escalates to $escTo." }
+                if ($escTo) { loop_log "step $stepTxt not finished on $($script:RUNG); $(esc_next $script:next_step $cnt $escTo)." }
             }
             if ($why) { step_stuck $script:next_step $why }
         }

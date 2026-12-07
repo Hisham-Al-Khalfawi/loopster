@@ -311,6 +311,19 @@
       tipLines(res.warnPct).forEach(function (t) { tip.appendChild(el("p", "muted", t)); });
       tip.appendChild(el("p", "muted", "The upper claw and the left o show the project on screen; the lower claw and the right o show your other projects."));
     };
+    // brandLogo(): the Overview's logo (4.8 S009, FEATURES § 19.1): the brand colours in every state (the "none"
+    // colours, so the user's View › Logo Body and Claws colours still apply), never a state, never paintLogo(logoState(…)).
+    api.brandLogo = function () {
+      var logo = doc.getElementById("logo"), about = doc.getElementById("about-open");
+      if (!logo) return;
+      paintParts(logo, "none", "none", doc.getElementById("logo-word"));
+      logo.title = OVERVIEW_LOGO_TIP;
+      if (about) about.setAttribute("aria-label", "About " + NAME + ". " + OVERVIEW_LOGO_TIP);
+      if (!tipBtn) tipBuild(about || logo);
+      while (tip.firstChild) tip.removeChild(tip.firstChild);
+      tip.appendChild(el("p", null, OVERVIEW_LOGO_TIP));
+      last = "brand";
+    };
     // watchLogo(get): the logo of pages without a selected project (hub, sessions; § 6c.2 A): every 20 s
     // /api/platforms and /api/config (plan usage), both claws over every monitored project of this machine.
     // get(path) → a promise of the JSON (the page's own reader, with its token). A request that never reached the
@@ -363,6 +376,8 @@
       "Pink (stopping): a loop is running but set to stop (stop flag, stop after its program, or a pending kit upgrade).", "Purple glow: a loop is running.", "No glow: nothing running and nothing pending."];
   }
   var TIP_LINES = tipLines(WARN_PCT_DEFAULT);
+  var OVERVIEW_LOGO_TIP = "On the Overview the logo shows no state; each project's card shows its own.";
+  api.OVERVIEW_LOGO_TIP = OVERVIEW_LOGO_TIP;
   api.paintParts = paintParts;
   api.TIP_LINES = TIP_LINES;
 

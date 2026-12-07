@@ -269,7 +269,7 @@ class PageTest(unittest.TestCase):
 
     def test_dashboard_and_hub_link_the_view(self):
         self.assertIn('href="/sessions"', self.read("index.html"))
-        self.assertIn('<script src="/sessions.js" defer></script>', self.read("hub.html"))
+        self.assertIn('<script src="/sessions.js" defer></script>', self.read("overview.html"))
 
 
 if __name__ == "__main__":

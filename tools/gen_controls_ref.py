@@ -77,6 +77,7 @@ TYPES = {
     "clockrange": "`HH:MM-HH:MM` (24-hour clock; an end before the start runs across midnight) or empty.",
     "label": "Letters, digits, space and `_ . : @ -`, at most 40 characters, or empty.",
     "prices": "Space-separated `<agent>:<model>=<in>/<out>[/<cached>]` items ($ per million tokens).",
+    "accounts": "Space-separated `<agent>=<label>` items, labels from `loop-kit accounts list`; empty = each agent's default account.",
 }
 
 def _text(rec):

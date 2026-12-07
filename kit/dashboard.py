@@ -410,9 +410,9 @@ def token_lines(st, rows, all_rows, plan, now, lab, vrows=(), all_vrows=()):
     live = sum((c.get("tokens_so_far") or 0) for c in (st.get("running") or [cur]))
     spend, all_spend = list(rows) + list(vrows), list(all_rows) + list(all_vrows)
     spent = sum((r.get("tokens_total") or 0) for r in spend) + live
-    cost = sum((r.get("cost_usd") or 0) for r in spend)
+    cost = sum(cost_of(r) for r in spend)
     out.append(lab("12 Spent in total") + paint(tok(spent), C["tok_total"])
-               + dim("   cost-eq. $%.2f   %d sessions" % (cost, len(spend))))
+               + dim("   cost $%.2f   %d sessions" % (cost, len(spend))))
 
     # Week window: the plan's weekly reset when known, else the last 7 days.
     week = (plan or {}).get("seven_day") or {}
@@ -422,8 +422,8 @@ def token_lines(st, rows, all_rows, plan, now, lab, vrows=(), all_vrows=()):
         w_start, w_label = now - 7 * 86400, "last 7 days (plan week start unknown)"
     in_week = [r for r in all_spend if (r.get("ended") or 0) >= w_start]
     w_tok = sum((r.get("tokens_total") or 0) for r in in_week) + live
-    w_cost = sum((r.get("cost_usd") or 0) for r in in_week)
-    out.append(lab("13 Spent this week") + paint(tok(w_tok), C["tok_week"]) + dim("   cost-eq. $%.2f   %s" % (w_cost, w_label)))
+    w_cost = sum(cost_of(r) for r in in_week)
+    out.append(lab("13 Spent this week") + paint(tok(w_tok), C["tok_week"]) + dim("   cost $%.2f   %s" % (w_cost, w_label)))
 
     # Plan usage limits: percentages and reset times only (no plan publishes a token cap).
     def limit_line(label, key):
@@ -499,6 +499,9 @@ def token_lines(st, rows, all_rows, plan, now, lab, vrows=(), all_vrows=()):
                + dim("   cache writes %.1f%%   input %.2f%%   output %.2f%%" % (
                    100.0 * parts["cache_write"] / tot, 100.0 * parts["input"] / tot, 100.0 * parts["output"] / tot)))
     out.append(lab("   by model") + paint("   ".join("%s %.0f%%" % (k, 100.0 * v / mt) for k, v in sorted(models.items(), key=lambda kv: -kv[1])), C["tok_mix"], bold=False))
+    prov = providers_text(spend)
+    if prov:
+        out.append(lab("   Providers") + paint(prov, C["tok_mix"], bold=False))
     if cur:
         est = cur.get("est_tokens") or 0
         out.append(lab("20 Current step tokens") + paint(tok(live), C["tok_total"])
@@ -510,6 +513,65 @@ def token_lines(st, rows, all_rows, plan, now, lab, vrows=(), all_vrows=()):
 HEADER_SECTIONS = {"context loading", "project rules", "step format", "owner decisions", "decisions",
                    "conventions", "adopted concepts"}
 _LM = {}
+
+
+_PRICES = []
+
+
+def cost_of(r):
+    """The cost of one metrics line by the kit's engine/prices.py (FEATURES § 20.2, the one cost definition; 0 when
+    unknown), else the recorded cost_usd (an older kit)."""
+    if not _PRICES:
+        _PRICES.append(None)
+        try:
+            eng = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
+            if eng not in sys.path:
+                sys.path.append(eng)
+            import prices  # noqa: E402
+            _PRICES[0] = prices
+        except Exception:
+            pass
+    if _PRICES[0] is not None:
+        try:
+            return _PRICES[0].cost_of(r)["usd"] or 0.0
+        except Exception:
+            pass
+    v = r.get("cost_usd")
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+
+
+def providers_text(recs, most=3):
+    """FEATURES § 19.4: 'claude 12.4M · $31.20 | openai 1.1M · $2.05 | local 0.8M · local', the providers by tokens
+    (attempts.normalise, prices.cost_of), at most MOST of them, then '+<n>'. '' without engine/attempts.py."""
+    cost_of({})  # loads engine/prices.py once and puts engine/ on sys.path
+    try:
+        import attempts  # noqa: E402
+    except Exception:
+        return ""
+    groups = {}
+    for r in recs:
+        try:
+            pid = attempts.normalise(r).get("provider") or "?"
+        except Exception:
+            pid = "?"
+        g = groups.setdefault(pid, [0, None])
+        g[0] += r.get("tokens_total") or 0
+        c = None
+        if _PRICES and _PRICES[0] is not None:
+            try:
+                c = _PRICES[0].cost_of(r)["usd"]
+            except Exception:
+                c = None
+        if c is not None:
+            g[1] = (g[1] or 0.0) + c
+    order = sorted(groups.items(), key=lambda kv: (-kv[1][0], kv[0]))
+    parts = []
+    for pid, (t, c) in order[:most]:
+        money = ("$%.2f" % c) if c is not None else ("local" if pid == "local" else "n/a")
+        parts.append("%s %s · %s" % (pid, tok(t), money))
+    if len(order) > most:
+        parts.append("+%d" % (len(order) - most))
+    return " | ".join(parts)
 
 
 def repo_metrics_module(loop):
@@ -921,7 +983,7 @@ def render(data, now, width, height=None, view="main", skip=0):
         marks = verify_marks([last]) if last else ""
         if marks:
             lines.append(lab("") + dim("last attempt %s: verify %s" % (last.get("step", "?"), marks)))
-        if last and (last.get("agent") or is_fallback(last)):  # FEATURES § 6.7: a non-Claude or fallback attempt
+        if last and (last.get("agent") not in (None, "", "claude") or is_fallback(last)):  # § 6.7: a non-Claude or fallback attempt (4.8: agent=claude written too)
             lines.append(lab("") + dim(("last attempt %s on %s · %s" % (
                 last.get("step", "?"), rung_text(last.get("rung"), is_fallback(last)),
                 last.get("outcome") or "?"))[:room]))

@@ -27,12 +27,24 @@ def read(name):
 
 class HubPageTest(unittest.TestCase):
     def test_static_routes(self):
-        self.assertEqual(loop_web.STATIC["/hub"][0], "hub.html")
+        self.assertNotIn("/hub", loop_web.STATIC)  # 4.8 S009: the hub page moved into the Overview
+        self.assertEqual(loop_web.STATIC["/overview"][0], "overview.html")
+        self.assertEqual(loop_web.STATIC["/overview.js"][0], "overview.js")
         self.assertEqual(loop_web.STATIC["/hub.js"][0], "hub.js")
+
+    def test_hub_redirect_target(self):
+        """FEATURES § 19.1: /hub → /overview, host → server, p → project (with a host), other keys dropped."""
+        R = loop_web.hub_redirect
+        self.assertEqual(R(""), "/overview")
+        self.assertEqual(R("host=web1"), "/overview?server=web1")
+        self.assertEqual(R("host=web1&p=abc"), "/overview?server=web1&project=abc")
+        self.assertEqual(R("p=abc"), "/overview")
+        self.assertEqual(R("x=1&host=a%20b"), "/overview?server=a+b")
+        self.assertEqual(R("host=%0d%0aSet-Cookie:x"), "/overview?server=%0D%0ASet-Cookie%3Ax")
 
     def test_page_writes_only_through_the_hub_action_route(self):
         """S037: the data routes stay GET; the one write is POST /api/hub/action with the token header."""
-        html, js = read("hub.html"), read("hub.js")
+        html, js = read("overview.html"), read("hub.js")
         self.assertIn(RO, html)
         self.assertIn(RO, js)
         self.assertIn('<script src="/hub.js" defer></script>', html)
@@ -80,13 +92,13 @@ class HubServeTest(unittest.TestCase):
         self.addCleanup(httpd.shutdown)
         port = httpd.server_address[1]
 
-        def get(path):
+        def get(path, loc=False):
             c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
             c.request("GET", path, headers={"Host": "127.0.0.1:%d" % port})
             r = c.getresponse()
             body, ctype, csp = r.read(), r.getheader("Content-Type"), r.getheader("Content-Security-Policy")
             c.close()
-            return r.status, body, ctype, csp
+            return (r.status, body, ctype, csp, r.getheader("Location")) if loc else (r.status, body, ctype, csp)
         return get
 
     def test_hub_server(self):
@@ -96,7 +108,7 @@ class HubServeTest(unittest.TestCase):
         if os.name != "nt":
             os.chmod(conf, 0o600)
         get = self.serve(hosts=conf, ssh=["/bin/false"])
-        st, body, ctype, csp = get("/hub")
+        st, body, ctype, csp = get("/overview")
         self.assertEqual((st, ctype), (200, "text/html; charset=utf-8"))
         self.assertIn(RO.encode(), body)
         self.assertIn("script-src 'self'", csp)
@@ -110,7 +122,9 @@ class HubServeTest(unittest.TestCase):
     def test_plain_server(self):
         get = self.serve()
         self.assertFalse(json.loads(get("/api/config")[1])["hub"])
-        self.assertEqual(get("/hub")[0], 200)  # the page itself says "not a hub" (its API answers 404)
+        self.assertEqual(get("/overview")[0], 200)  # the Overview works without the hub (its hub API answers 404)
+        st, _b, _c, _p, loc = get("/hub?host=local&p=x", True)
+        self.assertEqual((st, loc), (302, "/overview?server=local&project=x"))
         self.assertEqual(get("/api/hub/hosts")[0], 404)
 
 

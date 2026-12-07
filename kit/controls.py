@@ -184,6 +184,9 @@ CATALOGUE = {
     "LOOP_MODEL_SELECTION": _k("Models", "bool", "1", "≤3.0", "next", "run_worker"),
     "LOOP_RUNG_TRIAL": _k("Models", "enum", "off", "3.1", "next", "trial_arm, choose_rung 7",
                           choices=("off", "alternate", "all")),
+    "LOOP_RUNG_TRIAL_VENDORS": _k("Throughput", "bool", "0", "4.8", "next", "trial_arm"),
+    "LOOP_VENDOR_POLICY": _k("Throughput", "enum", "same-vendor-first", "4.8", "next", "choose_rung vendor_choose",
+                             choices=("same-vendor-first", "switch-first", "pinned")),
     "LOOP_RUNG_TRIAL_FLOOR": _k("Models", "rung", "sonnet-medium", "3.1", "next", "choose_rung 7"),
     "LOOP_RUNG_TRIAL_PIN_RE": _k("Models", "ere", TRIAL_PIN_RE_DEFAULT, "3.1", "next", "trial_arm"),
     "LOOP_DOWNGRADE_AT": _k("Models", "percent", "0", "3.7", "next", "choose_rung 3"),
@@ -346,6 +349,8 @@ CATALOGUE = {
     "LOOP_LIMIT_FALLBACK": _k("Throughput", "agentrung", "", "4.1", "next", "fallback_ok, limit wait"),
     "LOOP_LIMIT_FALLBACK_MAX_RUNG": _k("Throughput", "rung", "sonnet-high", "4.1", "next", "fallback_ok"),
     "LOOP_AGENT_PRICES": _k("Throughput", "prices", "", "4.1", "next", "fallback.py price"),
+    # FEATURES § 20.3 (4.8 S004): each agent's account; empty = every agent's default (today's environment)
+    "LOOP_ACCOUNTS": _k("Throughput", "accounts", "", "4.8", "attempt start", "account_prep (accounts.py launch-env)"),
     # FEATURES § 14.2 (S007): block clock; 0 = off (no blocked.py call, the 4.1 waits)
     "LOOP_BLOCK_AFTER": _k("Throughput", "duration", "5m", "4.2", "next", "block clock (blocked.py tick)",
                            lo=5, hi=24 * H, zero_ok=True),
@@ -490,6 +495,24 @@ HELP = {
         _NEXT + " A shifted step that fails retries on its own tag; the status table compares the results.",
         "LOOP_RUNG_TRIAL=alternate",
         "Some shifted steps need a second attempt, which costs time."),
+    "LOOP_RUNG_TRIAL_VENDORS": _h(
+        "Lets the rung trial compare vendors: an eligible step runs every second time on the next candidate of "
+        "another vendor in its tier (loop/tiers.conf) instead of one rung down.",
+        "Turn it on when the tier map lists more than one vendor and you want to see which does a tier's steps "
+        "better or cheaper.",
+        _NEXT + " Only used while LOOP_RUNG_TRIAL is on; the status table compares the results.",
+        "LOOP_RUNG_TRIAL_VENDORS=1",
+        "A trial attempt on another vendor that fails retries on the tier's first candidate, which costs time."),
+    "LOOP_VENDOR_POLICY": _h(
+        "Where a retry goes when the tier map (loop/tiers.conf) lists more than one vendor: `same-vendor-first` "
+        "climbs the same vendor's ladder, then the next tier's first allowed candidate; `switch-first` first tries "
+        "another vendor in the same tier that the step has not failed on; `pinned` never leaves the first vendor "
+        "and waits out its usage limit.",
+        "Use `switch-first` when another vendor often succeeds where the first one fails; `pinned` when one step "
+        "must never move between vendors (and the usage-limit chain and LOOP_LIMIT_FALLBACK are ignored).",
+        _NEXT + " With the default Claude-only tier map every policy gives the same rungs as before.",
+        "LOOP_VENDOR_POLICY=switch-first",
+        "Switching vendors mid-step can change how a step is done; pinned steps wait out usage limits."),
     "LOOP_RUNG_TRIAL_FLOOR": _h(
         "The rung trial never moves a step below this rung.",
         "Raise it when the trial shifts steps to rungs that are too weak.",
@@ -740,6 +763,14 @@ HELP = {
         "At the next usage limit.",
         "LOOP_LIMIT_FALLBACK=codex:gpt-6.2-sol-medium",
         "The other agent's usage may cost money."),
+    "LOOP_ACCOUNTS": _h(
+        "Which account each agent uses: `<agent>=<label>` items from `loop-kit accounts list`; an agent not named "
+        "uses its default account (the environment the runner started with).",
+        "Set it when you have more than one account of an agent and want this project to use a certain one.",
+        "From the next attempt. A label that is later removed stops the step with an environment fault; it never "
+        "falls back to another account.",
+        "LOOP_ACCOUNTS=claude=work codex=codex-team",
+        "Only names are stored: the folder and the key variable live in accounts.conf, the key in your environment."),
     "LOOP_LIMIT_FALLBACK_MAX_RUNG": _h(
         "The highest planned rung a step may have to run on the limit fallback agent.",
         "Lower it to hand only easy steps to the other agent.",
@@ -815,14 +846,15 @@ def help_range(spec):
         return "0 (off) or up to " + ("10G" if spec.get("hi") == 10 ** 10 else str(spec.get("hi")))
     if spec.get("lo") is not None or spec.get("hi") is not None:
         return _range_text(spec).replace("–", "-")
-    return {"rung": "a rung of LOOP_LADDER" + (", or empty" if spec.get("empty_ok") else ""),
+    return {"rung": "a rung of LOOP_LADDER or a tier t1-t6" + (", or empty" if spec.get("empty_ok") else ""),
             "rungs": "rungs of LOOP_LADDER, or empty", "ladder": "1-12 rungs, cheapest first",
             "windows": "<days> HH:MM-HH:MM entries separated by ;, or empty", "tz": "UTC or a zone name, or empty",
             "names": "names separated by spaces, or empty", "ere": "a regular expression, or empty",
             "domains": "host names, *.<domain> or *, or empty", "paths": "absolute folders, or empty",
             "image": "a container image name", "agentrung": "[<agent>:]<model>[-<effort>], or empty",
             "clockrange": "HH:MM-HH:MM, or empty", "label": "up to 40 characters, or empty",
-            "prices": "<agent>:<model>=<in>/<out>[/<cached>] items, or empty"}.get(t, "")
+            "prices": "<agent>:<model>=<in>/<out>[/<cached>] items, or empty",
+            "accounts": "<agent>=<label> items, or empty"}.get(t, "")
 
 
 def _attach_help():
@@ -838,6 +870,7 @@ def _attach_help():
 
 FORBIDDEN = re.compile(r'[\n\r\x00"`$\\]')
 FORBIDDEN_ERE = re.compile(r"[\n\r\x00']")
+ACCOUNTS_ITEM_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}=[a-z0-9][a-z0-9_-]{0,31}$")
 PRICE_RE = re.compile(r"^[A-Za-z0-9._:/@+-]+=[0-9]+(\.[0-9]+)?/[0-9]+(\.[0-9]+)?(/[0-9]+(\.[0-9]+)?)?$")
 DURATION_RE = re.compile(r"^([0-9]{1,6})([smhd]?)$")
 INT_RE = re.compile(r"^[0-9]{1,9}$")
@@ -848,6 +881,8 @@ LABEL_RE = re.compile(r"^[A-Za-z0-9 _.:@-]{1,40}$")
 MONEY_RE = re.compile(r"^[0-9]{1,7}(\.[0-9]{1,2})?$")
 # a Claude rung (3.x) or `<agent>:<model>[-<effort>]` of another agent (FEATURES § 6.4; engine/common.py split_rung)
 RUNG_RE = re.compile(r"^(?:[a-z]+-(low|medium|high|xhigh)|[a-z][a-z0-9_-]{0,31}:[A-Za-z0-9._:/@+-]{1,100})\Z")
+# a tier (FEATURES § 21.1): t1 … t6, optionally with an effort of the shared scale (§ 21.2); engine/tiers.py TIER_RE
+TIER_RE = re.compile(r"^t[1-6](?:-(none|low|medium|high|xhigh))?\Z")
 NAME_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,64}\Z")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
@@ -1104,8 +1139,8 @@ def _validate(spec, value, ladder):
     elif t == "rung":
         if value == "" and spec.get("empty_ok"):
             return value
-        if value not in ladder:
-            raise ControlError(f"rung {value!r} is not in the ladder ({' '.join(ladder)})")
+        if value not in ladder and not TIER_RE.match(value):   # § 21.1: every rung setting also takes a tier
+            raise ControlError(f"rung {value!r} is not in the ladder ({' '.join(ladder)}) or a tier t1 … t6")
     elif t == "rungs":
         rungs = value.split()
         if value != "" and not rungs:
@@ -1149,6 +1184,16 @@ def _validate(spec, value, ladder):
         for item in value.split():
             if not PRICE_RE.match(item):
                 raise ControlError(f"price {item!r}: <agent>:<model>=<in>/<out>[/<cached>] in $ per million tokens")
+        return " ".join(value.split())
+    elif t == "accounts":   # <agent>=<label> … (FEATURES § 20.3); that the labels exist is checked by set_value
+        seen = set()
+        for item in value.split():
+            if not ACCOUNTS_ITEM_RE.match(item):
+                raise ControlError(f"{item!r}: <agent>=<label> expected, e.g. claude=work codex=codex-team")
+            agent = item.split("=", 1)[0]
+            if agent in seen:
+                raise ControlError(f"agent {agent} named twice")
+            seen.add(agent)
         return " ".join(value.split())
     elif t == "clockrange":   # HH:MM-HH:MM or empty (FEATURES § 7.3 quiet hours)
         m = CLOCKRANGE_RE.match(value)
@@ -1532,9 +1577,26 @@ def _change(loop_dir, mutate, environ=None, kind=None, key=None, log=None):
         return old_values, overlay["values"]
 
 
+def _check_accounts_exist(value):
+    """LOOP_ACCOUNTS (FEATURES § 20.3): every label is in accounts.conf and belongs to the agent it is named for.
+    Read by `set` only: a label removed later is the runner's environment fault, never a silent fallback."""
+    eng = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
+    if not value.strip() or not os.path.isfile(os.path.join(eng, "accounts.py")):
+        return
+    if eng not in sys.path:
+        sys.path.insert(0, eng)
+    import accounts
+    try:
+        accounts.check_choice(value)
+    except accounts.AccountsError as e:
+        raise ControlError(f"LOOP_ACCOUNTS: {e}") from None
+
+
 def set_value(loop_dir, key, value, environ=None):
     if key not in CATALOGUE:
         raise ControlError(f"unknown key {key!r} (not in the controls catalogue)")
+    if key == "LOOP_ACCOUNTS" and isinstance(value, str):
+        _check_accounts_exist(validate_value(key, value))
 
     def m(vals):
         vals[key] = value
@@ -1886,9 +1948,10 @@ def _new_program_argv(script, *args):
 
 def _check_step_line(loop_dir, line):
     """new_program.sh's own validator (--check) on a one-step file, plus the stricter tag rule of § 8.3."""
-    tag = next((t for t in TAG_RE.findall(line) if "rung:" in t), None)
-    if not tag or not all(re.search(rf"\b{k}:\s*\S", tag) for k in ("rung", "est", "tok")):
-        raise ControlError("step needs a {rung:<rung> est:<minutes>m tok:<tokens>} tag")
+    tag = next((t for t in TAG_RE.findall(line) if "rung:" in t or "tier:" in t), None)
+    if not tag or not re.search(r"\b(rung|tier):\s*\S", tag) or \
+            not all(re.search(rf"\b{k}:\s*\S", tag) for k in ("est", "tok")):
+        raise ControlError("step needs a {rung:<rung> est:<minutes>m tok:<tokens>} (or tier:<t1-t6>) tag")
     script = _new_program_script(loop_dir)
     fd, tmp = tempfile.mkstemp(prefix=".append-step.", suffix=".md", dir=state_dir(loop_dir))
     try:
@@ -3476,6 +3539,191 @@ def step_phase(lines, sid):
     return ""
 
 
+TIER_SETTING_KEYS = ("LOOP_DEFAULT_RUNG", "LOOP_FLOOR_RUNG", "LOOP_CEILING_RUNG", "LOOP_FABLE_FALLBACK",
+                     "LOOP_LIMIT_FALLBACK_MAX_RUNG", "LOOP_RUNG_TRIAL_FLOOR", "LOOP_VERIFY_RUNG")
+
+
+def tier_settings(vals, ladder):
+    """FEATURES § 21.1 (S022): rung settings given as a tier (LOOP_DEFAULT_RUNG=t4) -> the tier's Claude start on
+    LADDER (engine/tiers.py, built-in map), so the 4.7 rules below index the ladder as before. Other values stay."""
+    keys = [k for k in TIER_SETTING_KEYS if TIER_RE.match(str(vals.get(k) or ""))]
+    if not keys:
+        return vals
+    try:
+        eng = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
+        if eng not in sys.path:
+            sys.path.insert(0, eng)
+        import tiers
+        m = tiers.load(None, agent_conf={}, ladder=ladder)
+    except Exception:  # noqa: BLE001 - no engine beside controls.py: leave the values (the 4.7 rules skip them)
+        return vals
+    out = dict(vals)
+    for k in keys:
+        r = m.claude_start(vals[k])
+        if r:
+            out[k] = r
+    return out
+
+
+# ---- the tier map loop/tiers.conf (FEATURES § 21.3–21.4, S024) ---------------------------------------------
+# `controls.py tiers show|set <tier> <candidates>|reset [<tier>]`: edits the platform's tiers.conf with the engine's
+# own validation (engine/tiers.py), one audit line (kind `tiers`) per change; the runner reads the file at the next
+# attempt. The web's ⚙ Settings › Tiers and vendors tab reads `tiers` of `show --json --full` and writes through
+# POST /api/control {op: "tiers"} (permission settings.throughput, the group of LOOP_VENDOR_POLICY).
+
+def _engine_tiers():
+    eng = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
+    if eng not in sys.path:
+        sys.path.insert(0, eng)
+    try:
+        import tiers
+    except ImportError:
+        raise ControlError("this loop has no engine/tiers.py (the tier map needs kit 4.8 or later)") from None
+    return tiers
+
+
+def _tiers_ctx(loop_dir):
+    """(tiers module, effective values, ladder, agents.conf sections)."""
+    T = _engine_tiers()
+    vals = {k: v[0] for k, v in effective(loop_dir).items()}
+    ladder = str(vals.get("LOOP_LADDER") or DEFAULT_LADDER).split()
+    return T, vals, ladder, T._agents().load_conf()
+
+
+def _tiers_file(loop_dir):
+    return Path(loop_dir) / "tiers.conf"
+
+
+def _tiers_lines(loop_dir):
+    try:
+        return _tiers_file(loop_dir).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+
+
+def _tier_of_line(T, line):
+    m = T.LINE_RE.match(line.strip())
+    return m.group(1) if m and not line.strip().startswith("#") else None
+
+
+def _candidate_state(T, rung, conf, vals, loop_dir):
+    """{rung, agent, installed, usable, reason}: installed = its CLI is on PATH (no `--version` run, no tokens);
+    usable = installed, the sandbox mode runs it and its agent is not waiting out a usage limit (§ 21.3)."""
+    agent = T.common.rung_agent(rung)
+    ag = T._agents()
+    try:
+        a = ag.get(agent, conf)
+        exe = a.default_bin[0] if a.default_bin else agent
+    except ag.AgentError:
+        exe = agent
+    installed = bool(shutil.which(exe))
+    reason = "" if installed else f"{exe} not found on PATH"
+    sandbox = str(vals.get("LOOP_SANDBOX") or "off")
+    if not reason and agent != "claude":
+        if sandbox != "off":
+            reason = f"LOOP_SANDBOX={sandbox} runs only Claude"
+        else:
+            try:
+                txt = (Path(loop_dir) / ".state" / "agents" / f"{agent}.limit").read_text(encoding="utf-8")
+                if int(txt.split()[0]) > time.time():
+                    reason = "usage limit"
+            except (OSError, ValueError, IndexError):
+                pass
+    return {"rung": rung, "agent": agent, "installed": installed, "usable": not reason, "reason": reason}
+
+
+def tiers_view(loop_dir):
+    """The ⚙ Settings › Tiers and vendors data: per tier its candidates in order with installed / usable now,
+    the default line, whether the file sets it; the file's problems; LOOP_VENDOR_POLICY, LOOP_RUNG_TRIAL_VENDORS."""
+    T, vals, ladder, conf = _tiers_ctx(loop_dir)
+    m = T.load(str(loop_dir), agent_conf=conf, ladder=ladder)
+    set_in_file = {_tier_of_line(T, ln) for ln in _tiers_lines(loop_dir)}
+    return {"file": _tiers_file(loop_dir).is_file(),
+            "tiers": [{"tier": t, "default": list(T.DEFAULT_MAP[t]), "custom": t in set_in_file,
+                       "candidates": [_candidate_state(T, r, conf, vals, loop_dir) for r in m.tiers[t]]}
+                      for t in T.TIERS],
+            "problems": [{"line": n, "problem": p} for n, p in m.problems],
+            "policy": vals.get("LOOP_VENDOR_POLICY") or "same-vendor-first",
+            "trial_vendors": str(vals.get("LOOP_RUNG_TRIAL_VENDORS") or "0")}
+
+
+def _write_tiers(loop_dir, lines):
+    p = _tiers_file(loop_dir)
+    fd, tmp = tempfile.mkstemp(prefix=".tiers.", suffix=".tmp", dir=p.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + ("\n" if lines else ""))
+        loop_os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+TIERS_HEADER = ["# Loopster tier map: per tier, the candidates in order, <agent>:<model>[-<effort>].",
+                "# Efforts: none low medium high xhigh (never max). A missing tier keeps its default line.",
+                "# Edit with `loop-kit controls tiers set <tier> <candidates>` or ⚙ Settings › Tiers and vendors."]
+
+
+def tiers_set(loop_dir, tier, candidates):
+    """Validate TIER's CANDIDATES (engine/tiers.py rules: 1–6, known agent, an effort of the shared scale, never
+    max, a Claude candidate on LOOP_LADDER) and write its line; refused = ControlError, audited either way."""
+    T, vals, ladder, conf = _tiers_ctx(loop_dir)
+    new_txt = " ".join(candidates)
+    try:
+        if tier not in T.TIERS:
+            raise ControlError(f"unknown tier {tier!r} (t1 … t6)")
+        if not 1 <= len(candidates) <= 6:
+            raise ControlError(f"{tier}: give 1 to 6 candidates")
+        good = []
+        for it in candidates:
+            try:
+                r = T._check_candidate(it, conf, ladder)
+            except T.TierError as e:
+                raise ControlError(str(e)) from None
+            if r not in good:
+                good.append(r)
+    except ControlError as e:
+        audit(loop_dir, "tiers", tier, None, new_txt, result=f"rejected: {e}")
+        raise
+    with _Locked(loop_dir, "tiers.lock"):
+        old = T.load(str(loop_dir), agent_conf=conf, ladder=ladder).tiers.get(tier, [])
+        items = [r if ":" in r else "claude:" + r for r in good]
+        line = f"{tier} = {' '.join(items)}"
+        lines, done = _tiers_lines(loop_dir) or list(TIERS_HEADER), False
+        out = []
+        for ln in lines:
+            if _tier_of_line(T, ln) == tier:
+                if not done:
+                    out.append(line)
+                    done = True
+                continue
+            out.append(ln)
+        if not done:
+            out.append(line)
+        _write_tiers(loop_dir, out)
+    audit(loop_dir, "tiers", tier, " ".join(old), " ".join(good))
+    return good
+
+
+def tiers_reset(loop_dir, tier=None):
+    """Remove TIER's line (None = every tier line) so the built-in default applies; comments stay."""
+    T, vals, ladder, conf = _tiers_ctx(loop_dir)
+    if tier is not None and tier not in T.TIERS:
+        audit(loop_dir, "tiers", tier, None, None, result="rejected: unknown tier")
+        raise ControlError(f"unknown tier {tier!r} (t1 … t6)")
+    with _Locked(loop_dir, "tiers.lock"):
+        before = T.load(str(loop_dir), agent_conf=conf, ladder=ladder).tiers
+        lines = _tiers_lines(loop_dir)
+        keep = [ln for ln in lines if not (_tier_of_line(T, ln) and (tier is None or _tier_of_line(T, ln) == tier))]
+        if lines:
+            _write_tiers(loop_dir, keep)
+    old = " ".join(before[tier]) if tier else "; ".join(f"{t} = {' '.join(before[t])}" for t in T.TIERS)
+    audit(loop_dir, "tiers", tier or "all", old, "default")
+
+
 def rung_policy(vals, tag, step="", phase="", overrides=None, usage=None, now=None, trial="off", counted=0,
                 last="", diagnosed=False, fable_blocked=False):
     """Apply rules 2–10 of CONTROLS § 2.3 to TAG (rule 1's result, a ladder rung). VALS: {key: value} of the
@@ -3485,6 +3733,7 @@ def rung_policy(vals, tag, step="", phase="", overrides=None, usage=None, now=No
     (highest allowed rung at or below the ceiling; the floor wins), fallback = the mapped Fable fallback, log =
     one line per rule that changed the rung, with its reason."""
     ladder = vals["LOOP_LADDER"].split()
+    vals = tier_settings(vals, ladder)
     idx = {r: i for i, r in enumerate(ladder)}
     allowed_set = set(vals.get("LOOP_ALLOWED_RUNGS", "").split()) & set(ladder) or set(ladder)
     log = []
@@ -4451,9 +4700,17 @@ def full_view(loop_dir):
         "queue": {"queued": _queue_entries(loop_dir), "held": _queue_entries(loop_dir, "held"),
                   "removed": _queue_entries(loop_dir, "removed")},
         "audit": read_log(loop_dir, 50),
+        "tiers": _tiers_view_or_none(loop_dir),
         "presets": {"builtin": [n for n, k in list_presets() if k == "built-in"],
                     "owner": [n for n, k in list_presets() if k == "owner"]},
     }
+
+
+def _tiers_view_or_none(loop_dir):
+    try:
+        return tiers_view(loop_dir)
+    except Exception:  # noqa: BLE001 - an older engine or a broken agents.conf: the tab says unavailable
+        return None
 
 
 def default_loop_dir():
@@ -4774,6 +5031,12 @@ def main(argv=None):
                                    "clears only the tests override", nargs="?", const="")
     p.add_argument("--all", action="store_true", help="clear: every override (of --rung or --tests only)")
     p.add_argument("--json", action="store_true", help="list: JSON {rung, tests}")
+    p = sub.add_parser("tiers", help="the tier map loop/tiers.conf: show | set <tier> "
+                                      "<candidate>… | reset [<tier>] (validated, audited, next attempt)")
+    p.add_argument("op", choices=("show", "set", "reset"))
+    p.add_argument("tier", nargs="?", help="t1 … t6")
+    p.add_argument("candidates", nargs="*", metavar="<agent>:<model>[-<effort>]")
+    p.add_argument("--json", action="store_true", help="show: JSON")
     p = sub.add_parser("apply", help="apply pending requests (needs the loop lock; busy = left for the runner)")
     p.add_argument("--as-runner", action="store_true", help="called by run_loop.sh, which holds the loop lock")
     p.add_argument("--json", action="store_true")
@@ -5051,6 +5314,29 @@ def main(argv=None):
                     raise ControlError("override clear needs --program and --target, or --all")
                 override_clear(loop_dir, a.program, a.target, clear_all=a.all, kind=kind)
                 print("override(s) cleared")
+        elif a.cmd == "tiers":
+            if a.op == "show":
+                v = tiers_view(loop_dir)
+                if a.json:
+                    print(json.dumps(v, ensure_ascii=False))
+                else:
+                    for t in v["tiers"]:
+                        cs = " ".join(c["rung"] + ("" if c["usable"] else " (" + (c["reason"] or "not usable") + ")")
+                                      for c in t["candidates"])
+                        print(f"{t['tier']} = {cs}" + ("" if t["custom"] else "   (default)"))
+                    for pr in v["problems"]:
+                        print(f"problem: tiers.conf line {pr['line']}: {pr['problem']}")
+                    print(f"LOOP_VENDOR_POLICY={v['policy']}  LOOP_RUNG_TRIAL_VENDORS={v['trial_vendors']}")
+            elif a.op == "set":
+                if not a.tier:
+                    raise ControlError("tiers set needs <tier> <candidate>…")
+                good = tiers_set(loop_dir, a.tier, a.candidates)
+                print(f"tiers {a.tier} = {' '.join(good)} (tiers.conf; next attempt)")
+            else:
+                if a.candidates:
+                    raise ControlError("tiers reset takes at most one <tier>")
+                tiers_reset(loop_dir, a.tier)
+                print(f"tiers {a.tier or 'all'} back to the default (tiers.conf; next attempt)")
         elif a.cmd == "window-next":
             if a.windows is None or a.tz is None:
                 eff = effective(loop_dir)

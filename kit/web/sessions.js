@@ -78,15 +78,21 @@
     (Array.isArray(accounts) ? accounts : []).forEach(function (a) {
       if (!a || typeof a !== "object") return;
       var e = { label: str(a.label), note: str(a.note), default: a.default === true, plan_usage: a.plan_usage || null,
-                hooks: a.hooks === true, error: null, age: null, truncated: false, sessions: null };
+                hooks: a.hooks === true, error: null, age: null, truncated: false, sessions: null,
+                // FEATURES § 20.3 (4.8): the account's agent and provider; key_env is a variable NAME, never a key
+                agent: str(a.agent) || "claude", provider: str(a.provider) || "claude",
+                provider_name: str(a.provider_name) || str(a.provider) || "Claude (Anthropic)",
+                key_env: str(a.key_env), set_up: a.set_up !== false };
+      e.claude = e.agent === "claude";
       by[e.label] = e; out.push(e);
     });
     if (Array.isArray(sessions)) {
-      out.forEach(function (e) { e.sessions = []; });
+      out.forEach(function (e) { if (e.claude) e.sessions = []; });   // sessions stay Claude-only (§ 20.3)
       sessions.forEach(function (g) {
         if (!g || typeof g !== "object") return;
         var lb = str(g.label), e = by[lb];
-        if (!e) { e = { label: lb, note: "", default: false, plan_usage: null, hooks: false }; by[lb] = e; out.push(e); }
+        if (!e) { e = { label: lb, note: "", default: false, plan_usage: null, hooks: false, agent: "claude", provider: "claude",
+                        provider_name: "Claude (Anthropic)", key_env: "", set_up: true, claude: true }; by[lb] = e; out.push(e); }
         e.error = g.error ? str(g.error) : null;
         e.age = num(g.age) ? g.age : null;
         e.truncated = g.truncated === true;
@@ -166,15 +172,20 @@
     if (e.default) head.appendChild(el("span", "badge", "default"));
     if (e.hooks) head.appendChild(el("span", "badge", "live events on"));
     c.appendChild(head);
+    var who = e.provider_name + (e.agent && e.agent !== "claude" ? " · agent " + e.agent : "");
+    if (e.key_env) who += " · key in $" + e.key_env;
+    if (!e.set_up) who += " · not set up";
+    c.appendChild(el("div", "card-sub acc-provider", who));
     if (e.note) c.appendChild(el("div", "card-sub", e.note));
-    var u = el("div", "acc-usage"), rows = usageRows(e.plan_usage);
-    if (!rows.length) u.appendChild(el("div", "muted", "Plan usage: not available"));
+    var u = el("div", "acc-usage"), rows = e.claude === false ? [] : usageRows(e.plan_usage);
+    if (!rows.length) u.appendChild(el("div", "muted", e.claude === false ? "Plan usage: n/a (the provider does not publish it)" : "Plan usage: not available"));
     rows.forEach(function (r) {
       u.appendChild(el("div", "num", r.name + ": " + Math.round(r.pct) + "% used" + (r.resets ? " · resets " + when(r.resets) : "")));
     });
     if (rows.length && e.plan_usage && num(e.plan_usage.age)) u.appendChild(el("div", "card-sub", "recorded " + ago(e.plan_usage.age)));
     c.appendChild(u);
     if (e.error) c.appendChild(el("div", "hub-err", "Sessions: " + e.error + (num(e.age) ? " (list from " + ago(e.age) + ")" : "")));
+    if (e.claude === false) { c.appendChild(el("p", "muted", "Sessions are listed for Claude accounts only.")); return c; }
     if (e.sessions === null) {
       c.appendChild(el("p", "muted", (opts && opts.nullText) || "Sessions not loaded yet."));
       return c;

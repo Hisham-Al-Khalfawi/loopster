@@ -124,7 +124,7 @@ class ServerTest(unittest.TestCase):
             self.assertTrue(body.startswith(b"\x89PNG\r\n\x1a\n"), name)
             self.assertIn("img-src 'self'", r.getheader("Content-Security-Policy"))
         self.assertEqual(self.req("GET", "/brand/nope.png")[0].status, 404)
-        for path in ("/", "/hub", "/sessions"):
+        for path in ("/", "/overview", "/sessions"):
             html = self.req("GET", path)[1].decode()
             for frag in ('id="about-open"', 'logo-body', 'logo-claws', 'logo-claw-upper', 'logo-claw-lower', 'logo-word-o1', 'logo-word-o2', 'logo-glow', 'logo-word',
                          '<span class="sr-only">Loopster</span>', 'by Hisham Al-Khalfawi', 'id="brand-ver"',

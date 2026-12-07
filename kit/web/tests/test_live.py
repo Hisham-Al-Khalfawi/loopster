@@ -233,7 +233,7 @@ class LiveTest(unittest.TestCase):
         finally:
             conn.close()
         web = os.path.join(HERE, "..")
-        for page, script in (("index.html", "/app.js"), ("hub.html", "/hub.js")):
+        for page, script in (("index.html", "/app.js"), ("overview.html", "/hub.js")):
             with open(os.path.join(web, page), encoding="utf-8") as f:
                 html = f.read()
             self.assertLess(html.index('src="/stale.js"'), html.index('src="%s"' % script), page)

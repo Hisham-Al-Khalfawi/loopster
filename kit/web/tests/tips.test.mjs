@@ -74,7 +74,7 @@ test("the popover stays inside the viewport: below the button, above when no roo
 
 test("every data-tipkey in the pages and in app.js / hub.js / editor.js has a page record", () => {
   const ids = new Set();
-  for (const f of ["index.html", "hub.html", "sessions.html", "app.js", "hub.js", "editor.js"]) {
+  for (const f of ["index.html", "overview.html", "sessions.html", "app.js", "hub.js", "editor.js"]) {
     const src = readFileSync(new URL(f, here), "utf8");
     for (const m of src.matchAll(/data-tipkey="([^"]+)"/g)) ids.add(m[1]);
     for (const m of src.matchAll(/tipId\("([^"]+)"/g)) ids.add(m[1]);
@@ -85,7 +85,7 @@ test("every data-tipkey in the pages and in app.js / hub.js / editor.js has a pa
 });
 
 test("tips.js is loaded before view.js and app.js on the pages that show tips", () => {
-  for (const f of ["index.html", "hub.html"]) {
+  for (const f of ["index.html", "overview.html"]) {
     const src = readFileSync(new URL(f, here), "utf8");
     const t = src.indexOf('src="/tips.js"'), v = src.indexOf('src="/view.js"');
     assert.ok(t > 0 && t < v, f);

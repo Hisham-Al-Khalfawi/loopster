@@ -314,7 +314,7 @@ class Cli(unittest.TestCase):
                              pf, "--workdir", d, "--out", os.path.join(d, "o"), "--bin", "claude",
                              "--arg=--settings", "--arg=/x.json", "--env", "A=1", "--json")
         self.assertEqual(rc, 0)
-        self.assertEqual(set(j), {"argv", "env", "stdin", "cwd"})
+        self.assertEqual(set(j), {"argv", "env", "stdin", "cwd", "effort", "notes"})   # S016b: effort, notes
         self.assertEqual(j["argv"], ["env", "A=1", "claude", "-p", "hello", "--dangerously-skip-permissions",
                                      "--output-format", "stream-json", "--verbose", "--model", "opus", "--effort",
                                      "high", "--settings", "/x.json"])

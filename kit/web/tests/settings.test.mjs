@@ -8,12 +8,12 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const V = require("../view.js");
-const SLUGS = ["display", "time", "logo", "notifications", "warnings", "project", "machine", "access"];
+const SLUGS = ["display", "time", "logo", "notifications", "warnings", "project", "tiers", "machine", "access"];
 
 test("eight tabs in the spec's order, each with a label; browser tabs marked", () => {
   assert.deepEqual(V.SETTINGS_TABS.map((t) => t.slug), SLUGS);
   assert.deepEqual(V.SETTINGS_TABS.map((t) => t.label),
-    ["Display", "Time", "Logo", "Notifications", "Warnings", "This project", "Machine", "Access"]);
+    ["Display", "Time", "Logo", "Notifications", "Warnings", "This project", "Tiers and vendors", "Machine", "Access"]);
   assert.deepEqual(V.SETTINGS_TABS.filter((t) => t.browser).map((t) => t.slug), ["display", "time", "logo"]);
   assert.equal(V.settingsTab("logo"), "logo");
   assert.equal(V.settingsTab("nope"), "display");
@@ -55,7 +55,7 @@ test("a moved #controls=<panel> opens its Settings tab once that tab is built, e
   // a tab not built yet keeps its panels in the drawer
   assert.equal(V.settingsHash("#controls=policy", ["display", "time", "logo"]).open, false);
   // every tab is built: Warnings, This project, Machine, Access and Notifications too
-  assert.deepEqual(V.BUILT_TABS, ["display", "time", "logo", "notifications", "warnings", "project", "machine", "access"]);
+  assert.deepEqual(V.BUILT_TABS, ["display", "time", "logo", "notifications", "warnings", "project", "tiers", "machine", "access"]);
   for (const [p, tab] of [["policy", "machine"], ["token", "access"], ["tokens", "access"], ["presets", "project"],
     ["history", "project"], ["all", "project"], ["form-Time", "project"], ["form-Worker", "project"],
     ["form-Warnings", "warnings"], ["warn-level", "warnings"], ["alerts", "notifications"], ["notify", "notifications"],

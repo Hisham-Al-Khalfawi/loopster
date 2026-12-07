@@ -14,6 +14,9 @@ if ENGINE not in sys.path:
 import common  # noqa: E402
 
 TOKEN_KEYS = ("input", "output", "cache_read", "cache_write", "reasoning", "total")
+EFFORT_SCALE = common.EFFORT_SCALE      # FEATURES § 21.2: none low medium high xhigh, shared by every vendor
+# Abilities a step may need (`caps:` key, § 21.4), declared per adapter; an agents.conf `caps =` replaces them.
+CAPS = ("browser", "web", "mcp", "subagents", "images")
 COST_SOURCES = ("reported", "priced", "local", "none")
 
 
@@ -40,6 +43,7 @@ class LaunchRequest:
     structured: bool = True
     model_selection: bool = True
     prompt_on: str = "argv"
+    settings_dir: str = ""     # § 21.2: the attempt's private folder for a per-attempt settings file ("" = none)
 
 
 @dataclass
@@ -48,6 +52,8 @@ class Launch:
     env: dict = field(default_factory=dict)
     stdin: str = None
     cwd: str = None
+    effort: object = None      # § 21.2: the scale level that really runs (None = no effort applied)
+    notes: list = field(default_factory=list)   # `effort: …` log lines for the runner
 
     def to_dict(self):
         return {"argv": list(self.argv), "env": dict(self.env), "stdin": self.stdin, "cwd": self.cwd}
@@ -94,7 +100,66 @@ class Agent:
     efforts = ()
     default_bin = ()
     can_resume = False
+    # FEATURES § 20.3 accounts: the variable that points the agent at an account's folder ("" = the agent has
+    # none, so an account of it has only key_env) and the variables an account's key_env is copied into
+    config_env = ""
+    key_vars = ()
     limit_re = common.USAGE_LIMIT_RE
+    caps = ()
+    # § 21.2 per-attempt system settings file (Gemini CLI, Qwen Code): the variable that points the CLI at it and
+    # the CLI's default system settings paths (an existing one is never replaced: no effort is applied then)
+    settings_var = ""
+    system_settings_paths = ()
+
+    def efforts_for(self, model=""):
+        """{scale level: the agent's value} the agent supports for MODEL ({} = no efforts)."""
+        return {}
+
+    def translate_effort(self, level, model=""):
+        """Scale LEVEL -> (value, level used, note). The value for LEVEL, else for the nearest supported level
+        below it, else for the lowest supported level; note = the `effort:` log line when the level changed.
+        No level, or an agent without efforts -> (None, None, ""). Raises ValueError off the scale (max, ultra)."""
+        if not level:
+            return None, None, ""
+        if level not in EFFORT_SCALE:
+            raise ValueError(f"effort {level!r} is not one of {' '.join(EFFORT_SCALE)}")
+        sup = self.efforts_for(model or "")
+        if not sup:
+            return None, None, ""
+        i = EFFORT_SCALE.index(level)
+        below = [lv for lv in EFFORT_SCALE[:i + 1] if lv in sup]
+        used = below[-1] if below else next(lv for lv in EFFORT_SCALE if lv in sup)
+        note = "" if used == level else f"effort: {self.name}:{model} has no {level}; using {used}"
+        return sup[used], used, note
+
+    def settings_payload(self, value, model):
+        """The per-attempt settings file content for effort VALUE (Gemini CLI, Qwen Code)."""
+        return None
+
+    def apply_settings_effort(self, req, env, launch):
+        """§ 21.2: write the per-attempt settings file into REQ.settings_dir and point SETTINGS_VAR at it, unless the
+        machine has a system settings file (the variable is set, or a default path exists): then no effort."""
+        import json
+        if not (req.effort and req.settings_dir and self.settings_var):
+            return
+        try:
+            value, used, note = self.translate_effort(req.effort, req.model)
+        except ValueError:
+            return
+        if note:
+            launch.notes.append(note)
+        if used is None:
+            return
+        if env.get(self.settings_var) or os.environ.get(self.settings_var) or \
+                any(os.path.exists(p) for p in self.system_settings_paths):
+            launch.notes.append(f"effort: {self.name}:{req.model} not applied (a system settings file exists)")
+            return
+        os.makedirs(req.settings_dir, exist_ok=True)
+        path = os.path.join(req.settings_dir, self.name + ".json")
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(self.settings_payload(value, req.model), f)
+        env[self.settings_var] = path
+        launch.effort = used
 
     def bin(self, req):
         return list(req.bin) if req.bin else list(self.default_bin)

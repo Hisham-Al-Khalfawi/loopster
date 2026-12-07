@@ -513,6 +513,14 @@ test("stepFinishing: ticked step that is still the active program's current step
   assert.equal(C.stepFinishing("done", "S003", "p41", "active", { id: "S003" }, "p41"), false); // no start time
 });
 
+test("a tier-tagged step shows its tier before the model and effort (FEATURES § 21.6, S023)", () => {
+  assert.equal(C.tierRungName("t4", "opus-medium"), "t4 · opus · medium");
+  assert.equal(C.tierRungName("t2", "codex:gpt-6.2-sol-low"), "t2 · codex: gpt-6.2-sol · low");
+  assert.equal(C.tierRungName(null, "opus-high"), "opus · high");
+  assert.equal(C.tierRungName("t9", "opus-high"), "opus · high");
+  assert.equal(C.tierRungName("t5", null), "t5 · –");
+});
+
 test("rung names keep an agent prefix and group by agent (FEATURES § 6.7, S013)", () => {
   assert.equal(C.rungName("opus-high"), "opus · high");
   assert.equal(C.rungName("codex:gpt-6.2-sol-high"), "codex: gpt-6.2-sol · high");

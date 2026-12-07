@@ -60,7 +60,9 @@ def parse_tag(text):
     """The first `{…}` of TEXT as {rung, est, tok, par, after}; None without a tag. Unknown words are ignored.
     The bare word `gate` (a stage gate step, OWNER-UX § 6.2) adds "gate": True; other tags have no "gate" key.
     `needs:a,b` (prerequisites outside the plan, OWNER-UX § 6d.2; engine/needs.py) adds "needs": ["a", "b"].
-    `tests:<level>` (the step's tests level, OWNER-UX § 6n; engine/testlevel.py) adds "tests": "<level>"."""
+    `tests:<level>` (the step's tests level, OWNER-UX § 6n; engine/testlevel.py) adds "tests": "<level>".
+    FEATURES § 21: `tier:t4` / `tier:t5-xhigh` adds "tier"; `vendors:a,b` and `caps:a,b` add lists; the bare word
+    `local-only` adds "local_only": True. Keys absent from the tag are absent from the dict."""
     m = TAG_RE.search(text)
     if not m:
         return None
@@ -87,6 +89,12 @@ def parse_tag(text):
             tag["tests"] = val
         elif sep and key in ("rung", "est", "tok"):
             tag[key] = val
+        elif sep and key == "tier":           # FEATURES § 21.1: t1 … t6 or t<n>-<effort>
+            tag["tier"] = val
+        elif sep and key in ("vendors", "caps"):   # § 21.4 step keys
+            tag[key] = [x for x in val.split(",") if x]
+        elif w == "local-only":
+            tag["local_only"] = True
         i += 1
     return tag
 
@@ -157,7 +165,7 @@ def utf8_stdio(streams=None):
 
 
 # Effort words of every built-in agent (Claude's plus Codex's `ultra`): a display split only, never a launch.
-LABEL_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "minimal")
+LABEL_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "minimal", "none")
 
 
 def rung_label(rung):
@@ -215,6 +223,9 @@ def emit(obj, as_json, text=None, out=None):
 RUNG_CHARS_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,100}\Z")
 AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# The effort scale shared by every vendor (FEATURES § 21.2): tags, tier candidates and settings use only these
+# words; each adapter's translate_effort() maps them (max and ultra are never used).
+EFFORT_SCALE = ("none", "low", "medium", "high", "xhigh")
 
 
 def split_rung(rung, efforts_of=None):

@@ -56,13 +56,40 @@ def _tokens(stats):
     return {"input": inp, "output": out, "cache_read": cached, "cache_write": 0, "reasoning": 0, "total": total}
 
 
+# Gemini CLI configuration.md: the system settings file (overridable by GEMINI_CLI_SYSTEM_SETTINGS_PATH)
+SYSTEM_SETTINGS = ("/etc/gemini-cli/settings.json", "/Library/Application Support/GeminiCli/settings.json",
+                   "C:\\ProgramData\\gemini-cli\\settings.json")
+
+
 class Gemini(base.Agent):
     name = "gemini"
     kind = "gemini"
-    efforts = ()
+    efforts = base.EFFORT_SCALE
     default_bin = ("gemini",)
+    config_env = "GEMINI_CLI_HOME"       # Gemini CLI docs: the CLI keeps its .gemini folder inside this one
+    key_vars = ("GEMINI_API_KEY",)
     can_resume = False
     limit_re = LIMIT_RE
+    caps = ("browser", "web", "mcp", "subagents", "images")
+    settings_var = "GEMINI_CLI_SYSTEM_SETTINGS_PATH"
+    system_settings_paths = SYSTEM_SETTINGS
+
+    def efforts_for(self, model=""):
+        """§ 21.2 (Gemini CLI generation-settings.md): Gemini 2.5 models take `thinkingBudget`, later ones
+        `thinkingLevel` (MINIMAL LOW MEDIUM HIGH; Pro models only LOW and HIGH); no model has XHIGH yet."""
+        m = (model or "").lower()
+        if "2.5" in m:
+            pro = "pro" in m
+            return {"none": {"thinkingBudget": 128 if pro else 0}, "low": {"thinkingBudget": 1024},
+                    "medium": {"thinkingBudget": 8192}, "high": {"thinkingBudget": 24576},
+                    "xhigh": {"thinkingBudget": 32768 if pro else 24576}}
+        levels = ("low", "high") if "pro" in m else ("none", "low", "medium", "high")
+        word = {"none": "MINIMAL"}
+        return {lv: {"thinkingLevel": word.get(lv, lv.upper())} for lv in levels}
+
+    def settings_payload(self, value, model):
+        return {"modelConfigs": {"overrides": [{"match": {"model": model}, "modelConfig": {
+            "generateContentConfig": {"thinkingConfig": value}}}]}}
 
     def launch(self, req):
         argv = list(req.wrap) + self.bin(req) + ["-o", "stream-json", "--approval-mode", "yolo", "--skip-trust"]
@@ -70,7 +97,9 @@ class Gemini(base.Agent):
             argv += ["-m", req.model]
         argv += list(req.extra_args)
         argv += ["-p", PROMPT_ARG]
-        return base.Launch(argv=argv, env=dict(req.env), stdin=req.prompt_file, cwd=req.workdir or None)
+        la = base.Launch(argv=argv, env=dict(req.env), stdin=req.prompt_file, cwd=req.workdir or None)
+        self.apply_settings_effort(req, la.env, la)
+        return la
 
     def parse(self, raw):
         text, msg, msg_open = [], [], False

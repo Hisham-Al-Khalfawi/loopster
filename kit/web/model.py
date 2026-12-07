@@ -30,7 +30,7 @@ if KIT not in sys.path:
     sys.path.insert(0, KIT)
 import loop_metrics as lm  # noqa: E402
 from engine.common import split_log_suffixes, rung_agent  # noqa: E402
-from engine import nesting, worktime  # noqa: E402
+from engine import attempts as ATT, nesting, worktime  # noqa: E402
 import status as S  # noqa: E402
 from dashboard import title_of  # noqa: E402
 
@@ -138,7 +138,7 @@ def _program(loop_dir, key, slug, state, tasks_path, recs, cal, drung, prefix, c
     e_s, a_s, e_t, a_t = S.pace_of(steps)
     left = [s for s in steps if not s["done"] and not s.get("deferred")]
     costs = [s["cost"] for s in steps if s["cost"] is not None]
-    costs += [S.num(r.get("cost_usd")) for r in vrecs]
+    costs += [lm.cost_usd(r) or 0.0 for r in vrecs]
     actual_tokens = sum(s["tokens"] or 0 for s in steps if s["tokens"] is not None)
     verify_tokens = sum(S.num(r.get("tokens_total")) for r in vrecs)
     figures = {
@@ -744,13 +744,16 @@ def step_attempts(loop_dir, program, step_id, rw=None):
     for r in lm.load_records([path]) if path else []:
         if r.get("program") != program.get("slug") or r.get("step") != step_id:
             continue
-        src = r.get("cost_source") or "reported"
-        c = r.get("cost_usd")
+        cst = lm.cost_usd(r)  # engine/prices.cost_of (FEATURES § 20.2)
+        src = (r.get("cost_source") or "reported") if cst is None else (
+            "priced" if r.get("cost_source") in ("none", "priced") else (r.get("cost_source") or "reported"))
+        ident = ATT.normalise(r)  # FEATURES § 19.3: provider, model id, effort, account and actor per attempt
         out.append({"attempt": S.to_int(r.get("attempt")) or 1, "rung": r.get("rung"),
+                    **{k: ident.get(k) for k in ("provider", "model", "model_id", "effort", "account", "actor")},
                     "agent": r.get("agent") or rung_agent(r.get("rung")), "fallback": r.get("fallback") is True,
                     "outcome": r.get("outcome"), "started": S.to_int(r.get("started")), "ended": S.to_int(r.get("ended")),
                     "secs": r.get("secs"), "tokens": r.get("tokens_total"), "cost_source": src,
-                    "cost": None if src == "none" or not isinstance(c, (int, float)) else c,
+                    "cost": cst,
                     "worker": r.get("worker"), "verify": r.get("verify"),
                     # FEATURES § 18.3 (4.7 S018): the loop guard's fields, present only when it fired
                     **{k: r[k] for k in ("guard_nudges", "guard_trigger", "guard_looping", "guard_stop") if k in r}})
@@ -797,8 +800,7 @@ def cost_by_rung(records, slugs):
         if r.get("program") not in slugs:
             continue
         g = by.setdefault(r.get("rung") or "untagged", {"cost": 0.0, "steps": 0})
-        c = r.get("cost_usd")
-        g["cost"] += c if isinstance(c, (int, float)) else 0.0
+        g["cost"] += lm.cost_usd(r) or 0.0
         g["steps"] += r.get("outcome") in lm.DONE_OUTCOMES
     return [{"rung": k, "cost": by[k]["cost"], "steps": by[k]["steps"]} for k in sorted(by)]
 

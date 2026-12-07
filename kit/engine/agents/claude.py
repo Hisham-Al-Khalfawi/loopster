@@ -23,7 +23,14 @@ class Claude(base.Agent):
     kind = "claude"
     efforts = common.CLAUDE_EFFORTS
     default_bin = ("claude",)
+    config_env = "CLAUDE_CONFIG_DIR"
+    key_vars = ("ANTHROPIC_API_KEY",)
     can_resume = True
+    caps = ("browser", "web", "mcp", "subagents", "images")
+
+    def efforts_for(self, model=""):
+        """§ 21.2: `--effort` takes low medium high xhigh (max is never used); `none` has no off switch -> low."""
+        return {lv: lv for lv in ("low", "medium", "high", "xhigh")}
 
     def launch(self, req):
         argv = list(req.wrap)

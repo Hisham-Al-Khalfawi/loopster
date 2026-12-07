@@ -41,6 +41,10 @@ const CASES = {
     cum: [[NOW - 7200, 1e6, 2e6], [NOW - 3600, 3e6, 4e6]], last_hour: 9e5, day_rate: 6e5 }],
   "ov-tokens-hour": [{ rows: [] }, { rows: [[NOW - 7200, 2e5], [NOW - 3600, 8e5], [NOW, 0]] }],
   "ov-cost": [{ rows: [] }, { rows: [{ rung: "opus-high", cost: 30, steps: 4 }, { rung: "sonnet-medium", cost: 10, steps: 9 }] }],
+  "det-providers": [{ rows: [] }, { by: "provider", unit: "day", tz: 0, buckets: [NOW - 86400, NOW], series: [{ name: "claude", values: [2e6, 1e6], total: 3e6 }, { name: "openai", values: [0, 1e6], total: 1e6 }],
+    rows: [{ name: "Anthropic", attempts: 6, finished: 4, counted: 5 }, { name: "OpenAI", attempts: 2, finished: 1, counted: 2 }] }],
+  "det-models": [{ rows: [] }, { by: "model", unit: "day", buckets: [], series: [], rows: [{ name: "claude · opus · high", attempts: 3, finished: 3, counted: 3 }] }],
+  "det-people": [{ rows: [] }, { by: "person", unit: "day", buckets: [], series: [], rows: [{ name: "alice", attempts: 4, finished: 2, counted: 4 }, { name: "bob", attempts: 1, finished: 1, counted: 1 }] }],
   "det-rungs": [{ rows: [] }, { rows: [{ rung: "opus-high", attempts: 4, secs: 3600, tokens: 9e6, cost: 30 }, { rung: "sonnet-medium", attempts: 9, secs: 1200, tokens: 4e6, cost: 10 }] }],
   "ov-mix": [{ rows: [] }, { rows: [{ rung: "opus-high", steps: 4, tokens: 9e6 }, { rung: "sonnet-medium", steps: 12, tokens: 3e6 }] }],
   "ov-mix-time": [{ hours: [], rungs: {} }, { hours: [NOW - 7200, NOW - 3600, NOW], rungs: { "opus-high": [1e5, 3e5, 0], "sonnet-medium": [1e5, 1e5, 0] } }],
@@ -208,4 +212,13 @@ test("Models mix: the agent split appears only when other agents ran", () => {
   const r = (rows) => X.CHART_TEXT["ov-mix"].rightNow(view(), { rows });
   assert.doesNotMatch(r(CASES["ov-mix"][1].rows), /by agent/);
   assert.match(r([{ rung: "opus-high", steps: 6, tokens: 9e6 }, { rung: "codex:gpt-5-high", steps: 2, tokens: 3e6 }]), /by agent: claude 75 %, codex 25 %/);
+});
+
+// 4.8 S013 (FEATURES § 19.3): the project page's Providers, Models and People charts
+test("project page panels: Right now counts attempts and the finished share", () => {
+  const r = (slot, i) => X.CHART_TEXT[slot].rightNow({ tz: 0 }, CASES[slot][i]);
+  assert.equal(r("det-providers", 0), "No attempts in the range yet.");
+  assert.match(r("det-providers", 1), /^4\.0M tokens over 2 days across 2 providers; claude is the largest at 75 %.* 8 attempts across 2 providers; 71 % of the counted ones finished\.$/);
+  assert.equal(r("det-models", 1), "3 attempts across 1 model; 100 % of the counted ones finished.");
+  assert.equal(r("det-people", 1), "5 attempts across 2 persons; 60 % of the counted ones finished.");
 });

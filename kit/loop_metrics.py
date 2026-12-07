@@ -95,10 +95,11 @@ def parse_tokens(s):
 
 
 def parse_tag(text):
-    """Find '{rung:opus-high est:12m tok:3M}' in a step line -> dict (keys rung, est, tok)."""
+    """Find '{rung:opus-high est:12m tok:3M}' or '{tier:t4 est:12m tok:3M}' (FEATURES § 21.1) in a step line ->
+    dict (keys rung or tier, est, tok)."""
     out = {}
     for block in re.findall(r"\{([^{}]*)\}", text or ""):
-        pairs = dict(re.findall(r"(rung|est|tok)\s*:\s*([A-Za-z0-9._:/@+\-]+)", block))   # rung may be <agent>:… (§ 6.4)
+        pairs = dict(re.findall(r"\b(rung|tier|est|tok)\s*:\s*([A-Za-z0-9._:/@+\-]+)", block))   # rung may be <agent>:… (§ 6.4)
         if pairs:
             out.update(pairs)
             break
@@ -516,16 +517,32 @@ def load_spend(paths):
             if isinstance(r, dict) and (not r.get("kind") or r.get("kind") in SPEND_KINDS)]
 
 
+def calibration_key(rec):
+    """FEATURES § 21.5: calibration is keyed by provider · model · effort (attempts.normalise), so a Codex row never
+    borrows Claude's numbers; Claude's keys are its rungs' (opus-high -> claude · opus · high)."""
+    try:
+        attempts, _ = _attempts_module()
+        n = attempts.normalise(rec)
+        return (n.get("provider") or "", n.get("model") or "", n.get("effort") or "")
+    except ImportError:   # an older install without engine/: the rung alone
+        return ("", str(rec.get("rung") or ""), "")
+
+
 def calibration(loop_dir, records=None):
-    """rung -> (secs, tokens, source) from finished attempts in history, else defaults."""
+    """rung -> (secs, tokens, source) from finished attempts in history, else defaults. Samples are grouped by
+    calibration_key (provider · model · effort, § 21.5) and returned under each rung of that key."""
     recs = records if records is not None else load_records(history_files(loop_dir))
-    by = {}
+    by_key, rung_key = {}, {}
     for r in recs:
         if r.get("outcome") == "done" and r.get("rung"):
-            by.setdefault(r["rung"], []).append(r)
+            k = rung_key.get(r["rung"])
+            if k is None:
+                k = rung_key[r["rung"]] = calibration_key(r)
+            by_key.setdefault(k, []).append(r)
     cal = {}
-    for rung in set(LADDER) | set(by):
-        rows = by.get(rung, [])
+    for rung in set(LADDER) | set(rung_key):
+        k = rung_key.get(rung)
+        rows = by_key.get(k, []) if k is not None else []
         dmin, dtok = DEFAULTS.get(rung, DEFAULT_OTHER)
         secs, tok, src = dmin * 60, dtok, "default"
         if len(rows) >= CALIBRATE_MIN:
@@ -549,13 +566,15 @@ def _p75(vals):
 def calibration_table(records, ladder=None):
     """Measured size of finished steps per rung (status.py --calibration). A unit is one done row plus the
     continue rows of the same program, step and attempt (minutes, tokens and turns summed); rows with any
-    other outcome are ignored. Rows in ladder order, rungs off the ladder after it alphabetically."""
+    other outcome are ignored. Rows in ladder order, rungs off the ladder after it alphabetically. Rows are
+    grouped by provider · model · effort (calibration_key, § 21.5; for Claude one row per rung as before) and
+    carry provider, model, effort and tier."""
     order = list(ladder or LADDER)
     conts = {}
     for r in records:
         if r.get("outcome") == "continue":
             conts.setdefault((r.get("program"), r.get("step"), r.get("attempt")), []).append(r)
-    by = {}
+    by, first, info, keys = {}, {}, {}, {}
     for r in records:
         if r.get("outcome") != "done" or not r.get("rung"):
             continue
@@ -563,21 +582,40 @@ def calibration_table(records, ladder=None):
         secs = sum(_pos_int(x.get("secs")) for x in rows)
         tok = sum(_pos_int(x.get("tokens_total")) for x in rows)
         turns = sum(_pos_int(x.get("num_turns")) or _pos_int(x.get("turns")) for x in rows)
-        by.setdefault(r["rung"], []).append((secs / 60.0, tok, turns))
+        costs = [cost_usd(x) for x in rows]
+        cost = None if any(c is None for c in costs) else sum(costs)   # § 21.5: a step priced in full, else unknown
+        key = keys.get(r["rung"])
+        if key is None:
+            key = keys[r["rung"]] = calibration_key(r)
+        rung = first.setdefault(key, r["rung"])
+        by.setdefault(rung, []).append((secs / 60.0, tok, turns, cost))
+        info.setdefault(rung, (key, r))
     rungs = [k for k in order if k in by] + sorted(k for k in by if k not in order)
     out = []
     for k in rungs:
         units = by[k]
+        (prov, model, effort), rec = info[k]
+        tier = None
+        try:
+            _attempts_module()
+            import tiers  # noqa: E402  (engine/ is on the path now)
+            tier = tiers.tier_of_record(rec)
+        except ImportError:
+            pass
         mins = [u[0] for u in units]
         toks = [u[1] for u in units if u[1] > 0]
         turns = [u[2] for u in units if u[2] > 0]
+        costs = [u[3] for u in units if u[3] is not None]
         out.append({
-            "rung": k, "done": len(units),
+            "rung": k, "provider": prov or None, "model": model or None, "effort": effort or None, "tier": tier,
+            "done": len(units),
             "minutes_median": statistics.median(mins), "minutes_p75": _p75(mins),
             "tokens_median": int(round(statistics.median(toks))) if toks else None,
             "tokens_p75": int(round(_p75(toks))) if toks else None,
             "turns_median": int(round(statistics.median(turns))) if turns else None,
             "turns_p75": int(round(_p75(turns))) if turns else None,
+            # § 21.5 Cost per finished step: the median list-price equivalent of the steps priced in full (None = n/a)
+            "cost_median": round(statistics.median(costs), 4) if costs else None,
             "few_data": len(units) < CALIBRATE_MIN,
         })
     return out
@@ -709,7 +747,7 @@ def _trial_steps(loop_dir):
             mine = [r for r in rows if r.get("step") == step]
             out.append((arm, sum(1 for r in mine if r.get("outcome") in RETRY_OUTCOMES), defects.get(step, 0),
                         sum(r["tokens_total"] for r in mine if isinstance(r.get("tokens_total"), (int, float))),
-                        sum(r["cost_usd"] for r in mine if isinstance(r.get("cost_usd"), (int, float)))))
+                        sum(c for c in map(cost_usd, mine) if c is not None)))
     return out
 
 
@@ -805,7 +843,7 @@ def _tok(r):
 
 
 def _cost(r):
-    v = r.get("cost_usd")
+    v = cost_usd(r)
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 0.0
 
 
@@ -948,6 +986,70 @@ def end_of(outcome, entry_status=""):
     return END_OF.get(outcome, outcome.replace("_", "-")) or None
 
 
+def _attempts_module():
+    """engine/attempts.py and engine/agents beside this file (kit/engine/ in the source, loop/engine/ installed)"""
+    eng = os.path.join(_HERE, "engine")
+    if eng not in sys.path:
+        sys.path.insert(1, eng)
+    import attempts  # noqa: E402
+    import agents  # noqa: E402
+    return attempts, agents
+
+
+def _prices_module():
+    """engine/prices.py beside this file (FEATURES § 20.2: the one cost definition), or None (an older install)."""
+    try:
+        _attempts_module()
+        import prices  # noqa: E402
+        return prices
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def cost_usd(r):
+    """The cost of one metrics line, engine/prices.cost_of (§ 20.2 rules 1-5): a float, or None when unknown.
+    Without engine/prices.py: the recorded cost_usd, as before 4.8."""
+    p = _prices_module()
+    if p is not None:
+        return p.cost_of(r)["usd"]
+    v = (r or {}).get("cost_usd")
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def cost_sum(recs):
+    """engine/prices.sum_costs: {usd, priced, total, partial, text, tooltip} ('*' / "n of m attempts priced")."""
+    p = _prices_module()
+    if p is not None:
+        return p.sum_costs(list(recs))
+    cs = [cost_usd(r) for r in recs]
+    known = [c for c in cs if c is not None]
+    return {"usd": sum(known) if known else None, "priced": len(known), "total": len(cs),
+            "partial": bool(known) and len(known) < len(cs), "text": "", "tooltip": ""}
+
+
+def attempt_identity(rec, info):
+    """Fill the seven § 20.1 fields of a new metrics line in place: agent, provider, model and effort from the rung
+    (engine/attempts.identity, the machine agents.conf for custom agents' efforts and providers), model_id = the
+    per_model id with the most tokens, account and actor as the runner passed them (default / unknown)."""
+    try:
+        attempts, agents = _attempts_module()
+    except Exception:  # noqa: BLE001  (an incomplete install: the line is still written, without the fields)
+        return
+    try:
+        conf = agents.load_conf()
+    except Exception:  # noqa: BLE001  (a broken agents.conf never stops a metrics line)
+        conf = {}
+    ident = attempts.identity(rec.get("rung") or "", conf)
+    agent = rec.get("agent") or info.get("agent") or ident["agent"]
+    rec["agent"] = agent
+    rec["provider"] = ident["provider"] if agent == ident["agent"] else attempts.provider_of(agent, conf)
+    rec["model"] = ident["model"] or rec.get("model") or ""
+    rec["model_id"] = attempts.model_id_of(rec.get("per_model")) or rec["model"]
+    rec["effort"] = ident["effort"]
+    rec["account"] = rec.get("account") or attempts.DEFAULT_ACCOUNT
+    rec["actor"] = rec.get("actor") or attempts.UNKNOWN_ACTOR
+
+
 def cmd_record(loop_dir, info_path, pairs):
     rec = {}
     for p in pairs:
@@ -973,6 +1075,7 @@ def cmd_record(loop_dir, info_path, pairs):
                 rec[k] = float(rec[k]) if rec.get(k) not in (None, "") else None
             except ValueError:
                 rec[k] = None
+        attempt_identity(rec, {})
         rec.setdefault("ended", int(time.time()))
         with open(os.path.join(loop_dir, "metrics.jsonl"), "a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(rec, separators=(",", ":"), ensure_ascii=False) + "\n")
@@ -1013,13 +1116,13 @@ def cmd_record(loop_dir, info_path, pairs):
                 rec.update({k: rw.get(k) for k in RW_FIELDS})
         except ValueError:
             pass
-    # other agents (FEATURES § 6.7): agent absent = claude, cost_source absent = reported, fallback only when true
-    if info.get("agent") and info["agent"] != "claude":
-        rec.setdefault("agent", info["agent"])
-    if rec.get("agent") == "claude":
-        del rec["agent"]
+    # the attempt record (FEATURES § 20.1): agent (Claude too, from 4.8), provider, model, model_id, effort, account,
+    # actor; other agents (§ 6.7): cost_source absent = reported, fallback only when true
+    attempt_identity(rec, info)
     if info.get("cost_source") and info["cost_source"] != "reported":
         rec["cost_source"] = info["cost_source"]
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", info.get("price_date") or ""):  # § 20.2: the price entry's date
+        rec["price_date"] = info["price_date"]
     if isinstance(rec.get("tokens"), dict) and rec["tokens"].get("reasoning"):
         rec["tokens_reasoning"] = rec["tokens"]["reasoning"]
     if rec.get("fallback") is False:

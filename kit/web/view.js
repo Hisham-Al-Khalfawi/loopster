@@ -252,8 +252,9 @@
     { slug: "display", label: "Display", browser: true }, { slug: "time", label: "Time", browser: true },
     { slug: "logo", label: "Logo", browser: true }, { slug: "notifications", label: "Notifications", browser: false },
     { slug: "warnings", label: "Warnings", browser: false }, { slug: "project", label: "This project", browser: false },
+    { slug: "tiers", label: "Tiers and vendors", browser: false },
     { slug: "machine", label: "Machine", browser: false }, { slug: "access", label: "Access", browser: false }];
-  var BUILT_TABS = ["display", "time", "logo", "notifications", "warnings", "project", "machine", "access"];
+  var BUILT_TABS = ["display", "time", "logo", "notifications", "warnings", "project", "tiers", "machine", "access"];
   var MOVED_PANELS = { policy: "machine", token: "access", tokens: "access", alerts: "notifications", notify: "notifications",
     presets: "project", history: "project", all: "project", "warn-level": "warnings", "form-Warnings": "warnings" };
   function settingsTab(slug) {

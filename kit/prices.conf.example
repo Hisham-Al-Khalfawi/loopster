@@ -1,0 +1,13 @@
+# Loopster prices (FEATURES § 20.2), $ per million tokens; lines override the built-in table.
+# Copy to <kit home>/prices.conf (Linux/macOS: ~/.claude/loop-kit/prices.conf, then `chmod 600` it;
+# Windows: %USERPROFILE%\.claude\loop-kit\prices.conf). Parsed, never sourced; refused when other users can write it.
+#
+# <provider>:<model> = <input>/<output>[/<cache read>[/<cache write>]] [@<YYYY-MM-DD>]
+#   provider  claude, openai, google, deepseek, qwen, openrouter, or a custom agent's `provider =`
+#   model     an exact model id, or a prefix ending in * (the most specific match wins)
+#   @date     the day the price starts; an attempt uses the newest price dated on or before its day
+#
+# Order: LOOP_AGENT_PRICES (per project) > this file > built-in. See them all: loop-kit prices
+#
+# deepseek:deepseek-chat = 0.27/1.10/0.07 @2026-12-01
+# openai:gpt-6.2* = 1.25/10/0.125

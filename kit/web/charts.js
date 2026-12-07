@@ -201,6 +201,10 @@
     var rest = r.slice(c + 1), d = rest.lastIndexOf("-");
     return r.slice(0, c) + ": " + (d > 0 && RUNG_EFFORTS.indexOf(rest.slice(d + 1)) >= 0 ? rest.slice(0, d) + " · " + rest.slice(d + 1) : rest);
   }
+  function tierRungName(tier, rung) { // FEATURES § 21.6: "t4 · opus · medium" for a tier-tagged step, else rungName
+    var t = /^t[1-6]$/.test(String(tier || "")) ? tier + " · " : "";
+    return t + (rung ? rungName(rung) : "–");
+  }
   function rungAgent(rung) { var r = String(rung || ""), c = r.indexOf(":"); return c > 0 ? r.slice(0, c) : "claude"; }
 
   // ---------- data helpers ----------
@@ -641,7 +645,7 @@
     niceStep: niceStep, linearTicks: linearTicks, timeStep: timeStep, timeTicks: timeTicks, formatTick: formatTick,
     formatTime: formatTime, tzLabel: tzLabel, fmtCount: fmtCount, fmtNum: fmtNum, fmtTokens: fmtTokens, fmtCost: fmtCost,
     fmtPct: fmtPct, fmtPace: fmtPace, fmtDuration: fmtDuration, slotter: slotter, rungSlot: rungSlot, slotClass: slotClass,
-    rungName: rungName, rungAgent: rungAgent,
+    rungName: rungName, rungAgent: rungAgent, tierRungName: tierRungName,
     nearestIndex: nearestIndex, valueAt: valueAt, unionXs: unionXs, lttb: lttb, linePath: linePath, areaPath: areaPath
   };
   // ---------- chart groups (OWNER-UX § 3, 4.4 S001) ----------
@@ -652,7 +656,7 @@
     { id: "progress", title: "Progress", chip: "", slots: ["pg", "ov-burndown", "ov-burnup", "ov-completion"] },
     { id: "time", title: "Time", chip: "time", slots: ["det-done", "det-avg", "det-remaining", "det-current", "ov-pace-time", "ov-pace", "ov-phases"] },
     { id: "tokens", title: "Tokens and usage", chip: "tokens", slots: ["det-tokens", "ov-tokens-hour", "ov-cost"] },
-    { id: "models", title: "Models", chip: "models", slots: ["det-rungs", "ov-mix", "ov-mix-time"] },
+    { id: "models", title: "Models", chip: "models", slots: ["det-providers", "det-models", "det-people", "det-rungs", "ov-mix", "ov-mix-time"] },
     { id: "quality", title: "Quality", chip: "quality", slots: ["det-quality", "det-trial", "det-verify"], chips: { "det-trial": "trial" } },
     { id: "timeline", title: "Timeline", chip: "timeline", slots: [], dom: "timeline" },
     { id: "activity", title: "Activity", chip: "activity", slots: [], dom: "activity" }
@@ -1271,7 +1275,8 @@
   //   marks (not with stacked): a tick across each bar at the expected value, named opts.markName ("expected")
   // opts: series [{key, name, slot}] (default one "Value"), horizontal, stacked, normalize, fmt (value text),
   //   fmtTick, cap (values above draw at cap, labelled "≥"), refs [{value, label}], labels (default true),
-  //   yMax, xTitle, yTitle, height, margin, label, empty, onClick({row, series, value})
+  //   yMax, xTitle, yTitle, height, margin, label, empty, onClick({row, series, value}),
+  //   catTick(row, i) → the axis text of a row (default its label; tooltips and the table keep the label)
   function bar(container, rows, opts) {
     opts = opts || {};
     var series = opts.series || [{ key: "value", name: opts.valueName || "Value" }], slotOf = slotter(), data = [];
@@ -1323,7 +1328,7 @@
         gg.appendChild(horiz ? svg("line", { x1: p, x2: p, y1: g.y1, y2: g.y0 }, "ch-grid") : svg("line", { x1: g.x0, x2: g.x1, y1: p, y2: p }, "ch-grid"));
       });
       h.frame.svg.appendChild(gg);
-      var catFmt = function (i) { return String(data[i].label); };
+      var catFmt = function (i) { return opts.catTick ? String(opts.catTick(data[i], i)) : String(data[i].label); };
       if (horiz) {
         axisBottom(h.frame.svg, vs, g, { ticks: ticks, fmt: tf, title: opts.xTitle });
         data.forEach(function (r, i) {

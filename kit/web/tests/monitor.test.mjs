@@ -119,7 +119,7 @@ test("request posts {p, on} to /api/monitor with the token; errors name the perm
 
 test("the pages load monitor.js before the scripts that use it, and the server serves it", () => {
   const idx = readFileSync(new URL("../index.html", import.meta.url), "utf8");
-  const hub = readFileSync(new URL("../hub.html", import.meta.url), "utf8");
+  const hub = readFileSync(new URL("../overview.html", import.meta.url), "utf8");
   assert.ok(idx.indexOf('<script src="/monitor.js" defer>') >= 0 && idx.indexOf("/monitor.js") < idx.indexOf("/app.js"));
   assert.ok(hub.indexOf('<script src="/monitor.js" defer>') >= 0 && hub.indexOf("/monitor.js") < hub.indexOf("/hub.js"));
   const srv = readFileSync(new URL("../loop_web.py", import.meta.url), "utf8");

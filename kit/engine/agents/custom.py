@@ -168,6 +168,10 @@ class Custom(base.Agent):
         return compile_path(rest) if kind else None
 
     # ---- launch ---------------------------------------------------------------------------------------------
+    def efforts_for(self, model=""):
+        """§ 21.2: the `{effort}` placeholder gets the scale word when `efforts =` lists it."""
+        return {lv: lv for lv in base.EFFORT_SCALE if lv in self.efforts}
+
     def launch(self, req):
         import agents
         for what, val in (("model", req.model), ("effort", req.effort)):

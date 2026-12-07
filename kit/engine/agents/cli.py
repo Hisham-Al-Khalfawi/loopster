@@ -2,7 +2,11 @@
 
   python3 -B loop/engine/agents/cli.py launch --agent <a> --model <m> --effort <e> --prompt-file <f>
           --workdir <d> --out <o> [--resume <id>] [--sandbox <mode>] [--bin=<cmd>]… [--wrap=<w>]… [--arg=<x>]…
-          [--env K=V]… [--no-skip] [--no-structured] [--no-model-selection] [--prompt-on argv|stdin] --json
+          [--env K=V]… [--no-skip] [--no-structured] [--no-model-selection] [--prompt-on argv|stdin]
+          [--settings-dir <d>] [--notes-file <f>] --json|--nul
+      JSON = {argv, env, stdin, cwd, effort, notes}: effort = the level that really runs (null = none applied),
+      notes = the adapter's `effort: …` log lines (§ 21.2). --notes-file writes the notes, one per line (an empty
+      file when none), for the bash runner, whose --nul output keeps its field layout.
   python3 -B loop/engine/agents/cli.py parse --agent <a> --raw <out> --txt <txt> --info <info> [--rc <n>] [--json]
   python3 -B loop/engine/agents/cli.py limit --agent <a> --txt <txt> [--rc <n>] --json
   python3 -B loop/engine/agents/cli.py check --agent <a> --json
@@ -46,6 +50,8 @@ def _parser():
     la.add_argument("--no-structured", action="store_true")
     la.add_argument("--no-model-selection", action="store_true")
     la.add_argument("--prompt-on", choices=("argv", "stdin"), default="argv")
+    la.add_argument("--settings-dir", default="")   # § 21.2: the attempt's folder for a per-attempt settings file
+    la.add_argument("--notes-file", default="")    # S016b: Launch.notes, one per line (the bash runner logs them)
     la.add_argument("--nul", action="store_true")   # bash runner: stdin, cwd, env count, K=V…, argv…, NUL-ended
     pa = sub.add_parser("parse")
     pa.add_argument("--agent", required=True)
@@ -98,12 +104,15 @@ def run(argv, out=None):
                                  out=a.out, resume=a.resume, sandbox=a.sandbox, bin=a.bin, wrap=a.wrap,
                                  extra_args=a.arg, env=env, skip_permissions=not a.no_skip,
                                  structured=not a.no_structured, model_selection=not a.no_model_selection,
-                                 prompt_on=a.prompt_on)
+                                 prompt_on=a.prompt_on, settings_dir=a.settings_dir)
         try:
             launch = adapter.launch(req)
         except agents.AgentError as e:
             common.emit({"ok": False, "reason": str(e)}, True, out=out)
             return common.USAGE
+        if a.notes_file:
+            with open(a.notes_file, "w", encoding="utf-8", newline="\n") as f:
+                f.write("".join(n.replace("\n", " ") + "\n" for n in launch.notes))
         if a.nul:
             d = launch.to_dict()
             fields = [d["stdin"] or "", d["cwd"] or "", str(len(d["env"]))]
@@ -115,7 +124,7 @@ def run(argv, out=None):
             o.write("".join(f + "\0" for f in fields))
             o.flush()
             return common.OK
-        common.emit(launch.to_dict(), True, out=out)
+        common.emit(dict(launch.to_dict(), effort=launch.effort, notes=list(launch.notes)), True, out=out)
         return common.OK
     if a.cmd == "parse":
         if adapter.kind == "claude":

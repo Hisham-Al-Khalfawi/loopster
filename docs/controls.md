@@ -179,7 +179,7 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 
 ## Settings
 
-93 settings in 10 groups. **Applies** says when a change takes effect; **Web** names the panel of the Controls drawer that edits the key (every key is also in the drawer's **All settings** table).
+96 settings in 10 groups. **Applies** says when a change takes effect; **Web** names the panel of the Controls drawer that edits the key (every key is also in the drawer's **All settings** table).
 
 ### Time
 
@@ -297,11 +297,14 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 
 | Key | Meaning | Type | Range or choices | Default | Since | Applies | Web |
 |---|---|---|---|---|---|---|---|
+| `LOOP_RUNG_TRIAL_VENDORS` | Lets the rung trial compare vendors: an eligible step runs every second time on the next candidate of another vendor in its tier (loop/tiers.conf) instead of one rung down. Caution: A trial attempt on another vendor that fails retries on the tier's first candidate, which costs time. | bool | `0`, `1` | `0` | 4.8 | next attempt | All settings (read only) |
+| `LOOP_VENDOR_POLICY` | Where a retry goes when the tier map (loop/tiers.conf) lists more than one vendor: `same-vendor-first` climbs the same vendor's ladder, then the next tier's first allowed candidate; `switch-first` first tries another vendor in the same tier that the step has not failed on; `pinned` never leaves the first vendor and waits out its usage limit. Caution: Switching vendors mid-step can change how a step is done; pinned steps wait out usage limits. | enum | `same-vendor-first`, `switch-first`, `pinned` | `same-vendor-first` | 4.8 | next attempt | All settings (read only) |
 | `LOOP_PARALLEL` | How many steps may run at once, each in its own copy of the repository (only steps tagged `par` or `after:`); 1 runs one step at a time in file order. Caution: More steps at once use the plan faster and may meet merge conflicts. | int | 1–8 | `1` | 4.1 | next attempt | All settings (read only) |
 | `LOOP_WORKTREE_KEEP` | Whether a parallel step's working copy and branch are kept after it is merged (1). Caution: Kept copies take disk space until you remove them. | bool | `0`, `1` | `0` | 4.1 | next attempt | All settings (read only) |
 | `LOOP_LIMIT_FALLBACK` | Another agent's rung that runs cheap, checkable steps while Claude waits out a usage limit; empty means wait. Caution: The other agent's usage may cost money. | agentrung | — | empty | 4.1 | next attempt | All settings (read only) |
 | `LOOP_LIMIT_FALLBACK_MAX_RUNG` | The highest planned rung a step may have to run on the limit fallback agent. | rung | a ladder rung | `sonnet-high` | 4.1 | next attempt | All settings (read only) |
 | `LOOP_AGENT_PRICES` | Prices for agents that report no cost: `<agent>:<model>=<in>/<out>[/<cached>]` in $ per million tokens. | prices | — | empty | 4.1 | next attempt | All settings (read only) |
+| `LOOP_ACCOUNTS` | Which account each agent uses: `<agent>=<label>` items from `loop-kit accounts list`; an agent not named uses its default account (the environment the runner started with). Caution: Only names are stored: the folder and the key variable live in accounts.conf, the key in your environment. | accounts | — | empty | 4.8 | attempt start | All settings (read only) |
 | `LOOP_BLOCK_AFTER` | How long the loop waits on one step with a problem only it has before it sets the step aside and runs steps that do not depend on it; 0 means wait. | duration | 0, 5s–24h | `5m` | 4.2 | next attempt | All settings (read only) |
 
 ### Notifications
@@ -330,6 +333,7 @@ Every value is stored as text. No value may hold a line break, `"`, `` ` ``, `$`
 
 | Type | Accepted |
 |---|---|
+| `accounts` | Space-separated `<agent>=<label>` items, labels from `loop-kit accounts list`; empty = each agent's default account. |
 | `agentrung` | A rung of any agent, `[<agent>:]<model>[-<effort>]`, or empty. |
 | `bool` | `0` or `1` (a switch on the page). |
 | `clockrange` | `HH:MM-HH:MM` (24-hour clock; an end before the start runs across midnight) or empty. |
@@ -439,6 +443,7 @@ Queued under `loop/.state/requests/` and applied by one writer between steps (`a
 | `gate` | stage gates (OWNER-UX § 6.7): list \| show <id> \| answer <id> Q1=<n\|text> … |
 | `draft` | program editor drafts in loop/.state/drafts/: list \| get ID \| save FILE (JSON; no id = new) \| delete ID |
 | `override` | rung or tests override for a pending step, phase or program: set\|list\|clear |
+| `tiers` | the tier map loop/tiers.conf: show \| set <tier> <candidate>… \| reset [<tier>] (validated, audited, next attempt) |
 | `apply` | apply pending requests (needs the loop lock; busy = left for the runner) |
 | `window-next` | 0 when now is inside a run window (or none is set), else the epoch of the next window start (effective LOOP_RUN_WINDOWS / LOOP_RUN_TZ) |
 | `rung` | the model policy for one attempt: base=, planned=, rung=, top=, fallback=, up= and log= lines for run_loop.sh choose_rung |

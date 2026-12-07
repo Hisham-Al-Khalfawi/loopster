@@ -75,7 +75,7 @@ test("panel.js and drawer.js never touch the top bar", () => {
 });
 
 test("each page has the one top bar", () => {
-  for (const f of ["index.html", "hub.html", "sessions.html"]) {
+  for (const f of ["index.html", "overview.html", "sessions.html"]) {
     const html = readFileSync(here(f), "utf8");
     assert.equal((html.match(/<header class="top">/g) || []).length, 1, f);
   }

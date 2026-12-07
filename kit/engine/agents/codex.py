@@ -66,16 +66,24 @@ def clock_reset_seconds(text, now=None):
 class Codex(base.Agent):
     name = "codex"
     kind = "codex"
-    efforts = ("low", "medium", "high", "xhigh", "max", "ultra")
+    efforts = ("none", "low", "medium", "high", "xhigh", "max", "ultra")
     default_bin = ("codex",)
+    config_env = "CODEX_HOME"            # Codex docs: the folder must exist
+    key_vars = ("CODEX_API_KEY",)        # Codex docs: an API key for one `codex exec` run
     can_resume = False
     limit_re = LIMIT_RE
+    caps = ("browser", "web", "mcp", "images")
 
     def __init__(self, oss=""):
         oss = (oss or "").strip().lower()
         if oss and oss not in OSS_PROVIDERS:
             raise ValueError(f"oss = {oss!r}: one of {', '.join(OSS_PROVIDERS)}")
         self.oss = oss
+
+    def efforts_for(self, model=""):
+        """§ 21.2: `-c model_reasoning_effort=` takes the scale word as it is (`none` included, Codex config
+        reference); a local model (`oss =`) gets no effort."""
+        return {} if self.oss else {lv: lv for lv in base.EFFORT_SCALE}
 
     def launch(self, req):
         argv = list(req.wrap) + self.bin(req) + ["exec", "--json"]

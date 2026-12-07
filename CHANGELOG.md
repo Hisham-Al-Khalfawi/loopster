@@ -2,6 +2,32 @@
 
 All notable changes to Loopster are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 4.8.0 — 2026-12-07
+
+One Overview page now shows everything your dashboard watches: projects, servers, accounts, models, AI providers and people, with statistics and graphs. Loopster also stops assuming Claude. Every step attempt records which agent, provider, model, account and person it belongs to, costs come from one price table, and a step can name a tier instead of a Claude model, so any installed agent can run it. Without new settings a Claude-only machine runs exactly as in 4.7.
+
+### Added
+
+- **Overview page.** `/overview` replaces the hub page and is linked from every page's header (old `/hub` links open it). It shows a card per project in that project's own state colour, a card per server and per account, tables of models, providers, accounts and people (attempts, steps, success and retry rates, time, tokens, cost, reading vs working), and graphs of tokens, cost, steps, pace and plan usage. Filter by time range, server, provider and project; the filters stay in the address so a link reopens the same view. Projects whose monitoring is off are left out. On this page the logo always shows the brand colours, never a state.
+- **Providers, Models and People on the project page.** Three new panels with tables and charts for one project. The Models view now shows provider · model · effort for every agent, not only Claude.
+- **Providers, accounts and people in the command line.** `status.py` adds "Done by provider", "Done by account" and "Done by person" tables, and its model table gains a Provider column (all also in `--json`). The terminal dashboard shows a Providers line in its tokens panel.
+- **One price table.** Each attempt's cost comes from one rule: the cost Claude Code reports, else the price of the provider and model, else "n/a". Local models cost nothing and show "local". `loop-kit prices` lists the built-in prices; `prices.conf` in the kit folder overrides them. The Cost column's tooltip says costs are list-price equivalents.
+- **Accounts for every agent.** An account in `accounts.conf` can belong to Codex, Gemini CLI or Qwen Code, with its own settings folder or the name of the variable that holds its key (`loop-kit accounts add --agent --key-env`). `LOOP_ACCOUNTS` picks the account each agent uses in a project. Key values are never read into a file, log or page; only their names appear.
+- **People.** A program records who queued it (`Queued-by:`: your user name, or the label of the web token that queued it), and its steps count for that person. Controls count for whoever sent them.
+- **Qwen Code agent and OpenAI-compatible providers.** A built-in `qwen` agent runs Qwen Code. Ready-made sections in `agents.conf.example` reach DeepSeek, Qwen (DashScope), OpenRouter and a local model server through Qwen Code's OpenAI-compatible mode. Chat apps such as ChatGPT, the Gemini app, DeepSeek chat and Qwen chat cannot run steps; their models are reached through a command-line agent or an API key.
+- **Tiers.** A step can say `{tier:t1 …}` to `{tier:t6 …}`, from mechanical recipes to the hardest steps, instead of naming a Claude model. Each project's `loop/tiers.conf` lists which agents and models run each tier. Claude rung tags keep working exactly as before. Edit the map with `loop-kit tiers show|set|reset` or in ⚙ Settings › Tiers and vendors.
+- **One effort scale for every agent.** `none`, `low`, `medium`, `high` and `xhigh` work for Claude, Codex, Gemini CLI and Qwen Code. Each agent gets its nearest supported level, and the log says when it differs.
+- **Vendor policy.** `LOOP_VENDOR_POLICY` decides where a retry goes: up the same vendor's models first (the default, as in 4.7), to another vendor of the same tier first, or never to another vendor. `LOOP_RUNG_TRIAL_VENDORS` lets the rung trial try another vendor of the step's tier. When a vendor hits its usage limit, the loop can try the tier's other vendors before waiting.
+- **Step keys for vendors.** `vendors:` limits which agents may run a step, `local-only` keeps a step on this machine's local models, and `caps:` names what a step needs (such as a browser). A step that no agent can run is set aside with a note, never run on the wrong agent. The plan checker reports wrong tier tags and keys.
+
+### Changed
+
+- The hub page is now the Overview page; `/hub` redirects to `/overview`.
+- New API route: `/api/overview` (read, like other data routes, so it needs no token). Account labels and people's names are visible to anyone who can reach the dashboard.
+- `/api/accounts` adds each account's agent, provider and key variable name. The tier map is changed with the Throughput settings permission.
+- Metrics lines gain provider, model id, account, person and tier. Older lines still read correctly.
+- Like the 4.7 usage-limit fallback, trying another vendor during a usage limit runs only a step whose `Verify:` line has a command to check; other steps wait for Claude.
+
 ## 4.7.0 — 2026-12-07
 
 The loop now asks for less of your time, and only when it has to. You choose whether Claude asks a new program's questions all at the start or stage by stage. A step that needs you to do something is set aside while the rest of the loop keeps going. Prerequisites are checked when the plan is written, and alerts reach you before a problem stops the loop. You can choose how much each step tests, and the loop learns from its own repeated mistakes. Every new setting keeps the earlier behaviour by default, except the loop guard and learned pitfalls, which are on.

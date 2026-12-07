@@ -1,0 +1,14 @@
+# Loopster tier map (FEATURES § 21.3): per tier, the candidates in order, <agent>:<model>[-<effort>].
+# A step tagged {tier:t4 …} starts on the first candidate of t4 that its keys allow and that is usable now.
+# Efforts: none low medium high xhigh (never max). Agents: claude, codex, gemini, qwen
+# or a section of <kit home>/agents.conf. Claude candidates must be on LOOP_LADDER.
+# Created once by install.sh and never overwritten; check it with: python3 -B loop/engine/tiers.py check
+t1 = claude:haiku-low
+t2 = claude:sonnet-medium
+t3 = claude:sonnet-high
+t4 = claude:opus-medium
+t5 = claude:opus-high claude:opus-xhigh
+t6 = claude:fable-high
+# Example with other vendors (each must be installed and, for agents.conf ones, defined):
+# t2 = claude:sonnet-medium codex:gpt-6.2-sol-low localai:qwen3-coder:30b
+# t4 = claude:opus-medium codex:gpt-6.2-sol-medium gemini:pro-high

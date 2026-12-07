@@ -86,6 +86,9 @@
     var L = window.LoopCharts;
     return L && L.rungName ? L.rungName(r) : String(r).replace("-", " · ");
   }
+  function tierRungText(tier, r) { // FEATURES § 21.6: "t4 · opus · medium" for a tier-tagged step (charts.js tierRungName)
+    return /^t[1-6]$/.test(String(tier || "")) ? tier + " · " + rungText(r) : rungText(r);
+  }
 
   // ---------- time zone ----------
   function initHubLink() { // FEATURES § 10.4: a hub server links its Hosts page (hub.js) from the left panel (Page group)
@@ -187,8 +190,11 @@
     else renderMonitor();
   }
   function queryPlatform() { // "/?p=<id>" (the accounts and sessions page links a project this way), read once
-    var m = /^\?p=([A-Za-z0-9._-]{1,200})$/.exec(location.search || "");
-    if (location.search) { try { history.replaceState(null, "", location.pathname + location.hash); } catch (e) { /* keep it */ } }
+    // 4.8 S013: the § 19.3 filters (range, from, to, provider) stay in the query; everything else is dropped
+    var LF = window.LoopFilters, keep = LF && LF.pgKeep ? LF.pgKeep(location.search) : [];
+    var m = /^\?(?:.*&)?p=([A-Za-z0-9._-]{1,200})(?:&|$)/.exec(location.search || "");
+    var q = keep.length ? "?" + keep.join("&") : "";
+    if (location.search !== q) { try { history.replaceState(null, "", location.pathname + q + location.hash); } catch (e) { /* keep it */ } }
     return m ? m[1] : null;
   }
   function renderRunnerDot() { renderPicker(logoView().platforms); }
@@ -1996,7 +2002,7 @@
       cell(r, "num g-time", span(o.est_secs));
       cell(r, "num g-time " + ratioCls(o.pace, true), num(o.pace) ? o.pace.toFixed(2) + "× " + (o.pace >= 1 ? "▲" : "▼") : "–");
       cell(r, "num g-tokens", tok(o.tokens));
-      cell(r, "g-models", rungText(o.final_rung || o.rung));
+      cell(r, "g-models", tierRungText(o.tier, o.final_rung || o.rung));
       tbody.appendChild(r);
     });
     table.appendChild(tbody); wrap.appendChild(table); root.appendChild(wrap);
@@ -2277,6 +2283,137 @@
       });
     }, { data: function () { return { rows: Object.keys(rungs || {}).map(function (k) { var g = rungs[k] || {}; return { rung: k, attempts: g.attempts, secs: g.secs, tokens: g.tokens, cost: g.cost }; }) }; } });
   }
+  // ---------- Providers, Models and People panels (FEATURES § 19.3, 4.8 S013) ----------
+  // Each panel: the Overview's table for this project (overview.js LoopOverview: same columns, tooltips, sorting;
+  // sticky headers from .tablewrap) and a chart in the Models group: tokens and cost over time stacked by the
+  // panel's key, and attempts by outcome per row. Rows: the snapshot's all-history rows under the default filters,
+  // else /api/overview?project=<id>&server=local (one aggregate with the Overview page), which also gives the series.
+  var COST_TIP = "list-price equivalent: what these tokens cost at the provider's public prices; a subscription is not billed this way";
+  var PG_KINDS = [["providers", "Providers", "provider", "🏢"], ["models", "Models", "model", "🤖"], ["people", "People", "person", "👤"]];
+  var PG = { sort: {}, ov: null, key: null, want: null, err: null };
+  function pgF() { var LF = window.LoopFilters; return LF && LF.pgFilters ? LF.pgFilters(location.search) : { range: "all", provider: "all" }; }
+  function pgFetch(f) { // the ranged answer for the current project and filters; re-asked when the tree changes
+    var LF = window.LoopFilters; if (!LF || !LF.pgQuery || !S.pid) return;
+    var url = LF.pgQuery(S.pid, f), key = url + "#" + ((S.snap && S.snap.tree_version) || "");
+    if (key === PG.key || key === PG.want) return;
+    PG.want = key;
+    api(url).then(function (d) {
+      if (PG.want !== key) return;
+      PG.ov = d; PG.key = key; PG.want = null; PG.err = null; renderDetails();
+    }).catch(function (e) { if (PG.want === key) { PG.want = null; PG.key = key; PG.err = e.message; renderDetails(); } });
+  }
+  function pgData(f) { // {rows by kind, series} for the filters, or null while the ranged answer is on its way
+    var LF = window.LoopFilters, ok = PG.ov && PG.key && PG.key.indexOf(LF.pgQuery(S.pid, f) + "#") === 0;
+    if (LF.pgDefault(f)) return { rows: S.snap || {}, ov: ok ? PG.ov : null };
+    return ok ? { rows: PG.ov, ov: PG.ov } : null;
+  }
+  function pgSetFilter(key, value) {
+    var LF = window.LoopFilters;
+    try { history.replaceState(null, "", location.pathname + LF.pgSet(location.search, key, value) + location.hash); } catch (e) { /* not kept */ }
+    renderDetails();
+  }
+  function pgFilterBar(p, f) {
+    var LF = window.LoopFilters, bar = el("div", "ov-filters pg-filters");
+    var add = function (label, key, opts, value) {
+      var lab = el("label", "ovf"); lab.appendChild(el("span", "muted small", label + " "));
+      var sel = el("select"); sel.setAttribute("aria-label", label);
+      opts.forEach(function (o) { var op = el("option", null, o.label); op.value = o.value; sel.appendChild(op); });
+      sel.value = value; sel.addEventListener("change", function () { pgSetFilter(key, sel.value); });
+      lab.appendChild(sel); bar.appendChild(lab);
+    };
+    var ranges = LF.OV_RANGES.slice();
+    if (f.range === "custom") ranges.push({ value: "custom", label: LF.ovRangeText(f) });
+    add("Range", "range", ranges, f.range);
+    var provs = [{ value: "all", label: "all providers" }];
+    ((S.snap && S.snap.providers) || []).forEach(function (r) { if (r && r.provider) provs.push({ value: r.provider, label: r.name || r.provider }); });
+    if (f.provider !== "all" && !provs.some(function (o) { return o.value === f.provider; })) provs.push({ value: f.provider, label: f.provider });
+    add("Provider", "provider", provs, f.provider);
+    p.appendChild(bar);
+  }
+  function pgTable(p, kind, rows) {
+    var LO = window.LoopOverview, sort = PG.sort[kind] || LO.DEFAULT_SORT, cols = LO.columns(kind);
+    var wrap = el("div", "tablewrap"), table = el("table", "fin det-table ov-table"), tr = el("tr");
+    table.setAttribute("aria-label", LO.TABLES[kind].title);
+    cols.forEach(function (c) {
+      var h = el("th", c.num ? "num" : ""); h.scope = "col"; h.title = c.key === "cost" ? c.tip + " (" + COST_TIP + ")" : c.tip;
+      h.setAttribute("aria-sort", sort.key === c.key ? (sort.dir < 0 ? "descending" : "ascending") : "none");
+      var b = el("button", "linkish sort", c.label + (sort.key === c.key ? (sort.dir < 0 ? " ▼" : " ▲") : "")); b.type = "button";
+      b.setAttribute("aria-label", c.label + ": sort by this column. " + c.tip);
+      b.addEventListener("click", function () { PG.sort[kind] = LO.nextSort(sort, c.key); renderDetails(); });
+      h.appendChild(b); tr.appendChild(h);
+    });
+    var thead = el("thead"); thead.appendChild(tr); table.appendChild(thead);
+    var tbody = el("tbody");
+    LO.sortRows(kind, rows, sort).forEach(function (r) {
+      var row = el("tr");
+      LO.rowCells(kind, r).forEach(function (x, i) {
+        var td = el("td", (cols[i] && cols[i].num ? "num" : "") + (x.text === "n/a" ? " muted" : ""), x.text);
+        if (x.title) td.title = x.title;
+        row.appendChild(td);
+      });
+      tbody.appendChild(row);
+    });
+    table.appendChild(tbody); wrap.appendChild(table); p.appendChild(wrap);
+  }
+  function pgOutcomes(kind, rows) { // attempts by outcome per row: finished, failed (counted, not finished), not counted
+    var LO = window.LoopOverview;
+    return (rows || []).filter(function (r) { return r && num(r.attempts) && r.attempts > 0; }).slice(0, 12).map(function (r) {
+      var fin = r.finished || 0, cnt = r.counted || 0;
+      return { key: LO.rowCells(kind, r)[0].text, label: LO.rowCells(kind, r)[0].text,
+        values: [fin, Math.max(0, cnt - fin), Math.max(0, r.attempts - cnt)] };
+    });
+  }
+  function pgBody(p, kind) { // the filter bar and the table (Details tile, its dialog and a pinned section)
+    var LO = window.LoopOverview, LF = window.LoopFilters, f = pgF(), dat = pgData(f);
+    pgFetch(f);
+    pgFilterBar(p, f);
+    var rows = dat && Array.isArray(dat.rows[kind]) ? dat.rows[kind] : null;
+    if (!dat) note(p, PG.err ? "Data for the filters: " + PG.err : "Loading…");
+    else if (!rows || !rows.length) note(p, LF.pgDefault(f) ? "No attempts with metrics yet." : LO.emptyText(f));
+    else pgTable(p, kind, rows);
+    return { f: f, dat: dat, rows: rows };
+  }
+  // The dialog draws the panel live: a copy of the tile would lose the filters' values and handlers and the
+  // sort buttons (4.8 S015).
+  PG_KINDS.forEach(function (k) {
+    CDL.renderers["det-" + k[0]] = function (body) {
+      if (!window.LoopOverview || !window.LoopFilters || !window.LoopFilters.pgFilters) { cdlClone(body, "det-" + k[0]); return; }
+      pgBody(body, k[0]);
+    };
+  });
+  function pgPanel(p, k) {
+    var id = k[0], kind = k[0], by = k[2], LO = window.LoopOverview, LF = window.LoopFilters;
+    if (!LO || !LO.rowCells || !LF || !LF.pgFilters) { note(p, "The table helpers are not loaded."); return; }
+    var pb = pgBody(p, kind), dat = pb.dat, rows = pb.rows;
+    var ov = dat && dat.ov, ser = ov && ov.series && typeof ov.series === "object" ? ov.series : null;
+    var unit = ov && ov.range && ov.range.bucket === "hour" ? "hour" : "day";
+    var tz = ser ? LO.bucketZone(ser, unit, ov.zone && num(ov.zone.offset_min) ? ov.zone.offset_min : 0) : 0;
+    var clock = (function () { try { return String(window.LoopView.get().clock || "24"); } catch (e) { return "24"; } })();
+    var title = k[1] + (kind === "models" ? " (provider · model · effort)" : "");
+    detCard(p, id, title, "Tokens and cost " + (unit === "hour" ? "per hour" : "per day") + " by " + (kind === "models" ? "model" : by) + ", and attempts by outcome", function (card, LC) {
+      if (!rows || !rows.length) return dat ? "No attempts in the range yet." : "Loading…";
+      card.ready();
+      var out = [], slots = ser ? LO.slotMap(ser, by) : {};
+      if (ser) ["tokens", "cost"].forEach(function (field) {
+        var sd = LO.stackData(ser, by, field);
+        if (!sd.series.length) return;
+        out.push(LC.bar(detBox(card, field === "tokens" ? "Tokens over time" : "Cost over time"), LO.barRows(sd, unit, tz, clock), {
+          stacked: true, labels: false, height: 200, catTick: function (r) { return LO.tickLabel(r.t, unit, tz, clock); },
+          series: sd.series.map(function (s) { return { key: s.name, name: s.name, slot: slots[s.name] || "other" }; }),
+          fmt: field === "cost" ? LC.fmtCost : LC.fmtTokens, yTitle: field === "cost" ? "Cost (USD)" : "Tokens",
+          label: (field === "cost" ? "Cost" : "Tokens") + " " + (unit === "hour" ? "per hour" : "per day") + " by " + by + ", " + sd.series.length + " series" }));
+      });
+      var oc = pgOutcomes(kind, rows);
+      out.push(LC.bar(detBox(card, "Attempts by outcome"), oc, { horizontal: true, stacked: true, fmt: LC.fmtCount,
+        series: [{ key: "finished", name: "finished", slot: 1 }, { key: "failed", name: "failed", slot: 2 }, { key: "other", name: "not counted", slot: "other" }],
+        label: "Attempts by outcome per " + (kind === "models" ? "model" : by) + ", " + oc.length + " rows" }));
+      return out;
+    }, { data: function () {
+      var sd = ser ? LO.stackData(ser, by, "tokens") : { buckets: [], series: [] };
+      return { by: by, unit: unit, tz: tz, buckets: sd.buckets, series: sd.series,
+        rows: (rows || []).map(function (r) { return { name: LO.rowCells(kind, r)[0].text, attempts: r.attempts, finished: r.finished, counted: r.counted }; }) };
+    } });
+  }
   function curSecs(c, t) { return (c.prior_secs || 0) + Math.max(0, t - c.started); } // prior attempts count
   function curItems(c, t) { // chart 15: elapsed vs expected time, tokens so far vs expected; ranges 100 % and 150 %
     var e = c.est_secs, k = c.est_tokens;
@@ -2520,6 +2657,9 @@
     if (Array.isArray(d.ladder)) note(p, "Ladder: " + d.ladder.map(rungText).join(" → "));
     chartsRungs(p, rungs);
 
+    // Providers, Models (provider · model · effort) and People (FEATURES § 19.3, 4.8 S013)
+    PG_KINDS.forEach(function (k) { pgPanel(panel(root, k[0], k[1], "g-models"), k); });
+
     // Average step time of the running program (S005): overall, per phase, per model · effort
     var run = S.tree && S.tree.aggregates && S.tree.aggregates.running;
     p = panel(root, "avg", "Average step time" + (run ? " · " + (run.slug || "") : ""), "g-time");
@@ -2541,7 +2681,7 @@
     else {
       var shown = DET.allDone ? ds : ds.slice(-20);
       grid(p, ["Step", "Topic", "Title", "Model · effort", "Rungs tried", "Attempts", "Time", "Expected", "Pace", "Tokens", "Expected tokens", "% of expected", "Cost-eq.", "Base ctx", "Outcome"],
-        shown.map(function (x) { return [x.id, x.topic || "—", x.name || "—", rungText(x.rung), rungsText(x.rungs_tried), x.attempts, span(x.secs), span(x.est_secs), ratioX(x.pace), tok(x.tokens), tok(x.est_tokens), pct(x.token_ratio, 0), money(x.cost), num(x.base_context_median) ? tok(x.base_context_median) : "–", x.outcome + (x.verify ? " " + x.verify : "")]; }),
+        shown.map(function (x) { return [x.id, x.topic || "—", x.name || "—", tierRungText(x.tier, x.rung), rungsText(x.rungs_tried), x.attempts, span(x.secs), span(x.est_secs), ratioX(x.pace), tok(x.tokens), tok(x.est_tokens), pct(x.token_ratio, 0), money(x.cost), num(x.base_context_median) ? tok(x.base_context_median) : "–", x.outcome + (x.verify ? " " + x.verify : "")]; }),
         ["", "", "name", "g-models", "g-models", "num", "num g-time", "num g-time", "num g-time", "num g-tokens", "num g-tokens", "num g-tokens", "num", "num", ""]);
       if (shown.length < ds.length) {
         var more = el("button", "linkish", "show all " + ds.length + " rows"); more.type = "button";
@@ -2555,7 +2695,7 @@
     p = panel(root, "current", "Current step" + (c ? " · " + c.id : ""));
     if (!c) note(p, "No step is running" + (d.wait ? " (waiting: " + d.wait + ")" : "") + ".");
     else {
-      var rl = rungText(c.rung) + (c.rung !== c.base_rung ? " (planned " + rungText(c.base_rung) + ")" : "") +
+      var rl = tierRungText(c.tier, c.rung) + (c.rung !== c.base_rung ? " (planned " + rungText(c.base_rung) + ")" : "") +
         ", attempt " + c.attempt + (c.resumed ? ", resumed" : "") + (c.continues ? ", continue " + c.continues + "/" + c.max_continues : "");
       var el_ = num(c.started) ? curSecs(c, now()) : c.elapsed;
       grid(p, ["Step", "Topic", "Title", "Model · effort", "Started", "Actual time (so far)", "Expected time", "% of expected", "Expected tokens"],
@@ -2831,7 +2971,11 @@
 
   function chartMix(grid, ser) { // 3.6 chart 5: two 100 % stacked lanes (Steps, Tokens), one segment per rung
     return ovCard(grid, "mix", "Model · effort mix", "Share of done steps and of their tokens, by the rung that finished them", function (card, LC) {
-      var rows = ser.model_mix || [];
+      // § 19.3 (4.8 S013): stacked by provider (the rung's agent), then model · effort
+      var agentOf = function (r) { var x = String(r.rung || ""); return x.indexOf(":") > 0 ? x.slice(0, x.indexOf(":")) : "claude"; };
+      var rows = (ser.model_mix || []).map(function (r, i) { return { r: r, i: i }; }).sort(function (a, b) {
+        return agentOf(a.r).localeCompare(agentOf(b.r)) || a.i - b.i;
+      }).map(function (x) { return x.r; });
       if (!rows.length) return "No finished steps with metrics yet.";
       card.ready();
       return LC.bar(card.body, [
@@ -4189,17 +4333,22 @@
       var rwT = function (a, b, fa, fb) { return num(a) && num(b) ? fa(a) + " · " + fb(b) : "n/a"; };
       var rwP = function (x) { return num(x) ? Math.round(100 * x) + "%" : "n/a"; };
       var rwSrc = { transcript: "transcript", stream: "stream (no times)", none: "no transcript", pending: "not read yet" };
-      grid(root, ["#", "Agent", "Model · effort", "Outcome", "Started", "Time", "Tokens", "Cost-eq.",
+      // FEATURES § 19.3 (4.8 S013): provider, model id, effort, account and actor of each attempt
+      grid(root, ["#", "Agent", "Provider", "Model · effort", "Model id", "Account", "Person", "Outcome", "Started", "Time", "Tokens", "Cost",
                   "Reading", "Working", "Read % (time · tokens)", "Orientation", "Turns (read · work)", "Source"],
         d.attempts.map(function (a) {
-          return [String(a.attempt), (a.agent || "claude") + (a.fallback ? " (limit fallback)" : ""), rungText(a.rung),
+          return [String(a.attempt), (a.agent || "claude") + (a.fallback ? " (limit fallback)" : ""), a.provider || "–",
+            a.rung ? rungText(a.rung) : a.model ? a.model + (a.effort ? " · " + a.effort : "") : "–", a.model_id || "–",
+            a.account || "–", a.actor || "–",
             a.outcome || "–", num(a.started) ? at(a.started) : "–", num(a.secs) ? span(a.secs) : "–",
             num(a.tokens) ? tok(a.tokens) : "–", num(a.cost) ? "$" + a.cost.toFixed(2) : "—",
             rwT(a.read_secs, a.read_tokens, span, tok), rwT(a.work_secs, a.work_tokens, span, tok),
             num(a.read_pct_time) || num(a.read_pct_tokens) ? rwP(a.read_pct_time) + " · " + rwP(a.read_pct_tokens) : "n/a",
             rwT(a.orient_secs, a.orient_tokens, span, tok), rwT(a.read_turns, a.work_turns, String, String),
             rwSrc[a.rw_source] || a.rw_source || "–"];
-        }), ["num", "", "", "", "", "num", "num", "num", "num", "num", "num", "num", "num", ""]);
+        }), ["num", "", "", "", "", "", "", "", "", "num", "num", "num", "num", "num", "num", "num", "num", ""]);
+      var costTh = root.lastChild && root.lastChild.querySelectorAll("thead th")[11];
+      if (costTh) costTh.title = COST_TIP;
       var rt = (d.row && !Array.isArray(d.row) && d.row.rw) || null;
       if (rt && rt.attempts) {
         var cs = function (f, k, fm) { return W.rwCell(rt, f, k, fm).text || "–"; };
@@ -4998,7 +5147,7 @@
     var n = root && root.closest ? root.closest(".settings-box") : null;
     return n ? n.id.replace(/^settings-c-/, "") : null;
   }
-  var SET_KIND = { notifications: "project", warnings: "project", project: "project", machine: "machine", access: "access" };
+  var SET_KIND = { notifications: "project", warnings: "project", project: "project", tiers: "project", machine: "machine", access: "access" };
   var SET_CLOSED = { presets: 1, history: 1, all: 1 }; // long panels start closed in the dialog
   function markSetting(node, tab, label, key, tip, kind, applies) {
     var LV = window.LoopView;
@@ -5036,6 +5185,9 @@
       renderGated(pj, d, why, "project");
       renderAllSettings(pj, d, why);
     }
+    // Tiers and vendors (FEATURES § 21.3–21.4, 4.8 S024)
+    var tt = LV.settingsPanel("tiers");
+    if (tt) renderTiersTab(tt, d, why);
     // Machine
     lockedLine(m);
     renderPolicy(m);
@@ -5053,6 +5205,62 @@
     renderTokens(a);
     if (!readOnly() && scoped()) line(a, "muted small", "Rotating the token and the scoped tokens list need the admin token.");
     if (LV.settingsRefresh) LV.settingsRefresh();
+  }
+  // ⚙ Settings › Tiers and vendors: the tier map (tier, candidates in order, installed and usable now, source) with
+  // a per-tier edit (POST /api/control {op: "tiers"}: controls.py validates, audits, applies at the next attempt),
+  // then the vendor keys (LOOP_VENDOR_POLICY, LOOP_RUNG_TRIAL_VENDORS, the limit fallback) as a form.
+  var TIER_EDIT = { tier: null, text: "", err: "" };
+  function renderTiersTab(root, d, why) {
+    if (!d) { line(root, "muted", C.error ? "Project settings unavailable: " + C.error : "Loading the project's settings…"); return; }
+    lockedLine(root);
+    var tv = d.tiers, p = ctlPanel(root, "tiers", "Tier map", true);
+    if (!tv || !LD.tierRows) { line(p, "muted", "No tier map: this project's kit is older than 4.8, or its agents.conf cannot be read."); return; }
+    line(p, "card-sub", "Each step is planned on a tier (t1 simplest … t6 hardest). A tier lists the agents and models that can run it, in order; the first usable one runs the step. Changes apply from the next attempt.");
+    var pwhy = permWhy({ op: "tiers" }), off = readOnly() || !unlocked() || !!why || !!pwhy || R.busy;
+    if (pwhy && unlocked()) line(p, "card-sub ctl-why-off", "Disabled: " + pwhy);
+    (tv.problems || []).forEach(function (pr) { line(p, "card-sub ctl-why-off", "tiers.conf line " + pr.line + ": " + pr.problem); });
+    var wrap = el("div", "tablewrap"), tb = el("table", "fin ctl-table tier-table"), thr = el("tr");
+    ["Tier", "Candidates, in order", "Source", ""].forEach(function (h) { thr.appendChild(el("th", null, h)); });
+    var thead = el("thead"); thead.appendChild(thr); tb.appendChild(thead);
+    var body = el("tbody"), ST = { ok: "✓", off: "⏸", missing: "✗" };
+    LD.tierRows(tv).forEach(function (r) {
+      var tr = el("tr"); tr.appendChild(el("td", "name", r.tier));
+      var cc = el("td");
+      if (TIER_EDIT.tier === r.tier && !off) {
+        var inp = el("input", "ctl-input"); inp.type = "text"; inp.value = TIER_EDIT.text || r.text;
+        inp.setAttribute("aria-label", "Candidates of " + r.tier + ", separated by spaces");
+        inp.addEventListener("input", function () { TIER_EDIT.text = inp.value; });
+        cc.appendChild(inp);
+        if (TIER_EDIT.err) cc.appendChild(el("div", "card-sub ctl-why-off", TIER_EDIT.err));
+      } else {
+        r.candidates.forEach(function (c, i) {
+          var chip = el("span", "badge tier-cand tier-" + c.state, (i + 1) + ". " + c.rung + " " + ST[c.state]);
+          chip.title = c.state === "ok" ? "installed and usable now" : c.reason || (c.state === "off" ? "not usable now" : "not installed");
+          cc.appendChild(chip); cc.appendChild(document.createTextNode(" "));
+        });
+        if (r.none) cc.appendChild(el("div", "card-sub ctl-why-off", "No candidate can run now: a step on this tier waits for one."));
+      }
+      tr.appendChild(cc);
+      tr.appendChild(el("td", null, r.source));
+      var ac = el("td", "ctl-btns");
+      function btn(label, fn, title) { var b = el("button", "chip small", label); b.type = "button"; b.disabled = off; if (title) b.title = title; b.addEventListener("click", fn); ac.appendChild(b); }
+      if (TIER_EDIT.tier === r.tier && !off) {
+        btn("Save", function () {
+          var rq = LD.tierRequest(r.tier, TIER_EDIT.text || r.text);
+          if (rq.error) { TIER_EDIT.err = rq.error; renderControls(); return; }
+          var t = r.tier; TIER_EDIT.err = "";
+          runAct("Tier " + t + " = " + rq.candidates.join(" "), "/api/control", rq, function () { TIER_EDIT.tier = null; TIER_EDIT.text = ""; });
+        });
+        btn("Cancel", function () { TIER_EDIT.tier = null; TIER_EDIT.text = ""; TIER_EDIT.err = ""; renderControls(); });
+      } else {
+        btn("Edit", function () { TIER_EDIT.tier = r.tier; TIER_EDIT.text = r.text; TIER_EDIT.err = ""; renderControls(); }, "Change the candidates of " + r.tier);
+        if (r.custom) btn("Reset", function () { runAct("Tier " + r.tier + " back to the default", "/api/control", { op: "tiers", verb: "reset", tier: r.tier }); }, "Back to the default: " + r.defaultText);
+      }
+      tr.appendChild(ac); body.appendChild(tr);
+    });
+    tb.appendChild(body); wrap.appendChild(tb); p.appendChild(wrap);
+    line(p, "muted small", "✓ installed and usable now · ⏸ installed, not usable now · ✗ not installed. Write a candidate as <agent>:<model>-<effort>, e.g. claude:opus-high or codex:gpt-6.2-sol-medium.");
+    renderForms(root, d, "tiers");
   }
   function renderAllSettings(root, d, why) { // the catalogue table: setting, value, source, since
     var cat = Array.isArray(d.catalogue) ? d.catalogue : [], vals = d.values || {};
@@ -5795,7 +6003,7 @@
       var keys = LD.formKeys ? LD.formKeys(cat, g)
         : cat.filter(function (k) { return k && k.key && k.group === g && k.key !== "MAX_ITERATIONS"; });
       if (!keys.length) return;
-      var gwhy = (why && why !== "needs permission settings.…" ? why : null) || permWhy({ group: g }) || null, off = !!gwhy || f.busy;
+      var gwhy = (why && why !== "needs permission settings.…" ? why : null) || permWhy({ group: g === "Vendors" ? "Throughput" : g }) || null, off = !!gwhy || f.busy;
       var p = ctlPanel(root, "form-" + g, g + " settings", false), adv = null;
       if (gwhy) line(p, "card-sub ctl-why-off", "Disabled: " + gwhy);
       keys.forEach(function (k) {
@@ -7774,6 +7982,7 @@
   // #parked; each Details card is a section of its own (its tile stays parked as the dialog's source).
   var DET_SECTIONS = [ // Details card → [label, icon]; listed while the Details panel has the card
     ["build", "Build", "🏗"], ["done", "Done steps: time", "⏱"], ["rungs", "Done by model · effort", "🧮"],
+    ["providers", "Providers", "🏢"], ["models", "Models", "🤖"], ["people", "People", "👤"],
     ["avg", "Average step time", "⌛"], ["donesteps", "Done steps", "📋"], ["current", "Current step figures", "🔎"],
     ["remaining", "Remaining work", "⏳"], ["remrungs", "Remaining by model · effort", "🧩"], ["tokens", "Tokens", "🪙"],
     ["quality", "Quality", "🎯"], ["trial", "Trial arms", "⚖"]];

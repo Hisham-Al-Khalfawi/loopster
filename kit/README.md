@@ -109,7 +109,7 @@ The owner queue (`LOOP_OWNER_QUEUE`, default `loop/OWNER_QUEUE.md`) is only appe
 
 `loop/status.py --steps` (= `loop/start.sh --steps`) is the short view: steps finished, the running step (model · effort, attempt, elapsed of expected time) and the remaining steps after it (the first 10; `--all-steps` lists every one), plus deferred steps when there are any; in a build of several programs also the build's steps finished / total and the steps left in queued programs. You ask for it with "steps status", or "steps watch" for it after every step (the `loop-status` skill).
 
-`loop/status.py` (= `loop/start.sh --table`) prints Markdown sections: Build (only with more than one program), Done, Done by model · effort, Done steps (last 15; `--all-steps` for all), Current step, Remaining, Remaining by model · effort. `--build <prefix>` picks which archived programs count in the build; `--json` gives the same data. The running step's tokens are read live from the worker's stream. In `loop/metrics.jsonl`, `tokens_source` is `result` for a finished session and `live` for one that ended without a result.
+`loop/status.py` (= `loop/start.sh --table`) prints Markdown sections: Build (only with more than one program), Done, Done by provider, Done by provider · model · effort, Done by account, Done by person, Done steps (last 15; `--all-steps` for all), Current step, Remaining, Remaining by model · effort. `--build <prefix>` picks which archived programs count in the build; `--json` gives the same data. The running step's tokens are read live from the worker's stream. In `loop/metrics.jsonl`, `tokens_source` is `result` for a finished session and `live` for one that ended without a result.
 
 ## Tunables
 

@@ -1475,3 +1475,52 @@ html.docs-on body { overflow: hidden; }
 .gate-opt { display: block; margin: 2px 0; }
 .gate-rec-mark { margin-left: 6px; }
 .gate-other { margin-left: 6px; width: min(260px, 60%); }
+/* Overview page (4.8 S009, FEATURES § 19.1): project cards in the logo's state colours and glow (brand.js projectDot;
+   never amber: warn is account-wide and shows on account cards); the glow follows the View › Logo glow switches,
+   fade times and the reduced-motion rule like the logo's claws. */
+.ov-sec { margin-bottom: var(--gap); }
+.ov-cards { margin-top: 6px; }
+.ov-card-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ov-card-name { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.ov-proj { border-left: 4px solid var(--border); }
+.ov-proj[data-state="none"] { border-left-color: var(--body-none, var(--logo-body)); }
+.ov-proj[data-state="running"] { border-left-color: var(--claw-running); --glow: var(--glow-running); --fade-in: var(--fade-in-running); --fade-out: var(--fade-out-running); }
+.ov-proj[data-state="paused"] { border-left-color: var(--claw-paused); --glow: var(--glow-paused); --fade-in: var(--fade-in-paused); --fade-out: var(--fade-out-paused); }
+.ov-proj[data-state="stopping"] { border-left-color: var(--claw-stopping); --glow: var(--glow-stopping); --fade-in: var(--fade-in-stopping); --fade-out: var(--fade-out-stopping); }
+.ov-proj[data-state="stopped"] { border-left-color: var(--claw-stopped); --glow: var(--glow-stopped); --fade-in: var(--fade-in-stopped); --fade-out: var(--fade-out-stopped); }
+:root:not([data-logo-glow-running="off"]) .ov-proj[data-state="running"],
+:root[data-logo-glow-paused="on"] .ov-proj[data-state="paused"],
+:root:not([data-logo-glow-stopping="off"]) .ov-proj[data-state="stopping"],
+:root:not([data-logo-glow-stopped="off"]) .ov-proj[data-state="stopped"] {
+  animation: ov-glow calc(var(--fade-in, 2s) + var(--fade-out, 2s)) ease-in-out infinite; }
+@keyframes ov-glow {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--glow) 0%, transparent); }
+  50% { box-shadow: 0 0 calc(10px * var(--glow-width, 1)) 1px color-mix(in srgb, var(--glow) min(100%, calc(80% * var(--glow-intensity, 1))), transparent); }
+}
+:root[data-motion="reduced"] .ov-proj[data-state] { animation: none !important; }
+:root[data-motion="reduced"]:not([data-logo-glow-running="off"]) .ov-proj[data-state="running"],
+:root[data-motion="reduced"][data-logo-glow-paused="on"] .ov-proj[data-state="paused"],
+:root[data-motion="reduced"]:not([data-logo-glow-stopping="off"]) .ov-proj[data-state="stopping"],
+:root[data-motion="reduced"]:not([data-logo-glow-stopped="off"]) .ov-proj[data-state="stopped"] {
+  box-shadow: 0 0 calc(6px * var(--glow-width, 1)) 1px color-mix(in srgb, var(--glow) 60%, transparent); }
+.ov-bar { width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent); }
+.ov-cur { font-size: 13px; }
+.ov-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.ov-chip { font-size: 11px; padding: 1px 6px; border: 1px solid var(--border); border-radius: 9px; color: var(--muted); }
+.ov-usage[data-usage="warn"] { color: var(--claw-warn); font-weight: 600; }
+.ov-usage[data-usage="full"] { color: var(--claw-stopped); font-weight: 600; }
+.ov-acct[data-usage="warn"] { border-color: var(--claw-warn); }
+.ov-acct[data-usage="full"] { border-color: var(--claw-stopped); }
+.ov-srv { cursor: pointer; }
+/* Overview filter bar and tables (4.8 S010): headers stay put through the shared `thead th` sticky rule. */
+.ov-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 var(--gap); }
+.ovf { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
+.ovf select, .ovf input { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 2px 4px; max-width: 14em; }
+.ov-table-sec { margin-top: 10px; }
+.ov-table-h { margin: 0 0 4px; font-size: 14px; }
+table.ov-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.ov-table th, .ov-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+.ov-table tbody th { font-weight: 600; overflow-wrap: anywhere; min-width: 9em; }
+.ov-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 600px) { .ovf { flex: 1 1 45%; } .ovf select, .ovf input { max-width: none; flex: 1; } }
+.top-link { white-space: nowrap; }

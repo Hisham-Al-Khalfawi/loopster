@@ -99,7 +99,8 @@ class NewProgramTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.repo = self.tmp / "plat"
         self.repo.mkdir()
-        self.env = dict(os.environ, HOME=str(self.tmp / "home"), GIT_CONFIG_NOSYSTEM="1")
+        self.env = dict(os.environ, HOME=str(self.tmp / "home"), GIT_CONFIG_NOSYSTEM="1",
+                        LOOP_CONTROLS_ACTOR="tester")  # Queued-by: tester (FEATURES § 20.4)
         self.env.pop("LOOP_PLAN_REVIEW", None)
         self.env.pop("LOOP_PLAN_REVIEW_RUNG", None)
         for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "selftest@example.invalid"],
@@ -126,14 +127,14 @@ class NewProgramTests(unittest.TestCase):
     def test_off_is_3x(self):
         self.new_program("demo")
         tasks = (self.repo / "loop" / "TASKS.md").read_text(encoding="utf-8")
-        self.assertEqual(tasks, "<!-- program: demo -->\n" + STEPS)
+        self.assertEqual(tasks, "<!-- program: demo -->\nQueued-by: tester\n" + STEPS)
 
     def test_on_inserts_once_at_install_and_queue(self):
         self.new_program("demo", LOOP_PLAN_REVIEW="on")
         tasks = (self.repo / "loop" / "TASKS.md").read_text(encoding="utf-8")
         self.assertEqual(tasks.count("## T0 — Plan review"), 1)
         self.assertEqual(tasks.count("**S000r**"), 1)
-        self.assertEqual(tasks, "<!-- program: demo -->\n" + plan_review.insert(STEPS))
+        self.assertEqual(tasks, "<!-- program: demo -->\nQueued-by: tester\n" + plan_review.insert(STEPS))
         # Queued program (the active one has open steps) gets its own review step.
         self.new_program("demo-two", LOOP_PLAN_REVIEW="on", LOOP_PLAN_REVIEW_RUNG="opus-xhigh")
         queued = list((self.repo / "loop" / "queue").glob("*-demo-two.md"))

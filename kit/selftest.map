@@ -25,8 +25,8 @@ kit/engine/common.py        all
 kit/engine/__init__.py      all
 
 # The runner: every section that runs run_loop.sh
-kit/run_loop.sh             install,runner,escalation,lean,sandbox,metrics,watchdog,resume,faults,blocked,skipahead,owneraction,needs,signin,pitfalls,guard,guardpit,tests,gates,brief,stuck,status,markers,controls,kill,upgrade,policy,web-server,verification,parallel,agents,notify,schedule   -   run_loop,runner_outcomes,runner_queue_controls,shared_outputs
-kit/status.py               install,runner,escalation,lean,sandbox,metrics,watchdog,resume,faults,stuck,status,markers,status-data,texts,web,controls,kill,upgrade,policy,web-server,verification,schedule
+kit/run_loop.sh             install,runner,escalation,lean,sandbox,metrics,watchdog,resume,faults,blocked,skipahead,owneraction,needs,signin,pitfalls,guard,guardpit,tests,gates,brief,stuck,status,markers,controls,kill,upgrade,policy,web-server,verification,parallel,agents,vendors,notify,schedule,providers   -   run_loop,runner_outcomes,runner_queue_controls,shared_outputs
+kit/status.py               install,runner,escalation,lean,sandbox,metrics,watchdog,resume,faults,stuck,status,markers,status-data,texts,web,controls,kill,upgrade,policy,web-server,verification,schedule,providers
 kit/detach.sh               runner,watchdog,resume,kill,upgrade,controls,policy,web-server   -   all
 kit/waitpid.sh              runner,watchdog,resume,kill,upgrade,controls,policy,web-server   -   all
 
@@ -49,12 +49,19 @@ kit/engine/guard.py         install,guard,guardpit   install,guard,guardpit   -
 kit/engine/parking.py       install,blocked,skipahead    install,blocked,skipahead    -
 kit/engine/problems.py      install,guardpit    install,guardpit    -
 kit/engine/worktrees.py     install,parallel,blocked   parallel   -
-kit/engine/agents/*         install,agents   install,agents   -
+kit/engine/agents/*         install,agents,providers   install,agents,providers   -
 kit/engine/fallback.py      install,agents   install,agents   -
 kit/engine/notify.py        install,notify,gates,owneraction   install,notify,gates,owneraction   -
 kit/engine/brief.py         install,brief    install,brief    -
 kit/engine/knowledge.py     install,brief    install,brief    -
 kit/engine/readwork.py      install    install    -
+kit/engine/attempts.py      metrics,agents,providers detach,agents,providers -
+kit/engine/prices.py        metrics,agents,providers detach,agents,providers -
+kit/engine/tiers.py         install,metrics,agents,providers,vendors install,agents,providers,vendors -
+kit/tiers.conf.template     install install -
+kit/engine/people.py        install,providers     install,providers     -
+kit/engine/overview.py      install,providers,web-server     install,providers     -
+kit/prices.conf.example     -   -   -
 kit/engine/activity.py      install,escalation    install,detach    -
 kit/engine/warns.py         install               install           -
 kit/engine/step_report.py   install,status        install           -
@@ -63,7 +70,7 @@ kit/engine/doctor.py        -   -   -
 kit/engine/init_wizard.py   -   -   -
 kit/engine/templates.py     -   -   -
 kit/engine/hub.py           -   -   -
-kit/engine/accounts.py      -   t3   -
+kit/engine/accounts.py      install,agents,providers   install,agents,t3,providers   -
 kit/engine/sessions.py      -   t3   -
 kit/engine/hookevents.py    -   -   -
 kit/engine/cloud.py         -   t3   -
@@ -84,7 +91,7 @@ kit/upgrade_helper.sh       upgrade   -   all
 kit/dashboard.py            metrics,status,status-data,web   -   shared_outputs
 kit/statusline.py           metrics   -   -
 kit/config.env.example      config   -   -
-kit/web/*                   web,web-server,policy,tokens   tokens   shared_outputs
+kit/web/*                   web,web-server,policy,tokens,providers   tokens,providers   shared_outputs
 
 # Texts the checks read
 kit/PROMPT.md               texts,resume,status,verification,skipahead,owneraction,gates,tests

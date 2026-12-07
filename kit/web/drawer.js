@@ -71,10 +71,14 @@
   // Settings forms (CONTROLS § 10.3): the catalogue keys one form shows, in catalogue order. MAX_ITERATIONS
   // stays out (a runner start option). The Worker form also holds the worker sandbox (FEATURES § 1, kit 4.0):
   // the Safety group's LOOP_SANDBOX* keys, which apply at attempt start like the worker keys.
+  // The pseudo group "Vendors" (FEATURES § 21.3–21.5, 4.8 S024: ⚙ Settings › Tiers and vendors) holds the
+  // Throughput keys about vendors; its permission is the keys' own group's (settings.throughput).
+  var VENDOR_KEYS = ["LOOP_VENDOR_POLICY", "LOOP_RUNG_TRIAL_VENDORS", "LOOP_LIMIT_FALLBACK", "LOOP_LIMIT_FALLBACK_MAX_RUNG"];
   function formKeys(catalogue, group) {
     var cat = Array.isArray(catalogue) ? catalogue : [];
     return cat.filter(function (k) {
       if (!k || typeof k.key !== "string" || !k.key || k.key === "MAX_ITERATIONS") return false;
+      if (group === "Vendors") return VENDOR_KEYS.indexOf(k.key) >= 0;
       if (k.group === group) return true;
       return group === "Worker" && k.group === "Safety" && k.key.indexOf("LOOP_SANDBOX") === 0;
     });
@@ -498,6 +502,7 @@
     warnings: { panels: ["warn-level", "form-Warnings"], forms: ["Warnings"] },
     project: { panels: ["form-Time", "form-Models", "form-Budget", "form-Retries", "form-Worker", "presets", "history", "all"],
       forms: ["Time", "Models", "Budget", "Retries", "Worker"] },
+    tiers: { panels: ["tiers", "form-Vendors"], forms: ["Vendors"] },
     machine: { panels: ["policy"], forms: [] },
     access: { panels: ["access-lock", "token", "tokens"], forms: [] } };
   function layout(where) {
@@ -512,6 +517,37 @@
     return GATED.filter(function (g) { return panelPlace(g[0]) === where; }).map(function (g) { return g.slice(); });
   }
 
+  // ---------- the tier map (FEATURES § 21.3, 4.8 S024) ----------
+  // tierRows: `tiers` of `controls.py show --json --full` -> one row per tier: its candidates in order with a
+  // state (ok = installed and usable now, off = installed but not usable now, missing = not installed), the text
+  // to edit, the source (tiers.conf or default) and whether no candidate can run now.
+  function tierRows(view) {
+    var v = view && typeof view === "object" ? view : {};
+    return list_(v.tiers).filter(function (t) { return t && typeof t.tier === "string"; }).map(function (t) {
+      var cands = list_(t.candidates).filter(function (c) { return c && typeof c.rung === "string"; }).map(function (c) {
+        var st = c.usable ? "ok" : c.installed ? "off" : "missing";
+        return { rung: c.rung, agent: String(c.agent || ""), state: st, reason: String(c.reason || "") };
+      });
+      return { tier: t.tier, candidates: cands, custom: !!t.custom, source: t.custom ? "tiers.conf" : "default",
+        defaultText: list_(t["default"]).join(" "),
+        text: cands.map(function (c) { return c.rung.indexOf(":") >= 0 ? c.rung : "claude:" + c.rung; }).join(" "),
+        none: !cands.some(function (c) { return c.state === "ok"; }) };
+    });
+  }
+  // tierRequest: the edit box's text -> the POST /api/control body, or {error} (the server and controls.py check
+  // the agents, the efforts and LOOP_LADDER; this catches the shape before a round trip).
+  var CAND_RE = /^(?:[a-z][a-z0-9_-]{0,31}:[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}|[a-z][a-z0-9.-]{0,63})$/;
+  function tierRequest(tier, text) {
+    if (!/^t[1-6]$/.test(String(tier || ""))) return { error: "unknown tier" };
+    var items = String(text || "").trim().split(/\s+/).filter(Boolean);
+    if (!items.length || items.length > 6) return { error: "give 1 to 6 candidates, separated by spaces" };
+    for (var i = 0; i < items.length; i++) {
+      if (!CAND_RE.test(items[i])) return { error: "not <agent>:<model>-<effort>: " + items[i] };
+      if (/-(max|ultra)$/.test(items[i])) return { error: "effort max is never used: " + items[i] };
+    }
+    return { op: "tiers", verb: "set", tier: tier, candidates: items };
+  }
+
   return { BREAK: BREAK, W_DEF: W_DEF, layout: layout, panelPlace: panelPlace, gatedPanels: gatedPanels, drawerMode: drawerMode, clampWidth: clampWidth, parseState: parseState,
     serializeState: serializeState, parseHash: parseHash, stripControlsHash: stripControlsHash,
     badgeCount: badgeCount, formKeys: formKeys, undoView: undoView, undoCanSubmit: undoCanSubmit,
@@ -521,5 +557,6 @@
     stepBadges: stepBadges, problemActions: problemActions, heldList: heldList, problemSource: problemSource,
     gateLeft: gateLeft, gateView: gateView, gateRequest: gateRequest, testsReduced: testsReduced,
     TESTS_LEVELS: TESTS_LEVELS, testsAmber: testsAmber, testsBadge: testsBadge, testsSource: testsSource,
-    testsOverrideRows: testsOverrideRows, testsTargetOk: testsTargetOk, testsRequest: testsRequest };
+    testsOverrideRows: testsOverrideRows, testsTargetOk: testsTargetOk, testsRequest: testsRequest,
+    tierRows: tierRows, tierRequest: tierRequest, VENDOR_KEYS: VENDOR_KEYS };
 });

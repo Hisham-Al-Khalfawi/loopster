@@ -208,7 +208,126 @@
     return true;
   }
 
-  return { SETS: SETS, empty: empty, clean: clean, active: active, countText: countText, fromHash: fromHash,
+  // ---------- Overview page filter bar (4.8 S010, FEATURES § 19.1) ----------
+  // Kept in the URL query (not the hash): range (24h, 7d default, 30d, 90d, all) or from/to (YYYY-MM-DD in the
+  // display zone; they win over range, as /api/overview does), server (local = this machine), provider, project;
+  // one value each, "all" = no filter. overview.js turns the same query into the /api/overview request.
+  var OV_RANGES = [{ value: "24h", label: "last 24 hours" }, { value: "7d", label: "last 7 days" },
+    { value: "30d", label: "last 30 days" }, { value: "90d", label: "last 90 days" }, { value: "all", label: "all the history" }];
+  var OV_KEYS = ["range", "from", "to", "server", "provider", "project"];
+  var OV_DATE = /^\d{4}-\d{2}-\d{2}$/, OV_NAME = /^[A-Za-z0-9._:@-]{1,120}$/;
+  function ovPairs(search) {
+    return String(search || "").replace(/^\?/, "").split("&").filter(function (x) { return x; }).map(function (kv) {
+      var i = kv.indexOf("="), k = i < 0 ? kv : kv.slice(0, i), v = i < 0 ? "" : kv.slice(i + 1);
+      return { raw: kv, k: dec(k), v: dec(v.replace(/\+/g, " ")) };
+    });
+  }
+  function ovFilters(search) {
+    var f = { range: "7d", from: "", to: "", server: "all", provider: "all", project: "all" }, seen = {};
+    ovPairs(search).forEach(function (p) {
+      if (OV_KEYS.indexOf(p.k) < 0 || seen[p.k] || !p.v) return;
+      var ok = p.k === "range" ? OV_RANGES.some(function (r) { return r.value === p.v; })
+        : p.k === "from" || p.k === "to" ? OV_DATE.test(p.v) : OV_NAME.test(p.v);
+      if (!ok) return;
+      seen[p.k] = true; f[p.k] = p.v;
+    });
+    if (f.from || f.to) f.range = "custom";
+    return f;
+  }
+  // The URL query with KEY set to VALUE ("all", "" and the default range leave it out); a range clears from/to and
+  // a date clears the range. Other items of the query stay in place.
+  function ovSet(search, key, value) {
+    var drop = [key];
+    if (key === "range") drop.push("from", "to");
+    if (key === "from" || key === "to") drop.push("range");
+    var parts = ovPairs(search).filter(function (p) { return drop.indexOf(p.k) < 0; }).map(function (p) { return p.raw; });
+    if (value && value !== "all" && !(key === "range" && value === "7d")) parts.push(encodeURIComponent(key) + "=" + encodeURIComponent(value));
+    return parts.length ? "?" + parts.join("&") : "";
+  }
+  function ovActive(f) {
+    if (!f) return 0;
+    return (f.range !== "7d" ? 1 : 0) + ["server", "provider", "project"].filter(function (k) { return f[k] && f[k] !== "all"; }).length;
+  }
+  function ovRangeText(f) {
+    f = f || {};
+    if (f.from || f.to) return f.from && f.to ? f.from + " to " + f.to : f.from ? "since " + f.from : "up to " + f.to;
+    var r = OV_RANGES.filter(function (x) { return x.value === f.range; })[0] || OV_RANGES[1];
+    return r.value === "all" ? r.label : "the " + r.label;
+  }
+  // Choices of the server, provider and project lists from an /api/overview answer; "all" first, the chosen value
+  // always kept (a filter that matches nothing must stay visible to be cleared).
+  function ovOptions(d, f) {
+    d = d && typeof d === "object" ? d : {};
+    f = f || {};
+    function arr(x) { return Array.isArray(x) ? x.filter(function (o) { return o && typeof o === "object"; }) : []; }
+    function str(v) { return typeof v === "string" ? v : v === null || v === undefined ? "" : String(v); }
+    var server = [{ value: "all", label: "all servers" }], provider = [{ value: "all", label: "all providers" }],
+      project = [{ value: "all", label: "all projects" }];
+    var srv = arr(d.servers).map(function (s) {
+      var local = !!s.local || s.name === "local";
+      return { value: local ? "local" : str(s.name), label: local ? "This machine" : str(s.label || s.name), local: local };
+    }).filter(function (o) { return o.value; });
+    srv.sort(function (a, b) { return (a.local ? 0 : 1) - (b.local ? 0 : 1); });
+    srv.forEach(function (o) { server.push({ value: o.value, label: o.label }); });
+    var names = {}, ids = [];
+    function addProv(id, name) {
+      id = str(id); if (!id) return;
+      if (ids.indexOf(id) < 0) ids.push(id);
+      if (name) names[id] = str(name);
+    }
+    arr(d.providers).forEach(function (p) { addProv(p.provider, p.name); });
+    arr(d.models).forEach(function (m) { addProv(m.provider); });
+    arr(d.accounts).forEach(function (a) { addProv(a.provider); });
+    arr(d.projects).forEach(function (c) { (Array.isArray(c.providers) ? c.providers : []).forEach(function (p) { addProv(p); }); });
+    ids.sort().forEach(function (id) { provider.push({ value: id, label: names[id] || id }); });
+    arr(d.projects).map(function (c) {
+      var local = !c.server || c.server === "local", name = str(c.name) || str(c.id);
+      return { value: str(c.id), label: local ? name : name + " (" + str(c.server) + ")" };
+    }).filter(function (o) { return o.value; }).sort(function (a, b) { return a.label.localeCompare(b.label); })
+      .forEach(function (o) { if (!project.some(function (x) { return x.value === o.value; })) project.push(o); });
+    [[server, "server"], [provider, "provider"], [project, "project"]].forEach(function (x) {
+      var v = f[x[1]];
+      if (v && v !== "all" && !x[0].some(function (o) { return o.value === v; })) x[0].push({ value: v, label: v });
+    });
+    return { server: server, provider: provider, project: project };
+  }
+
+  // ---------- project page filters (4.8 S013, FEATURES § 19.3) ----------
+  // The Providers, Models and People panels take the range and provider filters of § 19.1, kept in the URL query
+  // as range, from, to and provider (server and project do not apply). Default range: all the history (the
+  // snapshot's rows; no extra request), so "7d" is written to the URL like any other range.
+  var PG_KEYS = ["range", "from", "to", "provider"];
+  function pgFilters(search) {
+    var f = ovFilters(String(search || "").replace(/^\?/, "") + "&range=all"); // the first valid range wins
+    return { range: f.range, from: f.from, to: f.to, provider: f.provider };
+  }
+  function pgSet(search, key, value) {
+    if (PG_KEYS.indexOf(key) < 0) return search || "";
+    var drop = [key];
+    if (key === "range") drop.push("from", "to");
+    if (key === "from" || key === "to") drop.push("range");
+    var parts = ovPairs(search).filter(function (p) { return drop.indexOf(p.k) < 0; }).map(function (p) { return p.raw; });
+    if (value && value !== "all") parts.push(encodeURIComponent(key) + "=" + encodeURIComponent(value));
+    return parts.length ? "?" + parts.join("&") : "";
+  }
+  function pgDefault(f) { return !f || (f.range === "all" && !f.from && !f.to && (!f.provider || f.provider === "all")); }
+  // The /api/overview request of one local project under filters F (one aggregate with the Overview page).
+  function pgQuery(pid, f) {
+    f = f || {};
+    var q = ["project=" + encodeURIComponent(pid), "server=local"];
+    if (f.from || f.to) { if (f.from) q.push("from=" + f.from); if (f.to) q.push("to=" + f.to); }
+    else q.push("range=" + encodeURIComponent(f.range || "all"));
+    if (f.provider && f.provider !== "all") q.push("provider=" + encodeURIComponent(f.provider));
+    return "/api/overview?" + q.join("&");
+  }
+  // The page's own query items, without the § 19.3 filters (the "?p=<id>" link of other pages).
+  function pgKeep(search) {
+    return ovPairs(search).filter(function (p) { return PG_KEYS.indexOf(p.k) >= 0; }).map(function (p) { return p.raw; });
+  }
+
+  return { OV_RANGES: OV_RANGES, ovFilters: ovFilters, ovSet: ovSet, pgFilters: pgFilters, pgSet: pgSet, pgDefault: pgDefault,
+    pgQuery: pgQuery, pgKeep: pgKeep, ovActive: ovActive, ovRangeText: ovRangeText, ovOptions: ovOptions,
+    SETS: SETS, empty: empty, clean: clean, active: active, countText: countText, fromHash: fromHash,
     withHash: withHash, items: items, restore: restore, amount: amount, localStamp: localStamp, stampEpoch: stampEpoch,
     inRange: inRange, OUTCOMES: OUTCOMES, outcome: outcome, finMatch: finMatch, LOG_KINDS: LOG_KINDS, kindTypes: kindTypes,
     stepIn: stepIn, logMatch: logMatch, olderQuery: olderQuery, PROGRESS_STATUSES: PROGRESS_STATUSES,

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Loopster — hosts</title>
+<title>Loopster — overview</title>
 <script src="/tips.js"></script>
 <script src="/view.js"></script>
 <link rel="stylesheet" href="/app.css">
@@ -21,7 +21,10 @@
 <script src="/panel.js" defer></script>
 <script src="/filters.js" defer></script>
 <script src="/warnlist.js" defer></script>
+<script src="/charts.js" defer></script>
+<script src="/explain.js" defer></script>
 <script src="/hub.js" defer></script>
+<script src="/overview.js" defer></script>
 </head>
 <body>
 <header class="top">
@@ -40,22 +43,59 @@
     </ul>
   </div>
 </nav>
-<main>
-  <h2 class="page-title">Hosts</h2>
+<main id="ov-root">
+  <h2 class="page-title">Overview</h2>
   <div id="stale-banner" class="stale-banner" role="alert" hidden><span id="stale-text"></span>
     <button id="stale-reload" class="chip" type="button">Reload page</button></div>
-  <p id="hub-ro" class="hub-ro" role="note">Hosts are read-only unless both this hub and the remote machine allow control; each card shows its level.</p>
   <p id="notice" class="notice" hidden></p>
-  <section id="hub-overview" aria-label="Hosts overview">
-    <section id="hub-chart" class="panel" aria-label="Progress across hosts"></section>
-    <section id="hub-hosts" class="cards hub-hosts" aria-label="Hosts"></section>
+  <form id="ov-filters" class="ov-filters" role="search" aria-label="Filters: kept in the address, so a link reopens the same view">
+    <label class="ovf" title="Time range of the attempts, tables and graphs (the project cards always show the present state)">Range <select id="ovf-range"></select></label>
+    <label class="ovf" title="First day of a range of your own, in the display time zone (it replaces Range)">From <input id="ovf-from" type="date"></label>
+    <label class="ovf" title="Last day of a range of your own, in the display time zone (it replaces Range)">To <input id="ovf-to" type="date"></label>
+    <label class="ovf" title="Only this machine or one server of hosts.conf">Server <select id="ovf-server"></select></label>
+    <label class="ovf" title="Only the attempts of one AI provider">Provider <select id="ovf-provider"></select></label>
+    <label class="ovf" title="Only one project">Project <select id="ovf-project"></select></label>
+    <button id="ovf-clear" class="chip" type="button" title="Back to the last 7 days on every server, provider and project">Clear filters</button>
+    <span id="ovf-count" class="muted small" aria-live="polite"></span>
+  </form>
+  <section id="hub-overview" aria-label="Overview">
+    <section id="ov-projects" class="panel ov-sec" aria-labelledby="ov-projects-h">
+      <div class="panel-head"><h3 id="ov-projects-h" class="det-sub">Projects</h3>
+        <span class="muted small">every monitored project on every server; the card's colour is its state</span></div>
+      <div id="ov-projects-list" class="cards ov-cards"></div>
+      <p id="ov-unmonitored" class="muted small" hidden></p>
+    </section>
+    <section id="ov-servers" class="panel ov-sec" aria-labelledby="ov-servers-h">
+      <div class="panel-head"><h3 id="ov-servers-h" class="det-sub">Servers</h3>
+        <span class="muted small">this machine and the servers in hosts.conf; click one to show only its projects</span></div>
+      <div id="ov-servers-list" class="cards ov-cards"></div>
+      <p id="hub-ro" class="hub-ro" role="note">Hosts are read-only unless both this hub and the remote machine allow control; each card shows its level.</p>
+      <section id="hub-chart" class="panel" aria-label="Progress across servers"></section>
+      <section id="hub-hosts" class="cards hub-hosts" aria-label="Servers in detail"></section>
+    </section>
+    <section id="ov-accounts" class="panel ov-sec" aria-labelledby="ov-accounts-h">
+      <div class="panel-head"><h3 id="ov-accounts-h" class="det-sub">Accounts</h3>
+        <span class="muted small">the AI accounts that ran steps in the range, on every server</span></div>
+      <div id="ov-accounts-list" class="cards ov-cards"></div>
+    </section>
+    <section id="ov-tables" class="panel ov-sec" aria-labelledby="ov-tables-h">
+      <div class="panel-head"><h3 id="ov-tables-h" class="det-sub">Models, providers, accounts and people</h3>
+        <span class="muted small">the attempts in the range; click a column header to sort, hover it for what it counts</span></div>
+      <div id="ov-tables-list"></div>
+    </section>
+    <section id="ov-graphs" class="panel ov-sec" aria-labelledby="ov-graphs-h">
+      <div class="panel-head"><h3 id="ov-graphs-h" class="det-sub">Graphs</h3>
+        <span class="muted small">tokens, cost and steps over the range, pace per project and plan usage per account</span>
+        <label class="ovf" title="What the tokens, cost and steps graphs are split by (each colour is one of them; at most 8, the rest are summed as Other)">Breakdown <select id="ov-breakdown"></select></label></div>
+      <div id="ov-graphs-list" class="chart-grid"></div>
+    </section>
     <section id="hub-warnings" class="panel" aria-labelledby="hub-warnings-title">
       <h3 id="hub-warnings-title" class="det-sub">Warnings <span id="hub-warnings-count" class="lp-badge" hidden></span></h3>
       <p class="muted small">Things to keep an eye on or act on before they stop a loop, for every project of this machine. Problems (on each project's dashboard) lists what stops or blocks a loop now.</p>
       <div id="hub-warnings-list"></div>
     </section>
   </section>
-  <section id="hub-detail" class="panel" aria-label="Project on a host" hidden></section>
+  <section id="hub-detail" class="panel" aria-label="Project on a server" hidden></section>
 </main>
 <dialog id="settings-dlg" class="card-dlg settings-dlg" aria-labelledby="settings-title">
   <div class="card-dlg-head settings-head">
@@ -69,6 +109,6 @@
     </div>
   </div>
 </dialog>
-<footer class="foot muted">The hub reads each host over SSH. Remote values are shown as plain text.</footer>
+<footer class="foot muted">Remote servers are read over SSH. Remote values are shown as plain text.</footer>
 </body>
 </html>

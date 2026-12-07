@@ -136,7 +136,9 @@ REQUEST_PERM["queue-edit"] = "queue.edit"
 REQUEST_PERM.update({a: ACTION_PERM[a] for a in ("retry-now", "resolve", "skip", "gate-answer")})
 # POST /api/control {op}: set and unset go by the key's controls group (settings_perm)
 CONTROL_OP_PERM = {"reset": "settings.reset", "undo": "settings.reset", "preset": "settings.presets",
-                   "override": "settings.overrides"}
+                   "override": "settings.overrides",
+                   # FEATURES § 21.3 (S024): the tier map goes with LOOP_VENDOR_POLICY (group Throughput)
+                   "tiers": "settings.throughput"}
 # POST /api/policy {set: {key: …}}: each key needs its own permission
 POLICY_PERM = {"max_active_workers": "policy.max-active-workers", "priority": "policy.priority",
                "plan_guard": "policy.plan-guard", "remote_control": "policy.remote-control",

@@ -24,6 +24,7 @@
 <script src="/brand.js" defer></script>
 <script src="/cardlog.js" defer></script>
 <script src="/filters.js" defer></script>
+<script src="/overview.js" defer></script>
 <script src="/nest.js" defer></script>
 <script src="/worktime.js" defer></script>
 <script src="/stepstate.js" defer></script>
@@ -38,7 +39,7 @@
 <header class="top">
   <button id="lp-open" class="chip lp-open" type="button" aria-controls="left-panel" aria-expanded="false" aria-label="Open the panel: Page and Sections" title="Page settings and links, and the Sections: open a section as a dialog or pin it to the home page">☰</button>
   <h1 class="brand"><button id="about-open" class="brand-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="About Loopster"><span class="logo" id="logo" data-state="none" aria-hidden="true"><span class="logo-layer logo-body"></span><span class="logo-glow logo-glow-upper" data-state="none"><span class="logo-layer logo-claws logo-claw-upper" data-state="none"></span></span><span class="logo-glow logo-glow-lower" data-state="none"><span class="logo-layer logo-claws logo-claw-lower" data-state="none"></span></span></span><span class="logo-word" id="logo-word" aria-hidden="true"><span class="logo-layer logo-word-base"></span><span class="logo-glow logo-glow-o1" data-state="none"><span class="logo-layer logo-word-o logo-word-o1" data-state="none"></span></span><span class="logo-glow logo-glow-o2" data-state="none"><span class="logo-layer logo-word-o logo-word-o2" data-state="none"></span></span></span><span class="sr-only">Loopster</span></button><span class="brand-meta"><span class="brand-ver" id="brand-ver" title="Loopster version — the kit that serves this page"></span><span class="brand-by">by Hisham Al-Khalfawi</span></span></h1>
-  <span class="top-end"><span class="field"><span class="field-label" aria-hidden="true">Project</span>
+  <span class="top-end"><a id="overview-link" class="chip top-link" href="/overview" title="Goes to the Overview: every monitored project, server, account and provider on one page">▦ Overview</a><span class="field"><span class="field-label" aria-hidden="true">Project</span>
     <button id="platform-btn" class="pf-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="platform-list" aria-label="Project"><span id="runner-dot" class="dot pdot" data-state="none" aria-hidden="true"></span><span id="platform-name" class="pf-name"></span></button>
     <select id="platform" aria-label="Project" hidden tabindex="-1"></select></span>
   <span id="platform-list" class="pf-list" role="listbox" aria-label="Projects" tabindex="-1" hidden></span></span>

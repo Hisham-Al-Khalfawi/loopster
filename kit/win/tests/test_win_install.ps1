@@ -57,6 +57,8 @@ Test-Case 'install.ps1: same files, modes, commit and .gitignore/.gitattributes 
     Get-ChildItem $script:WinDir -File -Filter '*.ps1' | Copy-Item -Destination $kh
     New-Item -ItemType Directory (Join-Path $kh 'engine') | Out-Null
     Get-ChildItem (Join-Path $script:KitDir 'engine') -File -Filter '*.py' | Copy-Item -Destination (Join-Path $kh 'engine')
+    New-Item -ItemType Directory (Join-Path $kh 'engine/agents') | Out-Null
+    Get-ChildItem (Join-Path $script:KitDir 'engine/agents') -File -Filter '*.py' | Copy-Item -Destination (Join-Path $kh 'engine/agents')
     Copy-Item (Join-Path (Split-Path -Parent $script:KitDir) 'VERSION') $kh
     $c = New-PlainRepo 'proj' "node_modules/"
     $rc = Invoke-Pwsh (Join-Path $kh 'install.ps1') @($c)

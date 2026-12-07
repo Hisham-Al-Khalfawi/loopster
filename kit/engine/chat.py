@@ -499,7 +499,7 @@ def channel_setup(account=None):
     prefix = ""
     if account:
         try:
-            acc = accounts.find(account, accounts.load())
+            acc = accounts.find(account, accounts.claude_accounts(accounts.load()))
         except Exception as e:
             raise ChatError(str(e))
         cfg = None if acc.get("default") else acc.get("config_dir")

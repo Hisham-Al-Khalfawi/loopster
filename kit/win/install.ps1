@@ -73,8 +73,8 @@ try {
         'PROGRESS.template.md', 'TASKS.template.md', 'models.conf.template',
         'lib.ps1', 'run_loop.ps1', 'start.ps1', 'new_program.ps1', 'detach.ps1', 'waitpid.ps1', 'turn_budget.ps1', 'loop_guard.ps1', 'autostart.ps1',
         'watchdog.ps1', 'upgrade_helper.ps1', 'engine/__init__.py', 'engine/common.py', 'engine/sandbox.py', 'engine/verify.py', 'engine/plan_lint.py', 'engine/needs.py', 'engine/signin.py', 'engine/testlevel.py', 'engine/fulltest.py', 'engine/pitfalls.py', 'engine/guard.py', 'engine/plan_review.py', 'engine/schedule.py', 'engine/deps.py', 'engine/gates.py', 'engine/connectivity.py', 'engine/blocked.py', 'engine/parking.py', 'engine/problems.py',
-        'engine/worktrees.py', 'engine/fallback.py', 'engine/notify.py', 'engine/scheduled.py', 'engine/brief.py', 'engine/knowledge.py', 'engine/readwork.py', 'engine/activity.py', 'engine/warns.py', 'engine/step_report.py', 'engine/agents/__init__.py', 'engine/agents/base.py', 'engine/agents/claude.py',
-        'engine/agents/cli.py', 'engine/agents/codex.py', 'engine/agents/gemini.py', 'engine/agents/custom.py', 'VERIFY_PROMPT.md')
+        'engine/worktrees.py', 'engine/fallback.py', 'engine/notify.py', 'engine/scheduled.py', 'engine/brief.py', 'engine/knowledge.py', 'engine/readwork.py', 'engine/attempts.py', 'engine/accounts.py', 'engine/people.py', 'engine/overview.py', 'engine/prices.py', 'engine/activity.py', 'engine/warns.py', 'engine/step_report.py', 'engine/tiers.py', 'tiers.conf.template', 'engine/agents/__init__.py', 'engine/agents/base.py', 'engine/agents/claude.py',
+        'engine/agents/cli.py', 'engine/agents/codex.py', 'engine/agents/gemini.py', 'engine/agents/qwen.py', 'engine/agents/custom.py', 'VERIFY_PROMPT.md')
     $execs = @($files | Where-Object { ($_ -like '*.sh' -or $_ -like '*.py') -and $_ -notlike 'engine/*' })
     $src = @{}
     foreach ($f in $files) { $p = Find-KitFile $f; if (-not $p) { Fail 1 "kit file $f not found (kit at $KIT)" }; $src[$f] = $p }
@@ -103,6 +103,13 @@ try {
         'created loop/models.conf (model ladder; default rung opus-medium)'
     }
     $paths += 'loop/models.conf'
+    # Per-platform tier map (kit 4.8, FEATURES § 21.3): created once, never overwritten.
+    $tc = [System.IO.Path]::Combine($loop, 'tiers.conf')
+    if (-not [System.IO.File]::Exists($tc)) {
+        [System.IO.File]::Copy($src['tiers.conf.template'], $tc)
+        'created loop/tiers.conf (tier map; Claude only)'
+    }
+    $paths += 'loop/tiers.conf'
     if (-not (Get-LoopPython).Count) { [Console]::Error.WriteLine("note: python3 not found $([char]0x2014) the loop runs, but without metrics or loop/status.py") }
 
     $rules = [System.IO.Path]::Combine($loop, 'RULES.md')

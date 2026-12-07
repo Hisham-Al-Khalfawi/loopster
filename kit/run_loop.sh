@@ -129,6 +129,7 @@ LOOP_WORKTREE_KEEP="${LOOP_WORKTREE_KEEP:-0}"
 LOOP_LIMIT_FALLBACK="${LOOP_LIMIT_FALLBACK:-}"
 LOOP_LIMIT_FALLBACK_MAX_RUNG="${LOOP_LIMIT_FALLBACK_MAX_RUNG:-sonnet-high}"
 LOOP_AGENT_PRICES="${LOOP_AGENT_PRICES:-}"
+LOOP_ACCOUNTS="${LOOP_ACCOUNTS:-}"   # FEATURES § 20.3 (4.8): <agent>=<label> …; empty = every agent's default (today)
 # Notifications (kit 4.1, FEATURES § 7): off = the runner never calls loop/engine/notify.py.
 LOOP_NOTIFY="${LOOP_NOTIFY:-off}"
 # Blocked steps and skip-ahead (kit 4.2, FEATURES §§ 14.2–14.5): 0 = off, the 4.1 waits and step order.
@@ -154,6 +155,8 @@ LOOP_LADDER="haiku-low sonnet-medium sonnet-high sonnet-xhigh opus-medium opus-h
 LOOP_DEFAULT_RUNG="opus-medium"
 LOOP_FLOOR_RUNG=""
 LOOP_ESCALATE=1
+LOOP_VENDOR_POLICY="${LOOP_VENDOR_POLICY:-same-vendor-first}"   # kit 4.8 (FEATURES § 21.4)
+LOOP_RUNG_TRIAL_VENDORS="${LOOP_RUNG_TRIAL_VENDORS:-0}"            # kit 4.8 (FEATURES § 21.5)
 LOOP_FABLE_FALLBACK="opus-xhigh"
 LOOP_MODEL_SELECTION=1
 # Worker keys (kit 3.1): the environment gives the default, loop/models.conf overrides it, and
@@ -182,7 +185,7 @@ LOOP_TESTS_AT_REVIEW=${LOOP_TESTS_AT_REVIEW:-full}"
 # Controls (kit 3.7): every key below is re-read before every attempt by load_controls, from
 # `controls.py env` (kit default < environment < models.conf < overlay), else (no python3) from CONTROL_BASE
 # (kit default < environment) and models.conf. Only these names are ever assigned from that output.
-RUNNER_KEYS="SOFT_LIMIT ITERATION_TIMEOUT PAUSE_SECONDS STALL_LIMIT MAX_ITERATIONS LIMIT_FALLBACK_WAIT LIMIT_MAX_WAITS FABLE_FALLBACK_WAIT ENV_BACKOFF_MAX LOOP_MIN_FREE_MB LOOP_LADDER LOOP_DEFAULT_RUNG LOOP_FLOOR_RUNG LOOP_ESCALATE LOOP_FABLE_FALLBACK LOOP_MODEL_SELECTION LOOP_RUN_WINDOWS LOOP_RUN_TZ LOOP_DIAGNOSE LOOP_PROGRAM_TOKEN_BUDGET LOOP_PROGRAM_COST_BUDGET LOOP_DAY_TOKEN_CAP LOOP_DAY_COST_CAP LOOP_GUARD_WEEKLY LOOP_GUARD_5H LOOP_GUARD_MAX_AGE LOOP_RELATIVE_CAP LOOP_RELATIVE_CAP_FLOOR LOOP_STEP_TOKEN_CAP LOOP_PARALLEL LOOP_WORKTREE_KEEP LOOP_LIMIT_FALLBACK LOOP_LIMIT_FALLBACK_MAX_RUNG LOOP_AGENT_PRICES LOOP_NOTIFY LOOP_BLOCK_AFTER LOOP_ACTIVITY_MAX_MB LOOP_ACTIVITY_KEEP_DAYS LOOP_LIVE_PARTIAL LOOP_GATE_STRATEGY LOOP_GATE_TIMEOUT LOOP_PITFALLS LOOP_PITFALLS_PROPOSE LOOP_GUARD LOOP_GUARD_REPEATS LOOP_GUARD_NUDGES LOOP_GUARD_STOP"
+RUNNER_KEYS="SOFT_LIMIT ITERATION_TIMEOUT PAUSE_SECONDS STALL_LIMIT MAX_ITERATIONS LIMIT_FALLBACK_WAIT LIMIT_MAX_WAITS FABLE_FALLBACK_WAIT ENV_BACKOFF_MAX LOOP_MIN_FREE_MB LOOP_LADDER LOOP_DEFAULT_RUNG LOOP_FLOOR_RUNG LOOP_ESCALATE LOOP_FABLE_FALLBACK LOOP_MODEL_SELECTION LOOP_RUN_WINDOWS LOOP_RUN_TZ LOOP_DIAGNOSE LOOP_PROGRAM_TOKEN_BUDGET LOOP_PROGRAM_COST_BUDGET LOOP_DAY_TOKEN_CAP LOOP_DAY_COST_CAP LOOP_GUARD_WEEKLY LOOP_GUARD_5H LOOP_GUARD_MAX_AGE LOOP_RELATIVE_CAP LOOP_RELATIVE_CAP_FLOOR LOOP_STEP_TOKEN_CAP LOOP_PARALLEL LOOP_WORKTREE_KEEP LOOP_LIMIT_FALLBACK LOOP_LIMIT_FALLBACK_MAX_RUNG LOOP_AGENT_PRICES LOOP_ACCOUNTS LOOP_NOTIFY LOOP_BLOCK_AFTER LOOP_ACTIVITY_MAX_MB LOOP_ACTIVITY_KEEP_DAYS LOOP_LIVE_PARTIAL LOOP_GATE_STRATEGY LOOP_GATE_TIMEOUT LOOP_PITFALLS LOOP_PITFALLS_PROPOSE LOOP_GUARD LOOP_GUARD_REPEATS LOOP_GUARD_NUDGES LOOP_GUARD_STOP LOOP_VENDOR_POLICY LOOP_RUNG_TRIAL_VENDORS"
 CONTROL_KEYS="$RUNNER_KEYS $WORKER_KEYS"
 CONTROL_BASE="$WORKER_ENV_DEFAULTS"
 for k in $RUNNER_KEYS; do CONTROL_BASE+=$'\n'"$k=${!k//$'\n'/ }"; done
@@ -342,8 +345,11 @@ trial_pinned() {
 # arm is decided once, at the step's first attempt, and kept in loop/.state/trial ("<program> <step> <arm>
 # <tag rung>"); later attempts, continues and runs after a restart read it back. The alternate counter is
 # loop/.state/trial-seq (eligible steps assigned so far, across programs). Trial off stores nothing.
+# kit 4.8 (FEATURES § 21.5): with LOOP_RUNG_TRIAL_VENDORS=1 a shifted step whose tier has a candidate of another
+# vendor (`tiers.py next --why trial`) runs on it instead of one rung down; the line then also carries
+# "<candidate> <tier>" (trial_vendor reads them back).
 trial_arm() {
-  local stored floor seq
+  local stored floor seq vr=""
   stored="$(awk -v p="$program" -v s="$next_step" '$1==p && $2==s {a=$3} END{print a}' "$STATE_DIR/trial" 2>/dev/null)"
   if [ -n "$stored" ]; then TRIAL_ARM="$stored"; return 0; fi
   TRIAL_ARM=off
@@ -358,8 +364,35 @@ trial_arm() {
     if [ $(( seq % 2 )) -eq 0 ]; then TRIAL_ARM=shifted; else TRIAL_ARM=control; fi
     echo $(( seq + 1 )) >"$STATE_DIR/trial-seq"
   fi
-  echo "$program $next_step $TRIAL_ARM $BASE_RUNG" >>"$STATE_DIR/trial"
-  [ "$TRIAL_ARM" = shifted ] && loop_log "trial: $next_step shifted $BASE_RUNG -> $(rung_at $(( $(rung_index "$BASE_RUNG") - 1 )))"
+  if [ "$TRIAL_ARM" = shifted ] && [ "$LOOP_RUNG_TRIAL_VENDORS" = 1 ] && vendor_on \
+    && vendor_query trial --planned "$BASE_RUNG" && [ -n "$VQ_RUNG" ]; then vr="$VQ_RUNG ${VQ_TIER:--}"; fi
+  echo "$program $next_step $TRIAL_ARM $BASE_RUNG${vr:+ $vr}" >>"$STATE_DIR/trial"
+  if [ -n "$vr" ]; then loop_log "trial: $next_step vendor $BASE_RUNG -> ${vr%% *}"
+  elif [ "$TRIAL_ARM" = shifted ]; then loop_log "trial: $next_step shifted $BASE_RUNG -> $(rung_at $(( $(rung_index "$BASE_RUNG") - 1 )))"; fi
+  return 0
+}
+# trial_vendor_rung: "<candidate> <tier>" of the current step's vendor trial (loop/.state/trial), or nothing
+trial_vendor_rung() {
+  awk -v p="$program" -v s="$next_step" '$1==p && $2==s && $3=="shifted" && NF>=5 {v=$5" "$6} END{print v}' "$STATE_DIR/trial" 2>/dev/null
+}
+# trial_vendor <counted> <last rung> <diagnosed 0|1>: the vendor trial's choice instead of vendor_choose (§ 21.5).
+# The first attempt (and its continues) runs on the stored candidate; a failed trial attempt retries on the tier's
+# first candidate (`next --why start`, no escalation); later attempts escalate as usual. 1 = not a vendor trial.
+trial_vendor() {
+  local vr vt
+  [ "$TRIAL_ARM" = shifted ] && [ "$3" != 1 ] || return 1
+  read -r vr vt <<<"$(trial_vendor_rung)"
+  [ -n "$vr" ] || return 1
+  VENDOR_DEFER=""; TIER=""
+  if [ "$1" -eq 0 ]; then
+    PLANNED_RUNG="$vr"; RUNG="$vr"; [ -n "$TIER_TAG" ] && [ "$vt" != - ] && TIER="$vt"
+    return 0
+  fi
+  [ "$2" = "$vr" ] && vendor_query start --planned "$BASE_RUNG" && [ -n "$VQ_RUNG" ] || return 1
+  [ -n "$TIER_TAG" ] && TIER="$VQ_TIER"
+  loop_log "vendor switch: $next_step $vr → $VQ_RUNG (rung trial failed)"
+  PLANNED_RUNG="$VQ_RUNG"; RUNG="$VQ_RUNG"
+  if [ "${RUNG%%-*}" = fable ] && fable_blocked; then RUNG="$FABLE_FALLBACK_RUNG"; fi
   return 0
 }
 
@@ -392,7 +425,7 @@ trial_safety_check() {
 # floor and ceiling), TRIAL_ARM, PLANNED_RUNG (after escalation, before the Fable fallback), RUNG (this
 # attempt), FABLE_FALLBACK_RUNG, ATTEMPT. A diagnosed step (<id>dx ticked) runs on the (effective) top rung.
 # Rules 2-10 of CONTROLS § 2.3 come from `controls.py rung`; every change it makes is logged "rung policy:".
-POLICY_FAILED=0
+POLICY_FAILED=0; PINNED_LOGGED=0
 # policy_read <output>: P_BASE, P_PLANNED, P_RUNG, P_FALLBACK, P_LOG (whitelisted names; every rung valid)
 policy_read() {
   local l
@@ -413,6 +446,12 @@ choose_rung() {
   local tag cnt last conts r out dx fb l
   STEP_LINE="$(grep -m1 "^- \[ \] \*\*${next_step}\*\*" "$TASKS_FILE")"
   tag="$(printf '%s' "$STEP_LINE" | sed -nE 's/.*\{[^}]*rung:[[:space:]]*([a-z]+-[a-z]+|[a-z][a-z0-9_-]*:[A-Za-z0-9._:/@+-]+)[^}]*\}.*/\1/p')"
+  # kit 4.8 (FEATURES § 21.1): a tier tag starts the 4.7 rules on its Claude start; vendor_choose picks the candidate
+  TIER_TAG=""
+  if [ -z "$tag" ]; then
+    TIER_TAG="$(printf '%s' "$STEP_LINE" | sed -nE 's/.*\{[^}]*tier:[[:space:]]*(t[1-6](-[a-z]+)?)[^}]*\}.*/\1/p')"
+    [ -n "$TIER_TAG" ] && tag="$(tier_claude "$TIER_TAG")"
+  fi
   BASE_RUNG="${tag:-$LOOP_DEFAULT_RUNG}"
   if ! rung_valid "$BASE_RUNG"; then
     loop_log "unknown rung '$BASE_RUNG' on step $next_step; using $LOOP_DEFAULT_RUNG"
@@ -436,6 +475,7 @@ choose_rung() {
       POLICY_FAILED=0
     fi
     PLANNED_RUNG="$P_PLANNED"; RUNG="$P_RUNG"; FABLE_FALLBACK_RUNG="$P_FALLBACK"; ATTEMPT=$(( ${cnt:-0} + 1 ))
+    trial_vendor "${cnt:-0}" "${last:--}" "$dx" || vendor_choose "${cnt:-0}" "${last:--}" "$dx"
     return 0
   fi
   [ "$HAVE_CONTROLS" = 1 ] && policy_fail
@@ -449,6 +489,109 @@ choose_rung() {
   PLANNED_RUNG="$r"
   if [ "${r%%-*}" = "fable" ] && [ "$fb" = 1 ]; then r="$LOOP_FABLE_FALLBACK"; fi
   RUNG="$r"; ATTEMPT=$(( ${cnt:-0} + 1 ))
+  trial_vendor "${cnt:-0}" "${last:--}" "$dx" || vendor_choose "${cnt:-0}" "${last:--}" "$dx"
+}
+
+# ---- vendor-neutral mapping (kit 4.8, FEATURES § 21.4) ----------------------------------------------------
+# vendor_on: the step has a tier tag or a step key (vendors:, local-only, caps:), loop/tiers.conf names another
+# vendor, or LOOP_VENDOR_POLICY is not the default. Otherwise nothing below runs: the 4.7 path is untouched.
+vendor_on() {
+  [ "$HAVE_PY" = 1 ] && [ -f "$LOOP_DIR/engine/tiers.py" ] || return 1
+  if [ "$LOOP_VENDOR_POLICY" != same-vendor-first ] || [ "$TIERS_OTHER" = 1 ]; then return 0; fi
+  printf '%s' "$STEP_LINE" | grep -Eq '\{[^}]*(tier:|vendors:|local-only|caps:)'
+}
+# vendor_query <why> [args…]: `tiers.py next` for next_step; sets VQ_AGENT VQ_RUNG VQ_TIER VQ_SWITCH VQ_FROM
+# VQ_DEFER VQ_WAIT VQ_ERR (key=value lines, whitelisted names).
+vendor_query() {
+  local why="$1" l out; shift
+  VQ_AGENT=""; VQ_RUNG=""; VQ_TIER=""; VQ_SWITCH=""; VQ_FROM=""; VQ_DEFER=""; VQ_WAIT=""; VQ_ERR=""
+  out="$(cd "$REPO_ROOT" && LOOP_LADDER="$LOOP_LADDER" python3 -B "$LOOP_DIR/engine/tiers.py" next --loop "$LOOP_DIR" \
+    --step "$next_step" --why "$why" --program "$program" --policy "$LOOP_VENDOR_POLICY" --sandbox "${LOOP_SANDBOX:-off}" \
+    "$@" 2>&1 </dev/null 6>&- 9>&-)"
+  while IFS= read -r l; do
+    case "$l" in
+      agent=*) VQ_AGENT="${l#agent=}" ;; rung=*) VQ_RUNG="${l#rung=}" ;; tier=*) VQ_TIER="${l#tier=}" ;;
+      switch=*) VQ_SWITCH="${l#switch=}" ;; from=*) VQ_FROM="${l#from=}" ;; defer=*) VQ_DEFER="${l#defer=}" ;;
+      wait=*) VQ_WAIT="${l#wait=}" ;; error=*) VQ_ERR="${l#error=}" ;;
+    esac
+  done <<<"$out"
+  if [ -z "$VQ_RUNG$VQ_DEFER$VQ_WAIT$VQ_ERR" ]; then VQ_ERR="$(printf '%s' "$out" | tail -n 1 | head -c 200)"; fi
+  [ -n "$VQ_ERR" ] && return 1
+  return 0
+}
+# vendor_checkable: § 6.5 guard 3 for the usage-limit chain (§ 21.4): the step's Verify: clause gives a command
+# check (fallback.py checkable, the one parser). Not checkable → logged once per step; it waits for Claude.
+VCHECK_LOGGED=""
+vendor_checkable() {
+  local why
+  [ -f "$LOOP_DIR/engine/fallback.py" ] || return 1
+  why="$(cd "$REPO_ROOT" && python3 -B "$LOOP_DIR/engine/fallback.py" checkable --loop-dir "$LOOP_DIR" --step "$next_step" \
+    </dev/null 2>/dev/null 6>&- 9>&-)" && return 0
+  [ "$VCHECK_LOGGED" = "$next_step" ] || loop_log "vendor: $next_step waits for Claude in the usage limit (${why#guard 3: })"
+  VCHECK_LOGGED="$next_step"; return 1
+}
+# esc_next <counted> <escalate-to rung>: the tail of the `not finished` line. Under switch-first, when the next
+# attempt switches vendor (tiers.py next --why retry gives a switch), `next attempt: see vendor switch`; else the
+# 4.7 `next attempt escalates to <rung>`.
+esc_next() {
+  if [ "$LOOP_VENDOR_POLICY" = switch-first ] && vendor_on \
+    && vendor_query retry --planned "$2" --last "$RUNG" --counted "$1" --diagnosed 0 --escalate 1 && [ -n "$VQ_SWITCH" ]; then
+    echo "next attempt: see vendor switch"
+  else
+    echo "next attempt escalates to $2"
+  fi
+}
+# vendor_choose <counted> <last rung> <diagnosed 0|1>: after the 4.7 choice (PLANNED_RUNG, RUNG) the tier map, the
+# step keys and LOOP_VENDOR_POLICY decide the candidate (§ 21.4). Sets TIER (tier-tagged steps only) and
+# VENDOR_DEFER (no candidate fits: the caller blocks the step); logs `vendor switch: <id> <from> → <to> (<why>)`.
+VENDOR_DEFER=""; TIER=""; TIER_TAG=""
+vendor_choose() {
+  local why=start esc=0
+  VENDOR_DEFER=""; TIER=""
+  vendor_on || return 0
+  [ "$1" -gt 0 ] && why=retry
+  [ "$LOOP_ESCALATE" = 1 ] && [ "$LOOP_MODEL_SELECTION" = 1 ] && esc=1
+  if ! vendor_query "$why" --planned "$PLANNED_RUNG" --last "$2" --counted "$1" --diagnosed "$3" --escalate "$esc"; then
+    loop_log "vendor: $next_step — tiers.py next failed ($VQ_ERR); runs on $RUNG"; return 0
+  fi
+  if [ -n "$VQ_DEFER" ]; then VENDOR_DEFER="$VQ_DEFER"; [ -n "$TIER_TAG" ] && TIER="$VQ_TIER"; return 0; fi
+  [ -n "$TIER_TAG" ] && TIER="$VQ_TIER"
+  [ -n "$VQ_RUNG" ] || return 0
+  if [ "$VQ_RUNG" = "$PLANNED_RUNG" ]; then   # back to the 4.7 rung from another vendor (S025): still a switch
+    case "$VQ_FROM" in *:*) [ -n "$VQ_SWITCH" ] && [ "${VQ_FROM%%:*}" != "${VQ_RUNG%%:*}" ] \
+      && loop_log "vendor switch: $next_step $VQ_FROM → $VQ_RUNG ($VQ_SWITCH)" ;; esac
+    return 0
+  fi
+  [ -n "$VQ_SWITCH" ] && loop_log "vendor switch: $next_step ${VQ_FROM:-$RUNG} → $VQ_RUNG ($VQ_SWITCH)"
+  PLANNED_RUNG="$VQ_RUNG"; RUNG="$VQ_RUNG"
+  if [ "${RUNG%%-*}" = fable ] && fable_blocked; then RUNG="$FABLE_FALLBACK_RUNG"; fi
+}
+# vendor_no_claude: the step's keys leave Claude out (local-only, or vendors: without claude); its verifier session
+# (a Claude session, § 2.3) gives way to `commands` (§ 21.4)
+vendor_no_claude() {
+  local v
+  printf '%s' "$STEP_LINE" | grep -Eq '\{[^}]*local-only' && return 0
+  v="$(printf '%s' "$STEP_LINE" | sed -nE 's/.*\{[^}]*vendors:[[:space:]]*([A-Za-z0-9_.,-]+)[^}]*\}.*/\1/p')"
+  [ -n "$v" ] || return 1
+  case ",$v," in *,claude,*) return 1 ;; esac
+  return 0
+}
+# vendor_block <step>: no candidate fits the step (§ 21.4): logged, blocked at once with kind owner_action and the
+# probe `tiers.py can-run <id>` (block_step writes the owner-queue line); never run on a wrong agent. Without the
+# blocked-steps engine (LOOP_BLOCK_AFTER=0) the step is deferred instead. 0 = set aside, 1 = not.
+vendor_block() {
+  local id="$1" rel keys="$VENDOR_DEFER" rc
+  loop_log "vendor: $id fits no candidate ($keys)"
+  OWNER_WHAT="$id fits no candidate ($keys): add a candidate to loop/tiers.conf (loop-kit tiers set ${TIER:-<tier>} …) or change the step's keys"
+  if ! block_on; then
+    defer_step "$id" "fits no candidate ($keys)" "add a candidate to loop/tiers.conf or change the step's keys"; return 0
+  fi
+  rel="${LOOP_DIR#"$REPO_ROOT"/}"; [ "$rel" = "$LOOP_DIR" ] && rel=loop
+  OWNER_PROBE="python3 -B $rel/engine/tiers.py can-run $id --loop $rel"
+  BLOCK_NOPARK=1; BLOCK_BY=""
+  owner_block; rc=$?
+  BLOCK_NOPARK=0; OWNER_PROBE=""
+  return "$rc"
 }
 
 # ---- stuck steps (kit 3.0) ------------------------------------------------------------------------
@@ -587,8 +730,10 @@ verify_after_done() {
   if [ "$own" = 0 ] || [ "$res" = skipped ]; then verify_reopen_others "$others"; return 0; fi
   VERIFY_REC=("verify=$res" "verify_secs=$secs" "verify_checks=${n:-0}")
   if [ -n "$vrung" ]; then
+    attempt_actor
     python3 "$LOOP_DIR/loop_metrics.py" record "$LOOP_DIR" - kind=verify "program=$program" "step=$next_step" \
-      "rung=$vrung" "tokens_total=${vtok:-0}" "cost_usd=$vcost" "secs=${vsecs%.*}" "result=$vres" 2>/dev/null || true
+      "rung=$vrung" "tokens_total=${vtok:-0}" "cost_usd=$vcost" "secs=${vsecs%.*}" "result=$vres" \
+      "account=$ATTEMPT_ACCOUNT" "actor=$ATTEMPT_ACTOR" 2>/dev/null || true
   fi
   today="$(date -u +%Y-%m-%d)"; q=""
   if [ "$changed" = 1 ]; then
@@ -684,9 +829,34 @@ load_controls() {
   case "$LOOP_GUARD_REPEATS" in ''|*[!0-9]*) LOOP_GUARD_REPEATS=3 ;; esac
   case "$LOOP_GUARD_NUDGES" in ''|*[!0-9]*) LOOP_GUARD_NUDGES=1 ;; esac
   case "$LOOP_GUARD_STOP" in on|off) ;; *) LOOP_GUARD_STOP=off ;; esac
+  case "$LOOP_VENDOR_POLICY" in same-vendor-first|switch-first|pinned) ;; *) LOOP_VENDOR_POLICY=same-vendor-first ;; esac
+  case "$LOOP_RUNG_TRIAL_VENDORS" in 0|1) ;; *) LOOP_RUNG_TRIAL_VENDORS=0 ;; esac
+  tiers_settings
   TIMEOUT_SECS="$(to_seconds "$ITERATION_TIMEOUT")"
   SOFT_SECS="$(to_seconds "$SOFT_LIMIT")"
   return 0
+}
+# tiers_settings (kit 4.8, FEATURES § 21.1, 21.3): TIERS_OTHER=1 when loop/tiers.conf names an agent other than
+# Claude; a rung setting given as a tier (LOOP_DEFAULT_RUNG=t4) becomes its tier's Claude start on LOOP_LADDER
+# (`tiers.py resolve`, claude= line), so the 4.7 rung rules index the ladder as before.
+TIERS_OTHER=0
+tiers_settings() {
+  local k v r
+  TIERS_OTHER=0
+  if [ -f "$LOOP_DIR/tiers.conf" ] && awk '!/^[[:space:]]*#/ && /^[[:space:]]*t[1-6][[:space:]]*=/ { sub(/#.*/, ""); sub(/^[^=]*=/, ""); n = split($0, w, /[[:space:]]+/); for (i = 1; i <= n; i++) if (w[i] ~ /:/ && w[i] !~ /^claude:/) f = 1 } END { exit !f }' "$LOOP_DIR/tiers.conf"; then
+    TIERS_OTHER=1
+  fi
+  for k in LOOP_DEFAULT_RUNG LOOP_FLOOR_RUNG LOOP_FABLE_FALLBACK LOOP_LIMIT_FALLBACK_MAX_RUNG LOOP_RUNG_TRIAL_FLOOR; do
+    v="${!k}"
+    case "$v" in t[1-6]|t[1-6]-*) ;; *) continue ;; esac
+    r="$(tier_claude "$v")"
+    if [ -n "$r" ]; then printf -v "$k" '%s' "$r"; fi
+  done
+}
+# tier_claude <tier tag>: the tier's Claude start on LOOP_LADDER (empty without tiers.py or when none is on it)
+tier_claude() {
+  [ "$HAVE_PY" = 1 ] && [ -f "$LOOP_DIR/engine/tiers.py" ] || return 0
+  LOOP_LADDER="$LOOP_LADDER" python3 -B "$LOOP_DIR/engine/tiers.py" resolve "$1" --loop "$LOOP_DIR" 2>/dev/null </dev/null 6>&- 9>&- | sed -n 's/^claude=//p'
 }
 # apply_owner_requests (kit 3.7, CONTROLS § 1.4): between attempts the runner applies the owner's pending
 # requests (loop/.state/requests/*.json) and commits them itself; the result goes to the log.
@@ -965,6 +1135,7 @@ run_worker() {
   local out="$1" model="$2" effort="$3" resume="${4:-}" prompt pid watchdog="" notifier guard rc stdin_src=/dev/null
   local -a args=() cmd=("$CLAUDE_BIN") full=()
   AGENT_FAULT=""
+  account_prep "${RUNG%%:*}" || { echo "agent: $AGENT_FAULT" >"$out"; return 125; }
   case "$RUNG" in
   *:*) # a rung of another agent (kit 4.1, FEATURES § 6.2): argv, env and stdin from engine/agents/cli.py launch
     echo "out=$out" >>"$CUR_FILE"
@@ -989,12 +1160,12 @@ run_worker() {
   full=("${cmd[@]}" -p "$prompt" ${WORKER_SKIP[@]+"${WORKER_SKIP[@]}"} ${args[@]+"${args[@]}"}) ;;
   esac
   if [ -n "$TIMEOUT_BIN" ]; then
-    "$TIMEOUT_BIN" --kill-after=30s "$ITERATION_TIMEOUT" \
-      "${full[@]}" <"$stdin_src" >"$out" 2>&1 6>&- 9>&- &
+    ( account_apply; exec "$TIMEOUT_BIN" --kill-after=30s "$ITERATION_TIMEOUT" \
+      "${full[@]}" ) <"$stdin_src" >"$out" 2>&1 6>&- 9>&- &
     pid=$!
     echo "worker_pid=$pid" >>"$CUR_FILE"
   else
-    "${full[@]}" <"$stdin_src" >"$out" 2>&1 6>&- 9>&- &
+    ( account_apply; exec "${full[@]}" ) <"$stdin_src" >"$out" 2>&1 6>&- 9>&- &
     pid=$!
     echo "worker_pid=$pid" >>"$CUR_FILE"
     ( sleep "$TIMEOUT_SECS"
@@ -1019,8 +1190,44 @@ run_worker() {
     kill "$watchdog" 2>/dev/null; wait "$watchdog" 2>/dev/null
     if [ "$rc" -eq 143 ] || [ "$rc" -eq 137 ]; then rc=124; fi
   fi
-  rm -f "$out.prompt"
+  rm -f "$out.prompt"; rm -rf "$out.settings"
   return "$rc"
+}
+
+# account_prep <agent>: the attempt's account (FEATURES § 20.3) from accounts.py launch-env under LOOP_ACCOUNTS:
+# ATTEMPT_ACCOUNT, ACCOUNT_ENV ("K V": the agent's folder variable) and ACCOUNT_ENV_FROM ("DST SRC": variable
+# NAMES; account_apply copies the value inside the worker's subshell, so a key never reaches argv, a file or a log).
+# Empty LOOP_ACCOUNTS: a Claude rung (model words with no agent prefix → claude) runs nothing, default account; another
+# agent still asks launch-env, for its agents.conf section's own key_env (4.8 S006, type qwen, FEATURES § 20.5).
+# 1 = fail closed (a removed label, another agent's account, an unset key variable): AGENT_FAULT, kind agent.
+ACCOUNT_ENV=(); ACCOUNT_ENV_FROM=()
+account_prep() {
+  local agent="$1" line k v
+  [ "$agent" = "$RUNG" ] && agent=claude
+  ATTEMPT_ACCOUNT=default; ACCOUNT_ENV=(); ACCOUNT_ENV_FROM=()
+  if [ -z "$LOOP_ACCOUNTS" ]; then
+    [ "$agent" != claude ] && [ "$HAVE_PY" = 1 ] && [ -f "$LOOP_DIR/engine/accounts.py" ] || return 0
+  elif [ "$HAVE_PY" != 1 ] || [ ! -f "$LOOP_DIR/engine/accounts.py" ]; then
+    AGENT_FAULT="$agent unavailable (LOOP_ACCOUNTS needs python3 and engine/accounts.py)"; return 1
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      account=*) ATTEMPT_ACCOUNT="${line#account=}" ;;
+      error=*) AGENT_FAULT="$agent unavailable (${line#error=})" ;;
+      "env "*) line="${line#env }"; k="${line%% *}"; v="${line#* }"; ACCOUNT_ENV+=("$k" "$v") ;;
+      "env_from "*) line="${line#env_from }"; k="${line%% *}"; v="${line#* }"; ACCOUNT_ENV_FROM+=("$k" "$v") ;;
+    esac
+  done < <(python3 -B "$LOOP_DIR/engine/accounts.py" launch-env --agent "$agent" --choice "$LOOP_ACCOUNTS" 2>/dev/null \
+           || echo "error=accounts.py launch-env failed")
+  [ -z "$AGENT_FAULT" ]
+}
+# account_apply: inside the worker's subshell only, export the account's folder variable and copy each key variable
+# by name (`export DST="${!SRC}"`); the runner's own environment is never changed.
+account_apply() {
+  local i
+  for ((i = 0; i < ${#ACCOUNT_ENV[@]}; i += 2)); do export "${ACCOUNT_ENV[i]}=${ACCOUNT_ENV[i+1]}"; done
+  for ((i = 0; i < ${#ACCOUNT_ENV_FROM[@]}; i += 2)); do export "${ACCOUNT_ENV_FROM[i]}=${!ACCOUNT_ENV_FROM[i+1]}"; done
+  return 0
 }
 
 # agent_launch_prep <output file>: the launch of a rung of another agent (FEATURES § 6.2) from cli.py launch --nul:
@@ -1036,14 +1243,20 @@ agent_launch_prep() {
   for x in ${PAR_ENV[@]+"${PAR_ENV[@]}"} ${BRIEF_ENV[@]+"${BRIEF_ENV[@]}"}; do extra+=("--env=$x"); done
   [ -n "$SKIP_PROMPT" ] && extra+=("--env=LOOP_STEP_ID=$next_step")
   [ "${LOOP_KNOWLEDGE:-1}" = 0 ] && extra+=("--env=LOOP_KNOWLEDGE=0")   # § 16.5
+  extra+=("--settings-dir=$out.settings")   # § 21.2: Gemini/Qwen effort file, removed after the attempt
+  extra+=("--notes-file=$out.notes")        # S016b: the adapter's `effort: …` notes, logged below
   if ! python3 -B "$LOOP_DIR/engine/agents/cli.py" launch --agent "$R_AGENT" --model="$R_MODEL" --effort="$R_EFFORT" \
       --prompt-file "$pf" --workdir "$PWD" --out "$out" ${extra[@]+"${extra[@]}"} --nul >"$lf" 2>/dev/null; then
-    AGENT_FAULT="$R_AGENT unavailable ($(sed -n 's/.*"reason": *"\([^"]*\)".*/\1/p' "$lf" | head -n 1))"; rm -f "$lf"; return 1
+    AGENT_FAULT="$R_AGENT unavailable ($(sed -n 's/.*"reason": *"\([^"]*\)".*/\1/p' "$lf" | head -n 1))"; rm -f "$lf" "$out.notes"; return 1
   fi
   { IFS= read -r -d '' stdin; IFS= read -r -d '' cwd; IFS= read -r -d '' n
     for ((i = 0; i < ${n:-0}; i++)); do IFS= read -r -d '' x; envs+=("$x"); done
     while IFS= read -r -d '' x; do argv+=("$x"); done; } <"$lf"
   rm -f "$lf"
+  if [ -s "$out.notes" ]; then
+    while IFS= read -r x; do [ -n "$x" ] && loop_log "effort: $next_step ${x#effort: }"; done <"$out.notes"
+  fi
+  rm -f "$out.notes"
   [ "${#argv[@]}" -gt 0 ] || { AGENT_FAULT="$R_AGENT unavailable (empty launch)"; return 1; }
   AGENT_CMD=("${argv[@]}"); [ "${#envs[@]}" -gt 0 ] && AGENT_CMD=(env "${envs[@]}" "${argv[@]}")
   [ -n "$stdin" ] && AGENT_STDIN="$stdin"
@@ -1260,14 +1473,27 @@ tests_prepare() {
   fi
 }
 
+# The attempt record (FEATURES § 20.1): the account label (§ 20.3) and the person (§ 20.4) every metrics line counts
+# for, passed as record pairs; loop_metrics.py record fills agent, provider, model, model_id and effort itself.
+ATTEMPT_ACCOUNT=default; ATTEMPT_ACTOR=unknown
+# attempt_actor: ATTEMPT_ACTOR = the active program's `Queued-by:` (§ 20.4; header lines only, cheap), else unknown.
+attempt_actor() {
+  local a
+  a="$(head -n 40 "$TASKS_FILE" 2>/dev/null | sed -n '/^## /q;s/^Queued-by:[[:space:]]*\([A-Za-z0-9_.:@-]\{1,64\}\)[[:space:]]*$/\1/p' | head -n 1)"
+  ATTEMPT_ACTOR="${a:-unknown}"
+}
+
 # record_attempt <outcome> [extra k=v …]: one line in loop/metrics.jsonl (python3 only).
 record_attempt() {
   [ "$HAVE_PY" = 1 ] || return 0
   local outcome="$1" k_cont LOOP_SANDBOX_REC=""; shift
+  attempt_actor
   [ "${LOOP_SANDBOX:-off}" = off ] || LOOP_SANDBOX_REC="sandbox=$LOOP_SANDBOX"
   local r_model="${RUNG%%-*}" r_effort="${RUNG#*-}"; local -a a_rec=() g_rec=()
   case "$RUNG" in *:*) rung_split "$RUNG"; r_model="$R_MODEL"; r_effort="$R_EFFORT"; a_rec+=("agent=$R_AGENT") ;; esac
   [ "${FALLBACK_ATTEMPT:-0}" = 1 ] && a_rec+=("fallback=1")
+  [ -n "${TIER:-}" ] && a_rec+=("tier=$TIER")   # kit 4.8 (§ 21.1): tier-tagged steps only
+  if [ "${TRIAL_ARM:-off}" = shifted ] && [ "$(trial_vendor_rung | cut -d' ' -f1)" = "$RUNG" ]; then a_rec+=("trial=vendor"); fi   # § 21.5
   # continues = the step's continue count before this attempt (loop/.state/attempts, 5th value)
   read -r _ _ _ _ k_cont <<<"$(attempt_get "$program" "${next_step:-?}")"
   # loop guard (FEATURES § 18.3): its four fields, only when it fired in this attempt (state written since start)
@@ -1278,7 +1504,7 @@ record_attempt() {
     "program=$program" "step=${next_step:-?}" "rung=$RUNG" "base_rung=$BASE_RUNG" "model=$r_model" "effort=$r_effort" \
     "attempt=$ATTEMPT" "resumed=${resume_used:-0}" "rc=$rc" "started=$start" "ended=$(date +%s)" "secs=$elapsed" \
     "est_secs=${est_secs:-}" "est_tokens=${est_tokens:-}" "est_source=${est_src:-}" "outcome=$outcome" "continues=${k_cont:-0}" \
-    "tag_rung=$BASE_RUNG" "trial_arm=${TRIAL_ARM:-off}" ${LOOP_SANDBOX_REC:+"$LOOP_SANDBOX_REC"} ${a_rec[@]+"${a_rec[@]}"} \
+    "tag_rung=$BASE_RUNG" "trial_arm=${TRIAL_ARM:-off}" "account=$ATTEMPT_ACCOUNT" "actor=$ATTEMPT_ACTOR" ${LOOP_SANDBOX_REC:+"$LOOP_SANDBOX_REC"} ${a_rec[@]+"${a_rec[@]}"} \
     ${SKIP_REC[@]+"${SKIP_REC[@]}"} ${RET_REC[@]+"${RET_REC[@]}"} ${BRIEF_REC[@]+"${BRIEF_REC[@]}"} \
     ${TESTS_LEVEL:+"tests=$TESTS_LEVEL"} ${TESTS_FROM:+"tests_from=$TESTS_FROM"} ${g_rec[@]+"${g_rec[@]}"} "$@" 2>/dev/null || true
   [ "${REC_NOTIFY:-1}" = 0 ] || notify_after_attempt "$outcome"
@@ -2697,6 +2923,8 @@ par_dispatch() { # <step id>: start the step on the lowest free worker id, in it
   while case " $PAR_WIDS " in *" w$n "*) true ;; *) false ;; esac; do n=$((n + 1)); done
   w="w$n"; next_step="$1"
   choose_rung
+  # kit 4.8 (§ 21.4): no candidate fits: set aside like the serial path, never dispatched on a wrong agent
+  if [ -n "$VENDOR_DEFER" ]; then vendor_block "$next_step"; FORCE_RUNG=""; return 0; fi
   case ",$(par_keep)," in *",$next_step,"*) reuse=--reuse ;; esac
   if ! wt="$(par_engine worktrees create --repo "$REPO_ROOT" --step "$next_step" $reuse 2>&1)"; then
     PAR_HOLD_UNTIL=$(( $(date +%s) + 60 ))
@@ -2734,6 +2962,7 @@ par_dispatch() { # <step id>: start the step on the lowest free worker id, in it
     PAR_PROMPT="$(printf '\n\n## Parallel mode: this session\n\nYou are parallel worker %s. Your step is step %s (not the first unchecked step). Your working directory is the git worktree %s on branch loop/%s. Follow the "Parallel mode" section above: commit your code there, never edit loop/TASKS.md or loop/PROGRESS.md, and finish with the handoff file loop/.state/handoff/%s.md.\n' \
       "$w" "$next_step" "$wt" "$next_step" "$next_step")"
     run_worker "$raw" "${RUNG%%-*}" "${RUNG#*-}" ""; echo "$?" >"$WORKERS_DIR/$w.rc.t"
+    echo "account=$ATTEMPT_ACCOUNT" >>"$CUR_FILE"   # the parent records the attempt (FEATURES § 20.3)
     mv -f "$WORKERS_DIR/$w.rc.t" "$WORKERS_DIR/$w.rc"
   ) </dev/null 6>&- 9>&- &
   PAR_WIDS="${PAR_WIDS:+$PAR_WIDS }$w"
@@ -2788,8 +3017,10 @@ par_verify() { # <worktree>: § 5.5 step 3, runner verification (§ 2) in the re
   [ "$res" = skipped ] && return 0
   VERIFY_REC=("verify=$res" "verify_secs=$secs" "verify_checks=${n:-0}")
   if [ -n "$vrung" ]; then
+    attempt_actor
     python3 "$LOOP_DIR/loop_metrics.py" record "$LOOP_DIR" - kind=verify "program=$program" "step=$next_step" \
-      "rung=$vrung" "tokens_total=${vtok:-0}" "cost_usd=$vcost" "secs=${vsecs%.*}" "result=$vres" 2>/dev/null || true
+      "rung=$vrung" "tokens_total=${vtok:-0}" "cost_usd=$vcost" "secs=${vsecs%.*}" "result=$vres" \
+      "account=$ATTEMPT_ACCOUNT" "actor=$ATTEMPT_ACTOR" 2>/dev/null || true
   fi
   case "$res" in
     pass|unchecked) loop_log "verify passed: $next_step — ${n:-0} checks, ${secs}s$([ "$res" = unchecked ] && echo ", ${unch:-0} unchecked")$WSFX" ;;
@@ -2872,6 +3103,7 @@ par_finish() { # <worker id>: its session ended; record the attempt, merge and a
   est_secs="$(kv est_secs "$f")"; est_tokens="$(kv est_tokens "$f")"; est_src="$(kv est_source "$f")"
   wt="$(kv worktree "$f")"; it="$(kv iteration "$f")"; par="$(kv parallel "$f")"; out="$(kv out "$f")"
   rc="$(cat "$f.rc" 2>/dev/null)"; case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
+  ATTEMPT_ACCOUNT="$(kv account "$f")"; [ -n "$ATTEMPT_ACCOUNT" ] || ATTEMPT_ACCOUNT=default
   resume_used=0; elapsed=$(( $(date +%s) - start )); WSFX=" · worker=$w"; MERGE_SECS=""; PAR_PROBE=""
   local GUARD_STATE="$STATE_DIR/guard-$w.json"   # the worker's loop guard state (FEATURES § 18.2), read by record_attempt
   RET_REC=(); [ -n "$(kv returned "$f")" ] && RET_REC=("returned=1" "blocked_secs=$(kv returned "$f")" "unparked=0")
@@ -2971,12 +3203,12 @@ par_finish() { # <worker id>: its session ended; record the attempt, merge and a
         attempt_put "$program" "$next_step" "$cnt" "$RUNG" "$noprog" "$waits" "$conts"
         why="$(stuck_reason counted "$next_step" "$PLANNED_RUNG" "$cnt" "$noprog" "$waits" 0)"
         esc_to=""
-        if [ -z "$why" ] && [ "$LOOP_ESCALATE" = "1" ] && [ "$LOOP_MODEL_SELECTION" = "1" ] && [ "$(policy_up "$RUNG")" != "$RUNG" ]; then
+        if [ -z "$why" ] && [ "$LOOP_ESCALATE" = "1" ] && [ "$LOOP_MODEL_SELECTION" = "1" ] && rung_valid "$RUNG" && [ "$(policy_up "$RUNG")" != "$RUNG" ]; then
           esc_to="$(policy_up "$RUNG")"
         fi
         record_attempt "$outcome" ${kill_reason:+"kill_mode=${kill_reason#owner_kill }"} "worker=$w" "parallel=$par" "worktree=1" \
           ${VERIFY_REC[@]+"${VERIFY_REC[@]}"} "entry_status=$status" "escalate_to=$esc_to"
-        [ -n "$esc_to" ] && loop_log "step $next_step not finished on $RUNG; next attempt escalates to $esc_to.$WSFX" ;;
+        [ -n "$esc_to" ] && loop_log "step $next_step not finished on $RUNG; $(esc_next "$cnt" "$esc_to").$WSFX" ;;
     esac
     # the worktree goes; commits it made stay on loop/stale/<id>-<epoch> (engine/worktrees.py recover); a blocked
     # step's, or one whose block clock runs, stays (par_keep)
@@ -3126,6 +3358,9 @@ while :; do
   if needs_gate "$next_step"; then slot_release; iteration=$((iteration - 1)); BLOCK_RECHECK=due; continue; fi
   BLOCK_WAITING=0
   choose_rung
+  if [ -n "$VENDOR_DEFER" ]; then   # kit 4.8 (§ 21.4): no candidate fits: set aside, never run on a wrong agent
+    vendor_block "$next_step"; slot_release; iteration=$((iteration - 1)); BLOCK_RECHECK=due; FORCE_RUNG=""; continue
+  fi
   resume_used=0
   # the first interruption is not counted: the resumed attempt keeps the interrupted attempt's rung
   if [ "$next_step" = "$RESUME_STEP" ] && [ -n "$RESUME_RUNG" ] && rung_valid "$RESUME_RUNG"; then RUNG="$RESUME_RUNG"; fi
@@ -3135,6 +3370,19 @@ while :; do
   FALLBACK_ATTEMPT=0
   if [ "$CLAUDE_WAIT_END" -gt 0 ]; then
     if [ "$(date +%s)" -ge "$CLAUDE_WAIT_END" ]; then CLAUDE_WAIT_END=0
+    elif [ "${RUNG%%:*}" != "$RUNG" ] && [ "${RUNG%%:*}" != claude ]; then :   # another agent's rung: Claude's limit does not hold it (S025)
+    elif [ "${RUNG%%:*}" = "$RUNG" ] && vendor_on && [ "$LOOP_VENDOR_POLICY" != pinned ] && [ -z "$FORCE_RUNG" ] \
+      && [ ! -e "$STATE_DIR/fallback-skip/$next_step" ] && vendor_checkable && vendor_query limit --planned "$RUNG" --limited claude && [ -n "$VQ_RUNG" ]; then
+      # kit 4.8 (§ 21.4): the usage-limit chain, first the tier's later candidates of other vendors
+      loop_log "vendor switch: $next_step $RUNG → $VQ_RUNG (usage limit)"
+      RUNG="$VQ_RUNG"; FALLBACK_ATTEMPT=1; resume_used=0; RESUME_SID=""
+      notify_event limit_fallback "${next_step:-}" "$CLAUDE_WAIT_END"
+    elif [ "$LOOP_VENDOR_POLICY" = pinned ] && [ -n "$LOOP_LIMIT_FALLBACK" ]; then
+      [ "$PINNED_LOGGED" = 1 ] || loop_log "vendor: LOOP_VENDOR_POLICY=pinned ignores LOOP_LIMIT_FALLBACK; the usage limit is waited out"
+      PINNED_LOGGED=1
+      slot_release; iteration=$((iteration - 1)); FORCE_RUNG=""
+      claude_wait
+      continue
     elif fallback_ok; then
       RUNG="$LOOP_LIMIT_FALLBACK"; FALLBACK_ATTEMPT=1; resume_used=0; RESUME_SID=""
       loop_log "limit fallback: ${next_step:-?} on $RUNG while Claude waits (until $(date -u -d "@$CLAUDE_WAIT_END" '+%H:%M UTC' 2>/dev/null || date -u -r "$CLAUDE_WAIT_END" '+%H:%M UTC' 2>/dev/null))"
@@ -3174,6 +3422,7 @@ while :; do
     "$program" "$next_step" "$RUNG" "$BASE_RUNG" "$ATTEMPT" "$resume_used" "$start" "$est_secs" "$est_tokens" "$est_src" "$(boot_id)" "$PLANNED_RUNG" "$TRIAL_ARM" >"$STATE_DIR/current"
   printf 'tests=%s\ntests_from=%s\n' "$TESTS_LEVEL" "$TESTS_FROM" >>"$STATE_DIR/current"   # kit 4.7 (§ 6n, § 6n.1)
   case "$RUNG" in *:*) echo "agent=${RUNG%%:*}" >>"$STATE_DIR/current" ;; esac
+  [ -n "$TIER" ] && echo "tier=$TIER" >>"$STATE_DIR/current"   # kit 4.8 (§ 21.1)
   [ -n "$SKIP_PROMPT" ] && printf 'skip_ahead=1\nblocked=%s\n' "${SKIP_REC[1]#blocked_by=}" >>"$STATE_DIR/current"
   ladder_note=""; [ "$LOOP_MODEL_SELECTION" = "1" ] && ladder_note=" on $RUNG, attempt $ATTEMPT${resume:+, resumed}"
   loop_log "--- iteration $iteration [$program]: step ${next_step:-?} ($remaining unchecked)$ladder_note ---"
@@ -3184,11 +3433,11 @@ while :; do
 
   ASFX=""
   case "$RUNG" in
-  *:*) # another agent (FEATURES § 6.2): its adapter writes the same txt and info files; prices for cost_source=priced
+  *:*) # another agent (FEATURES § 6.2): its adapter writes the same txt and info files; engine/prices.py prices it (§ 20.2)
     rung_split "$RUNG"; ASFX=" · agent=$R_AGENT"
     python3 -B "$LOOP_DIR/engine/agents/cli.py" parse --agent "$R_AGENT" --raw "$out" --txt "$txt" --info "$info" --rc "$rc" >/dev/null 2>&1 \
       || { cp "$out" "$txt"; : >"$info"; }
-    [ -n "$LOOP_AGENT_PRICES" ] && python3 -B "$LOOP_DIR/engine/fallback.py" price --info "$info" --rung "$RUNG" --prices "$LOOP_AGENT_PRICES" >/dev/null 2>&1 ;;
+    python3 -B "$LOOP_DIR/engine/fallback.py" price --info "$info" --rung "$RUNG" --prices "${LOOP_AGENT_PRICES:-}" >/dev/null 2>&1 || true ;;
   *)
   R_AGENT=claude
   if [ "$HAVE_PY" = 1 ]; then
@@ -3310,7 +3559,8 @@ while :; do
     iteration=$((iteration - 1))
     wait_of="$limit_waits"; [ "$LIMIT_MAX_WAITS" -gt 0 ] && wait_of="$limit_waits/$LIMIT_MAX_WAITS"
     # a Claude limit with LOOP_LIMIT_FALLBACK set: the next attempts decide between the fallback and the wait
-    if [ -n "$LOOP_LIMIT_FALLBACK" ] && [ -z "$ASFX" ]; then
+    # kit 4.8 (§ 21.4): also when tiers.conf names another vendor (the usage-limit chain), never under pinned
+    if { [ -n "$LOOP_LIMIT_FALLBACK" ] || { [ "$TIERS_OTHER" = 1 ] && [ "$LOOP_VENDOR_POLICY" != pinned ]; }; } && [ -z "$ASFX" ]; then
       CLAUDE_WAIT_END=$(( $(date +%s) + wait_s )); CLAUDE_WAIT_OF="$wait_of"
       continue
     fi
@@ -3414,6 +3664,9 @@ while :; do
   VERIFY_REC=(); VERIFY_REOPENED=0
   # a fallback attempt runs with verification at least `commands` (FEATURES § 6.5 guard 3)
   verify_save="$LOOP_VERIFY"; [ "$FALLBACK_ATTEMPT" = 1 ] && [ "$LOOP_VERIFY" != full ] && LOOP_VERIFY=commands
+  if [ "$LOOP_VERIFY" = full ] && vendor_no_claude; then   # kit 4.8 (§ 21.4): no Claude verifier session
+    LOOP_VERIFY=commands; [ "$step_finished" = 1 ] && loop_log "verify: ${next_step:-?} on commands only (no allowed verifier)"
+  fi
   if [ "$step_finished" = 1 ]; then verify_after_done; [ "$VERIFY_REOPENED" = 1 ] && step_finished=0
   else verify_after_done 0; fi
   LOOP_VERIFY="$verify_save"
@@ -3423,7 +3676,7 @@ while :; do
     attempt_put "$program" "$next_step" 0 -; interrupts_put "$program" "$next_step" 0
     [ -n "$LOOP_LIMIT_FALLBACK" ] && rm -f "$STATE_DIR/fallback-skip/$next_step"
     case "$next_step" in *dx) ;; *) rm -f "$BASELINE_FILE" ;; esac   # a dx step shares its step's baseline
-    loop_log "step done: ${next_step:-?} [$program] — $(progress_of "$TASKS_FILE"), ${elapsed}s; next: $(block_next_name)$ASFX"
+    loop_log "step done: ${next_step:-?} [$program] — $(progress_of "$TASKS_FILE"), ${elapsed}s; next: $(block_next_name)$ASFX${TIER:+ · tier=$TIER}"
     block_drop "$next_step"; BLOCK_RECHECK=all   # its restored parked branch goes; every blocked step is re-checked
     schedule_due   # pause-after-step / stop-after-step fire right after the tick (stop_check below exits)
     trial_safety_check
@@ -3470,7 +3723,7 @@ while :; do
       attempt_put "$program" "$next_step" "$cnt" "$RUNG" "$noprog" "$waits" "$conts"
       why="$(stuck_reason counted "$next_step" "$PLANNED_RUNG" "$cnt" "$noprog" "$waits" "$stuck_mark")"
       esc_to=""   # the record's escalate_to (kit 4.5): the rung the next attempt runs on, when it escalates
-      if [ -z "$why" ] && [ "$LOOP_ESCALATE" = "1" ] && [ "$LOOP_MODEL_SELECTION" = "1" ] && [ "$(policy_up "$RUNG")" != "$RUNG" ]; then
+      if [ -z "$why" ] && [ "$LOOP_ESCALATE" = "1" ] && [ "$LOOP_MODEL_SELECTION" = "1" ] && rung_valid "$RUNG" && [ "$(policy_up "$RUNG")" != "$RUNG" ]; then
         esc_to="$(policy_up "$RUNG")"
       fi
       # entry_status: the status of the step's latest PROGRESS entry, so the record's `end` tells a handoff,
@@ -3483,7 +3736,7 @@ while :; do
       elif [ "$(head_sha)" != "$before_sha" ]; then record_attempt "handoff" "entry_status=$ent_st" "escalate_to=$esc_to"
       else record_attempt "no_progress" "escalate_to=$esc_to"; fi
       if [ -n "$esc_to" ]; then
-        loop_log "step ${next_step:-?} not finished on $RUNG; next attempt escalates to $esc_to."
+        loop_log "step ${next_step:-?} not finished on $RUNG; $(esc_next "$cnt" "$esc_to")."
       fi
     fi
     [ -n "$why" ] && step_stuck "$next_step" "$why"

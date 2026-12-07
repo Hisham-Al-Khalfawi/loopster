@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 const require = createRequire(import.meta.url);
 const P = require("../panel.js");
 const page = (f) => readFileSync(new URL("../" + f, import.meta.url), "utf8");
-const PAGES = { index: "index.html", hub: "hub.html", sessions: "sessions.html" };
+const PAGES = { index: "index.html", hub: "overview.html", sessions: "sessions.html" };
 
 test("the Page group's order per page", () => {
   const keys = (p) => P.pageItems(p).map((x) => x.key);
@@ -47,18 +47,19 @@ test("each page's markup holds the Page group rows in the helper's order, inside
   }
 });
 
-test("the top bar keeps only ☰, the brand and (on /) the selector with its dot at the right end", () => {
+test("the top bar keeps only ☰, the brand, the Overview link and (on /) the selector with its dot at the right end", () => {
   for (const [p, f] of Object.entries(PAGES)) {
     const html = page(f);
     const top = html.match(/<header class="top">([\s\S]*?)<\/header>/)[1];
     const ids = [...top.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
     const allowed = new Set(["lp-open", "about-open", "logo", "logo-word", "brand-ver", "platform", "runner-dot",
-      "platform-btn", "platform-name", "platform-list"]); // the picker (§ 6k.3 5, S009r)
+      "platform-btn", "platform-name", "platform-list", // the picker (§ 6k.3 5, S009r)
+      "overview-link"]); // 4.8 S009 (FEATURES § 19.1): the Overview link before the picker
     for (const id of ids) assert.ok(allowed.has(id), `${f}: #${id} must not be in the top bar`);
     if (p === "index") {
       const end = top.match(/<span class="top-end">([\s\S]*?)<\/span>\s*$/);
       assert.ok(end, "top-end is the last item");
-      assert.deepEqual([...end[1].matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]), ["platform-btn", "runner-dot", "platform-name", "platform", "platform-list"]);
+      assert.deepEqual([...end[1].matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]), ["overview-link", "platform-btn", "runner-dot", "platform-name", "platform", "platform-list"]);
       assert.match(end[1], /id="platform-btn"[^>]*aria-haspopup="listbox"[^>]*aria-expanded="false"/);
       assert.match(end[1], /id="platform"[^>]*hidden/, "the native select stays for its value and change event, hidden");
       assert.match(end[1], /id="platform-list"[^>]*role="listbox"[^>]*hidden/);
@@ -78,7 +79,7 @@ test("one element per id; the Logs and Dependencies chips are gone; moved ids ar
   for (const id of ["conn-dot", "conn-text", "updated", "mon-slot", "tz", "lock", "settings-open", "ctl-open", "ctl-badge",
     "alert-sound", "alert-mute", "sessions-link", "hub-link"]) assert.match(idx, new RegExp(`id="${id}"`), id);
   assert.doesNotMatch(idx, /id="logs-badge"/, "#logs-badge is the panel's Logs button badge, built by panel.js");
-  assert.match(page("hub.html"), /id="hub-lock"/);
+  assert.match(page("overview.html"), /id="hub-lock"/);
   assert.match(page("sessions.html"), /<main>[\s\S]*id="sess-all"/, "#sess-all moved into the page body");
 });
 

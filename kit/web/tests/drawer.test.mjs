@@ -474,3 +474,44 @@ test("stepBadges: a looping step (FEATURES § 18.3, 4.7 S018)", () => {
   assert.deepEqual(b.S004.badges.map((x) => [x.text, x.cls]), [["looping", "pb-amber"]]);
   assert.match(b.S004.tip, /repeat: pytest, 4 times after 1 redirect/);
 });
+
+// FEATURES § 21.3–21.4 (4.8 S024): ⚙ Settings › Tiers and vendors
+test("layout: the Tiers and vendors tab holds the tier map and the vendor keys", () => {
+  assert.deepEqual(D.layout("tiers").panels, ["tiers", "form-Vendors"]);
+  assert.deepEqual(D.layout("tiers").forms, ["Vendors"]);
+  assert.equal(D.panelPlace("tiers"), "tiers");
+  assert.equal(D.panelPlace("form-Vendors"), "tiers");
+  const cat = [{ key: "LOOP_PARALLEL", group: "Throughput" }, { key: "LOOP_VENDOR_POLICY", group: "Throughput" },
+    { key: "LOOP_RUNG_TRIAL_VENDORS", group: "Throughput" }, { key: "SOFT_LIMIT", group: "Time" }];
+  assert.deepEqual(D.formKeys(cat, "Vendors").map((k) => k.key), ["LOOP_VENDOR_POLICY", "LOOP_RUNG_TRIAL_VENDORS"]);
+});
+
+test("tierRows: candidates in order with their state, source and the edit text", () => {
+  const view = { tiers: [
+    { tier: "t4", custom: true, default: ["opus-medium"], candidates: [
+      { rung: "opus-medium", agent: "claude", installed: true, usable: true, reason: "" },
+      { rung: "codex:gpt-6.2-sol-medium", agent: "codex", installed: false, usable: false, reason: "codex not found on PATH" },
+      { rung: "gemini:pro-high", agent: "gemini", installed: true, usable: false, reason: "usage limit" }] },
+    { tier: "t2", custom: false, default: ["sonnet-medium"], candidates: [
+      { rung: "codex:x-low", agent: "codex", installed: false, usable: false, reason: "" }] }] };
+  const rows = D.tierRows(view);
+  assert.deepEqual(rows.map((r) => r.tier), ["t4", "t2"]);
+  assert.deepEqual(rows[0].candidates.map((c) => c.state), ["ok", "missing", "off"]);
+  assert.equal(rows[0].text, "claude:opus-medium codex:gpt-6.2-sol-medium gemini:pro-high");
+  assert.equal(rows[0].source, "tiers.conf");
+  assert.equal(rows[0].none, false);
+  assert.equal(rows[1].source, "default");
+  assert.equal(rows[1].none, true);
+  assert.deepEqual(D.tierRows(null), []);
+  assert.deepEqual(D.tierRows({ tiers: [null, { tier: 3 }] }), []);
+});
+
+test("tierRequest: the POST body, or why the text is refused", () => {
+  assert.deepEqual(D.tierRequest("t4", "  claude:opus-medium   codex:gpt-6.2-sol-medium "),
+    { op: "tiers", verb: "set", tier: "t4", candidates: ["claude:opus-medium", "codex:gpt-6.2-sol-medium"] });
+  assert.ok(D.tierRequest("t7", "claude:opus-high").error);
+  assert.ok(D.tierRequest("t4", "").error);
+  assert.ok(D.tierRequest("t4", "a:b ".repeat(7)).error);
+  assert.ok(D.tierRequest("t4", "claude:opus-max").error);
+  assert.ok(D.tierRequest("t4", "-rf").error);
+});

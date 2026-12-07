@@ -104,6 +104,39 @@ class Guards(unittest.TestCase):
                 os.environ["LOOP_KIT_HOME"] = old
 
 
+class Checkable(unittest.TestCase):
+    """§ 21.4 (S016b): `checkable` = guard 3 alone, for the usage-limit chain of both runners."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.loop = os.path.join(self.tmp.name, "loop")
+        os.makedirs(os.path.join(self.loop, ".state"))
+        Path(self.loop, "TASKS.md").write_text(TASKS, encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_cli(self, *args):
+        buf = io.StringIO()
+        with redirect_stdout(buf), redirect_stderr(io.StringIO()):
+            rc = fallback.main(["checkable", "--loop-dir", self.loop, *args])
+        return rc, buf.getvalue()
+
+    def test_function(self):
+        self.assertEqual(fallback.checkable(self.loop, "S001"), (True, ""))
+        ok, why = fallback.checkable(self.loop, "S005")
+        self.assertFalse(ok)
+        self.assertIn("no command check", why)
+        self.assertEqual(fallback.checkable(self.loop, "S003")[0], True)   # pins are not guard 3's business
+        self.assertFalse(fallback.checkable(self.loop, "S999")[0])
+
+    def test_cli(self):
+        self.assertEqual(self.run_cli("--step", "S001")[0], 0)
+        rc, out = self.run_cli("--step", "S005", "--json")
+        self.assertEqual(rc, 1)
+        self.assertFalse(json.loads(out)["checkable"])
+        self.assertEqual(self.run_cli()[0], 2)
+
+
 class Prices(unittest.TestCase):
     def test_parse_and_price(self):
         self.assertEqual(fallback.parse_prices("codex:gpt-6=1/10"), {"codex:gpt-6": (1.0, 10.0, 1.0)})
@@ -115,9 +148,30 @@ class Prices(unittest.TestCase):
             info.write_text(f"json=1\ncost_usd=0.000000\nusage_json={usage}\ncost_source=priced\n", encoding="utf-8")
             c = fallback.price(str(info), "codex:gpt-6-high", "codex:gpt-6=1/10/0.1")
             self.assertAlmostEqual(c, 1 + 1 + 0.2)
-            self.assertTrue(info.read_text(encoding="utf-8").endswith("cost_usd=2.200000\n"))
-            info.write_text("cost_source=none\n", encoding="utf-8")
+            self.assertTrue(info.read_text(encoding="utf-8").endswith("cost_usd=2.200000\ncost_source=priced\n"))
+            info.write_text("cost_source=reported\n", encoding="utf-8")
             self.assertIsNone(fallback.price(str(info), "codex:gpt-6-high", "codex:gpt-6=1/10"))
+
+    def test_price_from_builtin_table_with_date(self):
+        # FEATURES § 20.2: no LOOP_AGENT_PRICES, an agent that reports no cost, a model in the built-in table
+        with tempfile.TemporaryDirectory() as d:
+            os.environ["LOOP_KIT_HOME"], old = d, os.environ.get("LOOP_KIT_HOME")
+            try:
+                info = Path(d, "i")
+                usage = json.dumps({"totals": {"input": 1_000_000, "output": 1_000_000}})
+                info.write_text(f"json=1\nusage_json={usage}\ncost_source=none\n", encoding="utf-8")
+                c = fallback.price(str(info), "gemini:flash", "")
+                self.assertAlmostEqual(c, 0.3 + 2.5)
+                kv = dict(ln.split("=", 1) for ln in info.read_text(encoding="utf-8").splitlines())
+                self.assertEqual(kv["cost_source"], "priced")
+                self.assertRegex(kv["price_date"], r"^\d{4}-\d{2}-\d{2}$")
+                info.write_text(f"json=1\nusage_json={usage}\ncost_source=none\n", encoding="utf-8")
+                self.assertIsNone(fallback.price(str(info), "codex:gpt-unknown-9", ""))  # unknown model: n/a
+            finally:
+                if old is None:
+                    os.environ.pop("LOOP_KIT_HOME", None)
+                else:
+                    os.environ["LOOP_KIT_HOME"] = old
 
 
 if __name__ == "__main__":

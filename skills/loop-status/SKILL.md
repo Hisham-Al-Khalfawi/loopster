@@ -199,8 +199,11 @@ With every detailed report (the short view already lists deferred steps), when p
 Sections, in this order:
 
 - **Build** (only when the build has more than one program): the archived programs sharing the active slug's prefix (up to its first `-`), the active program and every queued program; programs and steps done, expected and projected time and tokens left, projected finish, one row per program. `--build <prefix>` picks other archived programs, `--build ''` none. Steps inserted at run time make the totals grow.
-- **Done**: steps done and % by steps, % by expected time, actual vs expected time, pace, tokens vs expected, cost-eq., retries · escalations · Fable fallbacks, usage-limit waits, environment-fault waits, deferred steps, stop flag, autostart, owner queue, and a current wait or interrupted step.
-- **Done by model · effort**: every rung of the platform's ladder (zero rows too): attempts, steps done, time, tokens, cost-eq.
+- **Done**: steps done and % by steps, % by expected time, actual vs expected time, pace, tokens vs expected, cost, retries · escalations · Fable fallbacks, usage-limit waits, environment-fault waits, deferred steps, stop flag, autostart, owner queue, and a current wait or interrupted step.
+- **Done by provider** (kit 4.8): one row per AI provider (Claude, OpenAI, Google Gemini, …): attempts, steps, success %, retry %, time, tokens, cost, read %.
+- **Done by provider · model · effort**: every rung of the platform's ladder (zero rows too) with its provider: attempts, steps done, success %, retry %, time, tokens, cost.
+- **Done by account** (kit 4.8): one row per account that ran attempts (with its agent when not Claude) and its provider, with the same figures.
+- **Done by person** (kit 4.8): who queued the program (its `Queued-by:` line) or ran the attempts: programs, attempts, steps, time, tokens, cost, controls. `--json` carries these rows as `providers`, `accounts` and `people`.
 - **Done steps**: one row per done or deferred step, the last 15; `--all-steps` prints every row. Its last column, **How it went** (kit 4.5), gives the verdict against the expected time and the top reason, cut to fit; `--report <id>` prints the whole report. `--json` carries each row's `how` (that cell's data) and `report` (the whole report).
 - **Current step**: topic, title, rung and attempt, elapsed vs expected time, tokens so far vs expected, rungs tried, models, projected time, tokens and end.
 - **Remaining**: steps left, expected and projected time and tokens (also as % of the whole program), projected finish, the next steps.
@@ -210,6 +213,6 @@ Definitions:
 
 - Progress by expected time: done steps counted at their expected time ÷ expected time of all steps, so unfinished steps are measured in the same unit.
 - Pace = expected time of done steps ÷ the actual time they took (all attempts, usage-limit waits excluded). Above 1 is faster than expected.
-- Tokens = input + output + cache writes + cache reads over every model the session used. Cost-eq. = the CLI's list-price figure, a common unit for how much allowance different models use, not a bill.
+- Tokens = input + output + cache writes + cache reads over every model the session used. Cost = list-price equivalent: what these tokens cost at the provider's public prices, a common unit for how much allowance different models use, not a bill. "n/a" = no price known; `*` = only some attempts priced.
 - Expected values come from the step's `{est:… tok:…}` tag, else the median of 5+ finished attempts on that rung in this platform's history, else a default guess. The table's last line says which.
 - Done steps without metrics finished before the 2.0 kit; they count in steps, not in time or token ratios.

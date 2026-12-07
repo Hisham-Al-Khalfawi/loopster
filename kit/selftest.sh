@@ -17,7 +17,7 @@
 set -u
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ST_SELF="$KIT/$(basename "${BASH_SOURCE[0]}")"
-SECTIONS="install runner escalation lean sandbox metrics watchdog autostart resume faults blocked skipahead owneraction needs signin pitfalls guard guardpit tests gates brief stuck status markers status-data texts web controls kill upgrade policy web-server config verification parallel agents notify schedule tokens"
+SECTIONS="install runner escalation lean sandbox metrics watchdog autostart resume faults blocked skipahead owneraction needs signin pitfalls guard guardpit tests gates brief stuck status markers status-data texts web controls kill upgrade policy web-server config verification parallel agents vendors providers notify schedule tokens"
 
 st_desc() {
   case "$1" in
@@ -57,6 +57,8 @@ st_desc() {
     verification) echo 'runner verification: Verify: commands, [~] and steps ticked by another worker (5b verify)' ;;
     parallel) echo 'parallel steps in worktrees: dispatch, handoff records, per-worker caps (5c parallel)' ;;
     agents) echo 'other agents as rungs: mixed ladder, LOOP_LIMIT_FALLBACK while Claude waits (5d agents)' ;;
+    vendors) echo 'vendor-neutral mapping in the runner: tier tags, step keys, LOOP_VENDOR_POLICY, the usage-limit chain, the 4.7 golden run (4.8 S022)' ;;
+    providers) echo 'provider-neutral data end to end: fake Claude, Codex, Gemini and Qwen CLIs, costs, people, no key value anywhere (4.8 providers)' ;;
     notify) echo 'notification hooks: asynchronous emit, events, LOOP_NOTIFY=off makes no call (5e notify)' ;;
     schedule) echo 'scheduled controls in the runner: after-step rules, time rules in a wait (5f schedule)' ;;
     tokens) echo 'token CLI: create, list, revoke; a revoked token refused by a test server (5h tokens)' ;;
@@ -365,7 +367,7 @@ check "rules start with project specifics pending" grep -q PROJECT-SPECIFICS-PEN
 # folders and loop/.state/ are ignored; start.sh --controls lists the keys, none set by env or overlay.
 kv="$(cat "$KIT/VERSION" 2>/dev/null || cat "$KIT/../VERSION")"
 check "install ships controls.py and KIT_VERSION, committed" bash -c "cd '$T/a/app' && git ls-files --error-unmatch loop/controls.py loop/KIT_VERSION && [ \"\$(cat loop/KIT_VERSION)\" = '$kv' ] && [ -z \"\$(git status --short)\" ]"
-check "install ships the agent adapters (loop/engine/agents/), committed, cli.py runs and leaves the tree clean" bash -c "cd '$T/a/app' && git ls-files --error-unmatch loop/engine/agents/__init__.py loop/engine/agents/base.py loop/engine/agents/claude.py loop/engine/agents/cli.py loop/engine/agents/codex.py loop/engine/agents/gemini.py loop/engine/agents/custom.py loop/engine/fallback.py loop/engine/notify.py >/dev/null && python3 loop/engine/agents/cli.py rung codex:gpt-6.2-sol-high --json | grep -q '\"effort\": \"high\"' && [ -z \"\$(git status --short)\" ]"
+check "install ships the agent adapters (loop/engine/agents/), committed, cli.py runs and leaves the tree clean" bash -c "cd '$T/a/app' && git ls-files --error-unmatch loop/engine/agents/__init__.py loop/engine/agents/base.py loop/engine/agents/claude.py loop/engine/agents/cli.py loop/engine/agents/codex.py loop/engine/agents/gemini.py loop/engine/agents/qwen.py loop/engine/agents/custom.py loop/engine/fallback.py loop/engine/notify.py >/dev/null && python3 loop/engine/agents/cli.py rung codex:gpt-6.2-sol-high --json | grep -q '\"effort\": \"high\"' && [ -z \"\$(git status --short)\" ]"
 check "install ignores the overlay and the queue folders" bash -c "cd '$T/a/app' && git check-ignore -q loop/.state/controls.json && git check-ignore -q loop/queue/held/x.md && git check-ignore -q loop/queue/removed/x.md"
 env -i HOME="$T/a" PATH="$PATH" LOOP_CLAUDE_BIN=false "$T/a/app/loop/start.sh" --controls >"$T/controls.out" 2>&1
 check "start.sh --controls lists the keys with source default" bash -c "grep -Eq '^MAX_ITERATIONS +default ' '$T/controls.out' && grep -Eq '^PAUSE_SECONDS +default ' '$T/controls.out' && grep -Eq '^LOOP_LADDER +models\.conf ' '$T/controls.out' && ! grep -Evq '^[A-Za-z_][A-Za-z0-9_.]* +(default|models\.conf)( |\$)' '$T/controls.out'"
@@ -556,7 +558,7 @@ assert r[0]['est_secs']==120 and r[0]['est_tokens']==100000 and r[0]['est_source
 assert r[1]['rung']=='opus-medium' and r[1]['est_source']=='default' and abs(r[1]['cost_usd']-0.5)<1e-9, r[1]
 assert set(r[0]['per_model'])=={'m-main','m-sub'}"
 python3 loop/status.py --program ladder >"$T/status.txt" 2>&1
-check "status table: steps, time progress, pace, per model · effort" bash -c "grep -q 'Steps done | 2 / 2 (100.0%)' '$T/status.txt' && grep -q 'Progress by expected time | 100.0%' '$T/status.txt' && grep -q 'Pace (expected' '$T/status.txt' && grep -q '^| haiku · low | 1 | 1 |' '$T/status.txt' && grep -q '^| opus · medium | 1 | 1 |' '$T/status.txt'"
+check "status table: steps, time progress, pace, per model · effort" bash -c "grep -q 'Steps done | 2 / 2 (100.0%)' '$T/status.txt' && grep -q 'Progress by expected time | 100.0%' '$T/status.txt' && grep -q 'Pace (expected' '$T/status.txt' && grep -q '^| claude | haiku · low | 1 | 1 |' '$T/status.txt' && grep -q '^| claude | opus · medium | 1 | 1 |' '$T/status.txt'"
 check "start.sh --table passes its options to status.py" bash -c "loop/start.sh --table --program ladder --all-steps --build '' >'$T/table.txt' && grep -qxF '**Done steps**' '$T/table.txt' && grep -q '^| S001 | T1 — Ladder area | Tagged step | haiku · low |' '$T/table.txt' && ! grep -qxF '**Build**' '$T/table.txt'"
 check "status JSON has the same numbers" python3 -c "
 import json,subprocess; d=json.loads(subprocess.check_output(['python3','loop/status.py','--program','ladder','--json']))
@@ -982,7 +984,7 @@ check "estimate: step tag overrides calibration" bash -c "[ \"\$(python3 loop/lo
 check "estimate: default guess for an uncalibrated rung" bash -c "python3 loop/loop_metrics.py estimate '$T/cal' opus-high | grep -q ' default$'"
 # calibration table (S002h): unit = done row + its continue rows (same program, step, attempt); other outcomes
 # ignored; active + archived metrics; p75 = statistics.quantiles inclusive; few data under 5 done steps
-CB="$T/calib/loop"; mkdir -p "$CB/archive/2026-01-01-p0"; cp loop/status.py loop/loop_metrics.py loop/loop_os.py "$CB/"
+CB="$T/calib/loop"; mkdir -p "$CB/archive/2026-01-01-p0"; cp loop/status.py loop/loop_metrics.py loop/loop_os.py "$CB/"; cp -r loop/engine "$CB/"
 cbrow() { printf '{"program":"%s","step":"%s","attempt":%s,"rung":"%s","outcome":"%s","secs":%s,"tokens_total":%s,"num_turns":%s}\n' "$@"; }
 { cbrow p1 S1 1 opus-high done 600 1000000 10; cbrow p1 S1 1 opus-high continue 120 500000 5
   cbrow p1 S2 1 opus-high done 300 2000000 20; cbrow p1 S2 2 opus-high continue 9999 9000000 99
@@ -995,9 +997,9 @@ check "calibration JSON: medians and p75 per rung, continue joined, failed and u
 import json; d=json.load(open('$T/calib.json'))
 assert [r['rung'] for r in d]==['sonnet-high','opus-high'], d
 s,o=d
-assert o=={'rung':'opus-high','done':6,'minutes_median':12.0,'minutes_p75':14.25,'tokens_median':3500000,'tokens_p75':4750000,'turns_median':35,'turns_p75':49,'few_data':False}, o
-assert s=={'rung':'sonnet-high','done':2,'minutes_median':7.5,'minutes_p75':8.75,'tokens_median':2000000,'tokens_p75':2000000,'turns_median':8,'turns_p75':8,'few_data':True}, s"
-check "calibration Markdown: header columns and rows" bash -c "grep -qxF '| Rung | Done | Min median | Min p75 | Tokens median | Tokens p75 | Turns median | Turns p75 | Note |' '$T/calib.md' && grep -qxF '| opus · high | 6 | 12.0 | 14.2 | 3.5M | 4.8M | 35 | 49 |  |' '$T/calib.md' && grep -qxF '| sonnet · high | 2 | 7.5 | 8.8 | 2.0M | 2.0M | 8 | 8 | few data |' '$T/calib.md'"
+assert o=={'rung':'opus-high','provider':'claude','model':'opus','effort':'high','tier':'t5','done':6,'minutes_median':12.0,'minutes_p75':14.25,'tokens_median':3500000,'tokens_p75':4750000,'turns_median':35,'turns_p75':49,'cost_median':None,'few_data':False}, o
+assert s=={'rung':'sonnet-high','provider':'claude','model':'sonnet','effort':'high','tier':'t3','done':2,'minutes_median':7.5,'minutes_p75':8.75,'tokens_median':2000000,'tokens_p75':2000000,'turns_median':8,'turns_p75':8,'cost_median':None,'few_data':True}, s"
+check "calibration Markdown: header columns and rows" bash -c "grep -qxF '| Rung | Tier | Done | Min median | Min p75 | Tokens median | Tokens p75 | Turns median | Turns p75 | Cost | Note |' '$T/calib.md' && grep -qxF '| opus · high | t5 | 6 | 12.0 | 14.2 | 3.5M | 4.8M | 35 | 49 | n/a |  |' '$T/calib.md' && grep -qxF '| sonnet · high | t3 | 2 | 7.5 | 8.8 | 2.0M | 2.0M | 8 | 8 | n/a | few data |' '$T/calib.md'"
 rm -f "$CB/metrics.jsonl"; rm -rf "$CB/archive"
 check "calibration without data: the no-data line" bash -c "(cd '$T/calib' && python3 loop/status.py --calibration) | grep -qxF 'no finished steps yet: use the defaults in loop/TASKS.template.md'"
 
@@ -1048,12 +1050,12 @@ trial_progress() { { printf '# Loop progress log\n\n### S21 — DONE\n- Defect: 
   for i in $(seq 1 "$1"); do printf -- '- Defect: important in S%s — c\n' "$i"; done; } >"$TB/PROGRESS.md"; }
 trial_progress 5
 (cd "$T/trialt" && python3 loop/status.py --json >"$T/trial.json" 2>&1; python3 loop/status.py >"$T/trial.md" 2>&1)
-check "trial JSON: per arm done, retry rate, Crit+Imp /10, median tokens and cost-eq. per step" python3 -c "
+check "trial JSON: per arm done, retry rate, Crit+Imp /10, median tokens and cost per step" python3 -c "
 import json; t=json.load(open('$T/trial.json'))['trial']
 assert t['rows']==[{'arm':'shifted','done':20,'retries':1,'retry_rate':5.0,'defects':5,'defects_per_10':2.5,'median_tokens':10500,'median_cost':1.05},
  {'arm':'control','done':20,'retries':0,'retry_rate':0.0,'defects':2,'defects_per_10':1.0,'median_tokens':2000,'median_cost':0.5},
  {'arm':'off','done':1,'retries':0,'retry_rate':0.0,'defects':0,'defects_per_10':0.0,'median_tokens':3000,'median_cost':0.3}], t"
-check "trial Markdown: heading and rows" bash -c "grep -qxF '**Trial**' '$T/trial.md' && grep -qxF '| Arm | Done | Retry rate | Crit+Imp /10 | Median tokens / step | Median cost-eq. / step |' '$T/trial.md' && grep -qxF '| shifted | 20 | 5.0% | 2.5 | 10k | \$1.05 |' '$T/trial.md' && grep -qxF '| control | 20 | 0.0% | 1.0 | 2k | \$0.50 |' '$T/trial.md'"
+check "trial Markdown: heading and rows" bash -c "grep -qxF '**Trial**' '$T/trial.md' && grep -qxF '| Arm | Done | Retry rate | Crit+Imp /10 | Median tokens / step | Median cost / step |' '$T/trial.md' && grep -qxF '| shifted | 20 | 5.0% | 2.5 | 10k | \$1.05 |' '$T/trial.md' && grep -qxF '| control | 20 | 0.0% | 1.0 | 2k | \$0.50 |' '$T/trial.md'"
 check "trial-check past the threshold prints stop <why>" bash -c "[ \"\$(LOOP_RUNG_TRIAL= python3 '$TB/loop_metrics.py' trial-check '$TB' alternate)\" = 'stop shifted 2.5/10 vs control 1.0/10 over 20/20 steps' ]"
 trial_progress 3
 check "trial-check just under the threshold prints nothing" bash -c "out=\$(python3 '$TB/loop_metrics.py' trial-check '$TB' alternate) && [ -z \"\$out\" ]"
@@ -3052,9 +3054,14 @@ kit, loop = sys.argv[1], sys.argv[2]
 sys.path.insert(0, kit)
 import status as S
 for args, build in (([], None), (["--build", "fx-"], "fx-"), (["--program", "fx-a"], None)):
-    for cmd in ([kit + "/status.py", "--loop", loop], [loop + "/status.py"]):
+    # the loop's own copy only when it has engine/ beside it (without it, it shows the 3.x figures by design)
+    import os
+    for cmd in ([kit + "/status.py", "--loop", loop], [loop + "/status.py"])[:2 if os.path.isdir(loop + "/engine") else 1]:
         cli = json.loads(subprocess.run([sys.executable] + cmd + ["--json"] + args, capture_output=True, text=True).stdout)
         cli.pop("warnings", None)   # § 6k.2: the CLI's own field (main() adds it; collect() stays cheap for the server)
+        for x in cli.get("done_steps") or ():  # § 6f.1: main() attaches the step reports; collect() does not
+            x.pop("report", None)
+            x.pop("how", None)
         prog = args[1] if args[:1] == ["--program"] else None
         d = json.loads(json.dumps(S.collect(loop, prog, build, now=cli["generated"]), indent=1, default=str))
         assert d == cli, (cmd, args, [k for k in cli if d.get(k) != cli[k]])
@@ -3086,7 +3093,7 @@ def has(*want):
     for w in want:
         assert w in lines, "missing line: %s\n%s" % (w, text)
 LONG = "An extremely long pending title with a \\| pipe that goes far beyond seventy characters and stays whole"
-HEADS = ["**Build**", "**Done**", "**Done by model · effort**", "**Done steps**", "**Current step**", "**Remaining**",
+HEADS = ["**Build**", "**Done**", "**Done by provider · model · effort**", "**Done steps**", "**Current step**", "**Remaining**",
          "**Remaining by model · effort**", "**Quality**", "**Trial**"]
 if which == "sections":
     assert [x for x in lines if x.startswith("**") and x.endswith("**") and not x.startswith("**Loop")] == HEADS, text
@@ -3096,14 +3103,14 @@ if which == "sections":
 elif which == "done":
     has("| Steps done | 2 / 5 (40.0%) |", "| Progress by expected time | 28.6% (done steps counted at their expected time) |",
         "| Done steps: actual time | 35m |", "| Done steps: expected time | 30m |",
-        "| Pace (expected ÷ actual) | 0.86x (14% slower than expected) |", "| Done steps: tokens | 3.5M (cost-eq. $9.00) |",
+        "| Pace (expected ÷ actual) | 0.86x (14% slower than expected) |", "| Done steps: tokens | 3.5M (cost $9.00) |",
         "| Done steps: expected tokens | 3.0M |", "| Tokens vs expected | 117% of expected (17% over expected) |",
         "| Usage-limit waits | 1 (0s) |", "| Deferred steps | 1 (S003) |",
-        "| haiku · low | 1 | 1 | 5m | 500k | 8.3% | $1.00 | 7.1% | – | n/a | n/a | n/a |", "| sonnet · high | 1 | 0 | 10m | 1.0M | 16.7% | $2.00 | 14.3% | – | n/a | n/a | n/a |",
-        "| opus · high | 3 | 1 | 45m | 4.5M | 75.0% | $11.00 | 78.6% | – | n/a | n/a | n/a |", "| fable · high | 0 | 0 | 0s | 0 | 0.0% | $0.00 | 0.0% | – | n/a | n/a | n/a |",
-        "| S001 | T1 — Alpha | First step title | haiku · low | haiku · low | 1 | 5m | 10m | 2.00x | 500k | n/a | n/a | n/a | 1.0M | 50% | $1.00 | – | done |",
-        "| S002 | T1 — Alpha | Second step whose title is clearly longer than seventy characters and must never be cut | opus · high | sonnet · high, opus · high | 2 | 30m | 20m | 0.67x | 3.0M | n/a | n/a | n/a | 2.0M | 150% | $8.00 | – | done |",
-        "| S003 | T1 — Alpha | Deferred one | opus · high | opus · high | 1 | 15m | 30m | 2.00x | 1.5M | n/a | n/a | n/a | 3.0M | 50% | $3.00 | – | deferred |")
+        "| claude | haiku · low | 1 | 1 | 100.0% | 0.0% | 5m | 500k | 8.3% | $1.00 | 7.1% | – | n/a | n/a | n/a |", "| claude | sonnet · high | 1 | 0 | 0.0% | n/a | 10m | 1.0M | 16.7% | $2.00 | 14.3% | – | n/a | n/a | n/a |",
+        "| claude | opus · high | 3 | 1 | 33.3% | 100.0% | 45m | 4.5M | 75.0% | $11.00* | 78.6% | – | n/a | n/a | n/a |", "| claude | fable · high | 0 | 0 | n/a | n/a | 0s | 0 | 0.0% | $0.00 | 0.0% | – | n/a | n/a | n/a |",
+        "| S001 | T1 — Alpha | First step title | haiku · low | haiku · low | 1 | 5m | 10m | 2.00x | 500k | n/a | n/a | n/a | 1.0M | 50% | $1.00 | – | — | done |",
+        "| S002 | T1 — Alpha | Second step whose title is clearly longer than seventy characters and must never be cut | opus · high | sonnet · high, opus · high | 2 | 30m | 20m | 0.67x | 3.0M | n/a | n/a | n/a | 2.0M | 150% | $8.00* | – | — | done |",
+        "| S003 | T1 — Alpha | Deferred one | opus · high | opus · high | 1 | 15m | 30m | 2.00x | 1.5M | n/a | n/a | n/a | 3.0M | 50% | $3.00 | – | — | deferred |")
     assert any(x.startswith("| Retries · escalations · Fable fallbacks | 3 · ") for x in lines), text
 elif which == "current":
     started = S.time.strftime("%H:%M UTC", S.time.gmtime(NOW - 600))
@@ -3133,7 +3140,7 @@ SL="$T/sl/loop"; mkdir -p "$SL"; cp "$KIT/status.py" "$KIT/loop_metrics.py" "$KI
 { printf '<!-- program: long -->\n# l\n\n## T\n\n'; for i in $(seq -w 1 20); do printf -- '- [x] **S0%s** Step %s. Verify: true\n' "$i" "$i"; done; } >"$SL/TASKS.md"
 sed -i.bak 's/Step 20\./Step 20 a | b./' "$SL/TASKS.md" && rm -f "$SL/TASKS.md.bak"
 python3 "$SL/status.py" >"$T/sl/short.md" 2>&1; python3 "$SL/status.py" --all-steps >"$T/sl/all.md" 2>&1
-check "status Markdown (S020): one program, no Build section; every other section" bash -c "! grep -qxF '**Build**' '$T/sl/short.md' && for h in Done 'Done by model · effort' 'Done steps' 'Current step' Remaining 'Remaining by model · effort'; do grep -qxF \"**\$h**\" '$T/sl/short.md' || exit 1; done"
+check "status Markdown (S020): one program, no Build section; every other section" bash -c "! grep -qxF '**Build**' '$T/sl/short.md' && for h in Done 'Done by provider · model · effort' 'Done steps' 'Current step' Remaining 'Remaining by model · effort'; do grep -qxF \"**\$h**\" '$T/sl/short.md' || exit 1; done"
 check "status Markdown (S020): done steps show the last 15 rows" bash -c "[ \"\$(grep -c '^| S0[0-9][0-9] |' '$T/sl/short.md')\" -eq 15 ] && ! grep -q '^| S005 |' '$T/sl/short.md' && grep -q '^| S006 |' '$T/sl/short.md' && grep -q 'last 15 of 20' '$T/sl/short.md' && grep -q -- '--all-steps' '$T/sl/short.md'"
 check "status Markdown (S020): a | in a title does not split its row" grep -qF '| S020 | T | Step 20 a \| b |' "$T/sl/short.md"
 check "status Markdown (S020): --all-steps shows every row" bash -c "[ \"\$(grep -c '^| S0[0-9][0-9] |' '$T/sl/all.md')\" -eq 20 ] && ! grep -q 'last 15 of' '$T/sl/all.md'"
@@ -3150,7 +3157,7 @@ cat >"$SG/metrics.jsonl" <<'EOF'
 {"program":"bc","step":"S003","rung":"haiku-low","resumed":"0","outcome":"done","secs":10}
 EOF
 python3 "$SG/status.py" >"$T/sg/out.md" 2>&1; python3 "$SG/status.py" --json >"$T/sg/out.json" 2>&1
-check "status (S002g): Base ctx column per rung and per step (median of non-resumed rows, – when none)" bash -c "grep -q '^| Model · effort | .* | Base ctx | Reading | Working | Read % |\$' '$T/sg/out.md' && grep -q '^| opus · medium | .* | 200 | n/a | n/a | n/a |\$' '$T/sg/out.md' && grep -q '^| sonnet · high | .* | 40k | n/a | n/a | n/a |\$' '$T/sg/out.md' && grep -q '^| haiku · low | .* | – | n/a | n/a | n/a |\$' '$T/sg/out.md' && grep -q '^| Step | .* | Base ctx | Outcome |\$' '$T/sg/out.md' && grep -q '^| S001 | .* | 200 | done |\$' '$T/sg/out.md' && grep -q '^| S002 | .* | 40k | done |\$' '$T/sg/out.md' && grep -q '^| S003 | .* | – | done |\$' '$T/sg/out.md'"
+check "status (S002g): Base ctx column per rung and per step (median of non-resumed rows, – when none)" bash -c "grep -q '^| Provider | Model · effort | .* | Base ctx | Reading | Working | Read % |\$' '$T/sg/out.md' && grep -q '^| claude | opus · medium | .* | 200 | n/a | n/a | n/a |\$' '$T/sg/out.md' && grep -q '^| claude | sonnet · high | .* | 40k | n/a | n/a | n/a |\$' '$T/sg/out.md' && grep -q '^| claude | haiku · low | .* | – | n/a | n/a | n/a |\$' '$T/sg/out.md' && grep -q '^| Step | .* | Base ctx | Tests | Outcome |\$' '$T/sg/out.md' && grep -q '^| S001 | .* | 200 | [^|]* | done |\$' '$T/sg/out.md' && grep -q '^| S002 | .* | 40k | [^|]* | done |\$' '$T/sg/out.md' && grep -q '^| S003 | .* | – | [^|]* | done |\$' '$T/sg/out.md'"
 check "status (S002g): retries row adds ', 2 continues'" grep -qxF '| Retries · escalations · Fable fallbacks | 1 · 0 · 0, 2 continues |' "$T/sg/out.md"
 check "status (S002g): --json has base_context_median and continues" python3 -c "
 import json; d=json.load(open('$T/sg/out.json')); s={x['id']:x for x in d['done_steps']}
@@ -4142,6 +4149,7 @@ cat >"$T/bin/ag-claude" <<'EOF'
 n=$(( $(cat "$FAKE_N" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE_N"
 id="$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')"
 echo "claude $id ${*:3}" >>"$FAKE_ARGS"
+[ -n "${FAKE_ACC_LOG:-}" ] && echo "acc cfg=${CLAUDE_CONFIG_DIR:-} key=$([ -n "${ANTHROPIC_API_KEY:-}" ] && [ "$ANTHROPIC_API_KEY" = "${ACC_KEY_B:-}" ] && echo copied || echo none)" >>"$FAKE_ACC_LOG"
 case " ${FAKE_LIMIT_AT:-} " in *" $n "*) echo "You've hit your usage limit"; exit 1 ;; esac
 awk 'BEGIN{d=0} !d && /^- \[ \]/ {sub(/^- \[ \]/,"- [x]"); d=1} {print}' loop/TASKS.md >loop/TASKS.md.t && mv loop/TASKS.md.t loop/TASKS.md
 git add loop/TASKS.md && git commit -qm "step $id [$id]" -- loop/TASKS.md
@@ -4164,7 +4172,7 @@ check "limit fallback: Claude's limit sends S001 to the stub agent with the prom
 check "limit fallback: log lines (limit fallback:, step done … · agent=stub, the 3.x wait line for the pinned step, one try for S003)" \
   bash -c "grep -q 'limit fallback: S001 on stub:m1 while Claude waits (until ' '$T/agfb.log' && grep -q 'step done: S001 .* · agent=stub\$' '$T/agfb.log' && ! grep -q 'limit fallback: S002 on' '$T/agfb.log' && grep -q 'account usage limit reached; waiting 1 min (until .*), then retrying step S002 (wait 1)\\.' '$T/agfb.log' && grep -q 'limit fallback: S003 not finished on stub:m1; it waits for Claude (one try) · agent=stub' '$T/agfb.log' && [ \"\$(grep -c 'limit fallback: S003 on' '$T/agfb.log')\" -eq 1 ] && ! grep -q 'escalates' '$T/agfb.log'" || show "$T/agfb.log"
 check "limit fallback: metrics carry agent and fallback; the forced verification passed; the failed fallback is not counted" \
-  agmet "$AGM" "[(x['step'],x['outcome'],x.get('agent'),x.get('fallback')) for x in r]==[('S001','limit',None,None),('S001','done','stub',True),('S002','done',None,None),('S003','limit',None,None),('S003','fallback_failed','stub',True),('S003','done',None,None)] and r[1].get('verify')=='pass' and r[-1]['attempt']==1 and r[1]['model']=='m1' and r[1].get('cost_source')=='none'" || show "$AGM"
+  agmet "$AGM" "[(x['step'],x['outcome'],x.get('agent'),x.get('fallback')) for x in r]==[('S001','limit','claude',None),('S001','done','stub',True),('S002','done','claude',None),('S003','limit','claude',None),('S003','fallback_failed','stub',True),('S003','done','claude',None)] and r[1].get('verify')=='pass' and r[-1]['attempt']==1 and r[1]['model']=='m1' and r[1].get('cost_source')=='none'" || show "$AGM"
 check "limit fallback: fallback-skip cleared once the step is done; tree clean" bash -c "[ ! -e loop/.state/fallback-skip/S003 ] && [ -z \"\$(git status --short)\" ]"
 # default LOOP_LIMIT_FALLBACK="": a Claude limit is waited out as in 3.x, the stub agent never runs
 printf '# Loop tasks — agoff\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-medium est:1m tok:1k} Cheap. Verify: `true` exits 0.\n' >"$T/agoff.md"
@@ -4179,6 +4187,330 @@ ag_run agmix "$T/agmix.log" FAKE_AGENT_FAIL=S001
 check "mixed ladder: the stub agent's rung runs first and escalates to sonnet-medium (rc=$rc)" \
   bash -c "[ $rc -eq 0 ] && [ \"\$(cut -d' ' -f1-3 '$FAKE_ARGS' | tr '\n' ' ')\" = 'stub S001 m1 claude S001 --dangerously-skip-permissions ' ] && sed -n 2p '$FAKE_ARGS' | grep -q -- '--model sonnet --effort medium' && ! grep -q 'rung policy: controls.py rung failed' '$T/agmix.log' && grep -q 'not finished on stub:m1; next attempt escalates to sonnet-medium' '$T/agmix.log' && grep -q '\"rung\":\"stub:m1\"' loop/archive/*-agmix/metrics.jsonl" || show "$FAKE_ARGS" "$T/agmix.log"
 cp "$T/models.conf.keep" loop/models.conf
+# 4.8 S004 (FEATURES § 20.3): LOOP_ACCOUNTS=claude=work starts Claude with the account's CLAUDE_CONFIG_DIR and copies
+# its key_env into ANTHROPIC_API_KEY in the worker only; the metrics line names the account; the key value is in
+# no file under the repository or the kit home. Empty LOOP_ACCOUNTS (every run above): the environment unchanged.
+mkdir -p "$T/claude-work"
+printf '[work]\nconfig_dir = %s\nkey_env = ACC_KEY_B\n' "$T/claude-work" >"$LOOP_KIT_HOME/accounts.conf"; chmod 600 "$LOOP_KIT_HOME/accounts.conf"
+printf '# Loop tasks — agacc\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-medium est:1m tok:1k} On the work account. Verify: `true` exits 0.\n' >"$T/agacc.md"
+: >"$T/acc.log"
+ag_run agacc "$T/agacc.log" LOOP_ACCOUNTS=claude=work ACC_KEY_B=sk-SENTINEL-acc-7c3e FAKE_ACC_LOG="$T/acc.log"  # gitleaks:allow (synthetic sentinel)
+check "accounts: LOOP_ACCOUNTS=claude=work runs Claude with the account's folder and copied key; metrics account=work; the key is in no file (rc=$rc)" \
+  bash -c "[ $rc -eq 0 ] && [ \"\$(cat '$T/acc.log')\" = 'acc cfg=$T/claude-work key=copied' ] && grep -q '\"account\": *\"work\"' loop/archive/*-agacc/metrics.jsonl && ! grep -rqs 'sk-SENTINEL-acc-7c3e' . '$LOOP_KIT_HOME'" || show "$T/acc.log" "$T/agacc.log"
+rm -f "$LOOP_KIT_HOME/accounts.conf"
+# 4.8 S006 (FEATURES § 20.5): a fake `qwen` behind an agents.conf section of type qwen (OpenAI-compatible mode). The
+# runner starts it with --auth-type openai, OPENAI_BASE_URL / OPENAI_MODEL from the section and the rung, and the
+# section's key_env copied into OPENAI_API_KEY in the worker only (LOOP_ACCOUNTS empty); the Claude-style stream-json
+# gives the metrics line agent, provider and tokens; the key value is in no file.
+cat >"$T/bin/fake-qwen" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = --version ] && { echo "0.29.6"; exit 0; }
+id="$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')"
+p=noprompt; grep -q 'STEP_DONE' - && p=prompt
+echo "qwen $id $* $p url=$OPENAI_BASE_URL model=$OPENAI_MODEL key=$([ -n "${OPENAI_API_KEY:-}" ] && [ "$OPENAI_API_KEY" = "${QW_TEST_KEY:-}" ] && echo copied || echo none)" >>"$FAKE_ARGS"
+awk 'BEGIN{d=0} !d && /^- \[ \]/ {sub(/^- \[ \]/,"- [x]"); d=1} {print}' loop/TASKS.md >loop/TASKS.md.t && mv loop/TASKS.md.t loop/TASKS.md
+git add loop/TASKS.md && git commit -qm "step $id [$id]" -- loop/TASKS.md
+echo '{"type":"system","subtype":"init","session_id":"q-1","model":"deepseek-chat","qwen_code_version":"0.29.6"}'
+echo "{\"type\":\"assistant\",\"session_id\":\"q-1\",\"message\":{\"model\":\"deepseek-chat\",\"content\":[{\"type\":\"text\",\"text\":\"STEP_DONE $id\"}]}}"
+echo "{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"q-1\",\"is_error\":false,\"num_turns\":2,\"result\":\"STEP_DONE $id\",\"usage\":{\"input_tokens\":1200,\"output_tokens\":300,\"cache_read_input_tokens\":200,\"total_tokens\":1500}}"
+EOF
+chmod +x "$T/bin/fake-qwen"
+printf '[dsq]\ntype     = qwen\nprovider = deepseek\ncommand  = %s\nbase_url = https://api.deepseek.com\nkey_env  = QW_TEST_KEY\n' "$T/bin/fake-qwen" >>"$LOOP_KIT_HOME/agents.conf"
+printf '# Loop tasks — agqw\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:dsq:deepseek-chat est:1m tok:1k} On Qwen Code. Verify: `true` exits 0.\n' >"$T/agqw.md"
+printf 'LOOP_LADDER="dsq:deepseek-chat sonnet-medium opus-high opus-xhigh"\nLOOP_DEFAULT_RUNG="sonnet-medium"\n' >>loop/models.conf
+ag_run agqw "$T/agqw.log" QW_TEST_KEY=sk-SENTINEL-qwen-91b4  # gitleaks:allow (synthetic sentinel)
+cp "$T/models.conf.keep" loop/models.conf
+f0=$fails; check "qwen agent: a type qwen section runs the fake qwen with --auth-type openai, base URL, model and the copied key; the step is done (rc=$rc)" \
+  bash -c "[ $rc -eq 0 ] && [ \"\$(cat '$FAKE_ARGS')\" = 'qwen S001 -o stream-json --approval-mode yolo --auth-type openai -m deepseek-chat -p Follow the loop worker instructions given on standard input. prompt url=https://api.deepseek.com model=deepseek-chat key=copied' ]"; [ "$fails" = "$f0" ] || show "$FAKE_ARGS" "$T/agqw.log"
+f0=$fails; check "qwen agent: the metrics line has agent dsq, provider deepseek, model deepseek-chat and the stream's 1500 tokens; the key is in no file" \
+  bash -c "agm=\$(ls -d loop/archive/*-agqw | tail -n 1)/metrics.jsonl; python3 -c \"import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; x=r[-1]; sys.exit(0 if (x['agent'],x['provider'],x['model'],x['outcome'],x['tokens_total'])==('dsq','deepseek','deepseek-chat','done',1500) else 1)\" \"\$agm\" && ! grep -rqs 'sk-SENTINEL-qwen-91b4' . '$LOOP_KIT_HOME'"; [ "$fails" = "$f0" ] || show "$T/agqw.log" "$(ls -d loop/archive/*-agqw | tail -n 1)/metrics.jsonl"
+unset LOOP_KIT_HOME
+}
+
+# ==== section vendors: vendor-neutral mapping in the runner (4.8 S022, FEATURES § 21.3–21.4)
+sec_vendors() {
+# A fake Claude and a fake local agent `stub` (agents.conf, cost = local, caps = browser) behind a tier map with
+# stub second in t2 and t4. Under LOOP_VENDOR_POLICY=switch-first: S001 (tier:t2 vendors:stub) starts on stub:m1
+# (vendor switch, not allowed: vendors); S002 (caps:images) fits no candidate: blocked at once, owner-queue line,
+# probe `tiers.py can-run`; S003 (Claude, after:S001: skip ahead) adds images to stub, the probe passes and S002 runs on stub; S004 fails
+# on Claude and its retry switches to stub:m2; S005 meets Claude's usage limit and the chain sends it to stub:m2.
+# Then the golden run: no tiers.conf, default policy, rung tags: the same rungs, escalation and log lines as 4.7.
+newrepo "$T/vd/app"; "$KIT/install.sh" "$T/vd/app" >/dev/null 2>&1; cd "$T/vd/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loop/RULES.md && rm -f loop/RULES.md.bak && git commit -qm rules -- loop/RULES.md
+export LOOP_KIT_HOME="$T/vdkh" VD="$T/vd.args"; mkdir -p "$LOOP_KIT_HOME"; : >"$VD"
+printf '[stub]\ntype    = custom\ncommand = %s {prompt_file} {model}\nversion = %s --version\ncost    = local\ncaps    = browser\n' \
+  "$T/bin/vd-stub" "$T/bin/vd-stub" >"$LOOP_KIT_HOME/agents.conf"
+cat >"$T/bin/vd-stub" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = --version ] && { echo "vd-stub 1.0"; exit 0; }
+step="${LOOP_STEP_ID:-$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')}"
+echo "stub $step $2" >>"$VD"
+case " ${VD_SFAIL:-} " in *" $step "*) [ -e "$VD.s$step" ] || { touch "$VD.s$step"; echo "STEP_INCOMPLETE $step"; exit 0; } ;; esac
+sed -i.bak "s/^- \[ \] \*\*$step\*\*/- [x] **$step**/" loop/TASKS.md && rm -f loop/TASKS.md.bak
+git add loop/TASKS.md && git commit -qm "feat: $step [$step]" -- loop/TASKS.md
+echo "STEP_DONE $step"
+EOF
+cat >"$T/bin/vd-claude" <<'EOF'
+#!/usr/bin/env bash
+step="${LOOP_STEP_ID:-$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')}"
+sk="$(grep -o 'this session does step S[0-9a-z]*' <<<"$2" | head -n 1)"; [ -n "$sk" ] && step="${sk##* }"
+m=""; e=""; prev=""; for a in "$@"; do case "$prev" in --model) m="$a" ;; --effort) e="$a" ;; esac; prev="$a"; done
+echo "claude $step $m $e" >>"$VD"
+case " ${VD_FAIL:-} " in *" $step "*) [ -e "$VD.$step" ] || { touch "$VD.$step"; echo "STEP_INCOMPLETE $step"; exit 0; } ;; esac
+case " ${VD_LIMIT:-} " in *" $step "*) [ -e "$VD.l$step" ] || { touch "$VD.l$step"; echo "You've hit your usage limit"; exit 1; } ;; esac
+[ "$step" = S003 ] && sed -i.bak 's/^caps    = browser$/caps    = browser images/' "$LOOP_KIT_HOME/agents.conf"
+sed -i.bak "s/^- \[ \] \*\*$step\*\*/- [x] **$step**/" loop/TASKS.md && rm -f loop/TASKS.md.bak
+git add loop/TASKS.md && git commit -qm "feat: $step [$step]" -- loop/TASKS.md
+echo "STEP_DONE $step"
+EOF
+chmod +x "$T/bin/vd-stub" "$T/bin/vd-claude"
+printf 't2 = claude:sonnet-medium stub:m1\nt4 = claude:opus-medium stub:m2\n' >loop/tiers.conf
+git add loop/tiers.conf && git commit -qm tiers -- loop/tiers.conf
+printf '# Loop tasks — vdp\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {tier:t2 vendors:stub est:1m tok:1k} Local. Verify: `true` exits 0.\n- [ ] **S002** {tier:t2 vendors:stub caps:images est:1m tok:1k after:S001} Images. Verify: `true` exits 0.\n- [ ] **S003** {rung:sonnet-medium est:1m tok:1k after:S001} Claude. Verify: `true` exits 0.\n- [ ] **S004** {tier:t4 est:1m tok:1k after:S003} Fails once. Verify: `true` exits 0.\n- [ ] **S005** {tier:t4 est:1m tok:1k after:S004} Limit. Verify: `true` exits 0.\n' >"$T/vdp.md"
+# plan_lint E13 refuses caps:images while no candidate declares it: declare it for the plan check only, the run sees `browser`
+sed -i.bak 's/^caps    = browser$/caps    = browser images/' "$LOOP_KIT_HOME/agents.conf"
+loop/new_program.sh vdp "$T/vdp.md" --no-start >/dev/null 2>&1
+sed -i.bak 's/^caps    = browser images$/caps    = browser/' "$LOOP_KIT_HOME/agents.conf"; rm -f "$LOOP_KIT_HOME/agents.conf.bak"
+n0="$(wc -l <loop/loop.log)"
+env LOOP_CLAUDE_BIN="$T/bin/vd-claude" LOOP_VENDOR_POLICY=switch-first VD_FAIL=S004 VD_LIMIT=S005 STALL_LIMIT=9 \
+  LIMIT_FALLBACK_WAIT=12s LOOP_BLOCK_AFTER=1h ENV_BACKOFF_MAX=1s loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/vd.log"
+VM="$(ls -d loop/archive/*-vdp 2>/dev/null | tail -n 1)/metrics.jsonl"
+f0=$fails; check "vendors: the program finishes (rc=$rc)" test "$rc" -eq 0
+[ "$fails" -gt "$f0" ] && show "$T/vd.log"
+f0=$fails; check "vendors: attempts land on stub:m1, Claude, stub:m1 after the probe, Claude then stub:m2 (switch-first), Claude then stub:m2 (limit chain)" \
+  bash -c "[ \"\$(tr '\n' ' ' <'$VD')\" = 'stub S001 m1 claude S003 sonnet medium stub S002 m1 claude S004 opus medium stub S004 m2 claude S005 opus medium stub S005 m2 ' ]"
+[ "$fails" -gt "$f0" ] && show "$VD" "$T/vd.log"
+f0=$fails; check "vendors: log lines (vendor switch with its reason, fits no candidate, step done · agent=stub · tier=t2)" \
+  bash -c "grep -q 'vendor switch: S001 sonnet-medium → stub:m1 (not allowed: vendors)\$' '$T/vd.log' && grep -q 'vendor: S002 fits no candidate (vendors:stub caps:images)\$' '$T/vd.log' && grep -q 'vendor switch: S004 opus-medium → stub:m2 (retry, switch-first)\$' '$T/vd.log' && grep -q 'vendor switch: S005 opus-medium → stub:m2 (usage limit)\$' '$T/vd.log' && grep -q 'step done: S001 .* · agent=stub · tier=t2\$' '$T/vd.log' && grep -q 'step done: S003 .*[0-9]\$' '$T/vd.log'"
+[ "$fails" -gt "$f0" ] && show "$T/vd.log"
+f0=$fails; check "vendors: S002 blocked as an owner action with the can-run probe and an owner-queue line" \
+  bash -c "grep -q 'S002 — BLOCKED' \"$(dirname "$VM")/PROGRESS.md\" && grep -q 'S002 fits no candidate (vendors:stub caps:images): add a candidate to loop/tiers.conf' loop/OWNER_QUEUE.md && grep -q 'tiers.py can-run S002' loop/OWNER_QUEUE.md"
+[ "$fails" -gt "$f0" ] && show loop/OWNER_QUEUE.md "$(dirname "$VM")/PROGRESS.md" "$T/vd.log"
+f0=$fails; check "vendors: metrics record agent, rung and tier per attempt; the rung-tagged step has no tier" \
+  python3 -c "
+import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get('kind','attempt')=='attempt']
+got=[(x['step'],x.get('agent','claude'),x['rung'],x.get('tier'),x['outcome']) for x in r]
+want=[('S001','stub','stub:m1','t2','done'),('S003','claude','sonnet-medium',None,'done'),('S002','stub','stub:m1','t2','done'),('S004','claude','opus-medium','t4','no_progress'),('S004','stub','stub:m2','t4','done'),('S005','claude','opus-medium','t4','limit'),('S005','stub','stub:m2','t4','done')]
+sys.exit(0 if got==want else print(got) or 1)" "$VM"
+[ "$fails" -gt "$f0" ] && show "$VM"
+f0=$fails; check "vendors: tree clean" test -z "$(git status --short)"
+# the golden run: no tiers.conf, default policy, a rung tag that fails once and a t4 tag: exactly the 4.7 rungs and lines
+git rm -q loop/tiers.conf && git commit -qm "no tiers" -- loop/tiers.conf
+: >"$VD"
+printf '# Loop tasks — vdg\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-xhigh est:1m tok:1k} Fails once. Verify: `true` exits 0.\n- [ ] **S002** {tier:t4 est:1m tok:1k} Tier. Verify: `true` exits 0.\n' >"$T/vdg.md"
+loop/new_program.sh vdg "$T/vdg.md" --no-start >/dev/null 2>&1
+n0="$(wc -l <loop/loop.log)"
+env LOOP_CLAUDE_BIN="$T/bin/vd-claude" VD_FAIL=S001 STALL_LIMIT=9 VD="$T/vd.g" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/vdg.log"
+VG="$(ls -d loop/archive/*-vdg 2>/dev/null | tail -n 1)/metrics.jsonl"
+check "vendors golden: the default map and policy escalate as 4.7 (sonnet-xhigh → opus-medium), the t4 step runs opus-medium, no vendor line (rc=$rc)" \
+  bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\n' ' ' <'$T/vd.g')\" = 'claude S001 sonnet xhigh claude S001 opus medium claude S002 opus medium ' ] && grep -q 'step S001 not finished on sonnet-xhigh; next attempt escalates to opus-medium\.' '$T/vdg.log' && ! grep -q 'vendor' '$T/vdg.log' && grep -q 'step done: S001 .*[0-9]\$' '$T/vdg.log' && grep -q 'step done: S002 .* · tier=t4\$' '$T/vdg.log'"
+[ "$fails" -gt "$f0" ] && show "$T/vd.g" "$T/vdg.log"
+f0=$fails; check "vendors golden: rung-tagged attempts carry no tier field; the t4 step's line has tier t4" \
+  python3 -c "
+import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get('kind','attempt')=='attempt']
+got=[(x['step'],x['rung'],x.get('tier')) for x in r]
+sys.exit(0 if got==[('S001','sonnet-xhigh',None),('S001','opus-medium',None),('S002','opus-medium','t4')] else print(got) or 1)" "$VG"
+[ "$fails" -gt "$f0" ] && show "$VG"
+# the rung trial across vendors (4.8 S016a, § 21.5): LOOP_RUNG_TRIAL=all with LOOP_RUNG_TRIAL_VENDORS=1 runs the shifted
+# arm on the tier's stub candidate (trial: "vendor"); S002 fails there and retries on the tier's first candidate (no
+# escalation); the pinned review step stays on Claude. Then LOOP_RUNG_TRIAL_VENDORS=0: the 4.7 shift one rung down.
+printf 't4 = claude:opus-medium stub:m2\n' >loop/tiers.conf
+git add loop/tiers.conf && git commit -qm tiers -- loop/tiers.conf
+: >"$T/vd.t"
+printf '# Loop tasks — vdt\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {tier:t4 est:1m tok:1k} Vendor trial. Verify: `true` exits 0.\n- [ ] **S002** {tier:t4 est:1m tok:1k} Fails on stub. Verify: `true` exits 0.\n- [ ] **S003** {tier:t4 est:1m tok:1k} Review. Verify: `true` exits 0.\n' >"$T/vdt.md"
+loop/new_program.sh vdt "$T/vdt.md" --no-start >/dev/null 2>&1
+n0="$(wc -l <loop/loop.log)"
+env LOOP_CLAUDE_BIN="$T/bin/vd-claude" LOOP_RUNG_TRIAL=all LOOP_RUNG_TRIAL_VENDORS=1 VD_SFAIL=S002 STALL_LIMIT=9 VD="$T/vd.t" \
+  loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/vdt.log"
+VT="$(ls -d loop/archive/*-vdt 2>/dev/null | tail -n 1)/metrics.jsonl"
+f0=$fails; check "vendors trial: shifted steps run on stub:m2, the failed trial retries on opus-medium, the pinned step on Claude (rc=$rc)" \
+  bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\n' ' ' <'$T/vd.t')\" = 'stub S001 m2 stub S002 m2 claude S002 opus medium claude S003 opus medium ' ] && grep -q 'trial: S001 vendor opus-medium -> stub:m2\$' '$T/vdt.log' && grep -q 'vendor switch: S002 stub:m2 → opus-medium (rung trial failed)\$' '$T/vdt.log' && grep -qx 'vdt S001 shifted opus-medium stub:m2 t4' loop/.state/trial && grep -qx 'vdt S003 pinned opus-medium' loop/.state/trial"
+[ "$fails" -gt "$f0" ] && show "$T/vd.t" "$T/vdt.log" loop/.state/trial
+f0=$fails; check "vendors trial: metrics carry trial vendor on the trial attempts only, trial_arm and tier" \
+  python3 -c "
+import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get('kind','attempt')=='attempt']
+got=[(x['step'],x['rung'],x.get('trial'),x.get('trial_arm'),x.get('tier')) for x in r]
+want=[('S001','stub:m2','vendor','shifted','t4'),('S002','stub:m2','vendor','shifted','t4'),('S002','opus-medium',None,'shifted','t4'),('S003','opus-medium',None,'pinned','t4')]
+sys.exit(0 if got==want else print(got) or 1)" "$VT"
+[ "$fails" -gt "$f0" ] && show "$VT"
+: >"$T/vd.t0"
+printf '# Loop tasks — vdt0\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {tier:t4 est:1m tok:1k} Shift. Verify: `true` exits 0.\n' >"$T/vdt0.md"
+loop/new_program.sh vdt0 "$T/vdt0.md" --no-start >/dev/null 2>&1
+n0="$(wc -l <loop/loop.log)"
+env LOOP_CLAUDE_BIN="$T/bin/vd-claude" LOOP_RUNG_TRIAL=all LOOP_RUNG_TRIAL_VENDORS=0 STALL_LIMIT=9 VD="$T/vd.t0" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/vdt0.log"
+f0=$fails; check "vendors trial off: LOOP_RUNG_TRIAL_VENDORS=0 keeps the 4.7 shift one rung down on Claude (rc=$rc)" \
+  bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\n' ' ' <'$T/vd.t0')\" = 'claude S001 sonnet xhigh ' ] && grep -q 'trial: S001 shifted opus-medium -> sonnet-xhigh\$' '$T/vdt0.log' && ! grep -q 'vendor' '$T/vdt0.log' && grep -qx 'vdt0 S001 shifted opus-medium' loop/.state/trial"
+[ "$fails" -gt "$f0" ] && show "$T/vd.t0" "$T/vdt0.log"
+# 4.8 S016b: the usage-limit chain keeps § 6.5 guard 3: S001 (prose-only Verify:) meets Claude's limit and waits for
+# Claude (no switch to stub:m2); S002 runs on a Qwen Code agent `qw` whose effort a system settings file refuses:
+# the adapter's note is logged as `effort: S002 …`.
+cat >"$T/bin/vd-qwen" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = --version ] && { echo "0.29.6"; exit 0; }
+step="${LOOP_STEP_ID:-$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')}"
+echo "qwen $step" >>"$VD"
+sed -i.bak "s/^- \[ \] \*\*$step\*\*/- [x] **$step**/" loop/TASKS.md && rm -f loop/TASKS.md.bak
+git add loop/TASKS.md && git commit -qm "feat: $step [$step]" -- loop/TASKS.md
+echo '{"type":"system","subtype":"init","session_id":"q-1","model":"m3"}'
+echo "{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"q-1\",\"is_error\":false,\"num_turns\":1,\"result\":\"STEP_DONE $step\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}"
+EOF
+chmod +x "$T/bin/vd-qwen"
+printf '\n[qw]\ntype    = qwen\ncommand = %s\n' "$T/bin/vd-qwen" >>"$LOOP_KIT_HOME/agents.conf"
+printf 't4 = claude:opus-medium stub:m2 qw:m3-high\n' >loop/tiers.conf
+git add loop/tiers.conf && git commit -qm tiers -- loop/tiers.conf
+: >"$T/vd.x"
+printf '# Loop tasks — vdx\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {tier:t4 est:1m tok:1k} Prose. Verify: the page reads well.\n- [ ] **S002** {tier:t4 vendors:qw est:1m tok:1k after:S001} Qwen. Verify: `true` exits 0.\n' >"$T/vdx.md"
+loop/new_program.sh vdx "$T/vdx.md" --no-start >/dev/null 2>&1
+n0="$(wc -l <loop/loop.log)"
+env LOOP_CLAUDE_BIN="$T/bin/vd-claude" VD_LIMIT=S001 LIMIT_FALLBACK_WAIT=5s STALL_LIMIT=9 VD="$T/vd.x" \
+  QWEN_CODE_SYSTEM_SETTINGS_PATH="$T/qw-system.json" loop/run_loop.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loop/loop.log >"$T/vdx.log"
+f0=$fails; check "vendors guard 3: a prose-only Verify: waits for Claude in the usage limit, no chain attempt (rc=$rc)" \
+  bash -c "[ $rc -eq 0 ] && [ \"\$(tr '\n' ' ' <'$T/vd.x')\" = 'claude S001 opus medium claude S001 opus medium qwen S002 ' ] && grep -q 'vendor: S001 waits for Claude in the usage limit (its Verify: clause has no command check)\$' '$T/vdx.log' && ! grep -q 'vendor switch: S001' '$T/vdx.log'"
+[ "$fails" -gt "$f0" ] && show "$T/vd.x" "$T/vdx.log"
+f0=$fails; check "vendors effort: the adapter's note is logged as an effort: line for the step" \
+  grep -q 'effort: S002 qw:m3 not applied (a system settings file exists)$' "$T/vdx.log"
+[ "$fails" -gt "$f0" ] && show "$T/vdx.log"
+f0=$fails; check "vendors switch-first: the not-finished line points at the vendor switch, never at a rung the retry does not use" \
+  bash -c "grep -q 'step S004 not finished on opus-medium; next attempt: see vendor switch\.\$' '$T/vd.log' && ! grep -q 'S004 not finished.*escalates to' '$T/vd.log'"
+[ "$fails" -gt "$f0" ] && show "$T/vd.log"
+unset LOOP_KIT_HOME
+}
+
+# ==== section providers: provider-neutral data end to end: fake Claude, Codex, Gemini and Qwen CLIs, costs, people, no key value anywhere (4.8 providers)
+sec_providers() {
+c_repo
+section_env 6
+# 4.8 S007 (FEATURES § 20.1–20.5): one scratch program of four steps, each on another agent: Claude (json-claude,
+# reported cost), Codex (fake codex, account cx-team whose key_env is copied into CODEX_API_KEY), Gemini (fake
+# gemini on an unpriced model, account gm-home whose folder goes into GEMINI_CLI_HOME) and Qwen Code (a type qwen
+# section for DeepSeek, its own key_env). Every metrics line has provider, model, model_id, effort, agent, account
+# and actor = the program's Queued-by:; costs come out per provider ("n/a" = null for the unpriced model);
+# status.py --json, people.py and /api/snapshot carry them; no sentinel key value is in any file, log or page.
+export LOOP_KIT_HOME="$T/kh"; mkdir -p "$LOOP_KIT_HOME" "$T/gemhome"
+PV_KEY_CX=sk-SENTINEL-pv-codex-5d1a PV_KEY_QW=sk-SENTINEL-pv-qwen-3f7b  # gitleaks:allow (synthetic sentinel)
+# one stand-in for the three other CLIs: ticks the first step, commits, logs what it got, prints the agent's stream
+cat >"$T/bin/pv-agent" <<'EOF'
+#!/usr/bin/env bash
+kind="$1"; shift
+[ "${1:-}" = --version ] && { echo "$kind 9.9.9"; exit 0; }
+id="$(grep -m1 '^- \[ \]' loop/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')"
+p=noprompt; grep -q 'STEP_DONE' - && p=prompt
+case "$kind" in
+  codex) k=$([ -n "${CODEX_API_KEY:-}" ] && [ "$CODEX_API_KEY" = "${PV_CX:-}" ] && echo copied || echo none) ;;
+  gemini) k="home=${GEMINI_CLI_HOME:-none}" ;;
+  qwen) k=$([ -n "${OPENAI_API_KEY:-}" ] && [ "$OPENAI_API_KEY" = "${PV_QW:-}" ] && echo copied || echo none) ;;
+esac
+echo "$kind $id $p $k" >>"$FAKE_ARGS"
+awk 'BEGIN{d=0} !d && /^- \[ \]/ {sub(/^- \[ \]/,"- [x]"); d=1} {print}' loop/TASKS.md >loop/TASKS.md.t && mv loop/TASKS.md.t loop/TASKS.md
+git add loop/TASKS.md && git commit -qm "step $id [$id]" -- loop/TASKS.md
+case "$kind" in
+  codex)
+    echo '{"type":"thread.started","thread_id":"th-1"}'
+    echo '{"type":"turn.started"}'
+    echo "{\"type\":\"item.completed\",\"item\":{\"id\":\"i1\",\"type\":\"agent_message\",\"text\":\"STEP_DONE $id\"}}"
+    echo '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":100,"reasoning_output_tokens":10}}' ;;
+  gemini)
+    echo '{"type":"init","session_id":"g-1","model":"gemini-9-exp"}'
+    echo "{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"STEP_DONE $id\",\"delta\":true}"
+    echo '{"type":"result","status":"success","stats":{"total_tokens":900,"input_tokens":800,"output_tokens":100,"cached":0,"input":800,"duration_ms":10,"tool_calls":0,"models":{"gemini-9-exp":{"total_tokens":900,"input_tokens":800,"output_tokens":100,"cached":0,"input":800}}}}' ;;
+  qwen)
+    echo '{"type":"system","subtype":"init","session_id":"q-1","model":"deepseek-chat","qwen_code_version":"0.29.6"}'
+    echo "{\"type\":\"assistant\",\"session_id\":\"q-1\",\"message\":{\"model\":\"deepseek-chat\",\"content\":[{\"type\":\"text\",\"text\":\"STEP_DONE $id\"}]}}"
+    echo "{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"q-1\",\"is_error\":false,\"num_turns\":2,\"result\":\"STEP_DONE $id\",\"usage\":{\"input_tokens\":1200,\"output_tokens\":300,\"cache_read_input_tokens\":200,\"total_tokens\":1500}}" ;;
+esac
+EOF
+chmod +x "$T/bin/pv-agent"
+printf '[codex]\ntype    = codex\ncommand = %s codex\n\n[gemini]\ntype    = gemini\ncommand = %s gemini\n\n[dsq]\ntype     = qwen\nprovider = deepseek\ncommand  = %s qwen\nbase_url = https://api.deepseek.com\nkey_env  = PV_QW\n' \
+  "$T/bin/pv-agent" "$T/bin/pv-agent" "$T/bin/pv-agent" >"$LOOP_KIT_HOME/agents.conf"
+printf '[cx-team]\nagent   = codex\nkey_env = PV_CX\n\n[gm-home]\nagent      = gemini\nconfig_dir = %s\n' "$T/gemhome" >"$LOOP_KIT_HOME/accounts.conf"
+chmod 600 "$LOOP_KIT_HOME/agents.conf" "$LOOP_KIT_HOME/accounts.conf"
+printf 'LOOP_LADDER="sonnet-medium codex:gpt-5-codex-medium gemini:gemini-9-exp dsq:deepseek-chat opus-high"\nLOOP_DEFAULT_RUNG="sonnet-medium"\n' >>loop/models.conf
+git commit -qm ladder -- loop/models.conf
+printf '# Loop tasks — pvmix\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:sonnet-medium est:1m tok:1k} On Claude. Verify: `true` exits 0.\n- [ ] **S002** {rung:codex:gpt-5-codex-medium est:1m tok:1k} On Codex. Verify: `true` exits 0.\n- [ ] **S003** {rung:gemini:gemini-9-exp est:1m tok:1k} On Gemini. Verify: `true` exits 0.\n- [ ] **S004** {rung:dsq:deepseek-chat est:1m tok:1k} On Qwen Code. Verify: `true` exits 0.\n' >"$T/pvmix.md"
+LOOP_CONTROLS_ACTOR=pv-owner loop/new_program.sh pvmix "$T/pvmix.md" --no-start >/dev/null 2>&1
+: >"$FAKE_ARGS"
+env LOOP_ACCOUNTS="codex=cx-team gemini=gm-home" PV_CX="$PV_KEY_CX" PV_QW="$PV_KEY_QW" LOOP_CLAUDE_BIN="$T/bin/json-claude" \
+  STALL_LIMIT=9 loop/run_loop.sh >"$T/pv.out" 2>&1; rc=$?
+PVM="$(ls -d loop/archive/*-pvmix 2>/dev/null | tail -n 1)/metrics.jsonl"
+pvmet() { python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; a=[x for x in r if not x.get('kind')]; sys.exit(0 if ($1) else 1)" "$PVM"; }
+f0=$fails; check "providers: the four-agent program finishes, each step on its own agent (rc=$rc)" \
+  bash -c "[ $rc -eq 0 ] && grep -q '^Queued-by: pv-owner\$' loop/archive/*-pvmix/TASKS.md && [ \"\$(cut -d' ' -f1-4 '$FAKE_ARGS' | grep -v '^ARGS' | tr '\n' '|')\" = 'codex S002 prompt copied|gemini S003 prompt home=$T/gemhome|qwen S004 prompt copied|' ]"; [ "$fails" = "$f0" ] || show "$FAKE_ARGS" loop/loop.log
+f0=$fails; check "providers: every metrics line has agent, provider, model, model_id, effort, account and actor (Queued-by)" \
+  pvmet "len(a)==4 and all(all(k in x for k in ('agent','provider','model','model_id','effort','account','actor')) and x['actor']=='pv-owner' for x in r) and [(x['step'],x['agent'],x['provider'],x['model'],x['effort'],x['account']) for x in a]==[('S001','claude','claude','sonnet','medium','default'),('S002','codex','openai','gpt-5-codex','medium','cx-team'),('S003','gemini','google','gemini-9-exp',None,'gm-home'),('S004','dsq','deepseek','deepseek-chat',None,'default')] and a[2]['model_id']=='gemini-9-exp'"; [ "$fails" = "$f0" ] || show "$PVM"
+# costs per provider through the one cost definition (engine/prices.cost_of): Claude reported, Codex and DeepSeek
+# priced from the built-in table with its date, the unpriced Gemini model null ("n/a")
+python3 -B - "$PVM" "$KIT" >"$T/pv.cost" 2>&1 <<'EOF'
+import json, sys
+sys.path.insert(0, sys.argv[2] + "/engine")
+import prices
+for l in open(sys.argv[1]):
+    r = json.loads(l)
+    if not r.get("kind"):
+        c = prices.cost_of(r)
+        print(r["step"], r["provider"], c["source"], "none" if c["usd"] is None else ("%.6f" % c["usd"]), c["price_date"] or "-", r.get("price_date") or "-")
+print("sum", prices.sum_costs([json.loads(l) for l in open(sys.argv[1]) if not json.loads(l).get("kind")])["text"])
+EOF
+f0=$fails; check "providers: cost per provider (Claude reported, Codex and DeepSeek priced with a price date, Gemini n/a, sum partial *)" \
+  bash -c "grep -q '^S001 claude reported 0.500000 ' '$T/pv.cost' && grep -Eq '^S002 openai priced 0\\.00[0-9]+ [0-9]{4}-[0-9]{2}-[0-9]{2} ' '$T/pv.cost' && grep -q '^S003 google none none - -\$' '$T/pv.cost' && grep -Eq '^S004 deepseek priced 0\\.000[0-9]+ [0-9]{4}-' '$T/pv.cost' && grep -Eq '^sum \\\$0\\.50[0-9]*\\*\$' '$T/pv.cost'"; [ "$fails" = "$f0" ] || show "$T/pv.cost"
+# launch-env hands the runners variable NAMES only (env_from), never a value
+env PV_CX="$PV_KEY_CX" python3 -B loop/engine/accounts.py launch-env --agent codex --choice "codex=cx-team" >"$T/pv.le" 2>&1; lrc=$?
+f0=$fails; check "providers: accounts launch-env gives env_from CODEX_API_KEY PV_CX (a name), never the value (rc=$lrc)" \
+  bash -c "[ $lrc -eq 0 ] && grep -qx 'account=cx-team' '$T/pv.le' && grep -qx 'env_from CODEX_API_KEY PV_CX' '$T/pv.le' && ! grep -q SENTINEL '$T/pv.le'"; [ "$fails" = "$f0" ] || show "$T/pv.le"
+python3 -B loop/status.py --json >"$T/pv.st.json" 2>"$T/pv.st.err"
+f0=$fails; check "providers: status.py --json carries each rung's agent and cost (Gemini null = n/a; the total counts the priced ones)" \
+  python3 -c "import json,sys; d=json.load(open(sys.argv[1])); g=d['rungs']; sys.exit(0 if g['sonnet-medium']['agent']=='claude' and abs(g['sonnet-medium']['cost']-0.5)<1e-9 and g['codex:gpt-5-codex-medium']['agent']=='codex' and g['codex:gpt-5-codex-medium']['cost']>0 and g['gemini:gemini-9-exp']['cost'] is None and g['dsq:deepseek-chat']['agent']=='dsq' and g['dsq:deepseek-chat']['cost']>0 and d['cost_all']>0.5 else 1)" "$T/pv.st.json"; [ "$fails" = "$f0" ] || show "$T/pv.st.json" "$T/pv.st.err"
+# 4.8 S014 (FEATURES § 19.4): status.py --json rows per provider, account and person; rungs carry provider, model, effort
+f0=$fails; check "providers: status.py --json has Done by provider / account / person rows (claude reported, openai and deepseek priced, google n/a; cx-team, gm-home; pv-owner 4)" \
+  python3 -c "import json,sys; d=json.load(open(sys.argv[1])); pv={r['provider']: r['cost_usd'] for r in d['providers']}; ac={r['label'] for r in d['accounts']}; pp={r['actor']: r['attempts'] for r in d['people']}; g=d['rungs']['codex:gpt-5-codex-medium']; sys.exit(0 if abs(pv['claude']-0.5)<1e-9 and pv['openai']>0 and pv['deepseek']>0 and pv['google'] is None and {'default','cx-team','gm-home'}<=ac and pp.get('pv-owner')==4 and (g['provider'],g['model'],g['effort'])==('openai','gpt-5-codex','medium') else 1)" "$T/pv.st.json"; [ "$fails" = "$f0" ] || python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({k: d.get(k) for k in ('providers','accounts','people')})[:1500])" "$T/pv.st.json"
+python3 -B loop/engine/people.py --loop loop --json >"$T/pv.people.json" 2>&1
+f0=$fails; check "providers: people.py lists pv-owner with the program's four attempts" \
+  python3 -c "import json,sys; d=json.load(open(sys.argv[1])); rows=d if isinstance(d,list) else (d.get('people') or d.get('rows') or []); p=[x for x in rows if x.get('actor')=='pv-owner']; sys.exit(0 if len(p)==1 and p[0].get('attempts')==4 else 1)" "$T/pv.people.json"; [ "$fails" = "$f0" ] || show "$T/pv.people.json"
+# the web: /api/snapshot of a test server on a free port (never 8765) carries the agents and costs; no page has a key
+python3 -B - "$KIT" "$T/pvweb" "$T/pv.snap.json" >"$T/pv.web" 2>&1 <<'EOF'
+import json, os, subprocess, sys, time, urllib.request
+kit, state, out = sys.argv[1:4]
+os.makedirs(state, exist_ok=True)
+log = open(os.path.join(state, "web.out"), "w")
+srv = subprocess.Popen([sys.executable, "-B", os.path.join(kit, "web", "loop_web.py"), "--port", "0", "--root", os.getcwd(),
+                        "--pid-file", os.path.join(state, "pid")], stdout=log, stderr=subprocess.STDOUT,
+                       env=dict(os.environ, LOOP_WEB_STATE=state))
+try:
+    end, port = time.time() + 30, 0
+    while not port and time.time() < end and srv.poll() is None:
+        try:
+            port = int(open(os.path.join(state, "pid")).read().split()[1])
+        except (OSError, IndexError, ValueError):
+            time.sleep(0.1)
+    tok = open(os.path.join(state, "token")).read().strip()   # the test server's token: read at run time, never printed
+    get = lambda path: urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%d%s" % (port, path),
+                                              headers={"X-Loop-Token": tok}), timeout=20).read().decode("utf-8")
+    root = os.path.realpath(os.getcwd())
+    pid = [x["id"] for x in json.loads(get("/api/platforms")) if os.path.realpath(x["root"]) == root][0]
+    pages = {p: get(p) for p in ("/", "/sessions", "/api/platforms", "/api/snapshot?p=" + pid, "/api/log?p=" + pid,
+                                 "/api/tree?p=" + pid, "/api/accounts", "/api/sessions")}
+    open(out, "w").write(pages["/api/snapshot?p=" + pid])
+    print("pages", len(pages), "sentinel", sum(1 for v in pages.values() if "SENTINEL" in v))
+except Exception as e:  # noqa: BLE001 — the check reports it
+    print("error", e)
+finally:
+    srv.terminate()
+    try:
+        srv.wait(10)
+    except subprocess.TimeoutExpired:
+        srv.kill()
+EOF
+f0=$fails; check "providers: /api/snapshot's token panel costs every provider through the one cost definition (= status.py cost_all) and names the Gemini and DeepSeek models; no page or API answer has a key value" \
+  bash -c "grep -qx 'pages 8 sentinel 0' '$T/pv.web' && python3 -c \"import json,sys; d=json.load(open(sys.argv[1]))['tokens']; st=json.load(open(sys.argv[2])); m=dict(d['models']); sys.exit(0 if abs(d['cost']-st['cost_all'])<1e-9 and 0.5<d['cost']<0.51 and d['sessions']==4 and m.get('gemini-9-exp')==900 and m.get('deepseek-chat')==1500 else 1)\" '$T/pv.snap.json' '$T/pv.st.json'"; [ "$fails" = "$f0" ] || { show "$T/pv.web"; python3 -c "import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get('tokens'))[:1500])" "$T/pv.snap.json"; }
+# 4.8 S013 (FEATURES § 19.3): the snapshot's providers, models, accounts and people rows (one aggregate with /api/overview)
+f0=$fails; check "providers: /api/snapshot carries the project's providers, models, accounts and people rows (one attempt per provider, four for pv-owner)" \
+  python3 -c "import json,sys; d=json.load(open(sys.argv[1])); pv={r['provider']: r['attempts'] for r in d['providers']}; pp={r['actor']: r['attempts'] for r in d['people']}; ac={r['label'] for r in d['accounts']}; sys.exit(0 if pv=={'claude':1,'openai':1,'google':1,'deepseek':1} and len(d['models'])==4 and pp.get('pv-owner')==4 and {'cx-team','gm-home'}<=ac else 1)" "$T/pv.snap.json"; [ "$fails" = "$f0" ] || python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({k: d.get(k) for k in ('providers','accounts','people')})[:1500])" "$T/pv.snap.json"
+f0=$fails; check "providers: no key value in any file under the scratch platform, the kit home, the web state or the run's output" \
+  bash -c "! grep -rqs SENTINEL . '$LOOP_KIT_HOME' '$T/pvweb' '$T/pv.out' '$FAKE_ARGS' && [ -z \"\$(git status --short)\" ]"; [ "$fails" = "$f0" ] || { grep -rls SENTINEL . "$LOOP_KIT_HOME" "$T/pvweb" "$T/pv.out" | head; git status --short; }
 unset LOOP_KIT_HOME
 }
 

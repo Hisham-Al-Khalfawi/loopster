@@ -422,6 +422,8 @@ positional arguments:
                         (JSON; no id = new) | delete ID
     override            rung or tests override for a pending step, phase or program:
                         set|list|clear
+    tiers               the tier map loop/tiers.conf: show | set <tier> <candidate>… | reset
+                        [<tier>] (validated, audited, next attempt)
     apply               apply pending requests (needs the loop lock; busy = left for the runner)
     window-next         0 when now is inside a run window (or none is set), else the epoch of the
                         next window start (effective LOOP_RUN_WINDOWS / LOOP_RUN_TZ)
@@ -954,37 +956,39 @@ usage: loop-kit <subcommand> [args…]
 Platform subcommands work on the git repository you are in, or the one given with --repo <path>.
 
 Subcommands:
-  doctor [--json] [--needs <a,b>]                               check this machine for what the loop needs (or only those step prerequisites)
-  init [<repo>] [--yes …]                                       set up a repository for the loop (wizard)
-  new [--template <t>] [--set K=V …] [--out <f>] [--queue]      write a steps file from a template
-  templates [show <t>]                                          list the templates, or print one
-  demo [--port 8799] [build]                                    try the dashboards on fictional demo platforms
-  web [start|stop|status|token] [--read-only]                   the web dashboard (foreground without an action)
-  hub key [--control]|test|start [<hosts.conf>]                 other machines' loops over SSH (read-only; control only where both sides allow it)
-  accounts list|add|remove|test [<label>]                       Claude accounts (CLAUDE_CONFIG_DIR) and plan usage
-  sessions [hooks install|remove] [--account <a>] [--json]      Claude Code sessions of every account (view); hooks: live events
-  cloud new|add|list|send|remove                                Claude Code cloud sessions on claude.ai/code
-  chat send|targets|log [--project <path>]                      a message to a loop step, a background or cloud session of one project
-  token create|list|show|revoke|revoke-all|catalog              scoped tokens for loop web (admin): create, list, revoke; the permission catalogue
-  start [--repo <path>]                                         start the platform's runner
-  stop [--repo <path>]                                          stop the runner after the current step
-  status [--repo <path>] [--json]                               the detailed status table
-  steps [--repo <path>]                                         the short view: done, running and remaining steps
-  problems [--repo <path>] [--json]                             every problem of the loop (blocked, waits, stuck, deferred …) with the owner's commands
-  gate list|show <id>|answer <id> Q1=<n> … [--repo <path>]      stage gates: the questions a program asks at a stage, and your answers
-  deps [--repo <path>] [--step <id>] [--json]                   step dependencies with their states (--program, --depth: see deps --help)
-  brief skeleton|check|stale|topic|stamp|gain [--repo <path>]   program briefs: build, check, stale sources, what a step reads (see brief --help)
-  knowledge skeleton|check|stale|section|stamp [--repo <path>]  project knowledge files: build, check, stale entries, read a section (see knowledge --help)
-  pitfalls list|candidates|apply|drop|propose [--repo <path>]   learned pitfalls: mistakes the loop saw in 3 attempts and the fix that worked (see pitfalls --help)
-  dashboard [--repo <path>] [--once]                            the terminal dashboard
-  controls <args> [--repo <path>]                               show or change settings, send requests
-  schedule add|list|cancel|due [--project <path>]               pause, stop, resume or start the runner at a time or after a step
-  scheduler start|stop|status|boot on|off                       the machine scheduler: starts stopped runners for scheduled resume and start rules
-  notify setup|test|status [<channel>]                          notification channels
-  sandbox build|check [--repo <path>]                           the worker sandbox: container image and checks
-  update [--from <folder|tarball>]                              reinstall the kit from its source or a release
-  uninstall [--yes]                                             remove the kit from this machine (asks first)
-  version [--repo <path>]                                       the kit version and this platform's loop version
+  doctor [--json] [--needs <a,b>]                                    check this machine for what the loop needs (or only those step prerequisites)
+  init [<repo>] [--yes …]                                            set up a repository for the loop (wizard)
+  new [--template <t>] [--set K=V …] [--out <f>] [--queue]           write a steps file from a template
+  templates [show <t>]                                               list the templates, or print one
+  demo [--port 8799] [build]                                         try the dashboards on fictional demo platforms
+  web [start|stop|status|token] [--read-only]                        the web dashboard (foreground without an action)
+  hub key [--control]|test|start [<hosts.conf>]                      other machines' loops over SSH (read-only; control only where both sides allow it)
+  accounts list|add|remove|test [<label>]                            accounts of every agent and their plan usage
+  prices [--json]                                                    the price table per provider and model (built-in, prices.conf, LOOP_AGENT_PRICES)
+  sessions [hooks install|remove] [--account <a>] [--json]           Claude Code sessions of every account (view); hooks: live events
+  cloud new|add|list|send|remove                                     Claude Code cloud sessions on claude.ai/code
+  chat send|targets|log [--project <path>]                           a message to a loop step, a background or cloud session of one project
+  token create|list|show|revoke|revoke-all|catalog                   scoped tokens for loop web (admin): create, list, revoke; the permission catalogue
+  start [--repo <path>]                                              start the platform's runner
+  stop [--repo <path>]                                               stop the runner after the current step
+  status [--repo <path>] [--json]                                    the detailed status table
+  steps [--repo <path>]                                              the short view: done, running and remaining steps
+  problems [--repo <path>] [--json]                                  every problem of the loop (blocked, waits, stuck, deferred …) with the owner's commands
+  gate list|show <id>|answer <id> Q1=<n> … [--repo <path>]           stage gates: the questions a program asks at a stage, and your answers
+  deps [--repo <path>] [--step <id>] [--json]                        step dependencies with their states (--program, --depth: see deps --help)
+  brief skeleton|check|stale|topic|stamp|gain [--repo <path>]        program briefs: build, check, stale sources, what a step reads (see brief --help)
+  knowledge skeleton|check|stale|section|stamp [--repo <path>]       project knowledge files: build, check, stale entries, read a section (see knowledge --help)
+  pitfalls list|candidates|apply|drop|propose [--repo <path>]        learned pitfalls: mistakes the loop saw in 3 attempts and the fix that worked (see pitfalls --help)
+  dashboard [--repo <path>] [--once]                                 the terminal dashboard
+  controls <args> [--repo <path>]                                    show or change settings, send requests
+  tiers show|set <tier> <candidate>…|reset [<tier>] [--repo <path>]  the tier map: which agents and models run each tier (same as controls tiers)
+  schedule add|list|cancel|due [--project <path>]                    pause, stop, resume or start the runner at a time or after a step
+  scheduler start|stop|status|boot on|off                            the machine scheduler: starts stopped runners for scheduled resume and start rules
+  notify setup|test|status [<channel>]                               notification channels
+  sandbox build|check [--repo <path>]                                the worker sandbox: container image and checks
+  update [--from <folder|tarball>]                                   reinstall the kit from its source or a release
+  uninstall [--yes]                                                  remove the kit from this machine (asks first)
+  version [--repo <path>]                                            the kit version and this platform's loop version
 
 loop-kit <subcommand> --help shows the options of the script it runs.
 ```

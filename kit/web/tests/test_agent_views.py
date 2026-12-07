@@ -84,10 +84,10 @@ class AgentViewsTest(unittest.TestCase):
         self.assertEqual(d["rungs"]["opus-high"]["agent"], "claude")
         self.assertEqual(d["retries"], 0)                          # fallback_failed is not a retry
         text = S.render(d)
-        row = next(l for l in text.splitlines() if l.startswith("| stub: m1 |"))
-        self.assertEqual(row.split("|")[7].strip(), "—")          # Cost-eq. column
-        self.assertTrue(any(l.startswith("| codex: gpt-6.2-sol · high |") for l in text.splitlines()))
-        self.assertTrue(any(l.startswith("| opus · high |") for l in text.splitlines()))
+        row = next(l for l in text.splitlines() if l.startswith("| custom | stub: m1 |"))
+        self.assertEqual(row.split("|")[10].strip(), "—")         # Cost column (after Provider, Success %, Retry %)
+        self.assertTrue(any(l.startswith("| openai | codex: gpt-6.2-sol · high |") for l in text.splitlines()))
+        self.assertTrue(any(l.startswith("| claude | opus · high |") for l in text.splitlines()))
 
     def test_status_current_carries_agent(self):
         with open(os.path.join(self.loop, ".state", "current"), "w") as f:

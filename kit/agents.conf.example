@@ -41,3 +41,46 @@ version = opencode --version
 type    = codex
 oss     = ollama
 efforts = none
+
+# ---- Qwen Code and OpenAI-compatible providers (FEATURES § 20.5) -------------------------------------------------
+# The built-in agent `qwen` runs Qwen Code (npm @qwen-code/qwen-code, command `qwen`; checked against 0.29.6) with
+# its own sign-in or settings: rung qwen:qwen3-coder-plus, no section needed. A section of `type = qwen` with
+# `base_url` runs Qwen Code in its OpenAI-compatible mode, so any OpenAI-compatible provider can do the file reads,
+# edits and commands of a step:
+#   provider = the provider id for statistics and prices (claude, openai, google, qwen, deepseek, openrouter, local)
+#   base_url = the endpoint: https:// for any host, http:// only for localhost, 127.0.0.1 or ::1
+#   key_env  = the NAME of the environment variable that holds your key, never the key itself. The runner copies
+#              its value into OPENAI_API_KEY for the worker only; set it where the runner starts (shell profile,
+#              service environment). Leave it out for a local server: a placeholder key is used.
+#   command  = optional: the qwen binary and fixed leading arguments
+# Copy only the sections you use. A rung names the section: deepseek:deepseek-chat. Chat apps (ChatGPT, the Gemini
+# app, DeepSeek chat, Qwen chat) cannot run steps; their providers are reached through a CLI or an API like these.
+
+# DeepSeek (api-docs.deepseek.com): models deepseek-chat, deepseek-reasoner. Rung: deepseek:deepseek-chat
+[deepseek]
+type     = qwen
+provider = deepseek
+base_url = https://api.deepseek.com
+key_env  = DEEPSEEK_API_KEY
+
+# Qwen on Alibaba Cloud Model Studio (DashScope), international endpoint; mainland China uses
+# https://dashscope.aliyuncs.com/compatible-mode/v1. Rung: dashscope:qwen3-coder-plus
+[dashscope]
+type     = qwen
+provider = qwen
+base_url = https://dashscope-intl.aliyuncs.com/compatible-mode/v1
+key_env  = DASHSCOPE_API_KEY
+
+# OpenRouter: many providers' models behind one key. Rung: openrouter:qwen/qwen3-coder
+[openrouter]
+type     = qwen
+provider = openrouter
+base_url = https://openrouter.ai/api/v1
+key_env  = OPENROUTER_API_KEY
+
+# A local OpenAI-compatible server: Ollama (below; `ollama pull qwen3-coder:30b` first) or LM Studio
+# (http://localhost:1234/v1). Rung: localai:qwen3-coder:30b
+[localai]
+type     = qwen
+provider = local
+base_url = http://localhost:11434/v1

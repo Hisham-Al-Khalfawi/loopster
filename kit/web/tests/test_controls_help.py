@@ -120,7 +120,7 @@ class PageRecords(unittest.TestCase):
         sys.path.insert(0, os.path.join(KIT, "web"))
         import loop_web
         self.assertEqual(loop_web.STATIC["/tips.js"][0], "tips.js")
-        for page in ("index.html", "hub.html", "sessions.html"):
+        for page in ("index.html", "overview.html", "sessions.html"):
             with open(os.path.join(KIT, "web", page), encoding="utf-8") as f:
                 html = f.read()
             self.assertLess(html.index('src="/tips.js"'), html.index('src="/view.js"'), page)

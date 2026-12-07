@@ -153,7 +153,7 @@ test("the left panel lists Warnings between Logs and Problems; its badge can car
 });
 
 test("pages load warnlist.js and the server serves it; no inline script", () => {
-  for (const page of ["index.html", "hub.html"]) {
+  for (const page of ["index.html", "overview.html"]) {
     const html = readFileSync(new URL("../" + page, import.meta.url), "utf8");
     assert.match(html, /<script src="\/warnlist\.js" defer><\/script>/, page);
   }

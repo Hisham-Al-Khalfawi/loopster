@@ -250,6 +250,16 @@ class Platforms(Base):
         self.assertIn("config proj", by)
         self.assertEqual(doctor.exit_code(self.results), 1)
 
+    def test_tier_map_agents_get_rows(self):
+        """S023 (FEATURES § 21.6): each agent a platform's tiers.conf names gets an `agent <name>` row (the planner
+        reads the installed agents from `loop-kit doctor --json`); claude keeps its own checks."""
+        root = self.make_platform("4.8.0")
+        (root / "loop" / "tiers.conf").write_text("t4 = claude:opus-medium codex:gpt-6.2-sol-medium\n")
+        by = self.doctor(platforms=[str(root)])
+        self.assertEqual(self.status(by, "agent codex"), "warn")
+        self.assertNotIn("agent claude", by)
+        self.assertTrue(any("cli.py" in " ".join(c) and "codex" in c for c in self.machine.calls))
+
     def test_no_platform_is_ok(self):
         by = self.doctor()
         self.assertEqual(self.status(by, "platforms"), "ok")
@@ -341,6 +351,21 @@ class T3Files(Base):
         (self.home / "no-such-dir").mkdir()
         by = self.t3(self.doctor())
         self.assertEqual(by["t3 accounts.conf"]["status"], "ok")
+
+    def test_each_account_checked_names_only(self):
+        # FEATURES § 20.3 Views: doctor checks each account (folder, variable set) and prints names only
+        acc = self.kit_home / "accounts.conf"
+        acc.write_text("[ds2]\nagent = codex\nkey_env = DS_KEY_TWO\n")
+        if os.name != "nt":
+            acc.chmod(0o600)
+        by = self.t3(self.doctor())
+        row = by["t3 account ds2"]
+        self.assertEqual(row["status"], "warn")
+        self.assertIn("DS_KEY_TWO", row["detail"])
+        sentinel = "sk-SENTINEL-doctor-0123456789"
+        by = self.t3(self.doctor(environ={"DS_KEY_TWO": sentinel}))
+        self.assertEqual(by["t3 account ds2"]["status"], "ok")
+        self.assertNotIn(sentinel, json.dumps(by))
 
     def test_stale_scheduler_pid_warns(self):
         d = self.kit_home / "scheduler"

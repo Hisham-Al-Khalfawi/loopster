@@ -71,7 +71,7 @@ SECURITY_NOTE = ("Whoever holds this hub's write token can run code on every hos
                  "schedules only the work already planned. Set `full` only for machines whose owner trusts every "
                  "holder of the hub token; the remote's own cap (remote_control) is its owner's veto.")
 TOP_KEYS = ("dump", "kit_version", "host_label", "generated", "tz", "platforms", "snapshot", "tree", "log", "error",
-            "accounts", "sessions", "remote_control")
+            "accounts", "sessions", "remote_control", "overview")
 # FEATURES § 12.2: what a dump's accounts and sessions may carry (never pid, root, config_dir or events)
 ACCOUNT_KEYS = ("label", "note", "default", "plan_usage")
 GROUP_KEYS = ("label", "error", "age", "truncated")
@@ -79,6 +79,14 @@ SESSION_KEYS = ("id", "session_id", "name", "kind", "state", "status", "waiting_
                 "account", "platform", "worker", "role", "step", "actions")
 ACCOUNTS_MAX = 20
 SESSIONS_MAX = 500
+# FEATURES § 19.2 (4.8 S008): the summary dump's `overview` block (counts, names and labels only)
+OV_CARD_KEYS = ("id", "name", "state", "facts", "steps_done", "steps_total", "current", "pace", "finish")
+OV_ACCOUNT_KEYS = ("label", "agent", "provider", "note", "plan")
+OV_PERSON_KEYS = ("actor", "programs", "controls")
+OV_SUM_KEYS = ("attempts", "counted", "finished", "steps", "retried_steps", "secs", "tokens", "tokens_missing",
+               "cost_usd", "cost_priced", "cost_attempts", "rw")
+OV_PROJECTS_MAX = 500
+OV_ROWS_MAX = 5000
 ROW_KEYS = ("id", "name", "root", "found", "runner_active", "program", "step", "steps_done", "steps_total",
             "kit_version", "runner", "done", "total", "running", "wait", "pace", "finish",
             "problems", "problems_red")  # FEATURES § 14.10: red + amber, red; a 4.1 remote sends neither
@@ -378,6 +386,41 @@ def check_sessions(v):
     return out
 
 
+def _ov_rows(v, width, last):
+    """A list of fixed-width rows: strings, numbers or None in front, LAST(x) for the last item."""
+    out = []
+    for r in (v if isinstance(v, list) else [])[:OV_ROWS_MAX]:
+        if not isinstance(r, list) or len(r) != width:
+            continue
+        head = [_cap(x) if isinstance(x, (str, int, float)) and not isinstance(x, bool) else None for x in r[:-1]]
+        tail = last(r[-1])
+        if tail is not None:
+            out.append(head + [tail])
+    return out
+
+
+def check_overview(v):
+    """A dump's `overview` block (FEATURES § 19.2) through the OV_* allowlists; None when it is not one."""
+    if not isinstance(v, dict) or not isinstance(v.get("projects"), list):
+        return None
+    sums = (lambda x: _pick(x, OV_SUM_KEYS) if isinstance(x, dict) else None)
+    count = (lambda x: x if isinstance(x, int) and not isinstance(x, bool) and 0 <= x < 1e9 else None)
+    ids = (lambda x: [_cap(i) for i in x[:50] if isinstance(i, str)] if isinstance(x, list) else None)
+    projects = []
+    for p in v["projects"][:OV_PROJECTS_MAX]:
+        if not isinstance(p, dict) or not isinstance(p.get("id"), str) or not ID_RE.match(p["id"]):
+            continue
+        o = _pick(p, OV_CARD_KEYS)
+        o["buckets"] = _ov_rows(p.get("buckets"), 7, sums)
+        o["facts"] = _ov_rows(p.get("facts"), 7, count)
+        o["model_ids"] = _ov_rows(p.get("model_ids"), 4, ids)
+        projects.append(o)
+    rows = (lambda x, keys: [_pick(a, keys) for a in x[:ACCOUNTS_MAX * 5] if isinstance(a, dict)]
+            if isinstance(x, list) else [])
+    return {"v": 1, "projects": projects, "accounts": rows(v.get("accounts"), OV_ACCOUNT_KEYS),
+            "people": rows(v.get("people"), OV_PERSON_KEYS)}
+
+
 def check_dump(obj, scope="summary"):
     """The dump with unknown keys dropped and every string capped; ValueError when it is not a dump."""
     if not isinstance(obj, dict) or obj.get("dump") != 1:
@@ -385,7 +428,9 @@ def check_dump(obj, scope="summary"):
     if obj.get("error"):
         raise ValueError("remote: %s" % str(obj["error"])[:200])
     out = {k: _cap(obj[k]) for k in TOP_KEYS if k in obj and k not in ("platforms", "accounts", "sessions",
-                                                                        "remote_control")}
+                                                                        "remote_control", "overview")}
+    if "overview" in obj:  # FEATURES § 19.2: absent (a kit older than 4.8) stays absent
+        out["overview"] = check_overview(obj["overview"])
     if "accounts" in obj:  # absent (a 4.0 remote) stays absent: the page says "not reported"
         out["accounts"] = check_accounts(obj["accounts"])
     if "sessions" in obj:
@@ -578,7 +623,7 @@ class Poller:
                 "host_label": d.get("host_label"), "tz": d.get("tz"), "generated": d.get("generated"),
                 "platforms": d.get("platforms") or [], "remote_control": d.get("remote_control"),
                 "level": effective_level(h["control"], d.get("remote_control"))}
-        for k in ("accounts", "sessions"):  # only what the host reported (absent = "not reported")
+        for k in ("accounts", "sessions", "overview"):  # only what the host reported (absent = "not reported")
             if k in d:
                 card[k] = d[k]
         return card

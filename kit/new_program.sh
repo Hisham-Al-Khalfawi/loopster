@@ -60,7 +60,7 @@ while IFS= read -r r; do
   case " $LOOP_LADDER " in *" $r "*) ;; *) badrung="$badrung $r" ;; esac
 done < <(grep '^- \[ \] \*\*S' "$src" | sed -nE 's/.*\{[^}]*rung:[[:space:]]*([A-Za-z0-9._:/@+-]+)[^}]*\}.*/\1/p')
 [ -z "$badrung" ] || { echo "$src: rung(s) not on the ladder ($LOOP_LADDER):$badrung" >&2; exit 65; }
-untagged="$(grep '^- \[ \] \*\*S' "$src" | grep -v '{[^}]*rung:' | grep -vE '\{([^}]* )?gate( [^}]*)?\}' | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*' | tr '\n' ' ')"
+untagged="$(grep '^- \[ \] \*\*S' "$src" | grep -vE '\{[^}]*(rung|tier):' | grep -vE '\{([^}]* )?gate( [^}]*)?\}' | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*' | tr '\n' ' ')"
 [ -z "$untagged" ] || echo "note: steps without a {rung:…} tag run on $LOOP_DEFAULT_RUNG: $untagged" >&2
 # Plan checker (kit 4.0, FEATURES § 3): the rules above keep their 3.x messages; plan_lint adds the rest
 # (E1 E2 E6 E7 errors exit 65; warnings only print). Untagged steps stay a note (--allow-untagged).
@@ -93,9 +93,14 @@ fi
 # --check (kit 3.7, used by controls.py append-step): the validation above is the whole job.
 [ "$check" -eq 1 ] && { echo "ok: $src"; exit 0; }
 
-# Stamp the program slug on line 1.
+# Stamp the program slug on line 1, and who queued it on line 2 (FEATURES § 20.4): LOOP_CONTROLS_ACTOR when valid
+# (a web request's audit actor), else the OS user; a source that already has a Queued-by: line keeps it.
+queued_by="${LOOP_CONTROLS_ACTOR:-}"
+[[ "$queued_by" =~ ^[A-Za-z0-9_.:@-]{1,64}$ ]] || queued_by="$(id -un 2>/dev/null)"
+[[ "$queued_by" =~ ^[A-Za-z0-9_.:@-]{1,64}$ ]] || queued_by=unknown
 tmp="$(mktemp)"
-{ echo "<!-- program: $slug -->"; grep -v '^<!-- program: .* -->$' "$src"; } >"$tmp"
+{ echo "<!-- program: $slug -->"; grep -q '^Queued-by:' "$src" || echo "Queued-by: $queued_by"
+  grep -v '^<!-- program: .* -->$' "$src"; } >"$tmp"
 [ -n "$brief" ] && brief_line_set "$tmp" "loop/briefs/$slug.md"
 # Optional plan review (kit 4.0, FEATURES § 3.4): LOOP_PLAN_REVIEW=on (models.conf or environment) inserts
 # `## T0 — Plan review` with step S000r before the first step, once. off (default) leaves the file as 3.x.

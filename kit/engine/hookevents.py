@@ -278,7 +278,7 @@ def change(label, remove=False, dry_run=False, out=None, err=None):
     out, err = out or sys.stdout, err or sys.stderr
     try:
         r = accounts.read()
-        acc = accounts.find(label, r["accounts"])
+        acc = accounts.find(label, accounts.claude_accounts(r["accounts"]))
     except accounts.AccountsError as e:
         print("sessions hooks: %s" % e, file=err)
         return 1

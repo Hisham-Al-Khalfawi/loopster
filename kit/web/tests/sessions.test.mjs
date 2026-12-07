@@ -61,6 +61,21 @@ test("join: accounts with their session groups", () => {
   assert.deepEqual(S.join(null, undefined), []);
 });
 
+test("join: the provider and agent of each account (FEATURES § 20.3); sessions stay Claude-only", () => {
+  const accs = [{ label: "default", default: true }, { label: "codex-team", agent: "codex", provider: "openai",
+                 provider_name: "OpenAI", key_env: "", set_up: true },
+                { label: "gem-key", agent: "gemini", provider: "google", key_env: "GEMINI_KEY_B", set_up: false }];
+  const j = S.join(accs, [{ label: "default", sessions: [] }]);
+  assert.deepEqual(j.map((e) => [e.agent, e.provider, e.claude]),
+                   [["claude", "claude", true], ["codex", "openai", false], ["gemini", "google", false]]);
+  assert.equal(j[0].provider_name, "Claude (Anthropic)");
+  assert.equal(j[1].provider_name, "OpenAI");
+  assert.equal(j[2].provider_name, "google");          // an older server without provider_name: the id
+  assert.equal(j[2].key_env, "GEMINI_KEY_B");
+  assert.equal(j[2].set_up, false);
+  assert.deepEqual(j.map((e) => e.sessions), [[], null, null]);
+});
+
 test("hub wording", () => {
   assert.equal(S.NOT_REPORTED, "not reported (kit before 4.1 on that host)");
   assert.equal(S.VIEW_ONLY, "view-only");

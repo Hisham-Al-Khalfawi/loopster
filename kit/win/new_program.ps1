@@ -108,9 +108,14 @@ if ($brief) {
 }
 if ($check) { "ok: $src"; exit 0 }
 
-# Stamp the program slug on line 1.
+# Stamp the program slug on line 1, and who queued it on line 2 (FEATURES 20.4): LOOP_CONTROLS_ACTOR when valid
+# (a web request's audit actor), else the OS user; a source that already has a Queued-by: line keeps it.
+$queuedBy = "$env:LOOP_CONTROLS_ACTOR"
+if ($queuedBy -cnotmatch '^[A-Za-z0-9_.:@-]{1,64}$') { $queuedBy = [Environment]::UserName }
+if ($queuedBy -cnotmatch '^[A-Za-z0-9_.:@-]{1,64}$') { $queuedBy = 'unknown' }
 $tmp = [System.IO.Path]::GetTempFileName()
 $sb = [System.Text.StringBuilder]::new("<!-- program: $slug -->`n")
+if (-not ($lines | Where-Object { $_ -cmatch '^Queued-by:' })) { [void]$sb.Append("Queued-by: $queuedBy`n") }
 foreach ($l in $lines) { if ($l -cnotmatch '^<!-- program: .* -->$') { [void]$sb.Append("$l`n") } }
 [System.IO.File]::WriteAllText($tmp, $sb.ToString(), $script:Utf8NoBom)
 if ($brief) { brief_line_set $tmp "loop/briefs/$slug.md" }

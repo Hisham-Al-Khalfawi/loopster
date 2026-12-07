@@ -9,8 +9,12 @@
          holds at least one command check), 4 one try (loop/.state/fallback-skip/<id> absent), 5 agent ready
          (not Claude, `check()` passes, loop/.state/agents/<name>.limit not in force, the sandbox mode can run
          it: only `off` in 4.1, every other mode fails closed).
-  fallback.py price --info <file> --rung <rung> --prices "<agent>:<model>=<in>/<out>[/<cached>] …"
-      -> appends cost_usd from LOOP_AGENT_PRICES to an info file whose cost_source is `priced` (else no change).
+  fallback.py checkable --loop-dir <loop> --step <id> [--repo <dir>] [--json]
+      -> {"checkable": bool, "reason": "…"}; exit 0 when the step's Verify: clause holds a command check (guard 3
+         alone), 1 not, 2 usage error. The usage-limit chain of § 21.4 runs a step on another vendor only then.
+  fallback.py price --info <file> --rung <rung> [--prices "<agent>:<model>=<in>/<out>[/<cached>] …"]
+      -> appends cost_usd, cost_source=priced and price_date to an info file whose cost_source is `priced` or
+         `none` when engine/prices.py knows the price (LOOP_AGENT_PRICES > prices.conf > built-in; else no change).
 
 Both runners call it; the module is not called while LOOP_LIMIT_FALLBACK is empty (§ 11.2 rule 5).
 """
@@ -24,6 +28,9 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common  # noqa: E402
 import agents  # noqa: E402
+import attempts  # noqa: E402
+import prices  # noqa: E402
+from prices import parse_prices  # noqa: E402,F401  (moved to prices.py; kept importable here)
 
 SANDBOX_OK = ("off",)
 
@@ -60,6 +67,21 @@ def _has_command_check(step, repo, loop_dir):
         with open(conf, encoding="utf-8") as f:
             short = verify.parse_conf(f.read())
     return any(c.get("kind") == "command" for c in verify.extract(clause, repo, short))
+
+
+def checkable(loop_dir, step_id, repo=None):
+    """Guard 3 alone (§ 21.4 usage-limit chain): (True, "") when STEP_ID's Verify: clause holds a command check."""
+    repo = repo or os.path.dirname(os.path.abspath(loop_dir))
+    try:
+        with open(os.path.join(loop_dir, "TASKS.md"), encoding="utf-8") as f:
+            step = common.find_step(common.parse_tasks(f.read()), step_id)
+    except OSError as e:
+        return False, f"TASKS.md: {e}"
+    if step is None:
+        return False, f"step {step_id} not found"
+    if not _has_command_check(step, repo, loop_dir):
+        return False, "its Verify: clause has no command check"
+    return True, ""
 
 
 def _limit_until(loop_dir, name):
@@ -116,39 +138,45 @@ def eligible(loop_dir, step_id, fallback, planned, ladder, max_rung="sonnet-high
     return dict(out, eligible=True)
 
 
-PRICE_RE = re.compile(r"^([A-Za-z0-9._:/@+-]+)=([0-9.]+)/([0-9.]+)(?:/([0-9.]+))?$")
-
-
-def parse_prices(text):
-    """'codex:gpt-6.2-sol=1.25/10/0.125 …' -> {'codex:gpt-6.2-sol': (in, out, cached)} ($ per million tokens)."""
-    out = {}
-    for item in (text or "").split():
-        m = PRICE_RE.match(item)
-        if not m:
-            raise ValueError(f"LOOP_AGENT_PRICES item {item!r}: <agent>:<model>=<in>/<out>[/<cached>] expected")
-        inp, outp = float(m.group(2)), float(m.group(3))
-        out[m.group(1)] = (inp, outp, float(m.group(4)) if m.group(4) else inp)
-    return out
-
-
-def price(info_path, rung, prices, conf=None):
-    """Append cost_usd for a `cost_source=priced` info file; returns the cost or None (no change)."""
+def price(info_path, rung, agent_prices, conf=None, tbl=None):
+    """Record the cost of an attempt of another agent (FEATURES § 20.2): an info file whose cost_source is `priced`
+    or `none` gets cost_usd, price_date and cost_source=priced appended when engine/prices.py knows a price for the
+    attempt's provider and model (LOOP_AGENT_PRICES AGENT_PRICES > prices.conf > built-in); returns the cost or None."""
     with open(info_path, encoding="utf-8") as f:
         kv = dict(line.rstrip("\n").split("=", 1) for line in f if "=" in line)
-    if kv.get("cost_source") != "priced":
+    if kv.get("cost_source") not in ("priced", "none"):
         return None
+    prices_text = agent_prices or ""
+    prices.parse_prices(prices_text)  # a bad LOOP_AGENT_PRICES is a usage error, as before
+    if conf is None:
+        try:
+            conf = agents.load_conf()
+        except Exception:  # noqa: BLE001  (a broken agents.conf: built-in agents still price)
+            conf = {}
     agent, model, _ = agents.parse_rung(rung, conf)
-    p = parse_prices(prices).get(f"{agent}:{model}")
-    if not p:
-        return None
     try:
-        tok = json.loads(kv.get("usage_json") or "{}").get("totals") or {}
+        u = json.loads(kv.get("usage_json") or "{}")
     except ValueError:
-        tok = {}
-    cost = ((tok.get("input") or 0) * p[0] + (tok.get("output") or 0) * p[1]
-            + (tok.get("cache_read") or 0) * p[2]) / 1e6
+        u = {}
+    tok = u.get("totals") or {}
+    provider = attempts.provider_of(agent, conf)
+    if provider == "local":
+        return None
+    if tbl is None:
+        tbl = prices.table(agent_prices=prices_text, agent_conf=conf)
+    day = time.strftime("%Y-%m-%d")
+    e = None
+    for m in dict.fromkeys(x for x in (attempts.model_id_of(u.get("per_model")), model) if x):
+        e = prices.lookup(provider, m, day, tbl, agent)
+        if e:
+            break
+    if not e:
+        return None
+    cost = prices.price_tokens(tok, e)
     with open(info_path, "a", encoding="utf-8", newline="\n") as f:
-        f.write("cost_usd=%.6f\n" % cost)
+        f.write("cost_usd=%.6f\ncost_source=priced\n" % cost)
+        if e.get("date"):
+            f.write("price_date=%s\n" % e["date"])
     return cost
 
 
@@ -166,6 +194,11 @@ def main(argv=None):
     el.add_argument("--sandbox", default="off")
     el.add_argument("--repo", default=None)
     el.add_argument("--json", action="store_true")
+    ck = sub.add_parser("checkable")
+    ck.add_argument("--loop-dir", required=True)
+    ck.add_argument("--step", required=True)
+    ck.add_argument("--repo", default=None)
+    ck.add_argument("--json", action="store_true")
     pr = sub.add_parser("price")
     pr.add_argument("--info", required=True)
     pr.add_argument("--rung", required=True)
@@ -178,6 +211,10 @@ def main(argv=None):
         r = eligible(a.loop_dir, a.step, a.fallback, a.planned, a.ladder, a.max_rung, a.pin_re, a.sandbox, a.repo)
         common.emit(r, a.json, "eligible" if r["eligible"] else f"guard {r['guard']}: {r['reason']}")
         return common.OK if r["eligible"] else common.FAILED
+    if a.cmd == "checkable":
+        ok, why = checkable(a.loop_dir, a.step, a.repo)
+        common.emit({"checkable": ok, "reason": why}, a.json, "checkable" if ok else f"guard 3: {why}")
+        return common.OK if ok else common.FAILED
     try:
         c = price(a.info, a.rung, a.prices)
     except (OSError, ValueError, agents.AgentError) as e:
