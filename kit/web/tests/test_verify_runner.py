@@ -1,6 +1,6 @@
 """Runner verification as the readers see it (S030, FEATURES § 2.5, § 11.2 rule 1): `kind` records are not
 attempts; verify_failed is a retry; the verify result per attempt shows in status.py, the terminal dashboard and
-the web tree; the LOOP_VERIFY* keys are in the controls catalogue."""
+the web tree; the LOOPSTER_VERIFY* keys are in the controls catalogue."""
 import json
 import os
 import shutil
@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, KIT)
 import controls  # noqa: E402
 import dashboard  # noqa: E402
-import loop_metrics as lm  # noqa: E402
+import metrics as lm  # noqa: E402
 import model  # noqa: E402
 import status  # noqa: E402
 
@@ -53,14 +53,14 @@ RECS = [
      "cost_usd": 0.1, "secs": 20, "result": "error", "ended": 400},
     rec("S002", "done", 300, "error"),
     rec("S003", "done", 500, "unchecked"),
-    rec("S004", "done", 600),  # LOOP_VERIFY off / skipped: no mark
+    rec("S004", "done", 600),  # LOOPSTER_VERIFY off / skipped: no mark
 ]
 
 
 class VerifyReadersTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="loop-verify-readers-")
-        self.loop = os.path.join(self.tmp, "loop")
+        self.loop = os.path.join(self.tmp, "loopster")
         os.makedirs(os.path.join(self.loop, ".state"))
         with open(os.path.join(self.loop, "TASKS.md"), "w", encoding="utf-8") as f:
             f.write(TASKS)
@@ -114,10 +114,10 @@ class VerifyReadersTest(unittest.TestCase):
 
     def test_catalogue_has_the_verify_keys_with_off_default(self):
         c = controls.CATALOGUE
-        for k in ("LOOP_VERIFY", "LOOP_VERIFY_RUNG", "LOOP_VERIFY_TIMEOUT", "LOOP_VERIFY_SKIP_RE"):
+        for k in ("LOOPSTER_VERIFY", "LOOPSTER_VERIFY_RUNG", "LOOPSTER_VERIFY_TIMEOUT", "LOOPSTER_VERIFY_SKIP_RE"):
             self.assertIn(k, c)
-        self.assertEqual(c["LOOP_VERIFY"]["default"], "off")
-        self.assertEqual(tuple(c["LOOP_VERIFY"]["choices"]), ("off", "commands", "full"))
+        self.assertEqual(c["LOOPSTER_VERIFY"]["default"], "off")
+        self.assertEqual(tuple(c["LOOPSTER_VERIFY"]["choices"]), ("off", "commands", "full"))
 
 
 if __name__ == "__main__":

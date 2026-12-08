@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Worker sandbox (FEATURES § 1, kit 4.0): what the runner changes in a worker's launch per LOOP_SANDBOX mode,
+"""Worker sandbox (FEATURES § 1, kit 4.0): what the runner changes in a worker's launch per LOOPSTER_SANDBOX mode,
 and whether the mode can run on this machine.
 
   sandbox.py argv  [--mode M] --loop-dir L [--workdir W] [--repo-root R] [--other P …] [--settings-out F] [--json]
@@ -12,13 +12,13 @@ and whether the mode can run on this machine.
 runner removes `drop` from the worker argv, appends `add`, prefixes `wrap`, adds `env`, and passes the settings
 file. It writes `files` (srt settings, the empty MCP config) and, with --settings-out, merges `settings` into
 that file (the lean-worker settings file), so there is still one --settings. `check` runs the § 1.4 checks.
-`image build` builds the container worker image from engine/container/ with docker or podman (LOOP_SANDBOX_ENGINE,
-tag LOOP_SANDBOX_IMAGE); `image check` = the image exists and `claude --version` runs in it. Without --loop-dir
+`image build` builds the container worker image from engine/container/ with docker or podman (LOOPSTER_SANDBOX_ENGINE,
+tag LOOPSTER_SANDBOX_IMAGE); `image check` = the image exists and `claude --version` runs in it. Without --loop-dir
 the values come from the environment and the catalogue defaults. `token set` reads the `claude setup-token`
 token (getpass on a terminal, else one line of stdin) into <kit home>/secrets/claude-token (0600, directory 0700);
 it is never printed, logged or put in an argv.
 Exit codes (common.py): 0 ok, 1 unavailable or a bad value (fail closed), 2 usage, 4 internal error.
-With LOOP_SANDBOX=off the runner does not call this module at all (3.x argv byte for byte)."""
+With LOOPSTER_SANDBOX=off the runner does not call this module at all (3.x argv byte for byte)."""
 import argparse
 import fnmatch
 import getpass
@@ -35,11 +35,11 @@ sys.path.insert(0, str(HERE))
 import common  # noqa: E402
 
 MODES = ("off", "repo", "strict", "process", "container")
-KEYS = ("LOOP_SANDBOX", "LOOP_SANDBOX_NET", "LOOP_SANDBOX_READ", "LOOP_SANDBOX_WRITE", "LOOP_SANDBOX_DENY",
-        "LOOP_SANDBOX_IMAGE", "LOOP_SANDBOX_ENGINE", "LOOP_SANDBOX_FIREWALL")
+KEYS = ("LOOPSTER_SANDBOX", "LOOPSTER_SANDBOX_NET", "LOOPSTER_SANDBOX_READ", "LOOPSTER_SANDBOX_WRITE", "LOOPSTER_SANDBOX_DENY",
+        "LOOPSTER_SANDBOX_IMAGE", "LOOPSTER_SANDBOX_ENGINE", "LOOPSTER_SANDBOX_FIREWALL")
 MIN_CLAUDE = (2, 1, 314)          # permissions.blockWritesOutsideWorkingDirectories (FEATURES § 1.1)
 SKIP_PERMS = "--dangerously-skip-permissions"
-WIN_REASON = ("Claude Code's sandbox does not run on native Windows; use LOOP_SANDBOX=container "
+WIN_REASON = ("Claude Code's sandbox does not run on native Windows; use LOOPSTER_SANDBOX=container "
               "or the Linux kit under WSL2")
 
 # Secrets a worker never reads (FEATURES § 1.3), plus the kit's own token, config and secrets under <kit home>.
@@ -113,7 +113,7 @@ def merge_settings(base, extra):
 
 
 def _engine(values, which):
-    want = values.get("LOOP_SANDBOX_ENGINE") or "auto"
+    want = values.get("LOOPSTER_SANDBOX_ENGINE") or "auto"
     names = ("docker", "podman") if want == "auto" else (want,)
     for n in names:
         path = which(n)
@@ -130,7 +130,7 @@ def _listdir(path):
 
 
 def guarded(loop_dir, workdir, repo_root, listdir=_listdir):
-    """The loop's machinery a confined worker must not write (S035a), under LOOP_DIR and, for a worktree
+    """The loop's machinery a confined worker must not write (S035a), under LOOPSTER_DIR and, for a worktree
     WORKDIR, under the worktree's own loop directory. Returns (paths, rules): PATHS are exact paths (globs
     expanded against the current listing; Claude Code's sandbox ignores globs on Linux and WSL) as
     (path, is_dir) pairs; RULES are Edit/Write permission-rule paths, globs kept so new files are covered."""
@@ -160,9 +160,9 @@ def _result(mode, ok=True, reason=""):
 
 
 def build(mode, loop_dir, workdir, values, home=None, kit_home=None, plat=None, which=shutil.which, ids=None,
-          repo_root=None, other_platforms=(), listdir=_listdir, exists=os.path.exists):
+          repo_root=None, other_platforms=(), listdir=_listdir, exists=os.path.exists, run=None):
     """The launch changes for MODE (FEATURES § 1.3). VALUES = validated catalogue values (KEYS and
-    LOOP_WORKER_MCP). Writes nothing (it only lists the loop directory); files to write are in
+    LOOPSTER_WORKER_MCP). Writes nothing (it only lists the loop directory); files to write are in
     result["files"]."""
     plat = plat or common.platform()
     r = _result(mode)
@@ -176,12 +176,12 @@ def build(mode, loop_dir, workdir, values, home=None, kit_home=None, plat=None, 
     repo_root = _norm(repo_root) if repo_root else _norm(Path(loop_dir).parent.as_posix())
     kit_home = _norm(kit_home) if kit_home else None
     state = loop_dir + "/.state"
-    net = values.get("LOOP_SANDBOX_NET") or ""
+    net = values.get("LOOPSTER_SANDBOX_NET") or ""
     hosts = _hosts(net)
-    read = (values.get("LOOP_SANDBOX_READ") or "").split()
-    write = (values.get("LOOP_SANDBOX_WRITE") or "").split()
-    deny = (values.get("LOOP_SANDBOX_DENY") or "").split()
-    mcp = (values.get("LOOP_WORKER_MCP") or "").split()
+    read = (values.get("LOOPSTER_SANDBOX_READ") or "").split()
+    write = (values.get("LOOPSTER_SANDBOX_WRITE") or "").split()
+    deny = (values.get("LOOPSTER_SANDBOX_DENY") or "").split()
+    mcp = (values.get("LOOPSTER_WORKER_MCP") or "").split()
     # write roots beyond the working directory: a worktree needs the main .git and the loop's state
     roots = [repo_root + "/.git"] if workdir != repo_root else []
     if not _under(state, workdir):
@@ -190,7 +190,7 @@ def build(mode, loop_dir, workdir, values, home=None, kit_home=None, plat=None, 
               if not _under(repo_root, p) and not _under(p, repo_root) and not _under(workdir, p)]
     kit_secret = [f"{kit_home}/{n}" for n in KIT_SECRETS] if kit_home else []
     deny_read = _uniq(list(SECRET_READ) + [CREDENTIALS] + kit_secret + deny + others)
-    r["env"] = {"LOOP_SANDBOX": mode}
+    r["env"] = {"LOOPSTER_SANDBOX": mode}
     guard, guard_rules = guarded(loop_dir, workdir, repo_root, listdir)
     guard_paths = [p for p, _ in guard]
 
@@ -276,19 +276,19 @@ def build(mode, loop_dir, workdir, values, home=None, kit_home=None, plat=None, 
             continue
         t = target + p[len(repo_root):] if _under(p, repo_root) else p
         wrap += ["--mount", f"type=bind,source={p},target={t},readonly"]
-    if values.get("LOOP_SANDBOX_FIREWALL") == "1":
+    if values.get("LOOPSTER_SANDBOX_FIREWALL") == "1":
         # S004a: iptables needs root, so the container starts as root and the image's entrypoint sets up the
-        # default-deny firewall, then drops to LOOP_UID:LOOP_GID (setpriv) before running the worker
+        # default-deny firewall, then drops to LOOPSTER_UID:LOOPSTER_GID (setpriv) before running the worker
         if user:
             uid, gid = user[1].split(":")
             wrap[wrap.index(user[1])] = "0:0"
-            wrap += ["-e", f"LOOP_UID={uid}", "-e", f"LOOP_GID={gid}"]
+            wrap += ["-e", f"LOOPSTER_UID={uid}", "-e", f"LOOPSTER_GID={gid}"]
         else:                                         # Windows: the image's default user ids (1001)
             wrap[wrap.index("--init") + 1:wrap.index("--init") + 1] = ["--user", "0:0"]
         allow = list(ANTHROPIC_HOSTS) + [h for h in hosts if h not in ANTHROPIC_HOSTS]
-        wrap += ["--cap-add", "NET_ADMIN", "-e", "LOOP_SANDBOX_FIREWALL=1",
-                 "-e", "LOOP_FIREWALL_ALLOW=" + " ".join(allow)]
-    wrap.append(values.get("LOOP_SANDBOX_IMAGE") or "loop-kit-worker:4")
+        wrap += ["--cap-add", "NET_ADMIN", "-e", "LOOPSTER_SANDBOX_FIREWALL=1",
+                 "-e", "LOOPSTER_FIREWALL_ALLOW=" + " ".join(allow)]
+    wrap.append(image_name(values, eng, run))
     r["wrap"] = wrap
     r["settings"] = {"sandbox": {"enabled": True, "enableWeakerNestedSandbox": True,
                                  "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
@@ -337,12 +337,12 @@ def check(mode, values, plat=None, which=shutil.which, run=_run, claude_config=N
         if run([eng, "info"])[0] != 0:
             return res(f"{name} is not running ({name} info failed)")
         done.append(name)
-        image = values.get("LOOP_SANDBOX_IMAGE") or "loop-kit-worker:4"
+        image = image_name(values, eng, run)
         if run([eng, "image", "inspect", image])[0] != 0:
             return res(f"image {image} not built (run: sandbox.py image build)")
         done.append("image")
         return res()
-    claude = which(claude_bin or os.environ.get("LOOP_CLAUDE_BIN") or "claude")
+    claude = which(claude_bin or os.environ.get("LOOPSTER_CLAUDE_BIN") or "claude")
     if not claude:
         return res("claude not found")
     rc, out = run([claude, "--version"])
@@ -350,7 +350,7 @@ def check(mode, values, plat=None, which=shutil.which, run=_run, claude_config=N
     if rc != 0 or not m:
         return res(f"claude --version failed: {_first_line(out)}")
     if tuple(int(x) for x in m.groups()) < MIN_CLAUDE:
-        return res(f"Claude Code {'.'.join(m.groups())} is older than 2.1.314 (needed for LOOP_SANDBOX={mode})")
+        return res(f"Claude Code {'.'.join(m.groups())} is older than 2.1.314 (needed for LOOPSTER_SANDBOX={mode})")
     done.append("claude")
     if plat == "linux":
         bwrap = which("bwrap")
@@ -375,7 +375,7 @@ def check(mode, values, plat=None, which=shutil.which, run=_run, claude_config=N
         else:
             done.append("bubblewrap nested userns skipped (no unshare)")
     elif plat != "darwin":
-        return res(f"LOOP_SANDBOX={mode} needs Linux, macOS or WSL2")
+        return res(f"LOOPSTER_SANDBOX={mode} needs Linux, macOS or WSL2")
     if mode == "process":
         if not which("srt"):
             return res("sandbox runtime srt not installed (npm install -g @anthropic-ai/sandbox-runtime)")
@@ -393,9 +393,9 @@ def check(mode, values, plat=None, which=shutil.which, run=_run, claude_config=N
             return res("excludedCommands set in user settings")
         done.append("user settings")
         # FEATURES § 2.3 (S029): with runner verification on, verify commands run under srt in these modes
-        if (values.get("LOOP_VERIFY") or "off") != "off":
+        if (values.get("LOOPSTER_VERIFY") or "off") != "off":
             if not which("srt"):
-                return res("sandbox runtime srt not installed (LOOP_VERIFY runs verify commands under it; "
+                return res("sandbox runtime srt not installed (LOOPSTER_VERIFY runs verify commands under it; "
                            "npm install -g @anthropic-ai/sandbox-runtime)")
             done.append("srt (verify)")
     return res()
@@ -403,7 +403,31 @@ def check(mode, values, plat=None, which=shutil.which, run=_run, claude_config=N
 
 # ---------------------------------------------------------------------------------------------- image, token
 
-DEFAULT_IMAGE = "loop-kit-worker:4"
+DEFAULT_IMAGE = "loopster-worker:4"
+OLD_IMAGE = "loop-kit-worker:4"  # names: old (the default before 4.9; used while only it is built, until 5.0)
+
+
+def image_name(values, eng=None, run=None):
+    """LOOPSTER_SANDBOX_IMAGE, else the default image. When the default is not built but an image under the old
+    default name is, that one, with the rename notice (RENAME.md § 5). Without ENG and RUN: no lookup."""
+    image = values.get("LOOPSTER_SANDBOX_IMAGE") or DEFAULT_IMAGE
+    if image != DEFAULT_IMAGE or not eng or run is None:
+        return image
+    if run([eng, "image", "inspect", DEFAULT_IMAGE])[0] != 0:
+        return _old_image(eng, run) or image
+    return image
+
+
+def _old_image(eng, run):
+    """OLD_IMAGE (with the rename notice) when an image under the old default name is built, else None."""
+    if run([eng, "image", "inspect", OLD_IMAGE])[0] != 0:
+        return None
+    try:
+        import aliases
+        aliases.notice(OLD_IMAGE, DEFAULT_IMAGE)
+    except Exception:  # noqa: BLE001
+        pass
+    return OLD_IMAGE
 VERSION_RE = re.compile(r"^(latest|stable|\d+\.\d+\.\d+)$")
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_.~+/=-]{8,4096}$")
 TOKEN_FILE = ("secrets", "claude-token")
@@ -419,7 +443,7 @@ def context_dir(kit_home=None):
 
 def image_build(values, version="latest", which=shutil.which, run=None, ctx=None):
     """{ok, reason, engine, image, argv}: `<engine> build -t <image> --build-arg CLAUDE_CODE_VERSION=<v> …`."""
-    image = values.get("LOOP_SANDBOX_IMAGE") or DEFAULT_IMAGE
+    image = values.get("LOOPSTER_SANDBOX_IMAGE") or DEFAULT_IMAGE
     r = {"ok": False, "reason": "", "engine": None, "image": image, "argv": []}
     if not VERSION_RE.match(version or ""):
         r["reason"] = f"bad Claude Code version {version!r} (latest, stable or X.Y.Z)"
@@ -454,7 +478,7 @@ def _run_inherit(argv):
 
 def image_check(values, which=shutil.which, run=_run):
     """{ok, reason, engine, image, version, checks}: the image exists and `claude --version` runs in it."""
-    image = values.get("LOOP_SANDBOX_IMAGE") or DEFAULT_IMAGE
+    image = values.get("LOOPSTER_SANDBOX_IMAGE") or DEFAULT_IMAGE
     r = {"ok": False, "reason": "", "engine": None, "image": image, "version": "", "checks": []}
     name, eng = _engine(values, which)
     if not eng:
@@ -462,8 +486,11 @@ def image_check(values, which=shutil.which, run=_run):
         return r
     r["engine"] = name
     if run([eng, "image", "inspect", image])[0] != 0:
-        r["reason"] = f"image {image} not built (run: sandbox.py image build)"
-        return r
+        old = _old_image(eng, run) if image == DEFAULT_IMAGE else None
+        if old is None:
+            r["reason"] = f"image {image} not built (run: sandbox.py image build)"
+            return r
+        image = r["image"] = old
     r["checks"].append("image")
     rc, out = run([eng, "run", "--rm", image, "claude", "--version"])
     m = re.search(r"(\d+\.\d+\.\d+)", out or "")
@@ -523,8 +550,8 @@ def _values(loop_dir):
     sys.path.insert(0, str(HERE.parent))
     import controls
     eff = controls.effective(loop_dir)
-    ladder = eff["LOOP_LADDER"][0].split()
-    keys = KEYS + ("LOOP_WORKER_MCP",) + tuple(k for k in ("LOOP_VERIFY",) if k in eff)   # LOOP_VERIFY: S030
+    ladder = eff["LOOPSTER_LADDER"][0].split()
+    keys = KEYS + ("LOOPSTER_WORKER_MCP",) + tuple(k for k in ("LOOPSTER_VERIFY",) if k in eff)   # LOOPSTER_VERIFY: S030
     return {k: controls.validate_value(k, eff[k][0], ladder) for k in keys}, controls
 
 
@@ -569,7 +596,7 @@ def main(argv=None):
         mode = a.mode or "?"
         common.emit(dict(_result(mode, False, str(e))), a.json, text=f"sandbox {mode}: bad value ({e})")
         return common.FAILED
-    mode = a.mode or values["LOOP_SANDBOX"]
+    mode = a.mode or values["LOOPSTER_SANDBOX"]
     if a.cmd == "check":
         r = check(mode, values)
         common.emit(r, a.json, text=f"sandbox {mode}: " + ("ok" if r["ok"] else f"unavailable ({r['reason']})"))
@@ -577,7 +604,8 @@ def main(argv=None):
     repo = Path(a.repo_root).resolve() if a.repo_root else loop_dir.parent
     workdir = Path(a.workdir).resolve() if a.workdir else repo
     r = build(mode, loop_dir.as_posix(), workdir.as_posix(), values, home=str(Path.home()),
-              kit_home=Path(controls.kit_home()).as_posix(), repo_root=repo.as_posix(), other_platforms=a.other)
+              kit_home=Path(controls.kit_home()).as_posix(), repo_root=repo.as_posix(), other_platforms=a.other,
+              run=_run)
     if r["ok"]:
         for path, text in r["files"].items():
             _write(path, text)

@@ -1,4 +1,4 @@
-"""The `loop-kit` command (FEATURES § 8.1, § 8.7): help, the argv each wrapper passes, --repo, errors."""
+"""The `loopster` command (FEATURES § 8.1, § 8.7): help, the argv each wrapper passes, --repo, errors."""
 import json
 import os
 import shutil
@@ -11,9 +11,9 @@ import unittest
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
-CLI = KIT / "engine" / "loopkit.py"
+CLI = KIT / "engine" / "cli.py"
 sys.path.insert(0, str(KIT / "engine"))
-import loopkit  # noqa: E402
+import cli as loopkit  # noqa: E402
 
 PY_FAKE = """import json, os, sys
 with open(os.environ["LK_REC"], "w") as f:
@@ -39,10 +39,10 @@ class LoopKitCli(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="lk-cli-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.kit = self.tmp / "home" / "loop-kit"
+        self.kit = self.tmp / "home" / "loopster"
         for rel in ("engine/doctor.py", "engine/init_wizard.py", "engine/templates.py", "engine/notify.py", "engine/hub.py",
                     "engine/accounts.py", "engine/sessions.py", "engine/cloud.py", "engine/scheduler.py", "engine/tokens.py",
-                    "engine/sandbox.py", "demo/make_demo.py", "web/loop_web.py"):
+                    "engine/sandbox.py", "demo/make_demo.py", "web/server.py"):
             put(self.kit / rel, PY_FAKE)
         put(self.kit / "VERSION", "4.1.0\n")
         for name in ("uninstall.sh", "setup.sh"):
@@ -51,15 +51,15 @@ class LoopKitCli(unittest.TestCase):
         (self.repo / "sub").mkdir(parents=True)
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
         for rel in ("status.py", "dashboard.py", "controls.py"):
-            put(self.repo / "loop" / rel, PY_FAKE)
-        put(self.repo / "loop" / "start.sh", SH_FAKE, exe=True)
-        put(self.repo / "loop" / "start.ps1", "# fake\n")
-        put(self.repo / "loop" / "KIT_VERSION", "4.0.0\n")
+            put(self.repo / "loopster" / rel, PY_FAKE)
+        put(self.repo / "loopster" / "start.sh", SH_FAKE, exe=True)
+        put(self.repo / "loopster" / "start.ps1", "# fake\n")
+        put(self.repo / "loopster" / "KIT_VERSION", "4.0.0\n")
         self.rec = self.tmp / "rec.json"
         pw = self.tmp / "fakepwsh"
         put(pw, SH_FAKE, exe=True)
-        self.env = dict(os.environ, LK_REC=str(self.rec), LOOP_PWSH=str(pw))
-        self.env.pop("LOOP_PYTHON", None)
+        self.env = dict(os.environ, LK_REC=str(self.rec), LOOPSTER_PWSH=str(pw))
+        self.env.pop("LOOPSTER_PYTHON", None)
 
     def lk(self, *args, shell="bash", cwd=None):
         r = subprocess.run([sys.executable, "-B", str(CLI), "--kit", str(self.kit), "--shell", shell, *args],
@@ -83,7 +83,7 @@ class LoopKitCli(unittest.TestCase):
     # --- help and errors ---------------------------------------------------------------------------
     def test_help_lists_every_subcommand(self):
         want = ["doctor", "init", "new", "templates", "demo", "web", "hub", "accounts", "prices", "sessions", "cloud", "chat", "token", "start", "stop", "status", "steps",
-                "problems", "gate", "deps", "brief", "knowledge", "pitfalls", "dashboard", "controls", "tiers", "schedule", "scheduler", "notify", "sandbox", "update", "uninstall", "version"]
+                "problems", "gate", "deps", "brief", "knowledge", "adopt", "pitfalls", "dashboard", "controls", "tiers", "schedule", "scheduler", "notify", "sandbox", "update", "uninstall", "version"]
         self.assertEqual([s.name for s in loopkit.SUBCOMMANDS], want)
         for shell in ("bash", "pwsh"):
             out = self.lk("--help", shell=shell).stdout
@@ -114,7 +114,7 @@ class LoopKitCli(unittest.TestCase):
         d = self.kit / "demo" / "make_demo.py"
         self.assertCall(self.called("demo", "--port", "8799"), d, ["serve", "--port", "8799"])
         self.assertCall(self.called("demo", "build", "--out", "/o"), d, ["build", "--out", "/o"])
-        w = self.kit / "web" / "loop_web.py"
+        w = self.kit / "web" / "server.py"
         self.assertCall(self.called("web"), w, [])
         self.assertCall(self.called("web", "start", "--read-only"), w, ["--start", "--read-only"])
         for a in ("stop", "status", "token"):
@@ -145,14 +145,14 @@ class LoopKitCli(unittest.TestCase):
         self.assertCall(self.called("uninstall", "--yes"), self.kit / "uninstall.sh", ["--yes"])
 
     def test_sandbox_and_notify(self):
-        s, loop = self.kit / "engine" / "sandbox.py", str((self.repo / "loop").resolve())
+        s, loop = self.kit / "engine" / "sandbox.py", str((self.repo / "loopster").resolve())
         self.assertCall(self.called("sandbox", "check", "--json"), s, ["check", "--loop-dir", loop, "--json"])
         self.assertCall(self.called("sandbox", "build"), s, ["image", "build", "--loop-dir", loop])
         self.assertCall(self.called("sandbox", "token", "set"), s, ["token", "set"])
         self.assertEqual(self.lk("sandbox").returncode, 2)
         n = self.kit / "engine" / "notify.py"
         self.assertCall(self.called("notify", "status", "--json"), n, ["--loop", loop, "status", "--json"])
-        own = self.repo / "loop" / "engine" / "notify.py"       # the platform's own copy wins
+        own = self.repo / "loopster" / "engine" / "notify.py"       # the platform's own copy wins
         put(own, PY_FAKE)
         self.assertCall(self.called("notify", "test", "--channel", "ntfy"), own,
                         ["--loop", loop, "test", "--channel", "ntfy"])
@@ -162,12 +162,12 @@ class LoopKitCli(unittest.TestCase):
 
     # --- platform wrappers and --repo ----------------------------------------------------------------
     def test_platform_wrappers_use_git_top_level(self):
-        lp = self.repo / "loop"
+        lp = self.repo / "loopster"
         self.assertCall(self.called("status", "--json"), lp / "status.py", ["--json"], cwd=self.repo)
         self.assertCall(self.called("steps"), lp / "status.py", ["--steps"], cwd=self.repo)
         self.assertCall(self.called("dashboard", "--once"), lp / "dashboard.py", ["--once"], cwd=self.repo)
         self.assertCall(self.called("controls", "show", "--json"), lp / "controls.py", ["show", "--json"])
-        # S032: `loop-kit schedule …` is `controls.py schedule …`; --project is the same as --repo
+        # S032: `loopster schedule …` is `controls.py schedule …`; --project is the same as --repo
         self.assertCall(self.called("schedule", "list", "--json"), lp / "controls.py", ["schedule", "list", "--json"])
         self.assertCall(self.called("schedule", "add", "start-at", "+1h", "--project", str(self.repo)),
                         lp / "controls.py", ["schedule", "add", "start-at", "+1h"], cwd=self.repo)
@@ -175,7 +175,7 @@ class LoopKitCli(unittest.TestCase):
         self.assertCall(self.called("stop"), lp / "start.sh", ["--stop"], cwd=self.repo)
 
     def test_repo_option_and_errors(self):
-        lp = self.repo / "loop"
+        lp = self.repo / "loopster"
         other = self.tmp / "elsewhere"
         other.mkdir()
         self.assertCall(self.called("status", "--repo", str(self.repo / "sub"), cwd=other), lp / "status.py", [])
@@ -189,12 +189,29 @@ class LoopKitCli(unittest.TestCase):
         subprocess.run(["git", "init", "-q", str(bare)], check=True)
         r = self.lk("steps", "--repo", str(bare))
         self.assertEqual(r.returncode, 2)
-        self.assertIn("has no loop/ folder", r.stderr)
+        self.assertIn("has no loopster/ folder", r.stderr)
+        old = self.tmp / "old"                       # a 4.x platform that install has not moved yet: loop/ only
+        subprocess.run(["git", "init", "-q", str(old)], check=True)
+        put(old / "loop" / "status.py", PY_FAKE)
+        self.assertCall(self.called("status", "--repo", str(old)), old / "loop" / "status.py", [])
         self.assertEqual(self.lk("status", "--repo").returncode, 2)
+
+    def test_stop_help_prints_usage_and_stops_nothing(self):
+        for flag in ("--help", "-h"):
+            if self.rec.exists():
+                self.rec.unlink()
+            r = self.lk("stop", flag)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("usage: loopster stop", r.stdout)
+            self.assertFalse(self.rec.exists(), "stop --help must not call start.sh --stop")
+        r = self.lk("stop", "--now")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("stop", r.stderr)
+        self.assertFalse(self.rec.exists())
 
     def test_pwsh_uses_the_ps1_scripts(self):
         rec = self.called("stop", shell="pwsh")
-        self.assertEqual(rec["argv"], ["-NoProfile", "-File", str((self.repo / "loop" / "start.ps1").resolve()),
+        self.assertEqual(rec["argv"], ["-NoProfile", "-File", str((self.repo / "loopster" / "start.ps1").resolve()),
                                        "-Stop"])
         put(self.kit / "uninstall.ps1", "# fake\n")
         rec = self.called("uninstall", "--yes", shell="pwsh")
@@ -224,34 +241,53 @@ class LoopKitCli(unittest.TestCase):
     def test_uninstall_platform_is_refused_with_a_hint(self):
         r = self.lk("uninstall", "--platform", str(self.repo))
         self.assertEqual(r.returncode, 1)
-        self.assertIn("loop-kit stop --repo", r.stderr)
+        self.assertIn("loopster stop --repo", r.stderr)
 
     def test_version_shows_kit_and_platform(self):
         out = self.lk("version").stdout.splitlines()
         self.assertEqual(out[0], "Loopster 4.1.0 (Hisham Al-Khalfawi)")
-        self.assertIn("loop 4.0.0  (older than the kit)", out[1])
+        self.assertIn("Loopster 4.0.0  (older than the kit)", out[1])
         out = self.lk("--version", cwd=self.tmp).stdout.splitlines()
         self.assertEqual(out, ["Loopster 4.1.0 (Hisham Al-Khalfawi)"])
 
     # --- the shell launchers ---------------------------------------------------------------------------
     def test_bash_launcher_through_a_path_link(self):
-        link = self.tmp / "bin" / "loop-kit"
+        link = self.tmp / "bin" / "loopster"
         link.parent.mkdir()
-        link.symlink_to(KIT / "bin" / "loop-kit")
+        link.symlink_to(KIT / "bin" / "loopster")
         r = subprocess.run(["bash", str(link), "--help"], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("usage: loopster <subcommand>", r.stdout)
+        self.assertEqual(r.stderr, "")
         for s in loopkit.SUBCOMMANDS:
             self.assertIn("  " + s.name, r.stdout)
         r = subprocess.run(["bash", str(link), "nope"], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 2)
+        self.assertIn("loopster: unknown subcommand", r.stderr)
+
+    def test_old_bash_launcher_is_an_alias_with_a_daily_notice(self):
+        link = self.tmp / "bin" / "loop-kit"
+        link.parent.mkdir()
+        link.symlink_to(KIT / "bin" / "loop-kit")
+        home = self.tmp / "kh"
+        home.mkdir()
+        env = dict(os.environ, LOOPSTER_HOME=str(home))
+        notice = 'Loopster: "loop-kit" is now "loopster"; the old name works until Loopster 5.0.'
+        r = subprocess.run(["bash", str(link), "--help"], capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("usage: loopster <subcommand>", r.stdout)
+        self.assertEqual(r.stderr.strip(), notice)
+        r = subprocess.run(["bash", str(link), "--help"], capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(r.stderr, "")                     # once per day
+        self.assertIn("loop-kit", json.loads((home / "alias-notices.json").read_text()))
 
     @unittest.skipUnless(shutil.which("pwsh"), "PowerShell 7 not installed")
     @slow
     def test_pwsh_launcher_help(self):
-        r = subprocess.run(["pwsh", "-NoProfile", "-File", str(KIT / "bin" / "loop-kit.ps1"), "--help"],
+        r = subprocess.run(["pwsh", "-NoProfile", "-File", str(KIT / "bin" / "loopster.ps1"), "--help"],
                            capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("usage: loop-kit.ps1", r.stdout)
+        self.assertIn("usage: loopster.ps1", r.stdout)
         for s in loopkit.SUBCOMMANDS:
             self.assertIn("  " + s.name, r.stdout)
 

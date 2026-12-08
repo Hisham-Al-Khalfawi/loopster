@@ -1,4 +1,4 @@
-"""Warnings: what does not stop or block a loop today but should be watched or acted on (OWNER-UX § 6k.2).
+"""Warnings: what does not stop or block Loopster today but should be watched or acted on (OWNER-UX § 6k.2).
 
 Pure functions: facts in, warning records out. Nothing here opens a file, runs a command or touches the network;
 the callers (the web server, status.py, dashboard.py) gather the facts from what Loopster already records and pass
@@ -27,8 +27,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 VERSION = 1
 REASON_MAX = 200
-DEFAULTS = {"LOOP_WARN_TIME_PCT": 150, "LOOP_WARN_TOKENS_PCT": 150}
-RANGES = {"LOOP_WARN_TIME_PCT": (100, 1000), "LOOP_WARN_TOKENS_PCT": (100, 1000)}
+DEFAULTS = {"LOOPSTER_WARN_TIME_PCT": 150, "LOOPSTER_WARN_TOKENS_PCT": 150}
+RANGES = {"LOOPSTER_WARN_TIME_PCT": (100, 1000), "LOOPSTER_WARN_TOKENS_PCT": (100, 1000)}
 # A1/A3 level (4.5 S009t): one machine value, the policy key warn_usage_pct (controls.WARN_USAGE_*), passed in as
 # facts["warn_usage_pct"]; plan usage belongs to the account, not to one project.
 USAGE_PCT_DEFAULT = 90
@@ -40,15 +40,15 @@ RED_WAITS = ("usage", "env", "budget", "guard", "blocked", "gate")     # § 6c.2
 AUTOSTART_OFF = ("off", "not set", "disabled")
 WINDOWS = (("five_hour", "Current session"), ("seven_day", "Weekly window"))
 DEFAULT_ACCOUNT = "default"
-LOOP_FILES = ("loop/",)             # P7: the loop's own files (TASKS, PROGRESS, archive, queue, state, logs)
+LOOPSTER_FILES = ("loopster/",)             # P7: the loop's own files (TASKS, PROGRESS, archive, queue, state, logs)
 
 LABELS = {
     "A1": "Plan usage approaching its limit", "A2": "Plan usage unknown", "A3": "Another account near its limit",
     "A4": "Hub host unreachable", "A5": "Web token expiring", "A6": "Disk space low",
-    "A7": "Machine policy holding a loop back",
+    "A7": "Machine policy holding a project back",
     "P1": "Project paused", "P2": "Project not monitored", "P3": "Project idle",
     "P4": "Autostart off with steps pending", "P5": "Kit upgrade waits", "P6": "Scheduled control pending",
-    "P7": "Uncommitted changes the loop did not make", "P8": "Budget nearly used",
+    "P7": "Uncommitted changes Loopster did not make", "P8": "Budget nearly used",
     "S1": "Step running long", "S2": "Step using many tokens", "S3": "Step retried or upgraded",
     "R1": "Brief or knowledge stale", "R2": "Plan checker warnings", "R3": "Owner queue lines not seen",
 }
@@ -57,8 +57,8 @@ SEVERITY = {"A1": "warn", "A2": "info", "A3": "warn", "A4": "warn", "A5": "warn"
             "P8": "warn", "S1": "warn", "S2": "warn", "S3": "info", "R1": "info", "R2": "info", "R3": "warn"}
 QUEUE_DAYS = 7                      # R3 without a seen mark: lines dated in the last 7 days
 QUEUE_MAX = 200                     # R3 reads the last 200 owner-queue lines
-BUDGET_NAMES = {"LOOP_PROGRAM_TOKEN_BUDGET": "Program token budget", "LOOP_PROGRAM_COST_BUDGET": "Program cost budget",
-                "LOOP_DAY_TOKEN_CAP": "24-hour token cap", "LOOP_DAY_COST_CAP": "24-hour cost cap"}
+BUDGET_NAMES = {"LOOPSTER_PROGRAM_TOKEN_BUDGET": "Program token budget", "LOOPSTER_PROGRAM_COST_BUDGET": "Program cost budget",
+                "LOOPSTER_DAY_TOKEN_CAP": "24-hour token cap", "LOOPSTER_DAY_COST_CAP": "24-hour cost cap"}
 SCHEDULE_WORDS = {"pause-at": "Pause at", "resume-at": "Resume at", "start-at": "Start at",
                   "pause-after-step": "Pause after", "stop-after-step": "Stop after", "resume-after": "Resume after"}
 
@@ -221,18 +221,18 @@ def _a1_a2(plan, limit, now, tz, env):
     for key, name, pct, resets in _windows(plan, limit, now):
         at = (" until %s" % _when(resets, now, tz)) if resets is not None else ""
         if pct >= 100:
-            why = "%s at its limit; loops wait%s" % (name, at)
+            why = "%s at its limit; projects wait%s" % (name, at)
         else:
-            why = "%s at %d %%%s; loops will wait at 100 %%" % (
+            why = "%s at %d %%%s; Loopster will wait at 100 %%" % (
                 name, pct, (", resets %s" % _when(resets, now, tz)) if resets is not None else "")
         out.append(_rec("A1", key, since=updated, reason=why,
-                        todo="Slow down or pause loops until the reset; see Usage", links=USAGE,
+                        todo="Slow down or pause Loopster until the reset; see Usage", links=USAGE,
                         figures={"window": key, "pct": pct, "resets_at": resets, "limit": limit},
                         sig="%s:%d:%s" % (key, _band(pct, 5), resets), env=env))
     return out
 
 
-A2_TODO = "Open a Claude Code session with Loopster's status line, or run `loop-kit accounts` to check it"
+A2_TODO = "Open a Claude Code session with Loopster's status line, or run `loopster accounts` to check it"
 
 
 def _a3(acc, limit, now, tz, env):
@@ -247,7 +247,7 @@ def _a3(acc, limit, now, tz, env):
     why = "Account %s: %s at %d %%%s" % (label, name.lower(), pct,
                                         (", resets %s" % _when(resets, now, tz)) if resets is not None else "")
     return [_rec("A3", label, since=usage.get("updated"), reason=why,
-                 todo="Move loops to another account, or wait for the reset", links=USAGE,
+                 todo="Move projects to another account, or wait for the reset", links=USAGE,
                  figures={"account": label, "window": key, "pct": pct, "resets_at": resets},
                  sig="%s:%s:%d" % (label, key, _band(pct, 5)), env=env)]
 
@@ -292,9 +292,9 @@ def _a6(d, env):
     if free is None or not floor or not mount or free >= 2 * floor:
         return []
     names = ", ".join(d.get("projects") or ()) or mount
-    why = "%.1f GB free on the disk of %s; loops stop below %.1f GB" % (free / 1024.0, names, floor / 1024.0)
+    why = "%.1f GB free on the disk of %s; Loopster stops below %.1f GB" % (free / 1024.0, names, floor / 1024.0)
     return [_rec("A6", mount, reason=why,
-                 todo="Free disk space; loops pause with an environment fault below the limit",
+                 todo="Free disk space; Loopster pauses with an environment fault below the limit",
                  figures={"free_mb": free, "min_free_mb": floor}, sig="%s:%d" % (mount, free // 1024), env=env)]
 
 
@@ -330,7 +330,7 @@ def unmonitored(off, names=None, now=None):
 
 def _p2(project, t, now):
     since = _num(t)
-    why = "%s is not monitored%s: this dashboard does not read its loop" % (
+    why = "%s is not monitored%s: this dashboard does not read its Loopster" % (
         project["name"], (" since %s" % _when(since, now if now is not None else since)) if since else "")
     return _rec("P2", None, project=project, since=since, reason=why,
                 todo="Turn monitoring on to see its steps and warnings",
@@ -346,7 +346,7 @@ def project_kinds(facts, now, env=None):
       queue [{slug, held}], last_line_t — P3;  autostart — P4;  kit_version, kit_installed — P5
       schedule (rules of schedule.json) — P6
       dirty [paths], running, baseline_dirty [paths], loop_files [extra loop-owned paths] — P7
-      budgets [{key, used, limit}] (the sums of loop_metrics.guard_check) — P8
+      budgets [{key, used, limit}] (the sums of metrics.guard_check) — P8
       settings (the project's warning settings), tz"""
     project = facts.get("project") or {}
     if facts.get("monitored") is False:
@@ -403,7 +403,7 @@ def _p1(project, f, now, tz, env):
     else:
         why = "Paused by the user (stop flag)%s; %d steps wait" % (at, pending)
     return [_rec("P1", None, project=project, since=since, reason=why,
-                 todo="Resume: Controls → Resume, or `loop/start.sh`", links=CONTROLS,
+                 todo="Resume: Controls → Resume, or `loopster/start.sh`", links=CONTROLS,
                  figures={"pending": pending, "stop": kind}, sig="%s:%s" % (kind, since or ""), env=env)]
 
 
@@ -427,8 +427,8 @@ def _p4(project, f, env):
     if not pending or pending <= 0 or not isinstance(auto, str) or auto.strip().lower() not in AUTOSTART_OFF:
         return []
     return [_rec("P4", None, project=project,
-                 reason="Autostart is off: after a reboot the loop does not resume (%d steps pending)" % pending,
-                 todo="`loop/autostart.sh enable`", links=_controls("autostart"), figures={"pending": pending},
+                 reason="Autostart is off: after a reboot Loopster does not resume (%d steps pending)" % pending,
+                 todo="`loopster/autostart.sh enable`", links=_controls("autostart"), figures={"pending": pending},
                  sig="off", env=env)]
 
 
@@ -475,7 +475,7 @@ def _p7(project, f, env):
     dirty = f.get("dirty")
     if dirty is None:
         return []                                       # no git, or not read: nothing
-    own = tuple(LOOP_FILES) + tuple(f.get("loop_files") or ())
+    own = tuple(LOOPSTER_FILES) + tuple(f.get("loop_files") or ())
     paths = {p for p in dirty if p and not any(p == o or (o.endswith("/") and p.startswith(o)) for o in own)}
     if f.get("running"):
         base = f.get("baseline_dirty")
@@ -486,7 +486,7 @@ def _p7(project, f, env):
     if not paths:
         return []
     shown = ", ".join(paths[:2]) + (" and %d more" % (len(paths) - 2) if len(paths) > 2 else "")
-    why = "%d file%s changed outside the loop: %s; a step that must change them will wait" % (
+    why = "%d file%s changed outside Loopster: %s; a step that must change them will wait" % (
         len(paths), "s" if len(paths) != 1 else "", shown)
     return [_rec("P7", None, project=project, reason=why, todo="Commit or revert them",
                  links=({"kind": "owner_queue", "label": "Owner queue"},),
@@ -506,7 +506,7 @@ def _p8(project, b, env):
         fig = "%s of %s" % (_tokens(used), _tokens(limit))
     why = "%s %d %% used (%s)" % (BUDGET_NAMES[key], int(pct), fig)
     return [_rec("P8", key, project=project, reason=why,
-                 todo="Raise the budget in Controls → Settings, or let the loop stop when it is reached",
+                 todo="Raise the budget in Controls → Settings, or let Loopster stop when it is reached",
                  links=_controls("settings"), figures={"key": key, "used": used, "limit": limit, "pct": int(pct)},
                  sig="%s:%d" % (key, _band(pct, 5)), env=env)]
 
@@ -530,14 +530,14 @@ def step_kinds(facts, now, env=None):
     for st in facts.get("running") or ():
         if not isinstance(st, dict) or not st.get("id"):
             continue
-        out += _s1(project, st, now, s["LOOP_WARN_TIME_PCT"], env)
-        out += _s2(project, st, s["LOOP_WARN_TOKENS_PCT"], env)
+        out += _s1(project, st, now, s["LOOPSTER_WARN_TIME_PCT"], env)
+        out += _s2(project, st, s["LOOPSTER_WARN_TOKENS_PCT"], env)
         out += _s3(project, st, ladder, env)
     done = facts.get("done") or {}
     used, exp = _num(done.get("tokens")), _num(done.get("expected"))
     if used is not None and exp:
         pct = used * 100.0 / exp
-        if pct >= s["LOOP_WARN_TOKENS_PCT"]:
+        if pct >= s["LOOPSTER_WARN_TOKENS_PCT"]:
             out.append(_rec("S2", "program", project=project, reason="Done steps used %s of %s expected (%d %%)" % (
                 _tokens(used), _tokens(exp), int(pct)), todo="Check the step's work; split big steps in the next plan",
                 figures={"tokens": int(used), "expected": int(exp), "pct": int(pct)},
@@ -645,7 +645,7 @@ def unseen_lines(lines, mark, now):
 def record_kinds(facts, now, env=None):
     """R1–R3 of one project from FACTS (each key optional; absent or None = no warning):
       project {id, name}
-      brief_stale {text, t}: `loop/.state/brief-stale` and its mtime; knowledge_stale {count, anchors}
+      brief_stale {text, t}: `loopster/.state/brief-stale` and its mtime; knowledge_stale {count, anchors}
       lint [{program, codes: [W-codes of plan_lint]}]: the active and each queued program
       owner_queue {lines: [the "- " lines], seen: {lines, hash} | None}: the web server's seen mark"""
     project = facts.get("project") or {}

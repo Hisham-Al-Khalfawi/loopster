@@ -1,5 +1,5 @@
 """Prices and the one cost definition (FEATURES § 20.2, 4.8 S003): kit/engine/prices.py holds the built-in dated
-table, parses <kit home>/prices.conf (never sourced; refused when others can write it) and LOOP_AGENT_PRICES, and
+table, parses <kit home>/prices.conf (never sourced; refused when others can write it) and LOOPSTER_AGENT_PRICES, and
 `cost_of` prices a metrics line by rules 1-5; the views sum with `sum_costs`."""
 import datetime
 import json
@@ -16,7 +16,7 @@ KIT = HERE.parent.parent
 sys.path.insert(0, str(KIT / "engine"))
 sys.path.insert(0, str(KIT))
 import prices  # noqa: E402
-import loop_metrics as lm  # noqa: E402
+import metrics as lm  # noqa: E402
 
 
 def ts(day):
@@ -45,7 +45,7 @@ class Table(unittest.TestCase):
         conf, errs = prices.parse_conf("openai:gpt-5* = 9/9\n")
         self.assertEqual(errs, [])
         tbl = [prices.agent_entries("codex:gpt-5-mini=7/7"), conf, list(prices.BUILTIN)]
-        self.assertEqual(prices.lookup("openai", "gpt-5-mini", tbl=tbl)["input"], 7)       # LOOP_AGENT_PRICES wins
+        self.assertEqual(prices.lookup("openai", "gpt-5-mini", tbl=tbl)["input"], 7)       # LOOPSTER_AGENT_PRICES wins
         self.assertEqual(prices.lookup("openai", "gpt-5-codex", tbl=tbl)["input"], 9)      # then prices.conf
         self.assertEqual(prices.lookup("google", "gemini-3-pro-x", tbl=tbl)["input"], 2)   # then built-in
 
@@ -148,13 +148,13 @@ class Cli(unittest.TestCase):
             p = Path(d, "prices.conf")
             p.write_text("deepseek:deepseek-chat = 0.27/1.10/0.07 @2026-12-01\nbad\n", encoding="utf-8")
             os.chmod(p, stat.S_IRUSR | stat.S_IWUSR)
-            env = dict(os.environ, LOOP_KIT_HOME=d, LOOP_AGENT_PRICES="codex:gpt-9=1/2")
+            env = dict(os.environ, LOOPSTER_HOME=d, LOOPSTER_AGENT_PRICES="codex:gpt-9=1/2")
             r = subprocess.run([sys.executable, "-B", str(KIT / "engine" / "prices.py"), "--json"], env=env,
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
             out = json.loads(r.stdout)
             srcs = [row["source"] for row in out["prices"]]
-            self.assertEqual(srcs[0], "LOOP_AGENT_PRICES")
+            self.assertEqual(srcs[0], "LOOPSTER_AGENT_PRICES")
             self.assertEqual(srcs[1], "prices.conf line 1")
             self.assertTrue(any(s.startswith("https://") for s in srcs))
             self.assertEqual(out["conf"]["errors"][0].split(":")[0], "line 2")

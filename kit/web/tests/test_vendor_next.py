@@ -1,6 +1,6 @@
 """Vendor-neutral escalation and fallback (FEATURES § 21.4; S022): tiers.choose() and the runner calls
 `tiers.py next` and `tiers.py can-run`: the start of tier and rung tags, the step keys (vendors:, local-only,
-caps:), the three LOOP_VENDOR_POLICY values, the usage-limit chain and the default Claude-only map (exactly 4.7)."""
+caps:), the three LOOPSTER_VENDOR_POLICY values, the usage-limit chain and the default Claude-only map (exactly 4.7)."""
 import os
 import subprocess
 import sys
@@ -14,7 +14,7 @@ sys.path.insert(0, str(KIT / "engine"))
 sys.path.insert(0, str(KIT))
 import common  # noqa: E402
 import controls  # noqa: E402
-import loop_metrics as lm  # noqa: E402
+import metrics as lm  # noqa: E402
 import tiers  # noqa: E402
 
 LADDER = list(lm.LADDER)
@@ -149,7 +149,7 @@ class Mixed(unittest.TestCase):
 
 
 class Trial(unittest.TestCase):
-    """`next --why trial` (§ 21.5, LOOP_RUNG_TRIAL_VENDORS=1): the tier's next allowed, usable candidate of
+    """`next --why trial` (§ 21.5, LOOPSTER_RUNG_TRIAL_VENDORS=1): the tier's next allowed, usable candidate of
     another vendor than the step's start; none -> {} (the runner keeps the 4.7 one-rung-down shift)."""
 
     def setUp(self):
@@ -192,27 +192,27 @@ class Trial(unittest.TestCase):
 class Settings(unittest.TestCase):
     def test_rung_policy_takes_tier_settings(self):
         vals = {k: c["default"] for k, c in controls.CATALOGUE.items()}
-        vals.update(LOOP_LADDER=" ".join(LADDER), LOOP_DEFAULT_RUNG="t4", LOOP_FLOOR_RUNG="t3")
+        vals.update(LOOPSTER_LADDER=" ".join(LADDER), LOOPSTER_DEFAULT_RUNG="t4", LOOPSTER_FLOOR_RUNG="t3")
         got = controls.rung_policy(vals, "t9", step="S001")
         self.assertEqual((got["base"], got["planned"]), ("opus-medium", "opus-medium"))
         got = controls.rung_policy(vals, "haiku-low", step="S001")
         self.assertEqual(got["base"], "sonnet-high")
-        self.assertEqual(controls.tier_settings({"LOOP_FABLE_FALLBACK": "t5-xhigh"}, LADDER),
-                         {"LOOP_FABLE_FALLBACK": "opus-xhigh"})
-        self.assertEqual(controls.CATALOGUE["LOOP_VENDOR_POLICY"]["default"], "same-vendor-first")
-        self.assertEqual(controls.validate_value("LOOP_VENDOR_POLICY", "pinned", LADDER), "pinned")
+        self.assertEqual(controls.tier_settings({"LOOPSTER_FABLE_FALLBACK": "t5-xhigh"}, LADDER),
+                         {"LOOPSTER_FABLE_FALLBACK": "opus-xhigh"})
+        self.assertEqual(controls.CATALOGUE["LOOPSTER_VENDOR_POLICY"]["default"], "same-vendor-first")
+        self.assertEqual(controls.validate_value("LOOPSTER_VENDOR_POLICY", "pinned", LADDER), "pinned")
 
 
 class Cli(unittest.TestCase):
     def test_next_and_can_run(self):
         with tempfile.TemporaryDirectory() as d:
-            loop = Path(d) / "loop"
+            loop = Path(d) / "loopster"
             loop.mkdir()
             (loop / "TASKS.md").write_text(
                 "# t\n\n## T1\n\n- [ ] **S001** {tier:t4 est:1m} A. Verify: `true`.\n"
                 "- [ ] **S002** {tier:t2 local-only est:1m} B. Verify: `true`.\n"
                 "- [ ] **S003** {rung:opus-high est:1m} C. Verify: `true`.\n", encoding="utf-8")
-            env = dict(os.environ, LOOP_KIT_HOME=d, LOOP_LADDER=" ".join(LADDER))
+            env = dict(os.environ, LOOPSTER_HOME=d, LOOPSTER_LADDER=" ".join(LADDER))
 
             def run(*a):
                 p = subprocess.run([sys.executable, "-B", str(KIT / "engine" / "tiers.py"), *a, "--loop", str(loop)],

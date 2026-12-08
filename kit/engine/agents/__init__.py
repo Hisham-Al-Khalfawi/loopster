@@ -33,10 +33,15 @@ class AgentError(Exception):
 
 
 def kit_home():
-    if os.environ.get("LOOP_KIT_HOME"):
-        return os.path.expanduser(os.environ["LOOP_KIT_HOME"])
-    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude")
-    return os.path.join(os.path.expanduser(base), "loop-kit")
+    """LOOPSTER_HOME (or its old name), else <claude home>/loopster."""
+    for key in ("LOOPSTER_HOME", "LOOP_KIT_HOME"):  # names: old
+        if os.environ.get(key):
+            return os.path.expanduser(os.environ[key])
+    base = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude"))
+    old = os.path.join(base, "loop-kit")  # names: old
+    if not os.path.exists(os.path.join(base, "loopster")) and os.path.isdir(old):
+        return old
+    return os.path.join(base, "loopster")
 
 
 def conf_path():

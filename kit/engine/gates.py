@@ -1,4 +1,4 @@
-"""Stage gates (OWNER-UX § 6, 4.7 S001): the questions of a stage asked when the loop reaches it.
+"""Stage gates (OWNER-UX § 6, 4.7 S001): the questions of a stage asked when Loopster reaches it.
 
 A gate is an ordinary step line with the tag `{gate}`; its questions are indented lines under it:
 
@@ -13,26 +13,26 @@ for recommended answers taken at the timeout, one owner-queue line per question.
 
 Header overrides (lines above the first `## ` that holds a step, as `Brief:`): `Questions: gates|upfront`,
 `Gate strategy: wait-then-default|wait|continue`, `Gate timeout: 6h`. They win over the settings the runner passes
-(LOOP_GATE_STRATEGY, LOOP_GATE_TIMEOUT).
+(LOOPSTER_GATE_STRATEGY, LOOPSTER_GATE_TIMEOUT).
 
 State: <state dir>/gates/<step id>.json (atomic replace). status `pending` (answers before the gate opened),
 `open`, `answered`, `defaulted`; `applied` = the notes are written. A file of another program, or one that does
 not parse, is moved aside as `<id>.json.bad-<epoch>` by the commands that write (reach, answer, apply); the read
 commands treat it as missing.
 
-    python3 -B loop/engine/gates.py parse    [--tasks F] [--json]
-    python3 -B loop/engine/gates.py reach    [--tasks F] --step S020 --strategy S --timeout 12h [--queue Q]
-    python3 -B loop/engine/gates.py held     [--tasks F] [--steps]      open `continue` gates (or the steps they hold)
-    python3 -B loop/engine/gates.py due      [--tasks F]                open gates whose default_at has passed
-    python3 -B loop/engine/gates.py idle     [--tasks F]                `continue` gates: nothing else runs, start the clock
-    python3 -B loop/engine/gates.py answered [--tasks F]                gates whose answers wait to be applied
-    python3 -B loop/engine/gates.py answer   [--tasks F] --step S020 Q1=<n|text> … [--other Q1] [--by WHO]
+    python3 -B loopster/engine/gates.py parse    [--tasks F] [--json]
+    python3 -B loopster/engine/gates.py reach    [--tasks F] --step S020 --strategy S --timeout 12h [--queue Q]
+    python3 -B loopster/engine/gates.py held     [--tasks F] [--steps]      open `continue` gates (or the steps they hold)
+    python3 -B loopster/engine/gates.py due      [--tasks F]                open gates whose default_at has passed
+    python3 -B loopster/engine/gates.py idle     [--tasks F]                `continue` gates: nothing else runs, start the clock
+    python3 -B loopster/engine/gates.py answered [--tasks F]                gates whose answers wait to be applied
+    python3 -B loopster/engine/gates.py answer   [--tasks F] --step S020 Q1=<n|text> … [--other Q1] [--by WHO]
                                              [--source web|cli|chat] [--amend] [--running S021,…]
-    python3 -B loop/engine/gates.py apply    [--tasks F] --step S020 [--default] [--queue Q] [--progress P] [--metrics M]
-    python3 -B loop/engine/gates.py check    [--tasks F] [--mode serial|parallel] [--strategy S] [--timeout T] [--queue Q]
+    python3 -B loopster/engine/gates.py apply    [--tasks F] --step S020 [--default] [--queue Q] [--progress P] [--metrics M]
+    python3 -B loopster/engine/gates.py check    [--tasks F] [--mode serial|parallel] [--strategy S] [--timeout T] [--queue Q]
                                              [--blocked S1,…] [--running S2,…]   the runners' check point (§ 6.4):
                                              tab-separated apply/open/idle/held/wait lines
-    python3 -B loop/engine/gates.py list|show <id>
+    python3 -B loopster/engine/gates.py list|show <id>
 Every command takes --state-dir (default <tasks dir>/.state), --now <epoch> (tests) and --json.
 Exit codes as every engine module (common.py): 0 ok, 2 usage error or refused, 4 internal error."""
 import argparse
@@ -69,7 +69,7 @@ HEADER_RES = {
     "timeout": re.compile(r"^Gate timeout:\s*(\S+)\s*$"),
 }
 OWNER_QUEUE_HEADER = ("# Owner queue\n"
-                      "Items the loop could not settle. The loop only appends; delete or edit lines once handled.\n")
+                      "Items Loopster could not settle. Loopster only appends; delete or edit lines once handled.\n")
 
 
 class GateError(ValueError):
@@ -339,13 +339,13 @@ def open_queue_line(text, state, now):
     if state["strategy"] == "continue":
         meanwhile = "steps that do not need the answers run; held: " + (", ".join(held_steps(text, [sid])) or "none")
     elif state["strategy"] == "wait-then-default" and state["default_at"]:
-        meanwhile = f"the loop waits; recommended answers at {fmt_time(state['default_at'])}"
+        meanwhile = f"Loopster waits; recommended answers at {fmt_time(state['default_at'])}"
     else:
-        meanwhile = "the loop waits for your answers"
+        meanwhile = "Loopster waits for your answers"
     topic = (g or {}).get("section") or "no topic"
     n = len(state["questions"])
     return (f"- {_date(now)} · stage gate {sid} ({topic}): {n} question{'s' if n != 1 else ''} · {prog} {sid} · owner: "
-            f"answer in the web Questions panel, with `loop-kit gate answer {sid} Q1=<n> …`, or say \"loop questions\" "
+            f"answer in the web Questions panel, with `loopster gate answer {sid} Q1=<n> …`, or say \"loopster questions\" "
             f"in Claude Code · meanwhile: {meanwhile}")
 
 
@@ -353,7 +353,7 @@ def default_queue_line(state, q, first_affected, now):
     sid = state["step"]
     return (f"- {_date(now)} · {q['text']} = {q['options'][q['recommended']]} (default after "
             f"{fmt_duration(state['timeout'] or DEFAULT_TIMEOUT)}) · {state['program']} {sid} · owner: confirm, or "
-            f"change it with `loop-kit gate answer {sid} --amend {q['id']}=…` before {first_affected or 'the next step'} "
+            f"change it with `loopster gate answer {sid} --amend {q['id']}=…` before {first_affected or 'the next step'} "
             f"starts · meanwhile: built with the recommended answer")
 
 
@@ -465,7 +465,7 @@ def check(tasks_path, state_dir, strategy=None, timeout=None, mode="serial", blo
       ("idle", id, default_at)                                        a `continue` gate: nothing else can run
       ("held", gate ids, held step ids, next step|"")                 open `continue` gates and the steps they hold
       ("wait", id, until|0)                                           no attempt starts: wait for answers
-    MODE serial (LOOP_PARALLEL=1, the serial path): the gate is reached when it is the step that would run next
+    MODE serial (LOOPSTER_PARALLEL=1, the serial path): the gate is reached when it is the step that would run next
     (the first open step; with blocked or held steps the first ready one). MODE parallel: every ready gate is
     reached. BLOCKED: the ids of blocked steps; RUNNING: steps workers run now (parallel). No gate step in the
     program: [] at once."""
@@ -872,7 +872,7 @@ def main(argv=None):
                            ("apply", "write the answers into the steps file"), ("list", "every gate"),
                            ("show", "one gate")):
         r = sub.add_parser(name, help=helptext)
-        r.add_argument("--tasks", default=os.path.join("loop", "TASKS.md"))
+        r.add_argument("--tasks", default=os.path.join("loopster", "TASKS.md"))
         r.add_argument("--state-dir", default=None)
         r.add_argument("--now", default=None, type=int)
         r.add_argument("--json", action="store_true")

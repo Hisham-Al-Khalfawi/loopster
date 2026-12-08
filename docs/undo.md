@@ -1,18 +1,18 @@
 # Undo
 
-**Undo** takes back a done step: it reverts the code changes of the step's commits in one new commit, unticks the step and records why, so the loop runs the step again. History is never rewritten. Undo is an action, not a setting: nothing changes until you use it. The short version is in [Concepts](concepts.md#plan-checker-and-undo).
+**Undo** takes back a done step: it reverts the code changes of the step's commits in one new commit, unticks the step and records why, so the runner does the step again. History is never rewritten. Undo is an action, not a setting: nothing changes until you use it. The short version is in [Concepts](concepts.md#plan-checker-and-undo).
 
 Before you start: read [Concepts](concepts.md). Words in bold are defined in the [Glossary](glossary.md).
 
 ## What it does
 
-1. **Finds the step's commits** in the active phase, from the phase's start commit to `HEAD` (first parent only): every commit whose subject ends with `[<id>]` (the worker's, the runner's, a verifier reopen) and the loop's own `chore(loop): handoff <id>` and `chore(loop): continue <id>` commits.
-2. **Reverts their code**, newest first, in a temporary worktree (`loop/.state/undo-wt`), and keeps the loop files (`loop/TASKS.md`, `loop/PROGRESS.md`, the archive, the owner queue) as they are: the step's PROGRESS entries stay, because PROGRESS is append-only.
+1. **Finds the step's commits** in the active phase, from the phase's start commit to `HEAD` (first parent only): every commit whose subject ends with `[<id>]` (the worker's, the runner's, a verifier reopen) and Loopster's own `chore(loopster): handoff <id>` and `chore(loopster): continue <id>` commits.
+2. **Reverts their code**, newest first, in a temporary worktree (`loopster/.state/undo-wt`), and keeps Loopster's files (`loopster/TASKS.md`, `loopster/PROGRESS.md`, the archive, the owner queue) as they are: the step's PROGRESS entries stay, because PROGRESS is append-only.
 3. **Unticks the step** and adds a note under it, `Note from undo (<date>, <cli|web>): <reason>; reverted <commits>`. Steps the undone step had inserted stay, and the note lists them.
 4. **Appends a PROGRESS entry** `### <id> — UNDONE — <date>` with the reverted commits, the files and your reason. `UNDONE` is not a failed attempt.
-5. **Commits** `chore(loop): owner undo <id> via <cli|web>`, fast-forwards your branch to it, removes the temporary worktree, resets the step's attempt counters and logs `undo: <id> reverted <n> commits (<sha>) via <source>`.
+5. **Commits** `chore(loopster): owner undo <id> via <cli|web>`, fast-forwards your branch to it, removes the temporary worktree, resets the step's attempt counters and logs `undo: <id> reverted <n> commits (<sha>) via <source>`.
 
-If anything in 1–4 fails, the worktree is removed and your branch is untouched. When a runner is running, the undo waits as a request and is applied between two attempts (the runner holds the loop's lock); with no runner it is applied at once.
+If anything in 1–4 fails, the worktree is removed and your branch is untouched. When a runner is running, the undo waits as a request and is applied between two attempts (the runner holds the project's lock); with no runner it is applied at once.
 
 ## When it is refused
 
@@ -20,8 +20,8 @@ Undo refuses, changes nothing and exits 3 when:
 
 1. the step is not done (`[x]`) in the active phase (open, deferred, unknown, or in an archived or queued phase);
 2. the step is running now;
-3. the working tree has changes (tracked files, or untracked files outside the loop's ignored state);
-4. no commit of the step changed code (unticking a step that only changed loop files is a note or a deferral, not an undo);
+3. the working tree has changes (tracked files, or untracked files outside Loopster's ignored state);
+4. no commit of the step changed code (unticking a step that only changed Loopster's files is a note or a deferral, not an undo);
 5. a commit of the step is a merge commit;
 6. a later done step changed a file that the step's commits changed (it lists the steps and files), unless you force it;
 7. the step inserted steps and one of them is done, unless you force it;
@@ -36,36 +36,36 @@ See what would happen first. The dry run lists the commits, the files each one r
 **Linux / macOS (bash)**
 
 ```bash
-python3 loop/controls.py undo-plan --step S004                 # dry run; --json for details
-loop/start.sh --undo S004 --reason "wrong approach"            # undo it
-loop/start.sh --undo S004 --force --reason "redo with S006"    # override refusals 6 and 7
+python3 loopster/controls.py undo-plan --step S004                 # dry run; --json for details
+loopster/start.sh --undo S004 --reason "wrong approach"            # undo it
+loopster/start.sh --undo S004 --force --reason "redo with S006"    # override refusals 6 and 7
 ```
 
 **Windows (PowerShell 7)**
 
 ```powershell
-python loop\controls.py undo-plan --step S004
-.\loop\start.ps1 -Undo S004 --reason "wrong approach"
-.\loop\start.ps1 -Undo S004 -Force --reason "redo with S006"
+python loopster\controls.py undo-plan --step S004
+.\loopster\start.ps1 -Undo S004 --reason "wrong approach"
+.\loopster\start.ps1 -Undo S004 -Force --reason "redo with S006"
 ```
 
-`start.sh --undo` is short for `python3 loop/controls.py request undo-step --step <id> [--reason TEXT] [--force]`. A dry run and an undo of a step with three commits (two code commits and a handoff):
+`start.sh --undo` is short for `python3 loopster/controls.py request undo-step --step <id> [--reason TEXT] [--force]`. A dry run and an undo of a step with three commits (two code commits and a handoff):
 
 ```text
-$ python3 loop/controls.py undo-plan --step S001
+$ python3 loopster/controls.py undo-plan --step S001
 undo S001 (checkout-v2): 3 commit(s), newest first
   e783794 feat: rest [S001]  [src/a.py]
-  735d73a chore(loop): handoff S001
+  735d73a chore(loopster): handoff S001
   003b87d feat: half [S001]  [src/a.py, src/new.py]
 files: src/a.py, src/new.py
 
-$ loop/start.sh --undo S001 --reason "wrong approach"
+$ loopster/start.sh --undo S001 --reason "wrong approach"
 queued 20261202T082802.141852-e35d68 (undo-step)
 applied 1, failed 0, pending 0
   20261202T082802.141852-e35d68: ok 86117e1
 ```
 
-Afterwards `loop/TASKS.md` shows:
+Afterwards `loopster/TASKS.md` shows:
 
 ```text
 - [ ] **S001** {rung:sonnet-high est:5m tok:1M} … Verify: …
@@ -77,6 +77,12 @@ Afterwards `loop/TASKS.md` shows:
 Open the step in the tree, then **Undo step…** in **Step details** (shown for a done step). The dialog loads the dry run and lists the **Commits**, the **Files restored** to their state before the step, **Inserted steps (they stay)**, **Later steps on the same files**, and any **Refused** or **Needs --force** reasons. Give an optional reason, tick the force checkbox when the dialog asks for it, and type the step id to confirm. Undo is a write action, so it needs the write token and is refused on a read-only server ([Web dashboard](web-dashboard.md#the-write-token)).
 
 ![Step details of a done step, with Undo step… at the top](images/web-step-details.png)
+
+## If something goes wrong
+
+- **Undo exits 3 and changes nothing.** It names the refusal (see [When it is refused](#when-it-is-refused)). Run the dry run, `python3 loopster/controls.py undo-plan --step <id>`, fix what it names (commit or move stray files, undo later steps first), then try again.
+- **The undo waits.** A runner is running. The undo waits as a request until the current attempt ends. `loopster/start.sh --status` shows it; the web drawer's **Requests** panel lists it with **Cancel**.
+- **The revert conflicts.** Undo refuses even with force and leaves your branch as it was. Undo the later steps that changed the same files first, newest first, or fix forward with a new step.
 
 ## Limits
 

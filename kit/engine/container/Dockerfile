@@ -1,5 +1,5 @@
-# Loopster worker image for LOOP_SANDBOX=container (FEATURES § 1.3; experimental in 4.0).
-# Build: sandbox.py image build [--claude-version X]   (tag = LOOP_SANDBOX_IMAGE, default loop-kit-worker:4)
+# Loopster worker image for LOOPSTER_SANDBOX=container (FEATURES § 1.3; experimental in 4.0).
+# Build: sandbox.py image build [--claude-version X]   (tag = LOOPSTER_SANDBOX_IMAGE, default loopster-worker:4)
 # Check: sandbox.py image check                         (the image exists and `claude --version` runs in it)
 # The runner starts it as `docker|podman run --rm -i --init --user <uid>:<gid> … <image> claude -p …`; the
 # repository is bind-mounted at the same path. No credentials are baked in: the token arrives at run time

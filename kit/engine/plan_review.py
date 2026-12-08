@@ -1,10 +1,10 @@
 """Optional plan review step (FEATURES § 3.4, S032).
 
-    python3 loop/engine/plan_review.py insert <steps-file> [--rung <rung>]
+    python3 loopster/engine/plan_review.py insert <steps-file> [--rung <rung>]
 
-With LOOP_PLAN_REVIEW=on, new_program (bash and PowerShell, at install and at queue time) calls this on the stamped
+With LOOPSTER_PLAN_REVIEW=on, new_program (bash and PowerShell, at install and at queue time) calls this on the stamped
 program file: it inserts, before the first step, a section `## T0 — Plan review` with one step S000r on
-LOOP_PLAN_REVIEW_RUNG (default opus-high). A program that already has a step S000r is left alone. The runner needs
+LOOPSTER_PLAN_REVIEW_RUNG (default opus-high). A program that already has a step S000r is left alone. The runner needs
 no change: S000r is an ordinary step. Prints `plan_review: inserted S000r (<rung>)` or
 `plan_review: <file> already has S000r`; exit 0, 2 = usage or unreadable file. Python 3 standard library only."""
 import argparse
@@ -18,12 +18,12 @@ HEADING = "## T0 — Plan review"
 STEP_RE = re.compile(r"^- \[[ x~]\] \*\*S", re.M)
 HAS_REVIEW_RE = re.compile(r"^- \[[ x~]\] \*\*S000r\*\*", re.M)
 STEP_TEXT = (
-    "- [ ] **S000r** {{rung:{rung} est:10m tok:2.2M}} Plan review: read the program header and every step; run "
-    "`python3 -B loop/engine/plan_lint.py check loop/TASKS.md`; check that each step fits about 15 minutes, has a "
+    "- [ ] **S000r** {{rung:{rung} est:10m tok:2.2M}} Plan review: check the plan before the work starts. Read the program header and every step; run "
+    "`python3 -B loopster/engine/plan_lint.py check loopster/TASKS.md`; check that each step fits about 15 minutes, has a "
     "checkable Verify: clause and a fitting rung, and that the steps together reach the program's goal. Add "
     "`Note from S000r` lines under steps that need them and insert missing steps (ids S000ra, S000rb, … or "
     "<step>a after the step concerned); never reword, reorder or delete steps. "
-    "Verify: `python3 -B loop/engine/plan_lint.py check loop/TASKS.md` exits 0.")
+    "Verify: `python3 -B loopster/engine/plan_lint.py check loopster/TASKS.md` exits 0.")
 
 
 def section(rung=DEFAULT_RUNG):

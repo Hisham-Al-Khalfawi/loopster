@@ -1,10 +1,10 @@
 """Tiers: the vendor-neutral step mapping (FEATURES § 21.1, 21.3; S021). Python 3 standard library only.
 
 A step tag may name a tier (`tier:t4`, `tier:t5-xhigh`) instead of a rung. The platform's tier map
-`loop/tiers.conf` (parsed, never sourced; template `kit/tiers.conf.template`) lists per tier its candidates in
+`loopster/tiers.conf` (parsed, never sourced; template `kit/tiers.conf.template`) lists per tier its candidates in
 order, `<agent>:<model>[-<effort>]`; no file = the built-in Claude-only map, which reproduces the 4.7 ladder
 exactly. Claude rung tags stay valid as aliases of their position. The tiers only say where a step starts:
-Claude still climbs `LOOP_LADDER`; another agent's ladder is its rungs on `LOOP_LADDER`, else its candidates in
+Claude still climbs `LOOPSTER_LADDER`; another agent's ladder is its rungs on `LOOPSTER_LADDER`, else its candidates in
 tier order.
 
   load(loop_dir, agent_conf=None, ladder=None) -> TierMap (default merged with the file, plus problems)
@@ -13,15 +13,15 @@ tier order.
 
   choose(tmap, tag, why, …) -> {rung, tier, switch, from} | {defer, tier} | {wait}   (§ 21.4, S022)
 
-CLI: python3 -B loop/engine/tiers.py show [--json] | check | resolve <tag> [--json]   [--loop <dir>]
+CLI: python3 -B loopster/engine/tiers.py show [--json] | check | resolve <tag> [--json]   [--loop <dir>]
      (exit 0 ok; check: 1 when the file has problems; resolve: 2 for a tag that does not resolve).
      next --step <id> --why start|retry|limit|unavailable|trial [--program P --planned R --last R --counted N
           --diagnosed 0|1 --policy P --limited a,b --sandbox M]   key=value lines for the runners (§ 21.4):
           agent=, rung=, tier=, switch= and from= (a vendor switch), or defer=<keys>, or wait=<why>, or error=;
-          --why trial (LOOP_RUNG_TRIAL_VENDORS=1, § 21.5): the rung trial's candidate of another vendor, or nothing.
+          --why trial (LOOPSTER_RUNG_TRIAL_VENDORS=1, § 21.5): the rung trial's candidate of another vendor, or nothing.
      can-run <id>   exit 0 = a candidate at or above the step's tier passes its keys (the probe of a deferred step).
 The runners call `next` only when the step has a tier tag or a step key, tiers.conf names another vendor, or
-LOOP_VENDOR_POLICY is not the default; otherwise they keep their 4.7 path."""
+LOOPSTER_VENDOR_POLICY is not the default; otherwise they keep their 4.7 path."""
 import argparse
 import os
 import re
@@ -59,13 +59,13 @@ def _agents():
 
 
 def _ladder_of(loop_dir):
-    """The platform's effective LOOP_LADDER (controls.py beside the engine folder), else the 4.7 default."""
+    """The platform's effective LOOPSTER_LADDER (controls.py beside the engine folder), else the 4.7 default."""
     try:
         sys.path.insert(0, os.path.dirname(HERE))
         import controls
         if loop_dir:
-            return controls.effective(loop_dir)["LOOP_LADDER"][0].split()
-        return (os.environ.get("LOOP_LADDER") or controls.DEFAULT_LADDER).split()
+            return controls.effective(loop_dir)["LOOPSTER_LADDER"][0].split()
+        return (os.environ.get("LOOPSTER_LADDER") or controls.DEFAULT_LADDER).split()
     except Exception:  # noqa: BLE001 - an older or partial install: the 4.7 ladder
         return list(DEFAULT_LADDER)
 
@@ -87,8 +87,8 @@ class TierMap:
             raise TierError(str(e))
 
     def ladder(self, agent):
-        """AGENT's escalation path: Claude = the Claude rungs of LOOP_LADDER; another agent = its rungs on
-        LOOP_LADDER when it has any, else its candidates in tier order (duplicates dropped)."""
+        """AGENT's escalation path: Claude = the Claude rungs of LOOPSTER_LADDER; another agent = its rungs on
+        LOOPSTER_LADDER when it has any, else its candidates in tier order (duplicates dropped)."""
         on = [r for r in self._ladder if common.rung_agent(r) == agent]
         if on or agent == "claude":
             return on
@@ -138,12 +138,12 @@ class TierMap:
                 for r in cands:
                     r2 = self._with_effort(r, effort)
                     if common.rung_agent(r2) == "claude" and r2 not in self._ladder:
-                        continue             # a Claude candidate made this way must be on LOOP_LADDER (E10)
+                        continue             # a Claude candidate made this way must be on LOOPSTER_LADDER (E10)
                     if r2 not in out:
                         out.append(r2)
                 if not out:
                     raise TierError(f"{tag}: no candidate of {tier} with effort {effort} (a Claude one must be "
-                                    f"on LOOP_LADDER)")
+                                    f"on LOOPSTER_LADDER)")
                 cands = out
             return {"tier": tier, "effort": effort, "candidates": cands, "start": cands[0]}
         if re.match(r"^t[0-9]", tag) and ":" not in tag:
@@ -158,7 +158,7 @@ class TierMap:
         return {"tier": tier, "effort": effort or None, "candidates": cands, "start": tag}
 
     def claude_start(self, tag):
-        """The Claude rung on LOOP_LADDER where TAG starts for the 4.7 rung policy (S022): the first Claude
+        """The Claude rung on LOOPSTER_LADDER where TAG starts for the 4.7 rung policy (S022): the first Claude
         candidate of its tier, else the default map's start of that tier; None when neither is on the ladder."""
         try:
             r = self.resolve(tag)
@@ -200,7 +200,7 @@ def _check_candidate(item, conf, ladder):
         raise TierError(f"{item}: effort {effort!r} is not one of {' '.join(SCALE)}")
     rung = common.join_rung(agent, model, effort)
     if agent == "claude" and rung not in ladder:
-        raise TierError(f"{item}: a Claude candidate that is not on LOOP_LADDER")
+        raise TierError(f"{item}: a Claude candidate that is not on LOOPSTER_LADDER")
     return rung
 
 
@@ -242,7 +242,7 @@ def parse(text, agent_conf=None, ladder=None):
 
 
 def load(loop_dir, agent_conf=None, ladder=None):
-    """The tier map of the platform whose loop folder is LOOP_DIR (None = the built-in map)."""
+    """The tier map of the platform whose loop folder is LOOPSTER_DIR (None = the built-in map)."""
     ladder = list(ladder) if ladder is not None else _ladder_of(loop_dir)
     conf = agent_conf if agent_conf is not None else _agents().load_conf()
     text = ""
@@ -273,11 +273,11 @@ _DEFAULT = []
 
 
 def _ladder_default(loop_dir):
-    """LOOP_DEFAULT_RUNG of the platform (a tier value resolved to its start), else opus-medium."""
+    """LOOPSTER_DEFAULT_RUNG of the platform (a tier value resolved to its start), else opus-medium."""
     try:
         sys.path.insert(0, os.path.dirname(HERE))
         import controls
-        v = controls.effective(loop_dir)["LOOP_DEFAULT_RUNG"][0]
+        v = controls.effective(loop_dir)["LOOPSTER_DEFAULT_RUNG"][0]
     except Exception:  # noqa: BLE001
         v = "opus-medium"
     return v
@@ -400,7 +400,7 @@ def choose(tmap, tag, why="start", planned=None, last=None, counted=0, diagnosed
         out = {"rung": r, "tier": tier_here(r), "switch": sw, "from": frm if sw else ""}
         return out
 
-    if why == "trial":                       # § 21.5: LOOP_RUNG_TRIAL_VENDORS=1, the shifted arm's candidate
+    if why == "trial":                       # § 21.5: LOOPSTER_RUNG_TRIAL_VENDORS=1, the shifted arm's candidate
         if policy == "pinned":
             return {}
         start = planned if planned and (not is_tier or common.rung_agent(own[0]) == "claude") else own[0]
@@ -463,7 +463,7 @@ def choose(tmap, tag, why="start", planned=None, last=None, counted=0, diagnosed
 
 
 def _step_attempts(loop_dir, program, step):
-    """(failed rungs, first agent) of STEP's attempts in loop/metrics.jsonl (program PROGRAM when given)."""
+    """(failed rungs, first agent) of STEP's attempts in loopster/metrics.jsonl (program PROGRAM when given)."""
     import json
     failed, first = [], None
     try:
@@ -498,7 +498,7 @@ def usable_check(loop_dir, conf, sandbox="off", limited=(), now=None):
         if agent == "claude":
             return ""
         if (sandbox or "off") != "off":
-            return f"LOOP_SANDBOX={sandbox} runs only Claude"
+            return f"LOOPSTER_SANDBOX={sandbox} runs only Claude"
         try:
             with open(os.path.join(loop_dir, ".state", "agents", f"{agent}.limit"), encoding="utf-8") as fh:
                 if int(fh.read().split()[0]) > now:
@@ -530,12 +530,12 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("show", "check", "resolve"):
         s = sub.add_parser(name)
-        s.add_argument("--loop", default="loop")
+        s.add_argument("--loop", default="loopster")
         s.add_argument("--json", action="store_true")
         if name == "resolve":
             s.add_argument("tag")
     n = sub.add_parser("next")
-    n.add_argument("--loop", default="loop")
+    n.add_argument("--loop", default="loopster")
     n.add_argument("--step", required=True)
     n.add_argument("--why", default="start", choices=("start", "retry", "limit", "unavailable", "trial"))
     n.add_argument("--program", default="")
@@ -544,12 +544,12 @@ def main(argv=None):
     n.add_argument("--counted", type=int, default=0)
     n.add_argument("--diagnosed", default="0")
     n.add_argument("--escalate", default="1")
-    n.add_argument("--policy", default=os.environ.get("LOOP_VENDOR_POLICY") or DEFAULT_POLICY)
+    n.add_argument("--policy", default=os.environ.get("LOOPSTER_VENDOR_POLICY") or DEFAULT_POLICY)
     n.add_argument("--limited", default="")
-    n.add_argument("--sandbox", default=os.environ.get("LOOP_SANDBOX") or "off")
+    n.add_argument("--sandbox", default=os.environ.get("LOOPSTER_SANDBOX") or "off")
     c = sub.add_parser("can-run")
     c.add_argument("step")
-    c.add_argument("--loop", default="loop")
+    c.add_argument("--loop", default="loopster")
     a = p.parse_args(argv)
     m = load(a.loop)
     if a.cmd in ("next", "can-run"):

@@ -1,16 +1,16 @@
 #Requires -Version 7.2
-# Wait for a job started with loop/detach.ps1 (kit 4.0): the counterpart of loop/waitpid.sh.
+# Wait for a job started with loopster/detach.ps1 (kit 4.0): the counterpart of loopster/waitpid.sh.
 #
-#   loop/waitpid.ps1 <name> [max seconds, default 600]
+#   loopster/waitpid.ps1 <name> [max seconds, default 600]
 #
-# Exit 0: the job has finished (read loop/<name>.log for its result).
-# Exit 124: still running after the wait: record WAITING in loop/PROGRESS.md and hand off.
+# Exit 0: the job has finished (read loopster/<name>.log for its result).
+# Exit 124: still running after the wait: record WAITING in loopster/PROGRESS.md and hand off.
 # Exit 2: no pid file.
 # The pid file holds `<pid> [<created>]`; with a creation time (FILETIME ticks) a reused pid counts as finished.
 # ASCII only.
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
-if ($args.Count -lt 1) { [Console]::Error.WriteLine('usage: loop/waitpid.ps1 <name> [max seconds]'); exit 64 }
+if ($args.Count -lt 1) { [Console]::Error.WriteLine('usage: loopster/waitpid.ps1 <name> [max seconds]'); exit 64 }
 $name = [string]$args[0]
 $max = 600
 if ($args.Count -ge 2) { if ("$($args[1])" -cmatch '^[0-9]+$') { $max = [long]$args[1] } }

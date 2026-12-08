@@ -54,7 +54,7 @@ RECS = [
 class AgentViewsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="loop-agent-views-")
-        self.loop = os.path.join(self.tmp, "loop")
+        self.loop = os.path.join(self.tmp, "loopster")
         os.makedirs(os.path.join(self.loop, ".state"))
         with open(os.path.join(self.loop, "TASKS.md"), "w", encoding="utf-8") as f:
             f.write(TASKS)

@@ -10,12 +10,12 @@ clause.
 
 `extract` prints the checks (kind, command, condition, source) without running anything (the plan checker uses
 it). `reopen` is the runner's reopen edit (§ 2.4; the runner commits it; exit 1 = the step was not ticked;
-`--others <ids>` also unticks steps another step's worker ticked, `--others-only` only those, S035b). `run` reads the clause from the attempt's start commit (`git show <sha>:loop/TASKS.md`, § 2.1; without
+`--others <ids>` also unticks steps another step's worker ticked, `--others-only` only those, S035b). `run` reads the clause from the attempt's start commit (`git show <sha>:loopster/TASKS.md`, § 2.1; without
 --start-sha the working copy), runs the command checks from the repository root (or --workdir) through
-`bash -c` with stdin closed, `LOOP_VERIFY=1` and a timeout that kills the process tree, inside the sandbox when
-LOOP_SANDBOX is on (srt for repo/strict/process, the container for container; unavailable = `error`), writes
-loop/.state/verify/<step>.log (replaced per attempt), and in `full` mode asks a read-only verifier session
-(loop/VERIFY_PROMPT.md, LOOP_VERIFY_RUNG) to judge the prose checks.
+`bash -c` with stdin closed, `LOOPSTER_VERIFY=1` and a timeout that kills the process tree, inside the sandbox when
+LOOPSTER_SANDBOX is on (srt for repo/strict/process, the container for container; unavailable = `error`), writes
+loopster/.state/verify/<step>.log (replaced per attempt), and in `full` mode asks a read-only verifier session
+(loopster/VERIFY_PROMPT.md, LOOPSTER_VERIFY_RUNG) to judge the prose checks.
 
 Result (JSON `result`): pass | unchecked | fail | error | skipped (§ 2.4). Exit codes: 0 for pass, unchecked,
 error and skipped (an infrastructure fault never reopens a step; read `result`), 1 for fail, 2 usage error,
@@ -40,8 +40,8 @@ import common  # noqa: E402
 
 CUT = 64 * 1024                 # stdout / stderr kept per check (log and JSON)
 PROMPT_CUT = 4 * 1024           # per command result in the verifier prompt
-DEFAULTS = {"LOOP_VERIFY": "off", "LOOP_VERIFY_RUNG": "sonnet-medium", "LOOP_VERIFY_TIMEOUT": "20m",
-            "LOOP_VERIFY_SKIP_RE": ""}
+DEFAULTS = {"LOOPSTER_VERIFY": "off", "LOOPSTER_VERIFY_RUNG": "sonnet-medium", "LOOPSTER_VERIFY_TIMEOUT": "20m",
+            "LOOPSTER_VERIFY_SKIP_RE": ""}
 MODES = ("off", "commands", "full")
 VERIFIER_TOOLS = "Read,Grep,Glob,Bash"
 WINDOWS = os.name == "nt"
@@ -301,7 +301,7 @@ def _clean_lines(out, leave):
             continue
         path = line[3:] if len(line) > 3 else line
         path = path.split(" -> ")[-1].strip().strip('"')
-        if path.startswith("loop/.state/") or any(path == x or path.startswith(x + "/") for x in leave):
+        if path.startswith("loopster/.state/") or any(path == x or path.startswith(x + "/") for x in leave):
             continue
         left.append(line)
     return left
@@ -344,7 +344,7 @@ def evaluate(cond, rc, out, err, leave=()):
 
 def find_bash():
     """bash for the checks. Windows: a bash on PATH unless it is System32's WSL launcher, else Git for
-    Windows' bash next to git.exe (as Find-GitBash in run_loop.ps1); None when there is none."""
+    Windows' bash next to git.exe (as Find-GitBash in runner.ps1); None when there is none."""
     b = shutil.which("bash")
     if not WINDOWS:
         return b
@@ -372,7 +372,7 @@ def run_check(check, cwd, timeout, wrap=None, env=None, leave=(), bash=None):
         res["error"] = res["detail"] = "bash not found"
         return res
     e = dict(os.environ if env is None else env)
-    e["LOOP_VERIFY"] = "1"
+    e["LOOPSTER_VERIFY"] = "1"
     rc, out, err, secs, timed_out = _spawn(list(wrap or []) + [bash, "-c", check["command"]], cwd, e, timeout)
     res.update(rc=rc, secs=secs, timed_out=timed_out, stdout=_cut(out), stderr=_cut(err))
     if rc is None:
@@ -399,7 +399,7 @@ def sandbox_wrap(mode, loop_dir, workdir, values, plat=None, which=shutil.which,
     srt = which("srt")
     if not srt:
         return dict(r, ok=False, reason=f"sandbox runtime srt not installed (needed to run verify commands "
-                                        f"under LOOP_SANDBOX={mode}; npm install -g @anthropic-ai/sandbox-runtime)")
+                                        f"under LOOPSTER_SANDBOX={mode}; npm install -g @anthropic-ai/sandbox-runtime)")
     sb = b["settings"]["sandbox"]
     fs = sb["filesystem"]
     wd = workdir.rstrip("/")
@@ -487,7 +487,7 @@ def run_verifier(step_block, prose, results, cwd, rung, timeout, claude_bin, pro
     if settings_file:
         argv += ["--settings", settings_file]
     e = dict(os.environ if env is None else env)
-    e["LOOP_VERIFY"] = "1"
+    e["LOOPSTER_VERIFY"] = "1"
     rc, out, err, secs, timed_out = _spawn(argv, cwd, e, timeout, stdin_text=prompt)
     r["secs"] = secs
     if rc is None:
@@ -547,7 +547,7 @@ def verify_step(step, mode, repo, loop_dir, workdir=None, timeout=1200.0, total_
     out = {"step": step.id, "result": "skipped", "reason": "", "checks": [], "results": [], "unchecked": 0,
            "secs": 0.0, "log": None, "verifier": None}
     if mode not in MODES:
-        return dict(out, result="error", reason=f"unknown LOOP_VERIFY mode {mode!r}")
+        return dict(out, result="error", reason=f"unknown LOOPSTER_VERIFY mode {mode!r}")
     if mode == "off" or (skip_re and re.search(skip_re, step.line)):
         return out
     workdir = workdir or repo
@@ -629,8 +629,8 @@ def others_ticked(start_steps, now_steps, own):
 
 def reopen(loop_dir, step_id, reason, when, others=(), own=True):
     """§ 2.4 reopen edit, run by the runner (which commits it): untick `- [x] **<id>**` (or a worker-written
-    `- [~]`, S035b) in loop/TASKS.md, add `  - Note from verifier (<date>): …` after the step's indented lines,
-    append a `### <id> — FAILED — <when>` entry to loop/PROGRESS.md. OTHERS (S035b): ids ticked during
+    `- [~]`, S035b) in loopster/TASKS.md, add `  - Note from verifier (<date>): …` after the step's indented lines,
+    append a `### <id> — FAILED — <when>` entry to loopster/PROGRESS.md. OTHERS (S035b): ids ticked during
     STEP_ID's attempt, unticked in the same edit with `  - Note from verifier (<date>): ticked during <id>'s
     attempt, not verified` and no PROGRESS entry. OWN=False leaves STEP_ID alone. False (nothing written) when
     OWN and the step is not ticked, or when nothing was ticked."""
@@ -656,7 +656,7 @@ def reopen(loop_dir, step_id, reason, when, others=(), own=True):
     if own and idx is None:
         return False
     if own:
-        untick(idx, f"{reason}; output in loop/.state/verify/{step_id}.log")
+        untick(idx, f"{reason}; output in loopster/.state/verify/{step_id}.log")
     done = [sid for sid in dict.fromkeys(others) if sid != step_id and find(sid) is not None]
     for sid in done:
         untick(find(sid), f"ticked during {step_id}'s attempt, not verified")
@@ -670,8 +670,8 @@ def reopen(loop_dir, step_id, reason, when, others=(), own=True):
     text = prog.read_text(encoding="utf-8") if prog.is_file() else ""
     sep = "" if not text else ("\n" if text.endswith("\n\n") else ("\n\n" if not text.endswith("\n") else "\n"))
     entry = (f"### {step_id} — FAILED — {when}\n- Did: runner verification failed: {reason}\n"
-             f"- Handoff: the step's commits stay; fix forward. Output in loop/.state/verify/{step_id}.log; see the "
-             f"Note from verifier under the step in loop/TASKS.md.\n")
+             f"- Handoff: the step's commits stay; fix forward. Output in loopster/.state/verify/{step_id}.log; see the "
+             f"Note from verifier under the step in loopster/TASKS.md.\n")
     with open(prog, "a", encoding="utf-8", newline="\n") as f:
         f.write(sep + entry)
     return True
@@ -790,15 +790,15 @@ def main(argv=None):
     if not step:
         print(f"verify.py: no step {a.step}", file=sys.stderr)
         return common.USAGE
-    mode = a.mode or setting(loop_dir, "LOOP_VERIFY")
+    mode = a.mode or setting(loop_dir, "LOOPSTER_VERIFY")
     try:
-        timeout = parse_duration(a.timeout or setting(loop_dir, "LOOP_VERIFY_TIMEOUT"))
+        timeout = parse_duration(a.timeout or setting(loop_dir, "LOOPSTER_VERIFY_TIMEOUT"))
         total = parse_duration(a.total_timeout) if a.total_timeout else None
     except ValueError as err:
         print(f"verify.py: {err}", file=sys.stderr)
         return common.USAGE
     workdir = Path(a.workdir).resolve() if a.workdir else repo
-    sb_mode = a.sandbox or setting(loop_dir, "LOOP_SANDBOX") or "off"
+    sb_mode = a.sandbox or setting(loop_dir, "LOOPSTER_SANDBOX") or "off"
     sb = None
     if sb_mode != "off":
         try:
@@ -820,9 +820,9 @@ def main(argv=None):
         # in the work directory: a parallel step's rebased worktree (S004) holds its commits after the main HEAD
         diffstat = _git(workdir, "diff", "--stat", commit_range)[1][-PROMPT_CUT:]
     res = verify_step(step, mode, str(repo), str(loop_dir), workdir=str(workdir), timeout=timeout,
-                      total_timeout=total, rung=a.rung or setting(loop_dir, "LOOP_VERIFY_RUNG"),
-                      skip_re=a.skip_re if a.skip_re is not None else setting(loop_dir, "LOOP_VERIFY_SKIP_RE"),
-                      claude_bin=a.claude or setting(loop_dir, "LOOP_CLAUDE_BIN") or "claude",
+                      total_timeout=total, rung=a.rung or setting(loop_dir, "LOOPSTER_VERIFY_RUNG"),
+                      skip_re=a.skip_re if a.skip_re is not None else setting(loop_dir, "LOOPSTER_VERIFY_SKIP_RE"),
+                      claude_bin=a.claude or setting(loop_dir, "LOOPSTER_CLAUDE_BIN") or "claude",
                       shorthands=short, sandbox=sb, leave=a.leave, commit_range=commit_range,
                       diffstat=diffstat, settings_file=a.settings)
     res["wording_changed"] = changed

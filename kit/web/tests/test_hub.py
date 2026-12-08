@@ -18,10 +18,10 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(KIT, "engine"))
 sys.path.insert(0, HERE)
 import hub  # noqa: E402
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 from test_model import BETA, rec, write  # noqa: E402
 
-LOOP_WEB = os.path.join(KIT, "web", "loop_web.py")
+LOOPSTER_WEB = os.path.join(KIT, "web", "server.py")
 
 FAKE_SSH = r'''
 import json, os, sys, time
@@ -50,7 +50,7 @@ if mode == "hostkey":
                      "Host key verification failed.\n")
     sys.exit(255)
 if mode == "old":
-    sys.stderr.write("usage: loop_web.py [-h]\nloop_web.py: error: unrecognized arguments: --dump summary\n")
+    sys.stderr.write("usage: server.py [-h]\nloop_web.py: error: unrecognized arguments: --dump summary\n")
     sys.exit(2)
 dump = {"dump": 1, "kit_version": "4.1.0", "host_label": dest, "generated": 1, "tz": None, "extra": "dropped",
         "platforms": [{"id": "plat-1a2b3c", "name": "plat", "runner": True, "done": 2, "total": 5,
@@ -271,7 +271,7 @@ class PollTest(FakeSsh):
         write(conf, "[h1]\nssh = h1\n[h2]\nssh = h2\n")
         os.chmod(conf, 0o600)
         self.configure({"h2": {"mode": "hostkey"}})
-        env = dict(os.environ, LOOP_HUB_SSH=self.script if os.name != "nt" else "")
+        env = dict(os.environ, LOOPSTER_HUB_SSH=self.script if os.name != "nt" else "")
         if os.name == "nt":
             self.skipTest("a .py is not an executable on Windows")
         os.chmod(self.script, 0o755)
@@ -287,7 +287,7 @@ class PollTest(FakeSsh):
         os.chmod(keygen, 0o755)
         key = os.path.join(self.d, "keys", "hub_key")
         done = subprocess.run([sys.executable, "-B", os.path.join(KIT, "engine", "hub.py"), "key", "--key", key],
-                              env=dict(env, LOOP_HUB_SSH_KEYGEN=keygen), capture_output=True, text=True, timeout=60)
+                              env=dict(env, LOOPSTER_HUB_SSH_KEYGEN=keygen), capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('command="python3 -B ~/.claude/loop-kit/web/loop_web.py --dump",restrict ssh-ed25519 '
                       'AAAAC3Nza1 loop-hub', done.stdout)
@@ -319,16 +319,16 @@ class DumpTest(FakeSsh):
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="loop-hub-dump-")
         root = cls.root = os.path.realpath(os.path.join(cls.tmp, "plat"))
-        lp = os.path.join(root, "loop")
-        write(os.path.join(lp, "run_loop.sh"), "#!/bin/bash\n")
+        lp = os.path.join(root, "loopster")
+        write(os.path.join(lp, "runner.sh"), "#!/bin/bash\n")
         write(os.path.join(lp, "TASKS.md"), BETA)
         write(os.path.join(lp, "metrics.jsonl"), json.dumps(rec("x-beta", "S001", "done", 120, 50, "haiku-low")) + "\n")
-        write(os.path.join(lp, "loop.log"), "[2026-11-02 09:00:00 UTC] --- iteration 1 [x-beta]: step S001\n"
+        write(os.path.join(lp, "loopster.log"), "[2026-11-02 09:00:00 UTC] --- iteration 1 [x-beta]: step S001\n"
               "[2026-11-02 10:00:00 UTC] step done: S001 [x-beta]\n")
         git(root, "init", "-q")
-        git(root, "add", "loop")
-        git(root, "commit", "-q", "-m", "chore(loop): start program x-beta")
-        cls.pid = loop_web.platform_id(root)
+        git(root, "add", "loopster")
+        git(root, "commit", "-q", "-m", "chore(loopster): start program x-beta")
+        cls.pid = web_server.platform_id(root)
 
     @classmethod
     def tearDownClass(cls):
@@ -343,12 +343,12 @@ class DumpTest(FakeSsh):
         return out
 
     def run_dump(self, *args, env=None):
-        done = subprocess.run([sys.executable, "-B", LOOP_WEB, "--root", self.root, "--dump"] + list(args),
+        done = subprocess.run([sys.executable, "-B", LOOPSTER_WEB, "--root", self.root, "--dump"] + list(args),
                               env=dict(os.environ, **(env or {})), capture_output=True, text=True, timeout=120)
         return done.returncode, json.loads(done.stdout)
 
     def test_scope_parsing(self):
-        S = loop_web.dump_scope
+        S = web_server.dump_scope
         self.assertEqual(S([], {}), ("summary", None))
         self.assertEqual(S(["platform", "a-1"], {}), ("platform", "a-1"))
         self.assertEqual(S(["platform", "a b"], {}), ("summary", None))
@@ -367,13 +367,13 @@ class DumpTest(FakeSsh):
         self.assertEqual(summ["dump"], 1)
         self.assertEqual(set(summ) >= {"kit_version", "host_label", "generated", "tz", "platforms"}, True)
         row = summ["platforms"][0]
-        api = loop_web.Platform(self.root, ["arg"]).summary()
+        api = web_server.Platform(self.root, ["arg"]).summary()
         for k, v in api.items():
             self.assertEqual(row[k], v, k)
         self.assertEqual((row["done"], row["total"], row["runner"]), (api["steps_done"], api["steps_total"], False))
         code, full = self.run_dump(env={"SSH_ORIGINAL_COMMAND": hub.POSIX_CMD + " platform " + self.pid})
         self.assertEqual(code, 0)
-        plat = loop_web.Platform(self.root, ["arg"])
+        plat = web_server.Platform(self.root, ["arg"])
         self.assertEqual(steady_tree(full["tree"]), steady_tree(json.loads(plat.tree()[2].decode())))
         self.assertEqual(full["log"], plat.log(200))
         snap = plat.snapshot()
@@ -391,7 +391,7 @@ class DumpTest(FakeSsh):
         write(conf, "[h1]\nssh = h1\n[h2]\nssh = h2\n")
         if os.name != "nt":
             os.chmod(conf, 0o600)
-        httpd = loop_web.make_server(0, roots=[self.root], hosts=conf, ssh=self.ssh)
+        httpd = web_server.make_server(0, roots=[self.root], hosts=conf, ssh=self.ssh)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
@@ -421,8 +421,8 @@ class DumpTest(FakeSsh):
         self.assertEqual(get("/api/hub/platform?h=nope&p=x")[0], 404)
         self.assertEqual(get("/api/hub/platform?h=h1&p=a%20b")[0], 400)
         self.assertNotEqual(get("/api/hub/hosts", "POST")[0], 200)
-        self.assertEqual([r for r in loop_web.POST_ROUTES if "hub" in r], ["/api/hub/action"])  # § 12.7 only
-        plain = loop_web.make_server(0, roots=[self.root])
+        self.assertEqual([r for r in web_server.POST_ROUTES if "hub" in r], ["/api/hub/action"])  # § 12.7 only
+        plain = web_server.make_server(0, roots=[self.root])
         self.addCleanup(plain.server_close)
         self.assertIsNone(plain.hub_poller)
 

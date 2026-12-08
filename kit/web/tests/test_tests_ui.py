@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(KIT, "engine"))
 sys.path.insert(0, os.path.join(KIT, "web"))
 import common  # noqa: E402
 import status  # noqa: E402
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 
 TASKS = """<!-- program: demo -->
 # Loop tasks — demo
@@ -43,13 +43,13 @@ REC = {"program": "demo", "step": "S001", "outcome": "done", "secs": 60, "tokens
 class Fixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="loop-tests-ui-")
-        self.loop = os.path.join(self.tmp, "loop")
+        self.loop = os.path.join(self.tmp, "loopster")
         os.makedirs(os.path.join(self.loop, ".state"))
         with open(os.path.join(self.loop, "TASKS.md"), "w", encoding="utf-8") as f:
             f.write(TASKS)
         with open(os.path.join(self.loop, "metrics.jsonl"), "w", encoding="utf-8") as f:
             f.write(json.dumps(REC) + "\n")
-        self.env = {k: os.environ.pop(k) for k in ("LOOP_TESTS", "LOOP_TESTS_AT_REVIEW") if k in os.environ}
+        self.env = {k: os.environ.pop(k) for k in ("LOOPSTER_TESTS", "LOOPSTER_TESTS_AT_REVIEW") if k in os.environ}
 
     def tearDown(self):
         os.environ.update(self.env)
@@ -71,20 +71,20 @@ class AnnotateTests(Fixture):
     def test_defaults_tags_review_and_the_recorded_level_of_a_done_step(self):
         d, rows = self.levels()
         self.assertEqual(rows["S001"], ("changed", "override:S001"), "a done step keeps the level it ran with")
-        self.assertEqual(rows["S002"], ("smart", "LOOP_TESTS"))
+        self.assertEqual(rows["S002"], ("smart", "LOOPSTER_TESTS"))
         self.assertEqual(rows["S003"], ("full", "tag"))
-        self.assertEqual(rows["S005"], ("full", "LOOP_TESTS_AT_REVIEW"))
+        self.assertEqual(rows["S005"], ("full", "LOOPSTER_TESTS_AT_REVIEW"))
 
     def test_overrides_and_overlay_values_by_the_one_resolver(self):
-        self.overlay({"LOOP_TESTS": "changed"}, {"demo": {"S003": "off", "T2": "fast"}, "other": {"S002": "full"}})
+        self.overlay({"LOOPSTER_TESTS": "changed"}, {"demo": {"S003": "off", "T2": "fast"}, "other": {"S002": "full"}})
         _, rows = self.levels()
-        self.assertEqual(rows["S002"], ("changed", "LOOP_TESTS"))
+        self.assertEqual(rows["S002"], ("changed", "LOOPSTER_TESTS"))
         self.assertEqual(rows["S003"], ("off", "override:S003"))
         self.assertEqual(rows["S004"], ("fast", "override:T2"))
         self.assertEqual(rows["S005"], ("fast", "override:T2"))
 
     def test_default_is_what_the_settings_alone_give(self):
-        self.overlay({"LOOP_TESTS_AT_REVIEW": "smart"}, {"demo": {"demo": "full"}})
+        self.overlay({"LOOPSTER_TESTS_AT_REVIEW": "smart"}, {"demo": {"demo": "full"}})
         _, steps = status.parse_tasks(os.path.join(self.loop, "TASKS.md"))
         status.annotate_tests(self.loop, "demo", steps)
         by = {s["id"]: s for s in steps}
@@ -104,7 +104,7 @@ class AnnotateTests(Fixture):
         status.render_done_steps(out, d, True)
         text = "\n".join(out)
         self.assertIn("| Tests |", text)
-        self.assertRegex(text, r"\| changed \| done")
+        self.assertRegex(text, r"\| changed \| [^|]* \| done")
 
     def test_web_tree_rows_carry_the_level(self):
         import model
@@ -113,12 +113,12 @@ class AnnotateTests(Fixture):
         self.assertEqual((rows["S003"]["tests"], rows["S003"]["tests_from"], rows["S003"]["tests_default"]),
                          ("full", "tag", "smart"))
         for f in ("tests", "tests_from", "tests_default"):
-            self.assertIn(f, loop_web.STEP_FIELDS)
+            self.assertIn(f, web_server.STEP_FIELDS)
 
 
 class OverrideArgs(unittest.TestCase):
     def args(self, data, ok=True):
-        return loop_web.override_args(data, ok)
+        return web_server.override_args(data, ok)
 
     def test_set_tests_rung_or_both(self):
         self.assertEqual(self.args({"verb": "set", "program": "demo", "target": "S002", "tests": "changed"}),
@@ -149,20 +149,20 @@ class OverrideArgs(unittest.TestCase):
                {"verb": "clear", "program": "demo", "target": "S002", "kind": "both"},
                {"verb": "drop", "program": "demo", "target": "S002"}]
         for data in bad:
-            with self.assertRaises(loop_web.BadRequest, msg=data):
+            with self.assertRaises(web_server.BadRequest, msg=data):
                 self.args(data)
-        with self.assertRaises(loop_web.Conflict):
+        with self.assertRaises(web_server.Conflict):
             self.args({"verb": "set", "program": "demo", "target": "S002", "tests": "full"}, ok=False)
-        with self.assertRaises(loop_web.Conflict):
+        with self.assertRaises(web_server.Conflict):
             self.args({"verb": "clear", "program": "demo", "target": "S002", "kind": "tests"}, ok=False)
 
     def test_tests_capable_reads_the_platform_engine(self):
         tmp = tempfile.mkdtemp(prefix="loop-tests-cap-")
         self.addCleanup(shutil.rmtree, tmp)
-        self.assertFalse(loop_web.tests_capable(tmp))
+        self.assertFalse(web_server.tests_capable(tmp))
         os.makedirs(os.path.join(tmp, "engine"))
         shutil.copy(os.path.join(KIT, "engine", "testlevel.py"), os.path.join(tmp, "engine"))
-        self.assertTrue(loop_web.tests_capable(tmp))
+        self.assertTrue(web_server.tests_capable(tmp))
 
 
 class EditorTag(unittest.TestCase):

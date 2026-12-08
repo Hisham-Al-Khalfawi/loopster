@@ -86,3 +86,12 @@ def wall(spans, now=None):
     if cur_b is not None:
         out += cur_b - cur_a
     return out
+
+
+def live_totals(tree, now=None):
+    """status.py's `tree` ({"ids": [file order], "secs": {id: finished secs}, "running": {id: attempt start}})
+    → {id: own + sub-steps, the running attempts counted up to `now`}: the terminal views' live counters."""
+    tree = tree or {}
+    secs, run = tree.get("secs") or {}, tree.get("running") or {}
+    return program([{"id": i, "secs": secs.get(i), "run_started": run.get(i)} for i in tree.get("ids") or []],
+                   now)["steps"]

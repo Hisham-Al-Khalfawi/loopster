@@ -186,7 +186,7 @@ test("logAlert: blocked, unblocked, skip ahead; waiting on blocked once per stre
   A.logAlert(ev("iteration_start", "--- iteration 4 [p]: step S006", "S006"), memo);
   assert.equal(A.logAlert(w, memo).type, "waiting_blocked");
   assert.equal(A.logAlert(w).type, "waiting_blocked"); // without a memo every line fires
-  assert.equal(A.logAlert(ev("connection", "connection: down (api.anthropic.com https: timeout); the loop waits, no step is blocked")), null);
+  assert.equal(A.logAlert(ev("connection", "connection: down (api.anthropic.com https: timeout); Loopster waits, no step is blocked")), null);
 });
 
 // OWNER-UX § 6k.4 5 (4.5 S009x): the Notifications tab's status line and the outside channels' setup lines.
@@ -215,7 +215,7 @@ test("setupInfo: the terminal command and what it asks for, per channel, as noti
     assert.ok(m, ch);
     const prompts = [...m[1].matchAll(/\("NOTIFY_\w+", "([^"]+)", (True|False)\)/g)].map((x) => x[1]);
     const info = A.setupInfo(ch);
-    assert.equal(info.command, "loop-kit notify setup " + ch);
+    assert.equal(info.command, "loopster notify setup " + ch);
     assert.deepEqual(info.asks, prompts, ch);
   }
   assert.match(A.setupInfo("desktop").text, /^Asks nothing/);
@@ -226,13 +226,13 @@ test("setupInfo: the terminal command and what it asks for, per channel, as noti
 test("logAlert: loop guard and learned pitfall lines (FEATURES § 18.3, 4.7 S018)", () => {
   const ev = (type, text, step) => ({ t: 1, type: type, step: step || null, program: "p", text: text });
   const t = (k) => A.TYPES.find((x) => x[0] === k);
-  assert.deepEqual(t("looping").slice(1), ["Step looping (loop guard)", false, true]);
+  assert.deepEqual(t("looping").slice(1), ["Step repeating (repeat guard)", false, true]);
   assert.deepEqual(t("pitfall_learned").slice(1), ["Pitfall learned", false, false]);
   assert.equal(t("pitfall_dropped"), undefined); // a notify event only
   assert.deepEqual(A.logAlert(ev("looping", "loop guard: S010 looping (repeat: pytest, 4 times; 1 redirect)", "S010")),
-    { type: "looping", step: "S010", text: "step S010 looping (loop guard): repeat: pytest, 4 times; 1 redirect" });
+    { type: "looping", step: "S010", text: "step S010 repeating (repeat guard): repeat: pytest, 4 times; 1 redirect" });
   assert.deepEqual(A.logAlert(ev("looping", "loop guard: S010 ending the attempt (flip)", "S010")),
-    { type: "looping", step: "S010", text: "step S010 looping (loop guard): flip; the attempt ends" });
+    { type: "looping", step: "S010", text: "step S010 repeating (repeat guard): flip; the attempt ends" });
   assert.deepEqual(A.logAlert(ev("pitfall_learned", "pitfall learned: k-pit-0a1b2c3d — `pytest` not found → `python3 -m pytest` (3 confirmations: p S001/1, p S002/1, p S003/1)")),
     { type: "pitfall_learned", step: null, text: "pitfall learned: `pytest` not found → `python3 -m pytest`" });
   assert.equal(A.logAlert(ev("pitfall_dropped", "pitfall dropped: k-pit-0a1b2c3d — x (contradicted)")), null);

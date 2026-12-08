@@ -4,13 +4,13 @@
 The store (EventStore) keeps, in memory only, the last RING events of at most MAX_SESSIONS sessions per account,
 and per event only `event`, `session_id`, `cwd`, the time received and `tool` (PreToolUse), `type` and `message`
 (Notification, message at most 200 characters) or `reason` (SessionEnd). Prompts, tool input and output,
-transcript paths and assistant messages are never kept. `loop web` feeds it from `POST /api/hooks/event`
+transcript paths and assistant messages are never kept. `loopster web` feeds it from `POST /api/hooks/event`
 (127.0.0.1 only, header `X-Loopster-Hook: <label>:<secret>`).
 
 The secret of an account is 32 random bytes as hex in <web state>/hooks/<label>.secret (0600), where <web state>
-is LOOP_WEB_STATE or <kit home>/web/state. Only `hooks install` creates it and only `hooks remove` deletes it.
+is LOOPSTER_WEB_STATE or <kit home>/web/state. Only `hooks install` creates it and only `hooks remove` deletes it.
 
-CLI (also `loop-kit sessions hooks …`):
+CLI (also `loopster sessions hooks …`):
   hookevents.py install --account <label> [--dry-run]   add one http handler per event to that account's
                                                          user settings.json (backup first, prints the diff)
   hookevents.py remove --account <label> [--dry-run]    take exactly those handlers out again
@@ -35,7 +35,7 @@ from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))         # accounts
-sys.path.insert(0, str(HERE.parent))  # kit folder: loop_config, loop_os
+sys.path.insert(0, str(HERE.parent))  # kit folder: config, os_compat
 import accounts  # noqa: E402
 
 HOOK_PATH = accounts.HOOK_PATH        # /api/hooks/event
@@ -129,7 +129,7 @@ class EventStore:
 
 # --- secrets ----------------------------------------------------------------------------------------------
 def state_dir():
-    return Path(os.environ.get("LOOP_WEB_STATE") or (accounts.kit_home() / "web" / "state")).resolve()
+    return Path(os.environ.get("LOOPSTER_WEB_STATE") or (accounts.kit_home() / "web" / "state")).resolve()
 
 
 def secret_path(label):
@@ -211,9 +211,9 @@ def handler(label, secret, port, on_failure):
 
 
 def web_port():
-    import loop_config  # noqa: E402
+    import config  # noqa: E402
     try:
-        return int(loop_config.get("LOOP_WEB_PORT", warn=False) or 8765)
+        return int(config.get("LOOPSTER_WEB_PORT", warn=False) or 8765)
     except ValueError:
         return 8765
 
@@ -267,9 +267,9 @@ def _mask(text):
     return MASK_RE.sub(lambda m: m.group(1) + '<secret>"', text)
 
 
-EFFECTS = ("The hooks run in every session of this account, loop workers included; each call waits for the "
-           "local POST (%d s at most). When `loop web` is not running, each event fails at once as a non-blocking "
-           "hook error that Claude Code may show in the session. `loop-kit sessions hooks remove --account %s` "
+EFFECTS = ("The hooks run in every session of this account, Loopster workers included; each call waits for the "
+           "local POST (%d s at most). When `loopster web` is not running, each event fails at once as a non-blocking "
+           "hook error that Claude Code may show in the session. `loopster sessions hooks remove --account %s` "
            "undoes it.")
 
 
@@ -363,7 +363,7 @@ def change(label, remove=False, dry_run=False, out=None, err=None):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="loop-kit sessions hooks",
+    ap = argparse.ArgumentParser(prog="loopster sessions hooks",
                                  description="Live session events: add or remove the Loopster http hooks in one "
                                  "account's user settings.json (backup first, prints the change). Runs only "
                                  "when you call it.")
@@ -373,7 +373,7 @@ def main(argv=None):
                                    "Notification, Stop, SessionEnd)"),
                        ("remove", "take exactly the Loopster handlers out again and delete the secret")):
         p = sub.add_parser(name, help=text)
-        p.add_argument("--account", metavar="<label>", required=True, help="see loop-kit accounts list")
+        p.add_argument("--account", metavar="<label>", required=True, help="see loopster accounts list")
         p.add_argument("--dry-run", action="store_true", help="print the change only")
     args = ap.parse_args(argv)
     return change(args.account, remove=args.cmd == "remove", dry_run=args.dry_run)

@@ -31,10 +31,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 if str(HERE.parent) not in sys.path:
-    sys.path.insert(0, str(HERE.parent))  # kit folder: loop_os
+    sys.path.insert(0, str(HERE.parent))  # kit folder: os_compat
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
-import loop_os  # noqa: E402
+import os_compat  # noqa: E402
 import permissions  # noqa: E402
 
 VERSION = 1
@@ -70,8 +70,8 @@ class CorruptError(TokenError):
 
 
 def kit_home():
-    import loop_config  # noqa: E402
-    return Path(loop_config.kit_home())
+    import config  # noqa: E402
+    return Path(config.kit_home())
 
 
 def default_path():
@@ -152,7 +152,7 @@ def log_event(path, text):
         raise ValueError("a token event line must not hold a secret, a hash or a line break")
     path = Path(path)
     if not path.parent.exists():
-        loop_os.private_dir(path.parent)
+        os_compat.private_dir(path.parent)
     line = "%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), text)
     try:
         if path.exists() and path.stat().st_size > LOG_MAX:
@@ -166,7 +166,7 @@ def log_event(path, text):
         os.write(fd, line.encode("utf-8"))
     finally:
         os.close(fd)
-    loop_os.owner_only(path)
+    os_compat.owner_only(path)
 
 
 def _atomic_write(path, data):
@@ -174,10 +174,10 @@ def _atomic_write(path, data):
     still empty (icacls; the rename keeps it, WINDOWS § 5.2), and the write is refused when icacls fails."""
     fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
     try:
-        if loop_os.IS_WINDOWS:  # icacls on the closed, still empty file, then reopen (as loop_web.write_token)
+        if os_compat.IS_WINDOWS:  # icacls on the closed, still empty file, then reopen (as web_server.write_token)
             os.close(fd)
             fd = None
-            if not loop_os.owner_only(tmp):
+            if not os_compat.owner_only(tmp):
                 raise OSError("icacls could not restrict %s to the current user" % tmp)
             fd = os.open(tmp, os.O_WRONLY | os.O_TRUNC | getattr(os, "O_BINARY", 0))
         with os.fdopen(fd, "wb") as f:
@@ -185,7 +185,7 @@ def _atomic_write(path, data):
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        loop_os.replace(tmp, str(path))
+        os_compat.replace(tmp, str(path))
     except BaseException:
         if fd is not None:
             os.close(fd)
@@ -194,8 +194,8 @@ def _atomic_write(path, data):
         except OSError:
             pass
         raise
-    if loop_os.IS_WINDOWS:
-        loop_os.owner_only(path)
+    if os_compat.IS_WINDOWS:
+        os_compat.owner_only(path)
 
 
 class Store:
@@ -291,7 +291,7 @@ class Store:
 
     def _locked(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        return loop_os.lock(self.lock_path, wait=LOCK_WAIT)  # created 0600
+        return os_compat.lock(self.lock_path, wait=LOCK_WAIT)  # created 0600
 
     def _mutate(self, fn, now):
         """Run fn(items) under the lock on the items read from disk; write them when fn returns truthy."""
@@ -372,7 +372,7 @@ class Store:
                 items = self._read_file()
             except CorruptError:
                 aside = self.path.with_name("%s.corrupt-%d" % (self.path.name, now))
-                loop_os.replace(str(self.path), str(aside))
+                os_compat.replace(str(self.path), str(aside))
                 self._write([])
                 return 0
             n = 0
@@ -411,9 +411,9 @@ class Store:
             return False
 
 
-# ---- command line: `loop-kit token …` (FEATURES § 13.8) -----------------------------------------------------
+# ---- command line: `loopster token …` (FEATURES § 13.8) -----------------------------------------------------
 # Admin on the command line = the OS user who owns <kit home> (§ 13.1); it reads and writes tokens.json directly
-# and needs no running `loop web`. Exit codes as § 0.2: 0 ok, 1 cancelled, 2 usage, 3 refused.
+# and needs no running `loopster web`. Exit codes as § 0.2: 0 ok, 1 cancelled, 2 usage, 3 refused.
 EXPIRES_RE = re.compile(r"^(\d{1,4})d\Z")
 
 
@@ -441,14 +441,14 @@ def _admin_check(home):
 
 
 def _web_state():
-    import loop_config  # noqa: E402
-    return Path(os.environ.get("LOOP_WEB_STATE") or (Path(loop_config.kit_home()) / "web" / "state"))
+    import config  # noqa: E402
+    return Path(os.environ.get("LOOPSTER_WEB_STATE") or (Path(config.kit_home()) / "web" / "state"))
 
 
 def _web_port():
-    import loop_config  # noqa: E402
+    import config  # noqa: E402
     try:
-        return int(loop_config.get("LOOP_WEB_PORT", warn=False) or 8765)
+        return int(config.get("LOOPSTER_WEB_PORT", warn=False) or 8765)
     except ValueError:
         return 8765
 
@@ -458,15 +458,15 @@ def _platform_ids(given):
     web = HERE.parent / "web"
     if str(web) not in sys.path:
         sys.path.insert(0, str(web))
-    import loop_web  # noqa: E402  (discovery: tmux, crontab or scheduled tasks, LOOP_WEB_ROOTS)
-    known = {loop_web.platform_id(root): root for root in loop_web.Registry().discover()}
+    import server as web_server  # noqa: E402  (discovery: tmux, crontab or scheduled tasks, LOOPSTER_WEB_ROOTS)
+    known = {web_server.platform_id(root): root for root in web_server.Registry().discover()}
     out = []
     for v in given:
         pid = v
         if pid not in known and os.path.isdir(v):
-            pid = loop_web.platform_id(os.path.realpath(v))
+            pid = web_server.platform_id(os.path.realpath(v))
         if pid not in known:
-            raise RefusedError("unknown platform %s (loop web shows the ids; known: %s)"
+            raise RefusedError("unknown platform %s (loopster web shows the ids; known: %s)"
                                % (v[:80], ", ".join(sorted(known)) or "none"))
         out.append(pid)
     return sorted(set(out))
@@ -501,7 +501,7 @@ def _table(rows, head):
 
 def _cmd_create(a, store, actor, log):
     if not a.perm and not a.preset:
-        raise _Usage("token create needs --perm <id>… or --preset <name> (see: loop-kit token catalog)")
+        raise _Usage("token create needs --perm <id>… or --preset <name> (see: loopster token catalog)")
     expires = DEFAULT_DAYS
     if a.expires is not None:
         m = EXPIRES_RE.match(a.expires)
@@ -532,7 +532,7 @@ def _cmd_create(a, store, actor, log):
     print("link: %s" % url)
     risky = [p for p in entry["perms"] if permissions.by_id()[p]["risk"] == permissions.RUNS]
     if risky:
-        print("runs code: whoever holds it can make loop workers, sessions or hub hosts run new instructions "
+        print("runs code: whoever holds it can make Loopster workers, sessions or hub hosts run new instructions "
               "(%s)" % ", ".join(risky))
     return 0
 
@@ -544,7 +544,7 @@ def _cmd_list(a, store):
         print(json.dumps({"tokens": items}, indent=1))
         return 0
     if not items:
-        print("no scoped tokens (create one: loop-kit token create --label <text> --preset viewer)")
+        print("no scoped tokens (create one: loopster token create --label <text> --preset viewer)")
         return 0
     rows = [(t["id"], t["label"], len(t["perms"]), _scope_text(t), _when(t["created"]), _when(t["expires"]),
              _when(t["last_used"], "-"), t["state"]) for t in items]
@@ -630,14 +630,14 @@ def _cmd_catalog(a):
         print("\nPresets (--preset <name>):")
         for n, ps in presets.items():
             print("  %-9s %d permissions: %s" % (n, len(permissions.normalize(ps)), ", ".join(ps)))
-    print("\n\"runs code\": whoever holds it can make loop workers, sessions or hub hosts run new instructions.")
+    print("\n\"runs code\": whoever holds it can make Loopster workers, sessions or hub hosts run new instructions.")
     return 0
 
 
 def main(argv=None):
     import argparse
-    ap = argparse.ArgumentParser(prog="loop-kit token",
-                                 description="Scoped tokens for loop web (admin only: the owner of the kit home).")
+    ap = argparse.ArgumentParser(prog="loopster token",
+                                 description="Scoped tokens for loopster web (admin only: the owner of the kit home).")
     sub = ap.add_subparsers(dest="cmd", metavar="create|list|show|revoke|revoke-all|catalog")
     c = sub.add_parser("create", help="a new scoped token; prints its secret once")
     c.add_argument("--label", required=True)
@@ -681,14 +681,14 @@ def main(argv=None):
             return _cmd_revoke(a, store, actor, log)
         return _cmd_revoke_all(a, store, actor, log)
     except _Usage as e:
-        print("loop-kit token: %s" % e, file=sys.stderr)
+        print("loopster token: %s" % e, file=sys.stderr)
         return 2
     except CorruptError as e:
-        print("loop-kit token: refused: %s; `loop-kit token revoke-all` moves it aside and starts an empty store "
+        print("loopster token: refused: %s; `loopster token revoke-all` moves it aside and starts an empty store "
               "(every scoped token ends)" % e, file=sys.stderr)
         return 3
     except RefusedError as e:
-        print("loop-kit token: refused: %s" % e, file=sys.stderr)
+        print("loopster token: refused: %s" % e, file=sys.stderr)
         return 3
 
 

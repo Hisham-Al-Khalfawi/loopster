@@ -28,9 +28,9 @@ function all(n, tag, out = []) {
 }
 
 const DATA = {
-  version: 1, slug: "demo", file: "loop/briefs/demo.md", built: "Built: 2026-12-06 10:00 UTC", state: "stale", stale: ["rules"],
-  sources: [{ key: "rules", path: "loop/RULES.md", part: "whole", state: "stale" },
-    { key: "prompt", path: "loop/PROMPT.md", part: "whole", state: "fresh" },
+  version: 1, slug: "demo", file: "loopster/briefs/demo.md", built: "Built: 2026-12-06 10:00 UTC", state: "stale", stale: ["rules"],
+  sources: [{ key: "rules", path: "loopster/RULES.md", part: "whole", state: "stale" },
+    { key: "prompt", path: "loopster/PROMPT.md", part: "whole", state: "fresh" },
     { key: "spec", path: "docs/x.md", part: "whole", state: "missing" }],
   shared: "## Shared\n- never push",
   topics: [{ id: "T1", title: "first", text: "## Topic T1 — first" },

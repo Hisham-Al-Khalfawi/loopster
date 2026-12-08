@@ -17,9 +17,9 @@ Items, comma-separated (a bare word is a command):
 An unknown kind (`foo:bar`) is a plan-checker warning; the checks skip it (it never blocks a step).
 
 CLI (exit 0 = every need met, 1 = something missing, 2 = usage):
-  needs.py list --tasks loop/TASKS.md [--step <id>] [--json]   the needs of each open step
-  needs.py check (--step <id> --tasks loop/TASKS.md | --needs <a,b>) [--repo <dir>] [--json]
-  needs.py unmet --step <id> --tasks loop/TASKS.md [--repo <dir>]
+  needs.py list --tasks loopster/TASKS.md [--step <id>] [--json]   the needs of each open step
+  needs.py check (--step <id> --tasks loopster/TASKS.md | --needs <a,b>) [--repo <dir>] [--json]
+  needs.py unmet --step <id> --tasks loopster/TASKS.md [--repo <dir>]
       prints nothing when met (or the step has no needs), else one line `unmet <what>` (the runner's pre-start
       check: an unmet step is blocked with kind `needs` before any session, the `check` command as its probe).
 """
@@ -118,7 +118,7 @@ class Machine:
         if self.signed_in:
             return self.signed_in()
         try:
-            import doctor             # machine kit; a repository's loop/engine has no doctor.py
+            import doctor             # machine kit; a repository's loopster/engine has no doctor.py
         except ImportError:
             e = self.environ
             if e.get("ANTHROPIC_API_KEY") or e.get("CLAUDE_CODE_OAUTH_TOKEN"):
@@ -128,7 +128,7 @@ class Machine:
             return ok, (str(cfg / ".credentials.json") if ok else "no credentials found")
         env = doctor.Env(os_name=self.os, environ=self.environ)
         env.which, env.run = self.which, self.run
-        claude = self.which(self.environ.get("LOOP_CLAUDE_BIN") or "claude")
+        claude = self.which(self.environ.get("LOOPSTER_CLAUDE_BIN") or "claude")
         if not claude:
             return False, "claude not found"
         return doctor.Doctor(env).signed_in(claude)
@@ -208,7 +208,7 @@ def check_item(it, m):
     elif k == "env":
         ok = bool(m.environ.get(a))
         r["ok"], r["detail"] = ok, f"{a} {'is set' if ok else 'is not set'}"
-        r["fix"] = None if ok else f"set {a} in the loop's environment (loop/models.conf or the machine's config.env)"
+        r["fix"] = None if ok else f"set {a} in Loopster's environment (loopster/models.conf or the machine's config.env)"
     elif k == "file":
         p = Path(a) if os.path.isabs(a) else m.repo / a
         ok = p.exists()

@@ -1,11 +1,11 @@
 {
   "name": "loopster",
   "displayName": "Loopster",
-  "version": "4.8.0",
-  "description": "Autonomous loop for Claude Code: turns long work into small steps, each run by a fresh claude -p session on the cheapest model that does it reliably, with status tables, a web dashboard and a native Windows port.",
+  "version": "4.9.0",
+  "description": "Loopster plans long coding work as small checked steps and runs them unattended, each in a fresh agent session (Claude Code, Codex CLI, Gemini CLI, Qwen Code or a local model) on the cheapest model that does it, with retries on a stronger model, parallel steps, a sandbox, and web and terminal dashboards. Linux, macOS and Windows.",
   "author": { "name": "Hisham Al-Khalfawi" },
   "homepage": "https://halkhalfawi-cpu.github.io/loopster/",
   "repository": "https://github.com/halkhalfawi-cpu/loopster",
   "license": "MIT",
-  "keywords": ["claude-code", "autonomous-loop", "agents", "automation", "loop"]
+  "keywords": ["claude-code", "long-running-tasks", "agents", "automation", "loopster"]
 }

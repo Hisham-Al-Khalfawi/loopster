@@ -17,7 +17,7 @@ from unittest import mock
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 
 TOKEN = "t0ken-for-tests-" + "x" * 27
 
@@ -37,9 +37,9 @@ class ServerBase(unittest.TestCase):
         self.state = tempfile.mkdtemp(prefix="loop-web-auth-")
         self.addCleanup(shutil.rmtree, self.state)
         self.token_path = os.path.join(self.state, "token")
-        loop_web.write_token(self.token_path, TOKEN)
+        web_server.write_token(self.token_path, TOKEN)
         self.clock = Clock()
-        self.httpd = loop_web.make_server(0, roots=[self.state], token=None if self.read_only else TOKEN,
+        self.httpd = web_server.make_server(0, roots=[self.state], token=None if self.read_only else TOKEN,
                                           token_path=self.token_path, read_only=self.read_only, clock=self.clock)
         self.port = self.httpd.server_address[1]
         t = threading.Thread(target=self.httpd.serve_forever, daemon=True)
@@ -219,9 +219,9 @@ class TokenFileTest(unittest.TestCase):
     def setUp(self):
         self.state = tempfile.mkdtemp(prefix="loop-web-auth-")
         self.addCleanup(shutil.rmtree, self.state, ignore_errors=os.name == "nt")  # server may still hold a handle on Windows
-        for p in (mock.patch.dict(os.environ, {"LOOP_WEB_STATE": self.state}),
-                  mock.patch.object(loop_web, "session_exists", return_value=False),
-                  mock.patch.object(loop_web, "port_free", return_value=True)):
+        for p in (mock.patch.dict(os.environ, {"LOOPSTER_WEB_STATE": self.state}),
+                  mock.patch.object(web_server, "session_exists", return_value=False),
+                  mock.patch.object(web_server, "port_free", return_value=True)):
             p.start()
             self.addCleanup(p.stop)
         self.calls = []
@@ -229,14 +229,14 @@ class TokenFileTest(unittest.TestCase):
         def tmux(*args):
             self.calls.append(args)
             return subprocess.CompletedProcess(args, 0, "", "")
-        p = mock.patch.object(loop_web, "_tmux", side_effect=tmux)
+        p = mock.patch.object(web_server, "_tmux", side_effect=tmux)
         p.start()
         self.addCleanup(p.stop)
 
     def run_main(self, *argv):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            code = loop_web.main(list(argv))
+            code = web_server.main(list(argv))
         return code, out.getvalue()
 
     def token_file(self):
@@ -244,21 +244,21 @@ class TokenFileTest(unittest.TestCase):
 
     def test_write_token_mode_0600(self):
         path = self.token_file()
-        loop_web.write_token(path, "abc")
+        web_server.write_token(path, "abc")
         if os.name != "nt":  # POSIX modes (Windows: profile ACL)
             self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-        loop_web.write_token(path, "def")  # replace keeps the mode
+        web_server.write_token(path, "def")  # replace keeps the mode
         if os.name != "nt":  # POSIX modes (Windows: profile ACL)
             self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-        self.assertEqual(loop_web.read_token(path), "def")
+        self.assertEqual(web_server.read_token(path), "def")
         self.assertEqual([n for n in os.listdir(self.state) if n != "token"], [])  # no temp file left
 
-    @unittest.skipIf(os.name == "nt", "POSIX launcher (Windows starts through loop_os; kit/win/tests)")
+    @unittest.skipIf(os.name == "nt", "POSIX launcher (Windows starts through os_compat; kit/win/tests)")
     def test_start_creates_token_and_prints_fragment_url(self):
-        with mock.patch.object(loop_web, "server_state", side_effect=[None, (4321, 8799)]):
+        with mock.patch.object(web_server, "server_state", side_effect=[None, (4321, 8799)]):
             code, out = self.run_main("--start", "--port", "8799")
         self.assertEqual(code, 0, out)
-        token = loop_web.read_token(self.token_file())
+        token = web_server.read_token(self.token_file())
         self.assertGreaterEqual(len(token), 43)
         if os.name != "nt":  # POSIX modes (Windows: profile ACL)
             self.assertEqual(stat.S_IMODE(os.stat(self.token_file()).st_mode), 0o600)
@@ -271,15 +271,15 @@ class TokenFileTest(unittest.TestCase):
         self.assertNotIn("--read-only", cmd)
 
     def test_start_makes_a_new_token_every_time(self):
-        loop_web.write_token(self.token_file(), "old-token")
-        with mock.patch.object(loop_web, "server_state", side_effect=[None, (4321, 8799)]):
+        web_server.write_token(self.token_file(), "old-token")
+        with mock.patch.object(web_server, "server_state", side_effect=[None, (4321, 8799)]):
             self.run_main("--start", "--port", "8799")
-        self.assertNotEqual(loop_web.read_token(self.token_file()), "old-token")
+        self.assertNotEqual(web_server.read_token(self.token_file()), "old-token")
 
-    @unittest.skipIf(os.name == "nt", "POSIX launcher (Windows starts through loop_os; kit/win/tests)")
+    @unittest.skipIf(os.name == "nt", "POSIX launcher (Windows starts through os_compat; kit/win/tests)")
     def test_start_read_only_has_no_token(self):
-        loop_web.write_token(self.token_file(), "old-token")
-        with mock.patch.object(loop_web, "server_state", side_effect=[None, (4321, 8799)]):
+        web_server.write_token(self.token_file(), "old-token")
+        with mock.patch.object(web_server, "server_state", side_effect=[None, (4321, 8799)]):
             code, out = self.run_main("--start", "--read-only", "--port", "8799")
         self.assertEqual(code, 0, out)
         self.assertFalse(os.path.exists(self.token_file()))
@@ -287,35 +287,35 @@ class TokenFileTest(unittest.TestCase):
         self.assertIn("--read-only", [a for call in self.calls for a in call])
 
     def test_token_prints_url_again(self):
-        loop_web.write_token(self.token_file(), "tok123")
-        with mock.patch.object(loop_web, "server_state", return_value=(4321, 8799)):
+        web_server.write_token(self.token_file(), "tok123")
+        with mock.patch.object(web_server, "server_state", return_value=(4321, 8799)):
             code, out = self.run_main("--token")
         self.assertEqual(code, 0)
         self.assertIn("http://127.0.0.1:8799/#token=tok123", out)
 
     def test_token_when_stopped_or_read_only(self):
-        with mock.patch.object(loop_web, "server_state", return_value=None):
+        with mock.patch.object(web_server, "server_state", return_value=None):
             self.assertEqual(self.run_main("--token")[0], 3)
-        with mock.patch.object(loop_web, "server_state", return_value=(4321, 8799)):
+        with mock.patch.object(web_server, "server_state", return_value=(4321, 8799)):
             code, out = self.run_main("--token")
         self.assertEqual(code, 1)
         self.assertIn("read-only", out)
 
     def test_stop_removes_token(self):
-        loop_web.write_token(self.token_file(), "tok123")
-        with mock.patch.object(loop_web, "server_state", return_value=None):
+        web_server.write_token(self.token_file(), "tok123")
+        with mock.patch.object(web_server, "server_state", return_value=None):
             self.run_main("--stop")
         self.assertFalse(os.path.exists(self.token_file()))
 
     def test_detached_server_reads_the_file_and_logs_no_token(self):
-        loop_web.write_token(self.token_file(), "tok-from-file")
-        token, path = loop_web.boot_token(read_only=False, detached=True)
+        web_server.write_token(self.token_file(), "tok-from-file")
+        token, path = web_server.boot_token(read_only=False, detached=True)
         self.assertEqual((token, path), ("tok-from-file", self.token_file()))
-        self.assertEqual(loop_web.boot_token(read_only=True, detached=True), (None, None))
-        token, path = loop_web.boot_token(read_only=False, detached=False)  # foreground: own token, no file
+        self.assertEqual(web_server.boot_token(read_only=True, detached=True), (None, None))
+        token, path = web_server.boot_token(read_only=False, detached=False)  # foreground: own token, no file
         self.assertIsNone(path)
         self.assertNotEqual(token, "tok-from-file")
-        self.assertEqual(loop_web.serve_banner(8799, "tok-from-file", detached=True), "loop web: http://127.0.0.1:8799/")
+        self.assertEqual(web_server.serve_banner(8799, "tok-from-file", detached=True), "loopster web: http://127.0.0.1:8799/")
 
 
 if __name__ == "__main__":

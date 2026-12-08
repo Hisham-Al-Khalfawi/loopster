@@ -64,7 +64,7 @@ class Fixture:
                 "\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
         rec = {"program": SLUG, "step": step, "attempt": 1, "started": started, "ended": ended,
                "outcome": outcome, "session_id": sid}
-        with open(self.root / "loop" / "metrics.jsonl", "a", encoding="utf-8") as f:
+        with open(self.root / "loopster" / "metrics.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(rec) + "\n")
         st = status or {"done": "DONE", "incomplete": "INCOMPLETE", "failed": "FAILED"}.get(outcome, "INCOMPLETE")
         when = datetime.datetime.fromtimestamp(ended, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M")
@@ -72,7 +72,7 @@ class Fixture:
         if why:
             self.progress.append(f"- Why: {why}")
         self.progress.append("")
-        (self.root / "loop" / "PROGRESS.md").write_text("\n".join(self.progress) + "\n", encoding="utf-8")
+        (self.root / "loopster" / "PROGRESS.md").write_text("\n".join(self.progress) + "\n", encoding="utf-8")
         return started
 
     def pytest_attempt(self, step, ok_first=False):
@@ -85,10 +85,10 @@ class Fixture:
         return pitfalls.apply(self.root, cfg=str(self.cfg), now=self.t - 30, **kw)
 
     def state(self):
-        return json.loads((self.root / "loop" / ".state" / "pitfalls.json").read_text())
+        return json.loads((self.root / "loopster" / ".state" / "pitfalls.json").read_text())
 
     def facts(self):
-        return (self.root / "loop" / "knowledge" / "facts.md").read_text()
+        return (self.root / "loopster" / "knowledge" / "facts.md").read_text()
 
     def cli(self, *args):
         env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.cfg))
@@ -159,7 +159,7 @@ class TestMining(unittest.TestCase):
         got = out["learned"][0]
         self.assertTrue(got["anchor"].startswith("k-pit-"))
         self.assertEqual(got["title"], "`pytest` not found → `python3 -m pytest`")
-        self.assertEqual(out["files"], ["loop/knowledge/facts.md"])
+        self.assertEqual(out["files"], ["loopster/knowledge/facts.md"])
         facts = self.f.facts()
         self.assertIn("## Learned pitfalls {#k-pitfalls}", facts)
         self.assertIn(f"{{#{got['anchor']}}}", facts)
@@ -176,7 +176,7 @@ class TestMining(unittest.TestCase):
         out = self.f.apply(dry_run=True)
         self.assertEqual(len(out["learned"]), 1)
         self.assertNotIn("k-pitfalls", self.f.facts())
-        self.assertFalse((self.f.root / "loop" / ".state" / "pitfalls.json").exists())
+        self.assertFalse((self.f.root / "loopster" / ".state" / "pitfalls.json").exists())
 
     def test_contradiction_before_confirmation_resets(self):
         self.f.pytest_attempt("S001")
@@ -205,6 +205,16 @@ class TestMining(unittest.TestCase):
         self.assertEqual(self.f.apply()["learned"], [])
         self.f.pytest_attempt("S007")
         self.assertEqual([x["anchor"] for x in self.f.apply()["learned"]], [anchor])
+
+    def test_contradiction_in_the_same_second_as_the_write(self):
+        # the runner writes the pitfall, then starts the next attempt within the same second; `started` is whole
+        # seconds, `written_at` is not: the attempt still counts as after the write (selftest guardpit flake)
+        for s in ("S001", "S002", "S003"):
+            self.f.pytest_attempt(s)
+        anchor = pitfalls.apply(self.f.root, cfg=str(self.f.cfg), now=self.f.t + 0.6)["learned"][0]["anchor"]
+        self.f.pytest_attempt("S004", ok_first=True)
+        out = self.f.apply()
+        self.assertEqual([d["anchor"] for d in out["dropped"]], [anchor])
 
     def test_cross_attempt_pairing(self):
         for s in ("S001", "S002", "S003"):
@@ -247,7 +257,7 @@ class TestMining(unittest.TestCase):
     def test_no_knowledge_files_learns_but_writes_nothing(self):
         f = Fixture(knowledge_files=False)
         try:
-            (f.root / "loop" / "knowledge").rmdir()
+            (f.root / "loopster" / "knowledge").rmdir()
             for s in ("S001", "S002", "S003"):
                 f.pytest_attempt(s)
             out = f.apply()
@@ -262,7 +272,7 @@ class TestMining(unittest.TestCase):
         self.f.attempt("S001", [("cat /home/someone/secret-notes.txt", "cat: /home/someone/secret-notes.txt: denied"),
                                 ("pytest -q tests/", NOT_FOUND), ("python3 -m pytest -q tests/", None)])
         self.f.apply()
-        raw = (self.f.root / "loop" / ".state" / "pitfalls.json").read_text()
+        raw = (self.f.root / "loopster" / ".state" / "pitfalls.json").read_text()
         for bad in ("/home/someone", "secret-notes", "/bin/bash", "tests/"):
             self.assertNotIn(bad, raw)
 
@@ -270,7 +280,7 @@ class TestMining(unittest.TestCase):
         for s in ("S001", "S002", "S003"):
             self.f.pytest_attempt(s)
         anchor = self.f.apply()["learned"][0]["anchor"]
-        (self.f.root / "loop" / ".state" / "pitfalls.json").unlink()
+        (self.f.root / "loopster" / ".state" / "pitfalls.json").unlink()
         out = self.f.apply()
         self.assertEqual((out["learned"], out["dropped"]), ([], []))
         rows = pitfalls.list_rows(pitfalls.load_state(self.f.root))
@@ -310,7 +320,7 @@ class TestCli(unittest.TestCase):
     def test_loop_kit_dispatch(self):
         self.f.cli("apply")
         for shell in ("bash", "pwsh"):
-            p = subprocess.run([sys.executable, "-B", str(KIT / "engine" / "loopkit.py"), "--kit", str(KIT), "--shell",
+            p = subprocess.run([sys.executable, "-B", str(KIT / "engine" / "cli.py"), "--kit", str(KIT), "--shell",
                                 shell, "pitfalls", "list", "--json", "--repo", str(self.f.root)],
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -336,9 +346,9 @@ class TestRunnerMode(unittest.TestCase):
         for s in ("S001", "S002", "S003"):
             self.f.pytest_attempt(s)
         self.git("init", "-q")
-        self.git("add", "loop")
+        self.git("add", "loopster")
         self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture")
-        self.q = self.f.root / "loop" / "OWNER_QUEUE.md"
+        self.q = self.f.root / "loopster" / "OWNER_QUEUE.md"
 
     def tearDown(self):
         self.f.close()
@@ -347,7 +357,7 @@ class TestRunnerMode(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.f.root), *args], check=True)
 
     def run_mode(self, **kw):
-        return pitfalls.runner_lines(self.f.root, "demo-prog", "S003", "loop/OWNER_QUEUE.md", cfg=str(self.f.cfg),
+        return pitfalls.runner_lines(self.f.root, "demo-prog", "S003", "loopster/OWNER_QUEUE.md", cfg=str(self.f.cfg),
                                      now=self.f.t - 30, **kw)
 
     def test_learned_lines_queue_and_commit(self):
@@ -358,67 +368,67 @@ class TestRunnerMode(unittest.TestCase):
                                   r"\(3 confirmations: demo-prog S001/1, demo-prog S002/1, demo-prog S003/1\)$")
         anchor = logs[0].split()[2]
         self.assertIn(("event", "pitfall_learned", "`pytest` not found → `python3 -m pytest`"), rows)
-        self.assertEqual([r[1] for r in rows if r[0] == "file"], ["loop/knowledge/facts.md", "loop/OWNER_QUEUE.md"])
-        self.assertIn(("msg", f"chore(loop): pitfall learned {anchor} [S003]"), rows)
+        self.assertEqual([r[1] for r in rows if r[0] == "file"], ["loopster/knowledge/facts.md", "loopster/OWNER_QUEUE.md"])
+        self.assertIn(("msg", f"chore(loopster): pitfall learned {anchor} [S003]"), rows)
         q = self.q.read_text()
         self.assertRegex(q, r"- \d{4}-\d\d-\d\d · pitfall learned: `pytest` not found → `python3 -m pytest` · "
-                            rf"demo-prog S003 · owner: keep it, or drop it with loop-kit pitfalls drop {anchor} · "
+                            rf"demo-prog S003 · owner: keep it, or drop it with loopster pitfalls drop {anchor} · "
                             r"meanwhile: workers follow it\n")
         self.assertEqual(self.run_mode(), [])
 
     def test_dropped_lines(self):
         anchor = [r for r in self.run_mode() if r[0] == "log"][0][1].split()[2]
-        self.git("add", "loop")
+        self.git("add", "loopster")
         self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "runner")
         self.f.pytest_attempt("S004", ok_first=True)
-        rows = pitfalls.runner_lines(self.f.root, "demo-prog", "S004", "loop/OWNER_QUEUE.md", cfg=str(self.f.cfg),
+        rows = pitfalls.runner_lines(self.f.root, "demo-prog", "S004", "loopster/OWNER_QUEUE.md", cfg=str(self.f.cfg),
                                      now=self.f.t - 30)
         self.assertIn(("log", f"pitfall dropped: {anchor} — `pytest` not found → `python3 -m pytest` "
                               "(contradicted by demo-prog S004/1)"), rows)
         self.assertIn(("event", "pitfall_dropped", "`pytest` not found → `python3 -m pytest`"), rows)
-        self.assertEqual([r[1] for r in rows if r[0] == "file"], ["loop/knowledge/facts.md"])
-        self.assertIn(("msg", f"chore(loop): pitfall dropped {anchor} [S004]"), rows)
+        self.assertEqual([r[1] for r in rows if r[0] == "file"], ["loopster/knowledge/facts.md"])
+        self.assertIn(("msg", f"chore(loopster): pitfall dropped {anchor} [S004]"), rows)
 
     def test_dirty_facts_left_alone_and_kept_for_next_run(self):
-        facts = self.f.root / "loop" / "knowledge" / "facts.md"
+        facts = self.f.root / "loopster" / "knowledge" / "facts.md"
         before = facts.read_text() + "\nsomeone else's line\n"
         facts.write_text(before)
         rows = self.run_mode()
         self.assertEqual(rows, [("log", "pitfalls: facts.md has uncommitted changes; not written")])
         self.assertEqual(facts.read_text(), before)
         self.assertFalse(self.q.exists())
-        self.git("checkout", "-q", "--", "loop/knowledge/facts.md")
+        self.git("checkout", "-q", "--", "loopster/knowledge/facts.md")
         self.assertEqual(len([r for r in self.run_mode() if r[0] == "log"]), 1)
 
     def test_no_knowledge_files_kept_in_state(self):
-        self.git("rm", "-q", "loop/knowledge/facts.md")
+        self.git("rm", "-q", "loopster/knowledge/facts.md")
         self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "no facts")
         rows = self.run_mode()
         log = [r[1] for r in rows if r[0] == "log"][0]
-        self.assertTrue(log.endswith("(kept in loop/.state: this project has no knowledge files)"), log)
-        self.assertEqual([r[1] for r in rows if r[0] == "file"], ["loop/OWNER_QUEUE.md"])
+        self.assertTrue(log.endswith("(kept in loopster/.state: this project has no knowledge files)"), log)
+        self.assertEqual([r[1] for r in rows if r[0] == "file"], ["loopster/OWNER_QUEUE.md"])
 
     def test_slow_run_is_skipped_and_writes_nothing(self):
         with self.assertRaises(pitfalls.Slow):
             self.run_mode(deadline=0)
         self.assertNotIn("k-pitfalls", self.f.facts())
-        self.assertFalse((self.f.root / "loop" / ".state" / "pitfalls.json").exists())
+        self.assertFalse((self.f.root / "loopster" / ".state" / "pitfalls.json").exists())
 
     def test_proposer_prompt_line_only_for_review_steps(self):
-        tasks = self.f.root / "loop" / "TASKS.md"
+        tasks = self.f.root / "loopster" / "TASKS.md"
         tasks.write_text("# Tasks\n\n## T1 — Work\n\n- [ ] **S001** {rung:opus-high} Build it. Verify: x.\n"
                          "- [ ] **S002** {rung:opus-high} Review of T1: read the diff. May insert follow-up steps.\n",
                          encoding="utf-8")
         rc, out, err = self.f.cli("prompt", "--tasks", str(tasks), "--step", "S002")
         self.assertEqual((rc, out.strip()), (0, pitfalls.PROPOSE_LINE), err)
-        self.assertIn("loop-kit pitfalls propose --failure", out)
+        self.assertIn("loopster pitfalls propose --failure", out)
         for sid in ("S001", "S999"):
             rc, out, _ = self.f.cli("prompt", "--tasks", str(tasks), "--step", sid)
             self.assertEqual((rc, out), (0, ""))
 
     def test_cli_runner_lines(self):
         rc, out, err = self.f.cli("apply", "--runner", "--program", "demo-prog", "--step", "S003",
-                                  "--queue", "loop/OWNER_QUEUE.md")
+                                  "--queue", "loopster/OWNER_QUEUE.md")
         self.assertEqual(rc, 0, err)
         kinds = [ln.split("\t")[0] for ln in out.splitlines()]
         self.assertEqual(kinds, ["log", "event", "file", "file", "msg"])
@@ -436,9 +446,9 @@ class TestKnowledgeArea(unittest.TestCase):
         self.r.close()
 
     def test_put_and_remove_change_nothing_else(self):
-        before = (self.r.root / "loop/knowledge/facts.md").read_text()
+        before = (self.r.root / "loopster/knowledge/facts.md").read_text()
         knowledge.learned_put(self.r.root, "k-pit-0123abcd", "`x` not found → `z`", self.entry)
-        mid = (self.r.root / "loop/knowledge/facts.md").read_text()
+        mid = (self.r.root / "loopster/knowledge/facts.md").read_text()
         self.assertTrue(mid.startswith(before.rstrip("\n")))
         self.assertIn(knowledge.PITFALL_LEAD, mid)
         k = knowledge.load(self.r.root)
@@ -448,9 +458,9 @@ class TestKnowledgeArea(unittest.TestCase):
             knowledge.stamp(self.r.root, k, ["k-pit-0123abcd"])
         knowledge.stamp(self.r.root, k, all_entries=True)
         knowledge.learned_put(self.r.root, "k-pit-0123abcd", "`x` not found → `z`", self.entry)
-        self.assertEqual((self.r.root / "loop/knowledge/facts.md").read_text().count("k-pit-0123abcd"), 1)
+        self.assertEqual((self.r.root / "loopster/knowledge/facts.md").read_text().count("k-pit-0123abcd"), 1)
         knowledge.learned_remove(self.r.root, "k-pit-0123abcd")
-        self.assertEqual((self.r.root / "loop/knowledge/facts.md").read_text(), before)
+        self.assertEqual((self.r.root / "loopster/knowledge/facts.md").read_text(), before)
 
     def test_check_rules(self):
         knowledge.learned_put(self.r.root, "k-pit-0123abcd", "t", ["Learned: yesterday", "", "- x"])
@@ -460,7 +470,7 @@ class TestKnowledgeArea(unittest.TestCase):
         errs = knowledge.check(self.r.root, knowledge.load(self.r.root)).errors
         self.assertTrue(any("150" in e for e in errs), errs)
         knowledge.learned_remove(self.r.root, "k-pit-0123abcd")
-        p = self.r.root / "loop/knowledge/facts.md"
+        p = self.r.root / "loopster/knowledge/facts.md"
         p.write_text(p.read_text().replace("Sources: `src/mod.py`", "Learned: 2026-12-07 · confirmations 3 · "
                                            "evidence d S1/1\n\nSources: `src/mod.py`"))
         errs = knowledge.check(self.r.root, knowledge.load(self.r.root)).errors

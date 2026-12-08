@@ -63,9 +63,9 @@ class Cli(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="loop-warn-cli-")
         cls.root = make_plat(cls.tmp, "alpha")
-        write(os.path.join(cls.root, "loop", "OWNER_QUEUE.md"), "# Owner queue\n\n%s\n" % QLINE)
-        write(os.path.join(cls.root, "loop", "models.conf"), 'LOOP_TZ="UTC"\n')
-        git(cls.root, "add", "loop")
+        write(os.path.join(cls.root, "loopster", "OWNER_QUEUE.md"), "# Owner queue\n\n%s\n" % QLINE)
+        write(os.path.join(cls.root, "loopster", "models.conf"), 'LOOPSTER_TZ="UTC"\n')
+        git(cls.root, "add", "loopster")
         git(cls.root, "commit", "-q", "-m", "queue")
         cls.state = os.path.join(cls.tmp, "webstate")
         cls.kithome = os.path.join(cls.tmp, "kithome")
@@ -77,15 +77,15 @@ class Cli(unittest.TestCase):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def env(self, **kw):
-        e = dict(os.environ, LOOP_WEB_STATE=self.state, LOOP_KIT_HOME=self.kithome, LOOP_PLAN_USAGE=self.plan,
-                 LOOP_CONFIG="")
+        e = dict(os.environ, LOOPSTER_WEB_STATE=self.state, LOOPSTER_HOME=self.kithome, LOOPSTER_PLAN_USAGE=self.plan,
+                 LOOPSTER_CONFIG="")
         e.pop("NO_COLOR", None)
         e.update(kw)
         return e
 
     def status(self, *args, **env):
         r = subprocess.run([sys.executable, "-B", os.path.join(KIT, "status.py"), "--loop",
-                            os.path.join(self.root, "loop")] + list(args), capture_output=True, text=True,
+                            os.path.join(self.root, "loopster")] + list(args), capture_output=True, text=True,
                            timeout=60, env=self.env(**env))
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
@@ -126,7 +126,7 @@ class Cli(unittest.TestCase):
         steps = self.status("--steps")
         self.assertRegex(steps, r"\nWarnings: \d+ — .+; \+\d+ more\n")
         self.assertEqual(porcelain(self.root), before)
-        self.assertFalse(os.path.exists(os.path.join(self.root, "loop", "__pycache__")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "loopster", "__pycache__")))
         self.assertFalse(os.path.exists(os.path.join(self.state, "owner-queue-seen.json")))
 
     def test_nothing_when_none(self):

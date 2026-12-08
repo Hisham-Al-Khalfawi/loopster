@@ -1,6 +1,6 @@
 /* Accounts and sessions view (4.1 S030, FEATURES §§ 12.1-12.4): a card per Claude account (plan usage for the
    5-hour and weekly windows with reset times, or "not available") with its Claude Code sessions (state, status,
-   waiting for, folder or project, started, last event). Interactive sessions and loop workers are view-only.
+   waiting for, folder or project, started, last event). Interactive sessions and Loopster workers are view-only.
    Page /sessions reads GET /api/accounts and GET /api/sessions only; the hub page (hub.js) renders a host's dump
    keys `accounts` and `sessions` with the same cards. Strings from claude and from remote hosts are untrusted:
    textContent only; the one link is to this server's own dashboard for a checked platform id.
@@ -53,17 +53,17 @@
       return r.name + " " + Math.round(r.pct) + "%" + (r.resets ? " (resets " + when(r.resets) + ")" : "");
     }).join(" · ");
   }
-  function stateText(s) { // state for background sessions, status for live ones, and the loop step
+  function stateText(s) { // state for background sessions, status for live ones, and Loopster step
     if (!s || typeof s !== "object") return "–";
     var t = str(s.state) || str(s.status) || "–";
     if (s.state && s.status) t += " · " + str(s.status);
-    if (s.role === "loop-worker") t += " (loop step " + str(s.step) + ")";
+    if (s.role === "loop-worker") t += " (step " + str(s.step) + ")";
     return t;
   }
   function viewOnly(s) { return !(s && Array.isArray(s.actions) && s.actions.indexOf("message") >= 0); }
   function accessText(s) {
     if (!viewOnly(s)) return "can take a message";
-    if (s && s.role === "loop-worker") return VIEW_ONLY + " (the loop runs it)";
+    if (s && s.role === "loop-worker") return VIEW_ONLY + " (Loopster runs it)";
     return VIEW_ONLY;
   }
   function eventText(e) {
@@ -275,18 +275,22 @@
   }
   // ---------- cloud sessions card (FEATURES § 12.5): GET /api/cloud; changes POST /api/cloud with the token ----------
   // The write token lives only in memory and this tab's sessionStorage, as on the dashboard (app.js).
-  var SS_TOKEN = "loopWebToken";
+  var SS_TOKEN = "loopster.token";
   var CL = { data: null, mem: "", busy: false };
   function tokenGet() { var t = null; try { t = win.sessionStorage.getItem(SS_TOKEN); } catch (e) { t = null; } return t || CL.mem || ""; }
+  // Stores a token that passes the shape check (tokencheck.js); false, and nothing changed, when it does not.
   function tokenSet(t) {
+    if (t) { var TC = win.LoopsterTokenCheck; t = TC ? TC.clean(str(t)) : null; if (!t) return false; }
     CL.mem = t || "";
     try { if (t) win.sessionStorage.setItem(SS_TOKEN, t); else win.sessionStorage.removeItem(SS_TOKEN); } catch (e) { /* memory only */ }
+    return true;
   }
+  var NOT_TOKEN = "Not a token: it holds characters a token never has (paste only the part after #token=)"; // tokencheck.js MSG
   function readHashToken() {
     var h = win.location.hash || "", m = /(?:^#|&)token=([^&]*)/.exec(h);
     if (!m) return;
     var t = m[1]; try { t = decodeURIComponent(t); } catch (e) { /* keep raw */ }
-    if (t) tokenSet(t);
+    if (t && !tokenSet(t)) cloudMsg(NOT_TOKEN, true);
     try { win.history.replaceState(null, "", win.location.pathname + win.location.search); } catch (e) { win.location.hash = ""; }
   }
   function cloudMsg(text, bad) {
@@ -394,7 +398,9 @@
     readHashToken();
     $("cloud-unlock").addEventListener("click", function () {
       var v = $("cloud-token").value.trim(); if (!v) return;
-      tokenSet(v); $("cloud-token").value = ""; cloudMsg("", false); drawLock(); load(); loadCloud();
+      $("cloud-token").value = "";
+      if (!tokenSet(v)) { cloudMsg(NOT_TOKEN, true); drawLock(); return; }
+      cloudMsg("", false); drawLock(); load(); loadCloud();
     });
     $("cloud-relock").addEventListener("click", function () { tokenSet(""); drawLock(); load(); });
     $("cloud-new").addEventListener("submit", function (ev) {

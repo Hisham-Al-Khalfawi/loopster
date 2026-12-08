@@ -1,4 +1,4 @@
-// Pure-function tests for kit/web/view.js (OWNER-UX § 5, 4.3 S002/S003): the `loopweb.view` settings object
+// Pure-function tests for kit/web/view.js (OWNER-UX § 5, 4.3 S002/S003): the `loopster.view` settings object
 // (defaults, value-by-value fallback), theme resolution (System follows the OS), and the attributes it sets.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,7 +11,7 @@ test("defaults: theme system, version 1", () => {
   const d = V.defaults();
   assert.equal(d.v, 1);
   assert.equal(d.theme, "system");
-  assert.equal(V.KEY, "loopweb.view");
+  assert.equal(V.KEY, "loopster.view");
 });
 
 test("sanitize keeps valid values and replaces bad ones one by one", () => {
@@ -322,7 +322,7 @@ test("logo scales become --glow-width / --glow-intensity / --logo-scale", () => 
 });
 
 test("boot sets the scale variables on <html> on load and again on change", () => {
-  const props = {}, store = { "loopweb.view": JSON.stringify({ v: 1, logo: { glowWidth: 3, size: 0.5 } }) };
+  const props = {}, store = { "loopster.view": JSON.stringify({ v: 1, logo: { glowWidth: 3, size: 0.5 } }) };
   const html = { setAttribute() {}, getAttribute() { return null; }, style: { setProperty(n, val) { props[n] = val; } } };
   const doc = { documentElement: html, readyState: "loading", addEventListener() {}, getElementById() { return null; } };
   const win = { document: doc, location: { hash: "", pathname: "/" }, history: {}, addEventListener() {}, dispatchEvent() {}, CustomEvent: function () {},
@@ -333,7 +333,7 @@ test("boot sets the scale variables on <html> on load and again on change", () =
   assert.equal(props["--glow-width"], "3"); assert.equal(props["--logo-scale"], "0.5"); assert.equal(props["--glow-intensity"], "1");
   api.set({ logo: { glowIntensity: 1.75 } });
   assert.equal(props["--glow-intensity"], "1.75");
-  assert.equal(JSON.parse(store["loopweb.view"]).logo.glowIntensity, 1.75);
+  assert.equal(JSON.parse(store["loopster.view"]).logo.glowIntensity, 1.75);
   Object.assign(api, saved);
 });
 

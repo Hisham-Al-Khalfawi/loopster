@@ -1,6 +1,6 @@
 """Step work view data (OWNER-UX § 6f, 4.5 S008): kit/engine/activity.py keeps each attempt's stream under
-loop/.state/activity/ (gzip, size cap, retention, archive summary), normalises it into events and masks
-credentials; loop_web.py serves /api/activity and /api/diff only with a token holding view.work (no token → 403,
+loopster/.state/activity/ (gzip, size cap, retention, archive summary), normalises it into events and masks
+credentials; server.py serves /api/activity and /api/diff only with a token holding view.work (no token → 403,
 nothing streamed). Fixtures: the recorded stream activity_stream.jsonl (tool calls, errors, a todo update), a retry
 (two attempts), a huge output, planted secrets (built here, never written into a fixture file)."""
 import gzip
@@ -74,7 +74,7 @@ class NormaliseTest(unittest.TestCase):
         self.assertTrue(set(kinds) <= set(activity.KINDS))
         call = evs[2]
         self.assertEqual((call["tool"], call["detail"]), ("Bash", "Find the next step"))
-        self.assertIn("loop/TASKS.md", call["target"])
+        self.assertIn("loopster/TASKS.md", call["target"])
         self.assertEqual(evs[3]["status"], "ok")
         self.assertEqual(evs[4]["summary"], "3 to-dos: 1 done, 1 in progress")
         self.assertEqual([t["status"] for t in evs[4]["todos"]], ["completed", "in_progress", "pending"])
@@ -113,7 +113,7 @@ class NormaliseTest(unittest.TestCase):
 class KeepTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="act."))
-        self.loop = self.tmp / "loop"
+        self.loop = self.tmp / "loopster"
         self.loop.mkdir()
 
     def tearDown(self):
@@ -271,7 +271,7 @@ class DiffTest(unittest.TestCase):
 
 try:
     import test_controls_api as base  # noqa: E402
-    import loop_web  # noqa: E402
+    import server as web_server  # noqa: E402
 except Exception:  # pragma: no cover - the engine tests above still run
     base = None
 
@@ -284,7 +284,7 @@ class WorkRoutesTest(base.ControlsApiBase if base else unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        loop = cls.new / "loop"
+        loop = cls.new / "loopster"
         tmp = Path(tempfile.mkdtemp(prefix="actweb."))
         activity.keep(loop, raw_file(tmp, secret_stream(web=base.TOKEN)), "demo", "S001", 1)
         activity.keep(loop, raw_file(tmp, STREAM), "demo", "S001", 2)
@@ -310,8 +310,8 @@ class WorkRoutesTest(base.ControlsApiBase if base else unittest.TestCase):
                 "/api/activity?" + q + "&attempt=2&since=3&limit=2", "/api/diff?" + q]
 
     def test_routes_have_view_work_rows(self):
-        self.assertEqual(loop_web.ROUTE_PERMS["GET /api/activity"], "view.work")
-        self.assertEqual(loop_web.ROUTE_PERMS["GET /api/diff"], "view.work")
+        self.assertEqual(web_server.ROUTE_PERMS["GET /api/activity"], "view.work")
+        self.assertEqual(web_server.ROUTE_PERMS["GET /api/diff"], "view.work")
 
     def test_no_token_is_403_and_nothing_streamed(self):
         for path in self.paths():

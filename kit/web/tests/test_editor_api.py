@@ -18,6 +18,9 @@ import test_controls_api as T  # noqa: E402
 
 KIT = Path(HERE).resolve().parents[1]
 REPO = KIT.parent
+OWN_DIR = REPO / "loopster"
+if not OWN_DIR.is_dir():
+    OWN_DIR = REPO / "loop"  # names: old (this checkout before the 4.9 move)
 sys.path.append(str(KIT / "engine"))
 import common  # noqa: E402
 
@@ -25,7 +28,7 @@ PROGRAM = """# Loop tasks — {title}
 
 ## Context loading
 
-- `cat loop/RULES.md`.
+- `cat loopster/RULES.md`.
 
 ## T1 — work
 
@@ -133,7 +136,7 @@ class EditorApi(T.ControlsApiBase):
         code, r = self.submit(r["id"], r["rev"], "queue")
         self.assertEqual(code, 409, r)
         self.assertTrue(r["errors"])
-        self.assertFalse(list((self.new / "loop" / "queue").glob("*editor-bad*")))
+        self.assertFalse(list((self.new / "loopster" / "queue").glob("*editor-bad*")))
         code, r = self.save(draft_of(PROGRAM.format(title="good"), slug="editor-good"))
         code, r = self.submit(r["id"], r["rev"], "running")
         self.assertEqual(code, 409, r)                 # a new draft goes to the queue only
@@ -142,17 +145,17 @@ class EditorApi(T.ControlsApiBase):
         code, r = self.submit(did, 1, "queue")
         self.assertEqual(code, 200, r)
         self.assertEqual(r["result"], "applied")
-        q = list((self.new / "loop" / "queue").glob("*-editor-good.md"))
+        q = list((self.new / "loopster" / "queue").glob("*-editor-good.md"))
         self.assertEqual(len(q), 1)
         self.assertIn("one. Files: `f`. Verify: true", q[0].read_text(encoding="utf-8"))
 
     def test_queue_edit(self):
         code, r = self.save(draft_of(PROGRAM.format(title="to edit"), slug="editor-edit"))
         self.assertEqual(self.submit(r["id"], r["rev"], "queue")[0], 200)
-        entry = next((self.new / "loop" / "queue").glob("*-editor-edit.md")).name
+        entry = next((self.new / "loopster" / "queue").glob("*-editor-edit.md")).name
         code, b = self.request("GET", "/api/draft/base?p=%s&base=queued:%s" % (self.pid_new, entry))
         self.assertEqual(code, 200, b)
-        raw = (self.new / "loop" / "queue" / entry).read_bytes()
+        raw = (self.new / "loopster" / "queue" / entry).read_bytes()
         self.assertEqual(b["base_sha256"], hashlib.sha256(raw).hexdigest())
         d = b["draft"]
         d["sections"][1]["steps"][0]["text"] = "one, edited."
@@ -160,23 +163,23 @@ class EditorApi(T.ControlsApiBase):
         self.assertEqual(code, 200, r)
         code, res = self.submit(r["id"], r["rev"], "queued:" + entry)
         self.assertEqual(code, 200, res)
-        text = (self.new / "loop" / "queue" / entry).read_text(encoding="utf-8")
+        text = (self.new / "loopster" / "queue" / entry).read_text(encoding="utf-8")
         self.assertIn("one, edited. Files: `f`.", text)
         self.assertTrue(text.startswith("<!-- program: editor-edit -->\n"))
         # the same draft again: the file changed since the draft was opened
         code, res = self.submit(r["id"], r["rev"], "queued:" + entry)
         self.assertEqual(code, 409, res)
         self.assertIn("changed since", res["error"])
-        # the runner started it (the file left loop/queue/)
+        # the runner started it (the file left loopster/queue/)
         code, b = self.request("GET", "/api/draft/base?p=%s&base=queued:%s" % (self.pid_new, entry))
         code, r = self.save(b["draft"])
-        os.rename(self.new / "loop" / "queue" / entry, self.tmp / entry)
+        os.rename(self.new / "loopster" / "queue" / entry, self.tmp / entry)
         try:
             code, res = self.submit(r["id"], r["rev"], "queued:" + entry)
             self.assertEqual(code, 409, res)
             self.assertIn("no longer queued", res["error"])
         finally:
-            os.rename(self.tmp / entry, self.new / "loop" / "queue" / entry)
+            os.rename(self.tmp / entry, self.new / "loopster" / "queue" / entry)
 
     def test_running_program_notes_and_appended_steps_only(self):
         code, b = self.request("GET", "/api/draft/base?p=%s&base=running" % self.pid_new)
@@ -197,7 +200,7 @@ class EditorApi(T.ControlsApiBase):
         code, res = self.submit(r["id"], r["rev"], "running")
         self.assertEqual(code, 200, res)
         self.assertEqual([x["action"] for x in res["results"]], ["note", "append-step"])
-        tasks = (self.new / "loop" / "TASKS.md").read_text(encoding="utf-8")
+        tasks = (self.new / "loopster" / "TASKS.md").read_text(encoding="utf-8")
         self.assertIn("check the editor", tasks)
         self.assertRegex(tasks, r"- \[ \] \*\*S\d+\*\* \{rung:opus-medium est:5m tok:1M\} appended by the editor\.")
 
@@ -220,7 +223,7 @@ class EditorReadOnly(T.ControlsApiBase):
 class RenderRoundTrip(unittest.TestCase):
     def test_templates_and_archived_programs(self):
         files = sorted(glob.glob(str(KIT / "templates" / "*.md"))) + \
-            sorted(glob.glob(str(REPO / "loop" / "archive" / "*" / "TASKS.md")))
+            sorted(glob.glob(str(OWN_DIR / "archive" / "*" / "TASKS.md")))
         self.assertGreaterEqual(len(files), 8)
         for f in files:
             text = Path(f).read_text(encoding="utf-8")

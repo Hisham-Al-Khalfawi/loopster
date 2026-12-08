@@ -1,9 +1,9 @@
 """T3 integration test (S042): sessions, accounts, scheduled controls, chat and remote buttons working together on
-fixture platforms, once with the Linux runner (run_loop.sh) and once with the PowerShell runner (run_loop.ps1).
+fixture platforms, once with the Linux runner (runner.sh) and once with the PowerShell runner (runner.ps1).
 
-Three installed fixture platforms (alpha, beta, gamma) under a temporary LOOP_WEB_ROOTS, one fake `claude` (.py) for
+Three installed fixture platforms (alpha, beta, gamma) under a temporary LOOPSTER_WEB_ROOTS, one fake `claude` (.py) for
 the workers, `claude agents --json` and `claude --cloud`, a stand-in tmux and a fake `ssh` that runs the REAL
-`loop_web.py --remote-action` on a fixture platform. The flow:
+`server.py --remote-action` on a fixture platform. The flow:
 
 1. alpha has `pause-after-step S001`; its runner ticks S001 and holds (reason `schedule <rule id>`).
 2. While alpha is held: a chat note for S002 (queued, the runner is active); through the hub and the fake ssh a
@@ -36,7 +36,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(KIT / "web"))
 sys.path.insert(0, str(KIT / "engine"))
 sys.path.insert(0, str(KIT))
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 import scheduled  # noqa: E402
 import scheduler  # noqa: E402
 import sessions  # noqa: E402
@@ -50,7 +50,7 @@ WIN = os.name == "nt"
 
 # The one fake claude. Workers: log the first pending step's block as the worker sees it, tick it, commit, print the
 # marker. `agents --json`: one interactive session in alpha. `--cloud <task>`: a claude.ai/code link.
-# `-p --cloud <id>`: the message from stdin is logged, {"ok": true}.
+# `-p --cloud <id>`: the message from stdin is logged, {"ok": true}. `auth status` / `plugin list`: no step ticked.
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, re, subprocess, sys
 a = sys.argv[1:]
@@ -62,6 +62,9 @@ if a[:1] == ["agents"]:
                        "pid": 4242, "status": "waiting", "waitingFor": "permission prompt",
                        "sessionId": "0f8fad5b-d9cb-469f-a165-70867728950e", "name": "t3 session"}]))
     sys.exit(0)
+if a[:1] in (["auth"], ["plugin"]):  # the runner's daily sign-in check and plugin list: never a worker
+    print("[]" if a[:1] == ["plugin"] else "")
+    sys.exit(0)
 if "--cloud" in a:
     if "-p" in a:
         log({"cloud_send": a[a.index("--cloud") + 1], "stdin": sys.stdin.read()})
@@ -72,7 +75,7 @@ if "--cloud" in a:
     sys.exit(0)
 if sys.stdin is not None and not sys.stdin.isatty():
     sys.stdin.read()
-p = os.path.join("loop", "TASKS.md")
+p = os.path.join("loopster", "TASKS.md")
 s = open(p, encoding="utf-8", newline="").read()
 lines = s.splitlines()
 i = next((k for k, x in enumerate(lines) if x.startswith("- [ ] **")), None)
@@ -99,10 +102,10 @@ cd "$dir" || exit 1
 nohup bash -c "$1" </dev/null >/dev/null 2>&1 &
 '''
 
-# For the PowerShell flow the scheduler's start of beta/gamma must start run_loop.ps1: on Linux the scheduler runs
-# loop/start.sh, so the fixture's start.sh starts the PowerShell runner detached (start.ps1 is Windows-shaped).
+# For the PowerShell flow the scheduler's start of beta/gamma must start runner.ps1: on Linux the scheduler runs
+# loopster/start.sh, so the fixture's start.sh starts the PowerShell runner detached (start.ps1 is Windows-shaped).
 PS_START = '''#!/bin/sh
-nohup pwsh -NoProfile -File loop/run_loop.ps1 </dev/null >loop/ps-runner.out 2>&1 &
+nohup pwsh -NoProfile -File loopster/runner.ps1 </dev/null >loopster/ps-runner.out 2>&1 &
 echo "loop started"
 '''
 
@@ -110,9 +113,9 @@ PROGRAM = ("# Loop tasks — {slug}\n\n## Context loading\n- none\n\n## T1 — t
            "- [ ] **S001** {{rung:sonnet-medium est:1m tok:1k}} one. Verify: `true` exits 0.\n"
            "- [ ] **S002** {{rung:sonnet-medium est:1m tok:1k}} two. Verify: `true` exits 0.\n")
 
-WORKER_KEYS = ("LOOP_TURN_BUDGET", "LOOP_MAX_CONTINUES", "LOOP_TURN_STATE", "LOOP_STEP_ID", "LOOP_WORKER_LEAN",
-               "LOOP_WORKER_MCP", "LOOP_WORKER_CLAUDEAI", "LOOP_WORKER_MEMORY", "LOOP_WORKER_HOOKS",
-               "LOOP_WORKER_PLUGINS_DROP", "LOOP_CONTROLS_SRC", "CLAUDE_CONFIG_DIR", "MAX_ITERATIONS")
+WORKER_KEYS = ("LOOPSTER_TURN_BUDGET", "LOOPSTER_MAX_CONTINUES", "LOOPSTER_TURN_STATE", "LOOPSTER_STEP_ID", "LOOPSTER_WORKER_LEAN",
+               "LOOPSTER_WORKER_MCP", "LOOPSTER_WORKER_CLAUDEAI", "LOOPSTER_WORKER_MEMORY", "LOOPSTER_WORKER_HOOKS",
+               "LOOPSTER_WORKER_PLUGINS_DROP", "LOOPSTER_CONTROLS_SRC", "CLAUDE_CONFIG_DIR", "MAX_ITERATIONS")
 
 
 def wait_for(cond, secs, step=0.2):
@@ -152,13 +155,13 @@ class Flow(unittest.TestCase):
         tmux.write_text(FAKE_TMUX, encoding="utf-8")
         tmux.chmod(0o755)
         self.flog = self.tmp / "fake.log"
-        env = {"LOOP_KIT_HOME": str(self.kit_home), "LOOP_WEB_ROOTS": str(self.projects),
-               "LOOP_WEB_STATE": str(self.tmp / "web-state"), "LOOP_POLICY": str(self.tmp / "no-policy.json"),
-               "LOOP_CONFIG": str(self.tmp / "no-config.env"), "LOOP_CRONTAB_BIN": str(self.tmp / "no-crontab"),
-               "LOOP_CLAUDE_BIN": str(self.claude), "PAUSE_SECONDS": "0", "LOOP_TZ": "+03:00",
-               "LOOP_PLAN_USAGE": str(self.tmp / "no-usage.json"), "HOME": str(self.tmp / "home"),
+        env = {"LOOPSTER_HOME": str(self.kit_home), "LOOPSTER_WEB_ROOTS": str(self.projects),
+               "LOOPSTER_WEB_STATE": str(self.tmp / "web-state"), "LOOPSTER_POLICY": str(self.tmp / "no-policy.json"),
+               "LOOPSTER_CONFIG": str(self.tmp / "no-config.env"), "LOOPSTER_CRONTAB_BIN": str(self.tmp / "no-crontab"),
+               "LOOPSTER_CLAUDE_BIN": str(self.claude), "PAUSE_SECONDS": "0", "LOOPSTER_TZ": "+03:00",
+               "LOOPSTER_PLAN_USAGE": str(self.tmp / "no-usage.json"), "HOME": str(self.tmp / "home"),
                "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", ""), "FAKE_T3_LOG": str(self.flog),
-               "FAKE_T3_CLOUD": CLOUD_ID, "LOOP_CONTROLS_ACTOR": "t3-integration",
+               "FAKE_T3_CLOUD": CLOUD_ID, "LOOPSTER_CONTROLS_ACTOR": "t3-integration",
                "GIT_CONFIG_NOSYSTEM": "1"}
         (self.tmp / "home").mkdir()
         p = mock.patch.dict(os.environ, env)
@@ -179,12 +182,12 @@ class Flow(unittest.TestCase):
                 pr.wait(10)
         # runners the scheduler started (stand-in tmux / PS_START) end by themselves; give them time
         for name in ("alpha", "beta", "gamma"):
-            wait_for(lambda n=name: not (self.projects / n / "loop" / ".lock").exists()
+            wait_for(lambda n=name: not (self.projects / n / "loopster" / ".lock").exists()
                      or not self.runner_active(self.projects / n), 20)
 
     def runner_active(self, root):
-        import loop_os
-        return loop_os.runner_active(Path(root) / "loop")
+        import os_compat
+        return os_compat.runner_active(Path(root) / "loopster")
 
     # ---- fixtures ----
     def git(self, root, *args):
@@ -201,32 +204,32 @@ class Flow(unittest.TestCase):
         self.git(root, "commit", "-qm", "init")
         r = subprocess.run(["bash", str(KIT / "install.sh"), str(root)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
-        rules = root / "loop" / "RULES.md"
+        rules = root / "loopster" / "RULES.md"
         rules.write_text("".join(x for x in read(rules).splitlines(True) if "PROJECT-SPECIFICS-PENDING" not in x),
                          encoding="utf-8")
         if ps:
-            st = root / "loop" / "start.sh"
+            st = root / "loopster" / "start.sh"
             st.write_text(PS_START, encoding="utf-8")
             st.chmod(0o755)
-        self.git(root, "add", "-A", "loop")
+        self.git(root, "add", "-A", "loopster")
         self.git(root, "commit", "-qm", "fixture loop")
         md = self.tmp / (name + ".md")
         md.write_text(PROGRAM.format(slug=name), encoding="utf-8")
-        r = subprocess.run(["bash", "loop/new_program.sh", name, str(md), "--no-start"], cwd=root,
+        r = subprocess.run(["bash", "loopster/new_program.sh", name, str(md), "--no-start"], cwd=root,
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
         return Path(os.path.realpath(str(root)))
 
     def ctl(self, root, *args):
-        r = subprocess.run([sys.executable, "-B", "loop/controls.py", *args], cwd=root, capture_output=True,
+        r = subprocess.run([sys.executable, "-B", "loopster/controls.py", *args], cwd=root, capture_output=True,
                            text=True, stdin=subprocess.DEVNULL)
         return r.returncode, r.stdout + r.stderr
 
     def tasks(self, root):
-        return read(Path(root) / "loop" / "TASKS.md")
+        return read(Path(root) / "loopster" / "TASKS.md")
 
     def log(self, root):
-        return read(Path(root) / "loop" / "loop.log")
+        return read(Path(root) / "loopster" / "loopster.log")
 
     def finished(self, root, slug):
         return f"archived program {slug}" in self.log(root) and not self.runner_active(root)
@@ -235,7 +238,7 @@ class Flow(unittest.TestCase):
         return [json.loads(x) for x in read(self.flog).splitlines() if x.strip()]
 
     def runner(self, root, ps):
-        argv = (["pwsh", "-NoProfile", "-File", "loop/run_loop.ps1"] if ps else ["bash", "loop/run_loop.sh"])
+        argv = (["pwsh", "-NoProfile", "-File", "loopster/runner.ps1"] if ps else ["bash", "loopster/runner.sh"])
         out = open(self.tmp / (root.name + ".runner.out"), "wb")
         self.addCleanup(out.close)
         pr = subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
@@ -258,11 +261,11 @@ class Flow(unittest.TestCase):
         (d / "conf.json").write_text(json.dumps(conf), encoding="utf-8")
         self.sshlog = d / "argv.log"
         os.environ.update(FAKE_SSH_LOG=str(self.sshlog), FAKE_SSH_CONF=str(d / "conf.json"),
-                          FAKE_LOOP_WEB=str(KIT / "web" / "loop_web.py"))
+                          FAKE_LOOP_WEB=str(KIT / "web" / "server.py"))
         hosts = d / "hosts.conf"
         hosts.write_text("[ha]\nssh = ha\ncontrol = full\n[hb]\nssh = hb\ncontrol = full\n", encoding="utf-8")
         os.chmod(hosts, 0o600)
-        httpd = loop_web.make_server(0, roots=[], token=TOKEN, hosts=str(hosts),
+        httpd = web_server.make_server(0, roots=[], token=TOKEN, hosts=str(hosts),
                                      ssh=[sys.executable, "-B", str(script)])
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
@@ -270,7 +273,7 @@ class Flow(unittest.TestCase):
         return httpd.server_address[1]
 
     def page(self, roots):
-        httpd = loop_web.make_server(0, roots=[str(r) for r in roots], token=TOKEN)
+        httpd = web_server.make_server(0, roots=[str(r) for r in roots], token=TOKEN)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
@@ -318,9 +321,9 @@ class Flow(unittest.TestCase):
 
         # alpha's runner: S001, then the scheduled hold
         self.runner(alpha, ps)
-        self.assertTrue(wait_for(lambda: "kind=hold" in read(alpha / "loop/.state/wait"), 90),
+        self.assertTrue(wait_for(lambda: "kind=hold" in read(alpha / "loopster/.state/wait"), 90),
                         self.log(alpha)[-3000:])
-        self.assertRegex(read(alpha / "loop/.state/owner_hold"), r"(?m)^reason=schedule r[0-9a-f]{8}$")
+        self.assertRegex(read(alpha / "loopster/.state/owner_hold"), r"(?m)^reason=schedule r[0-9a-f]{8}$")
         self.assertIn("- [x] **S001**", self.tasks(alpha))
         self.assertIn("- [ ] **S002**", self.tasks(alpha))
         self.assertRegex(self.log(alpha), r"schedule fired: pause-after-step S001 \(r[0-9a-f]{8}\)")
@@ -352,7 +355,7 @@ class Flow(unittest.TestCase):
         self.assertFalse(any("start-at" in x for x in fired), fired)
         self.assertTrue(wait_for(lambda: self.finished(beta, "beta"), 120), self.log(beta)[-3000:])
         self.assertNotIn("- [ ] **", self.tasks(beta))
-        self.assertFalse((gamma / "loop" / "loop.log").exists() and "step done" in self.log(gamma))
+        self.assertFalse((gamma / "loopster" / "loopster.log").exists() and "step done" in self.log(gamma))
 
         # 4. start-at with the fake clock, 2 h later
         fired = scheduler.tick(now + 2 * 3600 + 60)

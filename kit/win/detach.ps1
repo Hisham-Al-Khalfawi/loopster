@@ -1,13 +1,13 @@
 #Requires -Version 7.2
 # Run a command fully detached, so it survives the worker session being killed (kit 4.0):
-# the counterpart of loop/detach.sh.
+# the counterpart of loopster/detach.sh.
 #
-#   loop/detach.ps1 <name> <command> [args...]
+#   loopster/detach.ps1 <name> <command> [args...]
 #
-# Output (stdout and stderr) goes to loop/<name>.log, the pid to loop/<name>.pid (`<pid> <created>`: creation time
+# Output (stdout and stderr) goes to loopster/<name>.log, the pid to loopster/<name>.pid (`<pid> <created>`: creation time
 # as FILETIME ticks, so waitpid.ps1 is safe against pid reuse). Runs in the current directory. The job is created
 # through CIM on Windows (outside the worker's Job Object), through setsid elsewhere. A <command> ending in .ps1
-# runs with pwsh -File. Wait for it with: loop/waitpid.ps1 <name> [max seconds]
+# runs with pwsh -File. Wait for it with: loopster/waitpid.ps1 <name> [max seconds]
 # Internal: detach.ps1 --run <name> <dir> <command> [args...] is the detached wrapper itself. ASCII only.
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
@@ -44,12 +44,12 @@ if ($a.Count -ge 4 -and $a[0] -ceq '--run') {
     exit $p.ExitCode
 }
 
-if ($a.Count -lt 2) { [Console]::Error.WriteLine('usage: loop/detach.ps1 <name> <command> [args...]'); exit 64 }
+if ($a.Count -lt 2) { [Console]::Error.WriteLine('usage: loopster/detach.ps1 <name> <command> [args...]'); exit 64 }
 $name = [string]$a[0]
 $log = [System.IO.Path]::Combine($loopDir, "$name.log"); $pidf = [System.IO.Path]::Combine($loopDir, "$name.pid")
 Remove-Item -LiteralPath $pidf -Force -ErrorAction SilentlyContinue
 [System.IO.File]::WriteAllBytes($log, [byte[]]@())
-$env:LOOP_DIR = $loopDir
+$env:LOOPSTER_DIR = $loopDir
 . ([System.IO.Path]::Combine($loopDir, 'lib.ps1'))
 $here = (Get-Location).ProviderPath
 $script:REPO_ROOT = $here   # Start-Detached runs the wrapper in the current directory

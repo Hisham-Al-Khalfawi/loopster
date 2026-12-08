@@ -1,6 +1,6 @@
 "use strict";
 /* Docs in the dashboard (OWNER-UX § 6g, 4.6 S004). The 📖 Docs button opens a viewer inside the page for the
-   Markdown pages setup installed into <kit home>/docs/ (served by loop_web.py: /api/docs, /api/docs/<page>,
+   Markdown pages setup installed into <kit home>/docs/ (served by server.py: /api/docs, /api/docs/<page>,
    /docs/images/<file>; nothing is fetched from the internet).
    - A small safe Markdown parser and DOM renderer: headings with GitHub-style anchors, paragraphs, lists, tables,
      code blocks (with a copy button), block quotes, rules, links and images. No raw HTML is ever rendered: every
@@ -421,7 +421,7 @@
     E.close.addEventListener("click", function () { close(); });
     E.list.addEventListener("click", function () { var o = !box.classList.contains("docs-nav-open"); box.classList.toggle("docs-nav-open", o); E.list.setAttribute("aria-expanded", o ? "true" : "false"); });
     E.q.addEventListener("input", function () { V.q = E.q.value; if (V.q.trim()) runSearch(); else show(); });
-    E.os.addEventListener("change", function () { V.os = E.os.value; storeSet("loopweb.docs.os", V.os); if (!V.q.trim()) show(); });
+    E.os.addEventListener("change", function () { V.os = E.os.value; storeSet("loopster.docs.os", V.os); if (!V.q.trim()) show(); });
     // Escape: clears the search, else closes the viewer; first on the window so the page's own dialogs and panels
     // underneath do not react too; an open ⓘ popover closes first (tips.js)
     win.addEventListener("keydown", function (e) {
@@ -431,7 +431,7 @@
       if (E.q.value) { E.q.value = ""; V.q = ""; show(); return; }
       close();
     }, true);
-    V.os = storeGet("loopweb.docs.os") || (/win/i.test((win.navigator && win.navigator.platform) || "") ? "windows" : "unix");
+    V.os = storeGet("loopster.docs.os") || (/win/i.test((win.navigator && win.navigator.platform) || "") ? "windows" : "unix");
     E.os.value = V.os;
     return E;
   }

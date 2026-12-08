@@ -17,7 +17,7 @@ import agents  # noqa: E402
 import attempts  # noqa: E402
 import common  # noqa: E402
 import controls  # noqa: E402
-import loop_metrics as lm  # noqa: E402
+import metrics as lm  # noqa: E402
 import tiers  # noqa: E402
 from agents import base  # noqa: E402
 
@@ -52,7 +52,7 @@ class DefaultMap(unittest.TestCase):
         self.assertEqual((r["tier"], r["effort"], r["start"], r["candidates"]), ("t5", "xhigh", "opus-xhigh",
                                                                                  ["opus-xhigh"]))
         self.assertEqual(self.m.resolve("t3-xhigh")["start"], "sonnet-xhigh")
-        with self.assertRaises(tiers.TierError):        # haiku-xhigh is not on LOOP_LADDER
+        with self.assertRaises(tiers.TierError):        # haiku-xhigh is not on LOOPSTER_LADDER
             self.m.resolve("t1-xhigh")
         for bad in ("t7", "t0", "t4-max", "t4-ultra", "t4-", "x4", ""):
             with self.assertRaises(tiers.TierError, msg=bad):
@@ -102,7 +102,7 @@ class FileMap(unittest.TestCase):
         self.assertEqual(m.tiers["t6"], ["fable-high"])
         lines = sorted(n for n, _ in m.problems)
         self.assertEqual(lines, [3, 4, 4, 5, 5, 5, 6, 6, 7])
-        self.assertTrue(any("not on LOOP_LADDER" in p for _, p in m.problems))
+        self.assertTrue(any("not on LOOPSTER_LADDER" in p for _, p in m.problems))
         self.assertEqual(m.tier_of("cx:gpt-6.2-sol-medium"), "t4")
         self.assertEqual(m.ladder("cx"), ["cx:gpt-6.2-sol-low", "cx:gpt-6.2-sol-medium"])
         self.assertEqual(m.ladder("claude"), LADDER)
@@ -121,7 +121,7 @@ class FileMap(unittest.TestCase):
     def test_cli(self):
         d = tempfile.mkdtemp()
         Path(d, "tiers.conf").write_text("t9 = claude:opus-high\n", encoding="utf-8")
-        env = dict(os.environ, LOOP_KIT_HOME=d, LOOP_LADDER=" ".join(LADDER))
+        env = dict(os.environ, LOOPSTER_HOME=d, LOOPSTER_LADDER=" ".join(LADDER))
         run = lambda *a: subprocess.run([sys.executable, "-B", str(KIT / "engine" / "tiers.py"), *a, "--loop", d],
                                         capture_output=True, text=True, env=env)
         p = run("resolve", "t3-xhigh", "--json")
@@ -238,7 +238,7 @@ class Efforts(unittest.TestCase):
             self.skipTest("this machine has a Gemini system settings file")
         d = tempfile.mkdtemp()
         env = {k: v for k, v in os.environ.items() if k != "GEMINI_CLI_SYSTEM_SETTINGS_PATH"}
-        env["LOOP_KIT_HOME"] = d
+        env["LOOPSTER_HOME"] = d
         r = subprocess.run([sys.executable, "-B", str(KIT / "engine" / "agents" / "cli.py"), "launch",
                             "--agent", "gemini", "--model=gemini-2.5-pro", "--effort=high", "--prompt-file",
                             os.path.join(d, "p"), "--settings-dir", os.path.join(d, "s")],
@@ -278,15 +278,15 @@ class Tags(unittest.TestCase):
             self.assertNotIn(k, tag)
 
     def test_rung_settings_take_a_tier(self):
-        for key in ("LOOP_DEFAULT_RUNG", "LOOP_FLOOR_RUNG", "LOOP_VERIFY_RUNG", "LOOP_FABLE_FALLBACK",
-                    "LOOP_LIMIT_FALLBACK_MAX_RUNG"):
+        for key in ("LOOPSTER_DEFAULT_RUNG", "LOOPSTER_FLOOR_RUNG", "LOOPSTER_VERIFY_RUNG", "LOOPSTER_FABLE_FALLBACK",
+                    "LOOPSTER_LIMIT_FALLBACK_MAX_RUNG"):
             for v in ("t4", "t5-xhigh", "opus-high"):
                 self.assertEqual(controls.validate_value(key, v, LADDER), v, (key, v))
             for v in ("t7", "t4-max", "opus-max"):
                 with self.assertRaises(controls.ControlError):
                     controls.validate_value(key, v, LADDER)
-        self.assertEqual(controls.validate_value("LOOP_RUNG_TRIAL_VENDORS", "1", LADDER), "1")
-        self.assertEqual(controls.CATALOGUE["LOOP_RUNG_TRIAL_VENDORS"]["default"], "0")
+        self.assertEqual(controls.validate_value("LOOPSTER_RUNG_TRIAL_VENDORS", "1", LADDER), "1")
+        self.assertEqual(controls.CATALOGUE["LOOPSTER_RUNG_TRIAL_VENDORS"]["default"], "0")
         self.assertTrue(controls.TIER_RE.match("t3") and controls.TIER_RE.match("t6-none"))
         self.assertFalse(controls.TIER_RE.match("t6-max"))
 

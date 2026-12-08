@@ -17,7 +17,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent / "engine"))
 sys.path.insert(0, str(HERE))
 
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 import test_controls_api as base  # noqa: E402
 
 ACTIVE = """<!-- program: demo -->
@@ -25,7 +25,7 @@ ACTIVE = """<!-- program: demo -->
 
 ## Context loading
 
-- `cat loop/RULES.md`.
+- `cat loopster/RULES.md`.
 
 ## T1 — first
 
@@ -59,10 +59,10 @@ class DepsScopeTest(base.ControlsApiBase):
     @classmethod
     def setUpClass(cls):
         cls.kithome = Path(tempfile.mkdtemp(prefix="loopkithome."))
-        cls.khpatch = mock.patch.dict(os.environ, {"LOOP_KIT_HOME": str(cls.kithome)})
+        cls.khpatch = mock.patch.dict(os.environ, {"LOOPSTER_HOME": str(cls.kithome)})
         cls.khpatch.start()
         super().setUpClass()
-        loop = cls.new / "loop"
+        loop = cls.new / "loopster"
         (loop / "TASKS.md").write_text(ACTIVE, encoding="utf-8")
         (loop / "queue" / "held").mkdir(parents=True, exist_ok=True)
         (loop / "queue" / "010-other.md").write_text(two("other"), encoding="utf-8")
@@ -71,7 +71,7 @@ class DepsScopeTest(base.ControlsApiBase):
             arch = loop / "archive" / name
             arch.mkdir(parents=True)
             (arch / "TASKS.md").write_text(two(slug, "x"), encoding="utf-8")
-        base.git(cls.new, "add", "-f", "loop/TASKS.md")
+        base.git(cls.new, "add", "-f", "loopster/TASKS.md")
         base.git(cls.new, "commit", "-qm", "fixture steps")
 
     @classmethod
@@ -88,7 +88,7 @@ class DepsScopeTest(base.ControlsApiBase):
         self.assertEqual(st, 200, d)
         self.assertNotIn("scope", d)
         self.assertTrue(all("topic" not in s and "outside_deps" not in s for s in d["steps"]))
-        plat = loop_web.Platform(str(self.new), [])
+        plat = web_server.Platform(str(self.new), [])
         self.assertEqual(json.loads(json.dumps(plat.deps(None))), d)
 
     def test_phase_scope(self):
@@ -117,10 +117,10 @@ class DepsScopeTest(base.ControlsApiBase):
 
     def test_topic_scope_skips_a_hidden_middle_step(self):
         """A → B → C with B outside the drawn set draws A → C, and never the implied A → C past a drawn B."""
-        plat = loop_web.Platform(str(self.new), [])
+        plat = web_server.Platform(str(self.new), [])
         g = plat.deps_model(plat.program(None))[0]
-        self.assertEqual(loop_web.shown_edges(g, ["S002", "S004"]), [["S002", "S004"]])
-        self.assertEqual(loop_web.shown_edges(g, ["S001", "S002", "S003", "S004"]),
+        self.assertEqual(web_server.shown_edges(g, ["S002", "S004"]), [["S002", "S004"]])
+        self.assertEqual(web_server.shown_edges(g, ["S001", "S002", "S003", "S004"]),
                          [["S001", "S002"], ["S002", "S003"], ["S003", "S004"]])
 
     def test_step_scope(self):
@@ -180,7 +180,7 @@ class DepsScopeSpeedTest(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="depspeed."))
         try:
             root = base.make_platform(tmp, "big", "3.7")
-            loop = root / "loop"
+            loop = root / "loopster"
             steps = "\n".join("- [x] **S%03d** {rung:sonnet-high est:5m tok:1M%s} step %d. Verify: true"
                               % (i, " par" if i % 3 else "", i) for i in range(1, 61))
             for k in range(19):
@@ -190,7 +190,7 @@ class DepsScopeSpeedTest(unittest.TestCase):
             big = "\n".join("- [ ] **S%03d** {rung:sonnet-high est:5m tok:1M%s} step %d. Verify: true"
                             % (i, " after:S%03d" % (i - 1) if i > 1 else "", i) for i in range(1, 151))
             (loop / "TASKS.md").write_text("<!-- program: big -->\n# t\n\n## T1 — a\n\n%s\n" % big, encoding="utf-8")
-            plat = loop_web.Platform(str(root), [])
+            plat = web_server.Platform(str(root), [])
             plat.deps(None, scope="project")
             # CPU time of this process, not wall time: a loaded machine (parallel test runs) cannot fail it (4.4 S014)
             t0 = time.process_time()

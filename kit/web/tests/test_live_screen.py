@@ -1,9 +1,9 @@
 """Live screen data (OWNER-UX § 6f.2, 4.5 S009e): kit/engine/activity.py turns partial-message stream events into a
-provisional `partial` event, marks a running tool call with its start time, tails the log of a `loop/detach.sh` job
-the running Bash call started or waits on (only `loop/<name>.log` files detach.sh wrote, capped, masked), pages a
+provisional `partial` event, marks a running tool call with its start time, tails the log of a `loopster/detach.sh` job
+the running Bash call started or waits on (only `loopster/<name>.log` files detach.sh wrote, capped, masked), pages a
 step's whole history across attempts and answers what to follow (running steps, or what the runner waits for).
-loop_web.py serves /api/live, /api/live-history and /api/live-follow only with a token holding view.live (no token
-→ 403) and only when LOOP_LIVE_VIEW=on (else 404), nothing streamed either way."""
+server.py serves /api/live, /api/live-history and /api/live-follow only with a token holding view.live (no token
+→ 403) and only when LOOPSTER_LIVE_VIEW=on (else 404), nothing streamed either way."""
 import json
 import os
 import sys
@@ -53,7 +53,7 @@ def bash_result(cid="t9", text="ok", ts="2026-12-07T04:00:20Z"):
 class Loop:
     def __init__(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="live."))
-        self.loop = self.tmp / "loop"
+        self.loop = self.tmp / "loopster"
         (self.loop / ".state").mkdir(parents=True)
 
     def run(self, text, step="S004", attempt=1, program="demo", rung="opus-high"):
@@ -125,14 +125,14 @@ class JobTailTest(unittest.TestCase):
         self.L.close()
 
     def test_names_of_detach_and_waitpid_calls(self):
-        for cmd, name in (("loop/detach.sh selftest bash kit/selftest.sh", "selftest"),
-                          ("cd /x && ./loop/waitpid.sh build 600; cat loop/build.log", "build"),
-                          ("pwsh -File loop/detach.ps1 st2 x", "st2"),
-                          ("bash kit/selftest.sh", None), ("loop/waitpid.sh ../etc 5", None)):
+        for cmd, name in (("loopster/detach.sh selftest bash kit/selftest.sh", "selftest"),
+                          ("cd /x && ./loopster/waitpid.sh build 600; cat loopster/build.log", "build"),
+                          ("pwsh -File loopster/detach.ps1 st2 x", "st2"),
+                          ("bash kit/selftest.sh", None), ("loopster/waitpid.sh ../etc 5", None)):
             self.assertEqual(activity.job_name(cmd), name, cmd)
 
     def test_running_waitpid_call_sends_the_log_tail_masked(self):
-        self.L.run(J(INIT, bash_call("loop/waitpid.sh selftest 600")))
+        self.L.run(J(INIT, bash_call("loopster/waitpid.sh selftest 600")))
         a = activity.live(self.L.loop, "demo", "S004")
         job = a["job"]
         self.assertEqual(job["name"], "selftest")
@@ -140,7 +140,7 @@ class JobTailTest(unittest.TestCase):
         self.assertNotIn("line 0\n", job["text"])
         self.assertLessEqual(job["text"].count("\n"), activity.JOB_TAIL_LINES)
         self.assertNotIn(PLANTED["github"], json.dumps(a))
-        self.L.run(J(INIT, bash_call("loop/waitpid.sh selftest 600"), bash_result()))
+        self.L.run(J(INIT, bash_call("loopster/waitpid.sh selftest 600"), bash_result()))
         self.assertIsNone(activity.live(self.L.loop, "demo", "S004")["job"])
 
     def test_only_logs_detach_wrote_in_loop(self):
@@ -151,7 +151,7 @@ class JobTailTest(unittest.TestCase):
         outside = self.L.tmp / "secret.txt"
         outside.write_text("outside\n")
         (loop / "lnk.pid").write_text("1\n")
-        (loop / "lnk.log").symlink_to(outside)                      # a log that points outside loop/: refused
+        (loop / "lnk.log").symlink_to(outside)                      # a log that points outside loopster/: refused
         self.assertIsNone(activity.job_tail(loop, "lnk"))
         for bad in ("../secret", "/etc/passwd", "a/b", ""):
             self.assertIsNone(activity.job_tail(loop, bad))
@@ -232,7 +232,7 @@ class HistoryAndFollowTest(unittest.TestCase):
 
 try:
     import test_controls_api as base  # noqa: E402
-    import loop_web  # noqa: E402
+    import server as web_server  # noqa: E402
 except Exception:  # pragma: no cover - the engine tests above still run
     base = None
 
@@ -245,7 +245,7 @@ class LiveRoutesTest(base.ControlsApiBase if base else unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.loop = cls.new / "loop"
+        cls.loop = cls.new / "loopster"
         tmp = Path(tempfile.mkdtemp(prefix="liveweb."))
         activity.keep(cls.loop, raw_file(tmp, STREAM), "demo", "S001", 1)
         activity.keep(cls.loop, raw_file(tmp, STREAM), "demo", "S001", 2)
@@ -265,8 +265,8 @@ class LiveRoutesTest(base.ControlsApiBase if base else unittest.TestCase):
     def setting(self, on):
         conf = self.loop / "models.conf"
         text = conf.read_text() if conf.exists() else ""
-        text = "".join(ln + "\n" for ln in text.splitlines() if not ln.startswith("LOOP_LIVE_VIEW="))
-        conf.write_text(text + ("LOOP_LIVE_VIEW=on\n" if on else ""))
+        text = "".join(ln + "\n" for ln in text.splitlines() if not ln.startswith("LOOPSTER_LIVE_VIEW="))
+        conf.write_text(text + ("LOOPSTER_LIVE_VIEW=on\n" if on else ""))
 
     def paths(self):
         q = "p=%s&program=active:demo&step=S001" % self.pid_new
@@ -275,7 +275,7 @@ class LiveRoutesTest(base.ControlsApiBase if base else unittest.TestCase):
 
     def test_routes_have_view_live_rows(self):
         for p in ("/api/live", "/api/live-history", "/api/live-follow"):
-            self.assertEqual(loop_web.ROUTE_PERMS["GET " + p], "view.live")
+            self.assertEqual(web_server.ROUTE_PERMS["GET " + p], "view.live")
 
     def test_off_is_404_and_no_token_403(self):
         self.setting(False)

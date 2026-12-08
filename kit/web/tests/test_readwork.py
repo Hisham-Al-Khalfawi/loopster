@@ -1,4 +1,4 @@
-"""Reading and working time kit/engine/readwork.py and `loop_metrics.py extract` (FEATURES § 17.1-17.3; S041):
+"""Reading and working time kit/engine/readwork.py and `metrics.py extract` (FEATURES § 17.1-17.3; S041):
 the classifier (every tool kind, read-only Bash forms and pipes, writes hidden in a pipe, a list or a substitution,
 PowerShell), turns from a synthetic transcript (tokens, time tiling, parallel calls, a turn without tools, a
 subagent, a resumed session, <synthetic> lines, orientation), the stream fallback, a missing transcript, and the
@@ -88,12 +88,12 @@ class Classify(unittest.TestCase):
         self.assertFalse(self.read("Agent", {}))
 
     def test_read_only_bash(self):
-        for cmd in ("cat a b", "head -n 5 f", "tail -n 60 loop/PROGRESS.md", "grep -n 'x|y' f", "egrep a f",
+        for cmd in ("cat a b", "head -n 5 f", "tail -n 60 loopster/PROGRESS.md", "grep -n 'x|y' f", "egrep a f",
                     "rg -n foo kit/", "ls -la", "wc -l f", "find . -name '*.py' -type f",
                     "sed -n 1,60p f", "sed -n '2497,2640p' f", "sed -n -e '/^## /p' -e '$p' f", "sed -ne 3p f",
                     "sed -n '1p;5,9p' f", "git log --oneline -5", "git -C ../x status --short",
                     "git --no-pager diff HEAD~1", "git show HEAD:f", "git blame f", "git ls-files", "git rev-parse HEAD",
-                    "python3 loop/status.py", "python3 -B loop/status.py --steps", "py loop/status.py --json",
+                    "python3 loopster/status.py", "python3 -B loopster/status.py --steps", "py loopster/status.py --json",
                     "foo --help", "echo hi", "printf '%s\\n' a", "pwd", "date +%s", "cut -d: -f1 f", "tr a b < f",
                     "nl f", "sort -u f", "stat f", "file f", "which python3", "diff a b", "cmp a b", "jq .x f",
                     "/usr/bin/grep x f", "f=x", "cd kit && ls", "true", ":", "LC_ALL=C sort f",
@@ -111,7 +111,7 @@ class Classify(unittest.TestCase):
                     "find . -fprint out", "git diff --output=f", "git diff --output f", "git add f",
                     "git commit -m x", "git -c core.pager=x log", "echo $(rm x)", "cat \"$(rm x)\"", "echo `rm x`",
                     "cat a\nrm b", "ls; rm b", "ls && touch b", "ls & rm b", "python3 x.py", "python3 -m unittest",
-                    "loop/waitpid.sh s 600", "mkdir d", "rm f", "cp a b", "mv a b", "chmod +x f", "awk -f prog f",
+                    "loopster/waitpid.sh s 600", "mkdir d", "rm f", "cp a b", "mv a b", "chmod +x f", "awk -f prog f",
                     "ls | xargs rm", "sort -o out f", "sort --output=out f", "rg --pre ./x foo", "cat 'unbalanced",
                     "cat <(rm x)", "diff a >(tee c)", "cat <<EOF\n$(rm x)\nEOF", "cat <<EOF > f\nhi\nEOF",
                     "cat <<EOF\nhi", "{ ls; }", "(rm x)", "", "bash -c 'ls'", "git grep -O x"):
@@ -130,7 +130,7 @@ class Classify(unittest.TestCase):
             self.assertFalse(readwork.is_read_command(cmd), cmd)
 
     def test_review_print_only_awk_and_help_are_reading(self):
-        for cmd in ("awk '/^## /{print NR\": \"$0}' loop/TASKS.md", "awk 1 f", "awk -F: '{print $1}' /etc/passwd",
+        for cmd in ("awk '/^## /{print NR\": \"$0}' loopster/TASKS.md", "awk 1 f", "awk -F: '{print $1}' /etc/passwd",
                     "awk -v n=3 'NR<=n' f", "awk -F '\t' -vx=1 '{print $x}' f", "gawk 'END{print NR}' f",
                     "awk -- '{print}' f", "awk 'NR>=10 && NR<=20' f | head", "loop-kit deps --help", "foo --help",
                     "date -d tomorrow +%s", "date -u", "sort -k2,2 -t: f", "file -b f"):
@@ -138,8 +138,8 @@ class Classify(unittest.TestCase):
 
     def test_powershell(self):
         ps = lambda c: readwork.is_read_command(c, shell="powershell")  # noqa: E731
-        for cmd in ("Get-Content loop/TASKS.md | Select-String S041", "gci kit -Recurse | Measure-Object",
-                    "Get-ChildItem; Get-Date", "git log --oneline -3", "python loop/status.py", "Test-Path x",
+        for cmd in ("Get-Content loopster/TASKS.md | Select-String S041", "gci kit -Recurse | Measure-Object",
+                    "Get-ChildItem; Get-Date", "git log --oneline -3", "python loopster/status.py", "Test-Path x",
                     "type f | Sort-Object | Select-Object -First 3", "foo -?", "Get-Item x 2>$null"):
             self.assertTrue(ps(cmd), cmd)
         for cmd in ("Get-Content a | Out-File b", "Set-Content f x", "Get-Content a | Tee-Object b",
@@ -334,7 +334,7 @@ class Extract(unittest.TestCase):
             raw = os.path.join(d, "raw")
             Path(raw).write_text(stream().replace('"m1"', '"m4"').replace('"m2"', '"m5"'), encoding="utf-8")
             env = dict(os.environ, CLAUDE_CONFIG_DIR=cfg)
-            lm = str(KIT / "loop_metrics.py")
+            lm = str(KIT / "metrics.py")
             subprocess.run([sys.executable, "-B", lm, "extract", raw, os.path.join(d, "txt"),
                             os.path.join(d, "info")], check=True, env=env)
             info = Path(d, "info").read_text(encoding="utf-8")
@@ -356,7 +356,7 @@ class Extract(unittest.TestCase):
             raw = os.path.join(d, "raw")
             Path(raw).write_text("killed\n", encoding="utf-8")
             env = dict(os.environ, CLAUDE_CONFIG_DIR=os.path.join(d, "cfg"))
-            subprocess.run([sys.executable, "-B", str(KIT / "loop_metrics.py"), "extract", raw,
+            subprocess.run([sys.executable, "-B", str(KIT / "metrics.py"), "extract", raw,
                             os.path.join(d, "txt"), os.path.join(d, "info")], check=True, env=env)
             info = Path(d, "info").read_text(encoding="utf-8")
             self.assertIn('"rw_source":"none"', info)
@@ -388,12 +388,12 @@ def jsonl(path, rows):
 
 
 class Backfill(unittest.TestCase):
-    """`loop_metrics.py rw-backfill` (§ 17.3): sidecar rows for past attempts, idempotent, metrics untouched"""
+    """`metrics.py rw-backfill` (§ 17.3): sidecar rows for past attempts, idempotent, metrics untouched"""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.cfg = os.path.join(self.tmp.name, "cfg")
-        self.loop = os.path.join(self.tmp.name, "repo", "loop")
+        self.loop = os.path.join(self.tmp.name, "repo", "loopster")
         resumed_transcript(self.cfg)
         jsonl(os.path.join(self.loop, "metrics.jsonl"), [
             rec("S1", "s1", 0, 31), rec("S1", "s1", 40, 50, attempt=2),
@@ -408,7 +408,7 @@ class Backfill(unittest.TestCase):
 
     def run_backfill(self, *extra):
         env = dict(os.environ, CLAUDE_CONFIG_DIR=self.cfg)
-        return subprocess.run([sys.executable, "-B", str(KIT / "loop_metrics.py"), "rw-backfill", "--loop-dir",
+        return subprocess.run([sys.executable, "-B", str(KIT / "metrics.py"), "rw-backfill", "--loop-dir",
                                self.loop] + list(extra), capture_output=True, text=True, env=env, check=True).stdout
 
     def test_fills_sidecar_once(self):
@@ -433,24 +433,24 @@ class Backfill(unittest.TestCase):
         self.assertEqual({p: p.read_bytes() for p in Path(self.loop).rglob("metrics.jsonl")}, metrics)
 
     def test_bad_arguments(self):
-        r = subprocess.run([sys.executable, "-B", str(KIT / "loop_metrics.py"), "rw-backfill", "--bogus"],
+        r = subprocess.run([sys.executable, "-B", str(KIT / "metrics.py"), "rw-backfill", "--bogus"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 64)
 
 
 class WebCache(unittest.TestCase):
     """the web server's cache for platforms it serves (§ 17.3): metrics line -> sidecar -> cache, 2 s budget,
-    written under LOOP_WEB_STATE only, "none" rows tried again once after a restart"""
+    written under LOOPSTER_WEB_STATE only, "none" rows tried again once after a restart"""
 
     def setUp(self):
         sys.path.insert(0, str(KIT / "web"))
         sys.path.insert(0, str(KIT))
-        import loop_web
-        self.lw = loop_web
+        import server as web_server
+        self.lw = web_server
         self.tmp = tempfile.TemporaryDirectory()
         base = self.tmp.name
         self.cfg, self.root, self.state = (os.path.join(base, n) for n in ("cfg", "repo", "state"))
-        self.loop = os.path.join(self.root, "loop")
+        self.loop = os.path.join(self.root, "loopster")
         resumed_transcript(self.cfg)
         self.records = [rec("S1", "s1", 0, 31), rec("S1", "s1", 40, 50),
                         rec("S2", "s3", 60, 70, rw_source="transcript", read_secs=555), rec("S3", "gone", 0, 9)]
@@ -458,8 +458,8 @@ class WebCache(unittest.TestCase):
         jsonl(os.path.join(self.loop, "readwork.jsonl"), [dict(
             {"v": 1, "session_id": "s1", "started": epoch(40)}, **dict(dict.fromkeys(FIELDS), rw_source="transcript",
                                                                        read_secs=777))])
-        self.old = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "LOOP_WEB_STATE")}
-        os.environ.update(CLAUDE_CONFIG_DIR=self.cfg, LOOP_WEB_STATE=self.state)
+        self.old = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "LOOPSTER_WEB_STATE")}
+        os.environ.update(CLAUDE_CONFIG_DIR=self.cfg, LOOPSTER_WEB_STATE=self.state)
 
     def tearDown(self):
         for k, v in self.old.items():

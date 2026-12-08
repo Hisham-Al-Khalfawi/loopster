@@ -7,7 +7,7 @@
   python3 tools/gen_cli_ref.py --print   print the generated part to stdout
 
 Sources, so nothing is ever started by mistake:
-- Python tools with argparse (dashboard.py, controls.py and each of its subcommands, loop_web.py, the demo
+- Python tools with argparse (dashboard.py, controls.py and each of its subcommands, server.py, the demo
   generator) are run with --help only: argparse prints and exits before doing anything.
 - Shell and PowerShell scripts are never run: their usage text is the comment block at the top of the file
   (the same text `--help` prints where a script has one).
@@ -33,9 +33,9 @@ END = "<!-- gen_cli_ref:end -->"
 TOOLS = [
     ("start: start, stop and inspect the runner", [
         ("header", "kit/start.sh"), ("header", "kit/win/start.ps1")]),
-    ("new_program: hand a phase to the loop", [
+    ("new_program: hand a phase to Loopster", [
         ("header", "kit/new_program.sh"), ("header", "kit/win/new_program.ps1")]),
-    ("install: put the loop into a repository", [
+    ("install: put Loopster into a repository", [
         ("header", "kit/install.sh"), ("header", "kit/win/install.ps1")]),
     ("status.py: the status tables", [
         ("doc", "kit/status.py", "From Python:")]),
@@ -43,16 +43,16 @@ TOOLS = [
         ("help", ["kit/dashboard.py", "--help"])]),
     ("controls.py: settings, runner actions and requests", [
         ("help", ["kit/controls.py", "--help"]), ("subcommands", "kit/controls.py")]),
-    ("loop_web.py: the web dashboard server", [
-        ("help", ["kit/web/loop_web.py", "--help"])]),
-    ("autostart: start the loop at boot or logon", [
+    ("server.py: the web dashboard server", [
+        ("help", ["kit/web/server.py", "--help"])]),
+    ("autostart: start Loopster at boot or logon", [
         ("header", "kit/autostart.sh"), ("header", "kit/win/autostart.ps1")]),
     ("setup: install Loopster on this machine", [
         ("header", "setup.sh"), ("header", "setup.ps1")]),
     ("uninstall: remove Loopster from this machine", [
         ("header", "uninstall.sh"), ("header", "uninstall.ps1")]),
-    ("loop-kit: the Loopster command (bash `loop-kit`, PowerShell `loop-kit.ps1`)", [
-        ("help", ["kit/engine/loopkit.py", "--help"])]),
+    ("loopster: the Loopster command (bash `loopster`, PowerShell `loopster.ps1`; the old name `loop-kit` works until 5.0)", [  # names: old
+        ("help", ["kit/engine/cli.py", "--help"])]),
     ("demo: try the dashboards without Claude", [
         ("doc", "kit/demo/make_demo.py", "The demo builds"),
         ("help", ["kit/demo/make_demo.py", "build", "--help"]),
@@ -66,7 +66,7 @@ FLAG_RE = re.compile(r"(?<![\w/.-])(--?[A-Za-z][A-Za-z0-9-]*)")
 def run_help(argv):
     env = dict(os.environ, COLUMNS="100", NO_COLOR="1", PYTHON_COLORS="0", PYTHONDONTWRITEBYTECODE="1")
     for k in list(env):
-        if k.startswith("LOOP_"):
+        if k.startswith("LOOPSTER_"):
             del env[k]
     p = subprocess.run([sys.executable, "-B"] + [str(ROOT / argv[0])] + argv[1:], cwd=str(ROOT), env=env,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", timeout=60)

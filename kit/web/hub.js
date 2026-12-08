@@ -23,7 +23,8 @@
     actions: "Runner controls: pause, resume, stop, kill and the schedule.",
     full: "Full control: settings, requests, the queue and the program editor too. This can run code on that machine."
   };
-  var SS_TOKEN = "loopWebToken"; // the same key as the local page: one server, one token
+  var SS_TOKEN = "loopster.token"; // the same key as the local page: one server, one token
+  var NOT_TOKEN = "Not a token: it holds characters a token never has (paste only the part after #token=)"; // tokencheck.js MSG
 
   // ---------- pure helpers (Node tests) ----------
   function num(v) { return typeof v === "number" && isFinite(v); }
@@ -378,7 +379,7 @@
   // ---------- stale-page watchdog (4.1 S058, stale.js) ----------
   // A request through a dead tunnel never answers, so the page used to stay "live": no answer for 40 s →
   // "connection lost", a banner with the age of the data, the hanging request aborted and sent again.
-  var TZ = null; // LOOP_TZ of this server in minutes east of UTC (from /api/config); null = the viewer's zone
+  var TZ = null; // LOOPSTER_TZ of this server in minutes east of UTC (from /api/config); null = the viewer's zone
   function whenTz(ts) {
     if (TZ === null) return when(ts);
     var d = new Date((ts + TZ * 60) * 1000), a = Math.abs(TZ);
@@ -422,7 +423,7 @@
       }
       setConn(false, "connection lost");
       if (e && e.name === "AbortError") return; // the banner says it
-      notice(/not a hub/.test(e.message) ? "This server is not a hub. Start it with `loop-kit hub start`." : e.message);
+      notice(/not a hub/.test(e.message) ? "This server is not a hub. Start it with `loopster hub start`." : e.message);
     }).then(function () {
       H.busy = false; H.abort = null;
       renderStale();
@@ -485,7 +486,7 @@
     }
     c.appendChild(levelLine(h));
     var list = Array.isArray(h.platforms) ? h.platforms : [];
-    if (!list.length) { c.appendChild(el("p", "muted", h.ok ? "No project with a loop on this host." : "No data yet.")); return withSessions(c, h); }
+    if (!list.length) { c.appendChild(el("p", "muted", h.ok ? "No project with Loopster on this host." : "No data yet.")); return withSessions(c, h); }
     var t = el("table", "hub-plats"), thead = el("thead"), hr = el("tr"), LM = win.LoopMonitor, mon = !!(h.local && LM);
     ["Project", "Runner", "Progress", "Running", "Wait", "Pace", "Finish"].concat(mon ? ["Monitor"] : [])
       .forEach(function (k) { hr.appendChild(el("th", null, k)); });
@@ -570,11 +571,14 @@
     var t = null; try { t = win.sessionStorage.getItem(SS_TOKEN); } catch (e) { t = null; }
     return t || H.mem || "";
   }
+  // Stores a token that passes the shape check (tokencheck.js); false, and nothing changed, when it does not.
   function tokenSet(t) {
+    if (t) { var TC = win.LoopsterTokenCheck; t = TC ? TC.clean(str(t)) : null; if (!t) return false; }
     H.mem = t || "";
     H.ctl.key = null; H.ctl.view = null; H.ctl.sched = null; H.ctl.err = null; // read again under the new token
     try { if (t) win.sessionStorage.setItem(SS_TOKEN, t); else win.sessionStorage.removeItem(SS_TOKEN); } catch (e) { /* memory only */ }
     if (typeof loadWarnings === "function") loadWarnings(); // A3–A5 rows come and go with the token (§ 6k.2)
+    return true;
   }
   function unlocked() { return !!tokenGet(); }
   function renderLock() {
@@ -595,7 +599,8 @@
       f.addEventListener("submit", function (ev) {
         ev.preventDefault();
         var t = tokenFrom(inp.value); if (!t) return;
-        tokenSet(t); H.lockForm = false; H.lockMsg = ""; renderLock(); renderDetail(); if (H.data) renderOverview();
+        if (!tokenSet(t)) { H.lockMsg = NOT_TOKEN; renderLock(); return; }
+        H.lockForm = false; H.lockMsg = ""; renderLock(); renderDetail(); if (H.data) renderOverview();
       });
       root.appendChild(f);
     }
@@ -702,13 +707,13 @@
     }, label.replace(/…$/, ""), function () { send(h, p, label.replace(/…$/, ""), verb, args, confirm); });
   }
   function ladderOf(view) {
-    var v = view && view.values && view.values.LOOP_LADDER;
+    var v = view && view.values && view.values.LOOPSTER_LADDER;
     return str(v && v.value).split(/\s+/).filter(Boolean);
   }
   function rungSelect(id, view, cur) {
     var s = el("select"); s.id = id;
     ladderOf(view).forEach(function (r) { option(s, r, r); });
-    var dr = view && view.values && view.values.LOOP_DEFAULT_RUNG && str(view.values.LOOP_DEFAULT_RUNG.value);
+    var dr = view && view.values && view.values.LOOPSTER_DEFAULT_RUNG && str(view.values.LOOPSTER_DEFAULT_RUNG.value);
     s.value = cur || dr || "";
     return s;
   }
@@ -824,7 +829,7 @@
     var row = el("div", "ctl-btns");
     chip(row, "Undo last change", "hub-set-undo", null, function () { confirmSend(h, p, "Undo last change", "Undo the last settings change of " + p + "?", "control", { op: "undo" }); });
     chip(row, "Reset all…", "hub-set-reset", null, function () { confirmSend(h, p, "Reset all settings…", "Remove every settings change made from the dashboards of " + p + " (models.conf stays)?", "control", { op: "reset" }); });
-    chip(row, "Save as defaults…", "hub-set-defaults", null, function () { confirmSend(h, p, "Save as defaults…", "Write the current settings of " + p + " into its loop/models.conf (committed by the runner)?", "save-defaults", {}); });
+    chip(row, "Save as defaults…", "hub-set-defaults", null, function () { confirmSend(h, p, "Save as defaults…", "Write the current settings of " + p + " into its loopster/models.conf (committed by the runner)?", "save-defaults", {}); });
     part.appendChild(row);
     // presets
     var pr = view.presets && typeof view.presets === "object" ? view.presets : {}, owner = list(pr.owner).map(str);
@@ -1137,7 +1142,7 @@
     var startPending = (sc.rules || []).some(function (r) { return r && r.state === "pending" && /^(resume-at|start-at|resume-after)$/.test(r.kind); });
     if (startPending && sc.scheduler && sc.scheduler.running === false) {
       box.appendChild(el("p", "card-line st-warn", "The machine scheduler is not running on " + hostName(h) +
-        ": a resume or start of a stopped runner fires only while it runs. Start it on that machine (loop-kit scheduler start); the hub cannot."));
+        ": a resume or start of a stopped runner fires only while it runs. Start it on that machine (loopster scheduler start); the hub cannot."));
     }
     return box;
   }
@@ -1373,7 +1378,7 @@
       if (x.since !== null) head.appendChild(el("span", "muted", " · since " + when(x.since)));
       li.appendChild(head);
       if (x.reason) li.appendChild(el("div", "card-sub", x.reason));
-      var more = [x.now ? "the loop " + x.now : "", x.next_check !== null ? "next check " + when(x.next_check) : "",
+      var more = [x.now ? "Loopster " + x.now : "", x.next_check !== null ? "next check " + when(x.next_check) : "",
                   x.held_up.length ? "holds up " + x.held_up.slice(0, 8).join(", ") + (x.held_up.length > 8 ? " +" + (x.held_up.length - 8) : "") : ""].filter(Boolean);
       if (more.length) li.appendChild(el("div", "card-sub", more.join(" · ")));
       ul.appendChild(li);

@@ -13,7 +13,7 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
 TOKENS = KIT / "engine" / "tokens.py"
-LOOPKIT = KIT / "engine" / "loopkit.py"
+LOOPKIT = KIT / "engine" / "cli.py"
 sys.path.insert(0, str(KIT / "engine"))
 sys.path.insert(0, str(KIT))
 import permissions  # noqa: E402
@@ -28,14 +28,14 @@ class TokenCli(unittest.TestCase):
         self.home.mkdir()
         self.state = base / "state"
         roots = base / "roots"
-        (roots / "alpha" / "loop").mkdir(parents=True)
-        (roots / "alpha" / "loop" / "run_loop.sh").write_text("# fixture\n")
+        (roots / "alpha" / "loopster").mkdir(parents=True)
+        (roots / "alpha" / "loopster" / "runner.sh").write_text("# fixture\n")
         self.alpha = "alpha-" + __import__("hashlib").sha1(
             os.path.realpath(str(roots / "alpha")).encode()).hexdigest()[:6]
         (self.home / "hosts.conf").write_text("[box1]\nssh = me@box1\n")
         os.chmod(self.home / "hosts.conf", 0o600)
-        self.env = dict(os.environ, LOOP_KIT_HOME=str(self.home), LOOP_WEB_STATE=str(self.state), LOOP_CONFIG="",
-                        LOOP_WEB_ROOTS=str(roots), LOOP_WEB_PORT="8799")
+        self.env = dict(os.environ, LOOPSTER_HOME=str(self.home), LOOPSTER_WEB_STATE=str(self.state), LOOPSTER_CONFIG="",
+                        LOOPSTER_WEB_ROOTS=str(roots), LOOPSTER_WEB_PORT="8799")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -117,7 +117,7 @@ class TokenCli(unittest.TestCase):
         self.assertIn("already used", r.stderr)
 
     def test_platform_given_as_path(self):
-        root = Path(self.env["LOOP_WEB_ROOTS"]) / "alpha"
+        root = Path(self.env["LOOPSTER_WEB_ROOTS"]) / "alpha"
         r = self.tok("create", "--label", "p", "--perm", "runner.pause", "--platform", str(root), "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["token"]["platforms"], [self.alpha])

@@ -112,19 +112,19 @@ def case_limit_then_tests():
             logline(resume + 2700, "iteration 14 finished in 2700s."),
             logline(resume + 2702, "step done: S003 [%s] — 3/28 steps (10%%), 3077s; next: S004" % PROG)]
     s = Stream(T0)
-    s.call("Read", {"file_path": "/repo/kit/run_loop.sh"}, 20).think(60).bash("grep -n gate kit/lib.sh", 3)
+    s.call("Read", {"file_path": "/repo/kit/runner.sh"}, 20).think(60).bash("grep -n gate kit/lib.sh", 3)
     s.think(250)
     s.lines.append(json.dumps({"type": "result", "subtype": "success", "is_error": True, "timestamp": iso(T0 + 377),
                                "result": "You've hit your weekly limit · resets Dec 5, 6pm (UTC)"}))
     s.segment(resume)
-    s.call("Read", {"file_path": "/repo/kit/run_loop.sh"}, 30).think(120)
-    s.call("Edit", {"file_path": "/repo/kit/run_loop.sh", "old_string": "a", "new_string": "b"}, 5).think(60)
+    s.call("Read", {"file_path": "/repo/kit/runner.sh"}, 30).think(120)
+    s.call("Edit", {"file_path": "/repo/kit/runner.sh", "old_string": "a", "new_string": "b"}, 5).think(60)
     s.bash("bash kit/selftest.sh 2>&1 | tail -n 30", 900, "FAIL  gate one\nselftest: 7 FAILED", rc=1).think(60)
     s.call("Edit", {"file_path": "/repo/kit/lib.sh", "old_string": "a", "new_string": "b"}, 5).think(30)
     s.bash("bash kit/selftest.sh 2>&1 | tail -n 30", 700, "FAIL  gate two\nselftest: 2 FAILED", rc=1).think(60)
     s.call("Edit", {"file_path": "/repo/kit/lib.sh", "old_string": "c", "new_string": "d"}, 5).think(30)
     s.bash("bash kit/selftest.sh 2>&1 | tail -n 30", 380, "selftest: ALL PASS").think(40)
-    s.bash("git add kit/run_loop.sh kit/lib.sh loop/TASKS.md loop/PROGRESS.md && git commit -q -m x", 3).end()
+    s.bash("git add kit/runner.sh kit/lib.sh loopster/TASKS.md loopster/PROGRESS.md && git commit -q -m x", 3).end()
     progress = ("### S003 — DONE — 2026-12-05 19:10 UTC\n- Did: gates in both runners.\n- Verified: selftest ALL PASS\n"
                 "- Commit: abc1234\n- Handoff: none\n")
     return dict(step="S003", program=PROG, records=recs, log_lines=log, streams={1: s.lines},
@@ -330,7 +330,7 @@ class Pieces(unittest.TestCase):
         self.assertEqual(k("FOO=1 timeout 60 node --test x.mjs"), "tests")
         self.assertEqual(k("npm ci"), "builds")
         self.assertEqual(k("./setup.sh --no-test"), "builds")
-        self.assertEqual(k("loop/waitpid.sh selftest 600"), "waits")
+        self.assertEqual(k("loopster/waitpid.sh selftest 600"), "waits")
         self.assertEqual(k("sleep 30"), "waits")
         self.assertEqual(k("sed -n 1,20p a.py; grep -n x b.py"), "reads")
         self.assertEqual(k("git log --oneline -5"), "reads")
@@ -340,7 +340,7 @@ class Pieces(unittest.TestCase):
 
     def test_detached_job_wait_counts_as_its_kind(self):
         s = Stream(T0)
-        s.bash("loop/detach.sh selftest bash kit/selftest.sh", 1).bash("loop/waitpid.sh selftest 600", 600,
+        s.bash("loopster/detach.sh selftest bash kit/selftest.sh", 1).bash("loopster/waitpid.sh selftest 600", 600,
                                                                          "selftest: ALL PASS").end()
         evs = activity.normalise(s.lines)
         prof = step_report.profile([evs], step_report.test_prefixes(RULES))
@@ -405,11 +405,11 @@ class Pieces(unittest.TestCase):
     def test_report_from_loop_dir(self):
         c = case_on_time()
         with tempfile.TemporaryDirectory() as d:
-            loop = Path(d) / "loop"
+            loop = Path(d) / "loopster"
             loop.mkdir()
             (loop / "TASKS.md").write_text("<!-- program: %s -->\n# x\n" % c["program"])
             (loop / "metrics.jsonl").write_text("".join(json.dumps(x) + "\n" for x in c["records"]))
-            (loop / "loop.log").write_text("\n".join(c["log_lines"]) + "\n")
+            (loop / "loopster.log").write_text("\n".join(c["log_lines"]) + "\n")
             (loop / "PROGRESS.md").write_text(c["progress_text"])
             (loop / "RULES.md").write_text(RULES)
             raw = Path(d) / "raw.jsonl"
@@ -428,12 +428,12 @@ class WebViews(unittest.TestCase):
     """4.5 S009c: the batch reader the web server uses, the Finished-table summary and the locked view."""
 
     def loop_with(self, d, cases):
-        loop = Path(d) / "loop"
+        loop = Path(d) / "loopster"
         loop.mkdir()
         prog = cases[0]["program"]
         (loop / "TASKS.md").write_text("<!-- program: %s -->\n# x\n" % prog)
         (loop / "metrics.jsonl").write_text("".join(json.dumps(x) + "\n" for c in cases for x in c["records"]))
-        (loop / "loop.log").write_text("\n".join(ln for c in cases for ln in c["log_lines"]) + "\nnoise line\n")
+        (loop / "loopster.log").write_text("\n".join(ln for c in cases for ln in c["log_lines"]) + "\nnoise line\n")
         (loop / "PROGRESS.md").write_text("".join(c["progress_text"] for c in cases))
         (loop / "RULES.md").write_text(RULES)
         return loop

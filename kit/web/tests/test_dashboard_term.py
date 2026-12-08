@@ -171,14 +171,14 @@ class StatuslineTest(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "plan-usage.json")
-            env = dict(os.environ, LOOP_PLAN_USAGE=out, LOOP_CONFIG=os.path.join(d, "none.env"))
+            env = dict(os.environ, LOOPSTER_PLAN_USAGE=out, LOOPSTER_CONFIG=os.path.join(d, "none.env"))
             data = {"rate_limits": {"five_hour": {"used_percentage": 12}}, "model": {"display_name": "M"}}
             r = subprocess.run([sys.executable, "-B", str(KIT / "statusline.py")], input=json.dumps(data),
                                capture_output=True, text=True, encoding="utf-8", env=env)
             self.assertEqual(r.stdout.strip(), "M · 5h 12%")
             self.assertEqual(json.load(open(out, encoding="utf-8"))["five_hour"]["used_percentage"], 12)
         src = (KIT / "statusline.py").read_text(encoding="utf-8")
-        self.assertIn("loop_os.replace(src, dst)", src)
+        self.assertIn("os_compat.replace(src, dst)", src)
         self.assertIn("_replace(tmp, OUT)", src)
 
 
@@ -190,7 +190,7 @@ class UsageDataTest(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "plan-usage.json")
-            env = dict(os.environ, LOOP_PLAN_USAGE=out, LOOP_CONFIG=os.path.join(d, "none.env"))
+            env = dict(os.environ, LOOPSTER_PLAN_USAGE=out, LOOPSTER_CONFIG=os.path.join(d, "none.env"))
             subprocess.run([sys.executable, "-B", str(KIT / "statusline.py")], input=json.dumps(data),
                            capture_output=True, text=True, encoding="utf-8", env=env, check=True)
             if not os.path.exists(out):

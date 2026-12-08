@@ -259,7 +259,7 @@ test("usage view: rows, bars, resets, last updated, extra windows and loop extra
   assert.equal(v.updated, "Last updated 3 min ago");
   assert.equal(v.stale, null);
   assert.deepEqual(v.extras, [
-    ["Spent this week by the loop", "3.0M · cost-eq. $4.50"],
+    ["Spent this week by Loopster", "3.0M · cost-eq. $4.50"],
     ["Guard", "pause at 90 % weekly · 95 % 5-hour"],
     ["Projected to the end of the build", "5.0M at pace · 4.0M expected"]]);
   for (const r of v.rows) for (const k of ["label", "resets"]) assert.doesNotMatch(String(r[k]), bad);
@@ -283,9 +283,9 @@ test("usage view: stale, not available, no guard, the wording of times", () => {
   assert.match(none.hint, /status line/);
   assert.equal(none.updated, null);
   assert.match(none.extras.filter((e) => e[0] === "Guard")[0][1], /Settings › Machine/); // 4.5 S009w: the machine policy is in ⚙ Settings
-  assert.equal(none.extras.filter((e) => e[0] === "Spent this week by the loop").length, 0); // no figures: no row
+  assert.equal(none.extras.filter((e) => e[0] === "Spent this week by Loopster").length, 0); // no figures: no row
   const wk = D.usageView(null, { week_tokens: 1e6, week_cost: 0, week_known: false }, null, f);
-  assert.deepEqual(wk.extras[0], ["Spent in the last 7 days by the loop", "1.0M · cost-eq. $0.00"]);
+  assert.deepEqual(wk.extras[0], ["Spent in the last 7 days by Loopster", "1.0M · cost-eq. $0.00"]);
   assert.equal(D.inText(2 * 3600 + 14 * 60), "2 hr 14 min");
   assert.equal(D.inText(3600), "1 hr");
   assert.equal(D.inText(90000), "1 day 1 hr");

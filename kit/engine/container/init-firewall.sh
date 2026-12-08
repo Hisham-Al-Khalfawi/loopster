@@ -1,15 +1,15 @@
 #!/bin/bash
-# Default-deny outbound firewall for the worker container (FEATURES § 1.3, LOOP_SANDBOX_FIREWALL=1; the same
+# Default-deny outbound firewall for the worker container (FEATURES § 1.3, LOOPSTER_SANDBOX_FIREWALL=1; the same
 # approach as Claude Code's reference dev container). Allowed: loopback, DNS, replies to allowed traffic, and
-# the IPv4 addresses the hosts in LOOP_FIREWALL_ALLOW (space-separated; the runner puts the Anthropic API hosts
-# and LOOP_SANDBOX_NET there) resolve to when the container starts. "*" = no firewall. Wildcard entries
+# the IPv4 addresses the hosts in LOOPSTER_FIREWALL_ALLOW (space-separated; the runner puts the Anthropic API hosts
+# and LOOPSTER_SANDBOX_NET there) resolve to when the container starts. "*" = no firewall. Wildcard entries
 # (*.example.com) cannot be resolved and are skipped with a warning. IPv6 output is dropped.
 set -euo pipefail
 
-allow="${LOOP_FIREWALL_ALLOW:-api.anthropic.com claude.ai platform.claude.com}"
+allow="${LOOPSTER_FIREWALL_ALLOW:-api.anthropic.com claude.ai platform.claude.com}"
 for h in $allow; do
   if [ "$h" = "*" ]; then
-    echo "init-firewall: LOOP_SANDBOX_NET=* (any host): no firewall" >&2
+    echo "init-firewall: LOOPSTER_SANDBOX_NET=* (any host): no firewall" >&2
     exit 0
   fi
 done

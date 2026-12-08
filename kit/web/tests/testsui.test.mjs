@@ -17,8 +17,8 @@ test("the five levels, amber only for fast and off", () => {
 });
 
 test("testsBadge: none at the platform default, a badge when the level differs", () => {
-  assert.equal(D.testsBadge("smart", "LOOP_TESTS", "smart"), null);
-  assert.equal(D.testsBadge("full", "LOOP_TESTS_AT_REVIEW", "full"), null);
+  assert.equal(D.testsBadge("smart", "LOOPSTER_TESTS", "smart"), null);
+  assert.equal(D.testsBadge("full", "LOOPSTER_TESTS_AT_REVIEW", "full"), null);
   assert.equal(D.testsBadge(null, null, "smart"), null);
   assert.equal(D.testsBadge("bogus", "tag", "smart"), null);
   const b = D.testsBadge("changed", "override:S012", "smart");
@@ -38,8 +38,8 @@ test("testsSource says each source in words", () => {
   assert.equal(D.testsSource("override:T3"), "override of topic T3");
   assert.equal(D.testsSource("override:loop-kit-4-7-behaviour-tests"), "override of the whole phase loop-kit-4-7-behaviour-tests");
   assert.match(D.testsSource("tag"), /tag/);
-  assert.match(D.testsSource("LOOP_TESTS_AT_REVIEW"), /review and release/);
-  assert.match(D.testsSource("LOOP_TESTS"), /project setting/);
+  assert.match(D.testsSource("LOOPSTER_TESTS_AT_REVIEW"), /review and release/);
+  assert.match(D.testsSource("LOOPSTER_TESTS"), /project setting/);
   assert.equal(D.testsSource(""), "unknown");
 });
 

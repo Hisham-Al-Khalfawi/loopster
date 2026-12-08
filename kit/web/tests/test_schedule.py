@@ -1,5 +1,5 @@
 """Scheduler kit/engine/schedule.py (FEATURES § 5.1, § 5.2, S001): dependency syntax, the ready set, slots from
-LOOP_PARALLEL and the machine policy, and the "LOOP_PARALLEL=1 = today's serial order" guarantee."""
+LOOPSTER_PARALLEL and the machine policy, and the "LOOPSTER_PARALLEL=1 = today's serial order" guarantee."""
 import io
 import json
 import os
@@ -13,6 +13,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 KIT = HERE.parent.parent
 REPO = KIT.parent
+OWN_DIR = REPO / "loopster"
+if not OWN_DIR.is_dir():
+    OWN_DIR = REPO / "loop"  # names: old (this checkout before the 4.9 move)
 sys.path.insert(0, str(KIT / "engine"))
 import common  # noqa: E402
 import schedule  # noqa: E402
@@ -196,7 +199,7 @@ class Slots(unittest.TestCase):
 
 
 class SerialGuarantee(unittest.TestCase):
-    """At LOOP_PARALLEL=1 the order is exactly today's: the first unchecked step, `par`/`after:` ignored."""
+    """At LOOPSTER_PARALLEL=1 the order is exactly today's: the first unchecked step, `par`/`after:` ignored."""
 
     PROGRAMS = [
         DIAMOND,
@@ -223,7 +226,7 @@ class SerialGuarantee(unittest.TestCase):
             self.assertEqual(ready(text, slots=1), [want.id])
 
     def test_archived_programs(self):
-        for f in sorted((REPO / "loop" / "archive").glob("*/TASKS.md")):
+        for f in sorted((OWN_DIR / "archive").glob("*/TASKS.md")):
             text = f.read_text(encoding="utf-8").replace("- [x]", "- [ ]")
             want = common.first_open(common.parse_tasks(text))
             got = schedule.next_steps(text, parallel=1)
@@ -249,8 +252,8 @@ class Cli(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.d = Path(self.tmp.name)
-        (self.d / "loop" / ".state" / "serial").mkdir(parents=True)
-        self.tasks = self.d / "loop" / "TASKS.md"
+        (self.d / "loopster" / ".state" / "serial").mkdir(parents=True)
+        self.tasks = self.d / "loopster" / "TASKS.md"
         self.tasks.write_text(prog(step("S1", mark="x"), step("S2", "par"), step("S3", "par"), step("S4", "par")),
                               encoding="utf-8")
 
@@ -276,7 +279,7 @@ class Cli(unittest.TestCase):
         self.assertEqual((rc, json.loads(out)["ready"]), (0, ["S2", "S3"]))
 
     def test_serial_dir_default_next_to_tasks(self):
-        (self.d / "loop" / ".state" / "serial" / "S2").write_text("", encoding="utf-8")
+        (self.d / "loopster" / ".state" / "serial" / "S2").write_text("", encoding="utf-8")
         rc, out, _ = self.run_cli("ready", "--tasks", str(self.tasks), "--slots", "4", "--json")
         self.assertEqual(json.loads(out)["ready"], ["S2"])
 

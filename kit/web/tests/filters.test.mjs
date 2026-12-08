@@ -160,6 +160,6 @@ test("filters.js is served and loaded by the page, CSP-safe", () => {
   assert.ok(!/innerHTML|eval\(|new Function/.test(src));
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   assert.ok(html.indexOf('<script src="/filters.js" defer></script>') >= 0);
-  const py = readFileSync(new URL("../loop_web.py", import.meta.url), "utf8");
+  const py = readFileSync(new URL("../server.py", import.meta.url), "utf8");
   assert.ok(py.indexOf('"/filters.js": ("filters.js"') >= 0);
 });

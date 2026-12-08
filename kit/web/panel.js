@@ -26,7 +26,7 @@
 })(typeof window !== "undefined" ? window : null, function (root) {
   "use strict";
 
-  var NARROW = 768, LS_KEY = "loopweb.panel", WIDTH = { expanded: 220, rail: 52, drawer: 0 };
+  var NARROW = 768, LS_KEY = "loopster.panel", WIDTH = { expanded: 220, rail: 52, drawer: 0 };
 
   // ---------- pure helpers ----------
   function hashItems(h) { return String(h || "").replace(/^#/, "").split("&").filter(function (x) { return x; }); }
@@ -102,16 +102,16 @@
   // key → label, rail icon and tooltip (what the item does); the HTML rows carry data-item="<key>"
   var PAGE_ITEMS = {
     conn: { label: "Connection", icon: "●", tip: "Shows whether this page gets live updates and when it last got one" },
-    monitor: { label: "Monitor", icon: "◉", tip: "Turns reading the selected project's loop on or off in this dashboard" },
+    monitor: { label: "Monitor", icon: "◉", tip: "Turns reading the selected project on or off in this dashboard" },
     lock: { label: "Write token", icon: "🔒", tip: "Unlocks changes with the write token, or locks them again" },
     settings: { label: "Settings", icon: "⚙", tip: "Opens Settings: display, time zone, logo, notifications, warnings, this project, this machine and access" },
-    controls: { label: "Controls", icon: "🎛", tip: "Opens the Controls drawer: actions on this loop now (stop, pause, resume, queue, requests)" },
+    controls: { label: "Controls", icon: "🎛", tip: "Opens the Controls drawer: actions on Loopster in this project now (stop, pause, resume, queue, requests)" },
     live: { label: "Live screen", icon: "⏵", tip: "Opens the Live screen: the running step's session as in a terminal, watch only (needs the token)" },
     alerts: { label: "Alerts", icon: "🔔", tip: "Mutes or unmutes alert sounds and pop-ups (and enables sound when the browser blocks it)" },
     sessions: { label: "Accounts and sessions", icon: "👥", tip: "Goes to the page of Claude accounts, their plan usage and their sessions" },
     docs: { label: "Docs", icon: "📖", tip: "Opens the Loopster documentation inside this page: every page, search and the commands for your system" }, // 4.6 S004: § 6g
-    hosts: { label: "Hosts", icon: "🖧", tip: "Goes to the page of other machines' loops, read over SSH" },
-    dashboard: { label: "Dashboard", icon: "⌂", tip: "Goes back to this machine's dashboard of loops" }
+    hosts: { label: "Hosts", icon: "🖧", tip: "Goes to the page of other machines' projects, read over SSH" },
+    dashboard: { label: "Dashboard", icon: "⌂", tip: "Goes back to this machine's dashboard of projects" }
   };
   var PAGE_ORDER = {
     index: ["conn", "monitor", "lock", "settings", "controls", "live", "alerts", "docs", "sessions", "hosts"], // 4.5 S009f: live // 4.5 S009v: § 6k.4 2

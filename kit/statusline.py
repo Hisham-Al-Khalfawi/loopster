@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Claude Code status line that also records the plan's usage limits for loop/dashboard.py (kit 3.3).
+"""Claude Code status line that also records the plan's usage limits for loopster/dashboard.py (kit 3.3).
 
 Purpose: Claude Code hands its status-line command a JSON object on stdin. On Pro/Max plans it
 carries `rate_limits.five_hour` and `rate_limits.seven_day` (`used_percentage`, `resets_at`), and behind a
 spend-limit gateway `spend_limit`: the only documented source of plan usage. This script saves the two classic
 windows at the top level and every window it receives under `rate_limits` (numbers and strings of at most
 40 characters only), plus `updated`, to
-<kit home>/plan-usage.json (or $LOOP_PLAN_USAGE) for the dashboard (with an accounts.conf, also or only
+<kit home>/plan-usage.json (or $LOOPSTER_PLAN_USAGE) for the dashboard (with an accounts.conf, also or only
 <kit home>/plan-usage/<account>.json, FEATURES § 12.4), and prints a short
 line for the status bar: "5h 23% · week 41% (resets Tue 14:00)". Plans state limits as
 percentages and reset times, never as tokens.
 
 Settings (user scope, ~/.claude/settings.json):
-  "statusLine": {"type": "command", "command": "python3 ~/.claude/loop-kit/statusline.py", "refreshInterval": 60}
-Times are in the machine's display zone (LOOP_TZ, default the system zone). Never fails the status bar: on any
+  "statusLine": {"type": "command", "command": "python3 ~/.claude/loopster/statusline.py", "refreshInterval": 60}
+Times are in the machine's display zone (LOOPSTER_TZ, default the system zone). Never fails the status bar: on any
 error it prints what it can.
 """
 import json
@@ -24,36 +24,36 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
-    import loop_config
+    import config
 except Exception:  # never fail the status bar
-    loop_config = None
+    config = None
 try:
-    import loop_os  # Windows-safe replace (retries a target held open) and UTF-8 pipes
+    import os_compat  # Windows-safe replace (retries a target held open) and UTF-8 pipes
 except Exception:
-    loop_os = None
+    os_compat = None
 
 
 def _replace(src, dst):
-    if loop_os is not None:
-        loop_os.replace(src, dst)
+    if os_compat is not None:
+        os_compat.replace(src, dst)
     else:
         os.replace(src, dst)
 
 
 def _out():
-    if loop_config is not None:
+    if config is not None:
         try:
-            return loop_config.get("LOOP_PLAN_USAGE", warn=False)
+            return config.get("LOOPSTER_PLAN_USAGE", warn=False)
         except Exception:
             pass
-    return os.environ.get("LOOP_PLAN_USAGE") or os.path.join(
-        os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"), "loop-kit", "plan-usage.json")
+    return os.environ.get("LOOPSTER_PLAN_USAGE") or os.path.join(
+        os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"), "loopster", "plan-usage.json")
 
 
 def _offset(ts):
-    if loop_config is not None:
+    if config is not None:
         try:
-            return loop_config.tz_offset(ts, warn=False)
+            return config.tz_offset(ts, warn=False)
         except Exception:
             pass
     return -time.timezone
@@ -63,9 +63,9 @@ OUT = _out()
 
 
 def _kit_home():
-    """LOOP_KIT_HOME, else this script's folder (the installed kit home): inside another account's session
+    """LOOPSTER_HOME (or its old name), else this script's folder (the installed kit home): inside another account's session
     CLAUDE_CONFIG_DIR points elsewhere, so the kit home is not derived from it."""
-    return os.path.expanduser(os.environ.get("LOOP_KIT_HOME") or "") or os.path.dirname(os.path.abspath(__file__))
+    return os.path.expanduser(os.environ.get("LOOPSTER_HOME") or os.environ.get("LOOPSTER_HOME") or "") or os.path.dirname(os.path.abspath(__file__))
 
 
 def _targets():
@@ -110,8 +110,8 @@ def _clean(window):
 
 
 def main():
-    if loop_os is not None:
-        loop_os.utf8_stdio()
+    if os_compat is not None:
+        os_compat.utf8_stdio()
     try:
         data = json.load(sys.stdin)
     except ValueError:

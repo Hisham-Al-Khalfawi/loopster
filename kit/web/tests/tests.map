@@ -8,7 +8,7 @@
 # A changed path that no line matches runs every module, so a new file is tested until it gets a line here.
 # Keep it in step with the tests: a module that starts reading a file adds itself to that file's line.
 
-# Modules whose fixtures run kit/install.sh and loop/new_program.sh (the real runners run only in the self-tests and
+# Modules whose fixtures run kit/install.sh and loopster/new_program.sh (the real runners run only in the self-tests and
 # in the slow test_t3_integration). A file these scripts copy but never run maps only to the modules that read it.
 @inst = test_controls_api,test_schedule_api,test_policy_whatif,test_undo_web,test_requests,test_undo,test_plan_review,test_loop_kit_cli,test_editor_api
 
@@ -17,9 +17,9 @@ kit/web/tests/run.py            test_run_tool
 kit/web/tests/tests.map         test_run_tool
 kit/web/tests/*.mjs             -
 kit/web/tests/nesting_cases.json test_nesting
-kit/web/tests/worktime_cases.json test_worktime
+kit/web/tests/worktime_cases.json test_worktime,test_terminal_tree
 kit/web/tests/stepstate_cases.json test_stepstate
-kit/web/tests/activity_stream.jsonl test_activity
+kit/web/tests/activity_stream.jsonl test_activity,test_step_work
 kit/web/tests/*                 all
 
 # Shared by nearly every module
@@ -27,28 +27,30 @@ kit/lib.sh                      all
 kit/install.sh                  all
 kit/controls.py                 all
 kit/status.py                   all
-kit/loop_os.py                  all
-kit/loop_config.py              all
+kit/os_compat.py                all
+kit/config.py                   all
 kit/engine/common.py            all
 kit/engine/__init__.py          all
-kit/web/loop_web.py             all
+kit/web/server.py             all
+kit/web/loop_web.py           test_launcher
+kit/web/aliases.js            test_aliases
 
 # Run by the install fixtures
 kit/new_program.sh              @inst,test_controls_win,test_plan_lint,test_people,test_t3_integration
-kit/start.sh                    @inst,test_live,test_logs,test_loop_os,test_sandbox
-kit/models.conf.template        @inst,test_loop_os
+kit/start.sh                    @inst,test_live,test_logs,test_os_compat,test_sandbox
+kit/models.conf.template        @inst,test_os_compat
 kit/*.template.md               @inst
 kit/engine/plan_lint.py         @inst,test_plan_lint,test_templates,test_gates
 kit/engine/plan_review.py       @inst
 
 # Installed, read by their own tests
-kit/run_loop.sh                 test_attempt_end,test_agents,test_controls,test_live,test_loop_os,test_loop_web_win,test_sandbox,test_series_api,test_server,test_t3_integration
-kit/dashboard.py                test_status_providers,test_agent_views,test_dashboard_term,test_warnings_cli,test_problems_cli,test_limit_time,test_loop_kit_cli,test_parallel_views,test_server,test_status_controls,test_verify_runner,test_verify_totals,test_scheduled,test_brief_views,test_gate_answer
-kit/loop_metrics.py             test_tiers,test_attempts,test_attempt_end,test_agents,test_parallel_views,test_verify_runner,test_verify_totals,test_readwork,test_rw_views
-kit/autostart.sh                test_controls_api,test_loop_os
-kit/PROGRESS.template.md        test_attempt_end
-kit/PROMPT.md                   test_attempt_end,test_agents,test_sandbox,test_verify
-kit/VERIFY_PROMPT.md            test_sandbox,test_verify
+kit/runner.sh                   test_attempt_end,test_agents,test_controls,test_live,test_os_compat,test_web_win,test_sandbox,test_series_api,test_server,test_t3_integration
+kit/dashboard.py                test_status_providers,test_agent_views,test_dashboard_term,test_warnings_cli,test_problems_cli,test_limit_time,test_loop_kit_cli,test_parallel_views,test_server,test_status_controls,test_verify_runner,test_verify_totals,test_scheduled,test_brief_views,test_gate_answer,test_termcolor,test_usage_finish,test_terminal_tree,test_dashboard_look
+kit/metrics.py                  test_tiers,test_attempts,test_attempt_end,test_agents,test_parallel_views,test_verify_runner,test_verify_totals,test_readwork,test_rw_views
+kit/autostart.sh                test_controls_api,test_os_compat
+kit/PROGRESS.template.md        test_attempt_end,test_prompt_markers
+kit/PROMPT.md                   test_attempt_end,test_agents,test_sandbox,test_verify,test_prompt_markers
+kit/VERIFY_PROMPT.md            test_sandbox,test_verify,test_prompt_markers
 kit/statusline.py               test_dashboard_term,test_accounts
 kit/detach.sh                   -
 kit/waitpid.sh                  -
@@ -62,9 +64,10 @@ kit/engine/notify.py            test_notify,test_notify_web,test_loop_kit_cli
 kit/engine/sandbox.py           test_sandbox,test_loop_kit_cli
 kit/engine/container/*          test_sandbox
 kit/engine/schedule.py          test_schedule,test_deps,test_gates
-kit/engine/nesting.py           test_nesting,test_model,test_server,test_worktime
-kit/engine/worktime.py          test_worktime,test_model,test_server
-kit/engine/stepstate.py         test_stepstate
+kit/engine/nesting.py           test_nesting,test_model,test_server,test_worktime,test_terminal_tree
+kit/engine/worktime.py          test_worktime,test_model,test_server,test_terminal_tree
+kit/engine/stepstate.py         test_stepstate,test_terminal_tree
+kit/engine/termcolor.py         test_termcolor,test_status_controls,test_dashboard_term,test_gate_answer,test_problems_cli,test_parallel_views
 kit/engine/activity.py          test_activity,test_step_report,test_live_screen
 kit/engine/step_report.py       test_step_report,test_step_report_web,test_status_report
 kit/engine/warns.py             test_warnings,test_warnings_api,test_warnings_cli
@@ -78,42 +81,47 @@ kit/engine/testlevel.py         @inst,test_testlevel,test_tests_ui
 kit/engine/fulltest.py          @inst,test_fulltest
 kit/engine/pitfalls.py          @inst,test_pitfalls
 kit/engine/guard.py             @inst,test_guard
-kit/loop_guard.sh               -
-kit/win/loop_guard.ps1          -
+kit/guard.sh                    -
+kit/win/guard.ps1               -
 kit/engine/parking.py           test_parking
 kit/engine/problems.py          test_problems,test_problems_cli,test_problems_web,test_gate_answer,test_pitfalls
 kit/engine/brief.py             test_brief,test_loop_kit_cli,test_brief_views,test_knowledge,test_pitfalls
 kit/engine/knowledge.py         test_knowledge,test_brief,test_loop_kit_cli,test_pitfalls
+kit/engine/adopt.py             test_adopt
 kit/engine/readwork.py          test_readwork,test_pitfalls
-kit/engine/attempts.py          test_attempts,test_prices,test_tiers
+kit/engine/attempts.py          test_attempts,test_prices,test_tiers,test_provider_badges
 kit/engine/prices.py            test_prices,test_fallback,test_loop_kit_cli
 kit/engine/tiers.py             test_tiers,test_attempts,test_prices
 kit/tiers.conf.template         test_tiers
 kit/prices.conf.example         test_prices
 kit/engine/verify.py            test_verify,test_verify_runner,test_verify_totals
 kit/engine/worktrees.py         test_worktrees
-kit/engine/loopkit.py           test_loop_kit_cli,test_problems_cli,test_token_cli,test_t4_integration,test_brief,test_knowledge,test_gate_answer,test_pitfalls
-kit/engine/doctor.py            test_doctor,test_agents_qwen,test_loop_kit_cli,test_needs
+kit/engine/cli.py               test_loop_kit_cli,test_problems_cli,test_token_cli,test_t4_integration,test_brief,test_knowledge,test_gate_answer,test_pitfalls
+kit/engine/aliases.py           test_aliases,test_loop_kit_cli,test_config,test_legacy_folder
+kit/engine/migrate.py           test_migrate
+kit/aliases.sh                  test_aliases
+kit/win/aliases.ps1             test_aliases
+kit/engine/doctor.py            test_doctor,test_agents_qwen,test_loop_kit_cli,test_needs,test_legacy_folder
 kit/engine/init_wizard.py       test_init_wizard,test_loop_kit_cli
 kit/engine/templates.py         test_templates,test_loop_kit_cli
 kit/engine/hub.py               test_overview,test_permissions,test_hub,test_hub_action,test_loop_kit_cli,test_sessions_web,test_t3_integration,test_token_cli,test_t4_integration,test_problems_web
 kit/engine/accounts.py          test_accounts,test_agents_qwen,test_loop_kit_cli,test_sessions_web,test_t3_integration
 kit/engine/people.py            test_people
 kit/engine/overview.py          test_overview,test_status_providers
-kit/engine/sessions.py          test_sessions,test_hook_events,test_loop_kit_cli,test_sessions_web,test_t3_integration
+kit/engine/sessions.py          test_sessions,test_hook_events,test_loop_kit_cli,test_sessions_web,test_t3_integration,test_legacy_folder
 kit/engine/hookevents.py        test_hook_events,test_accounts
-kit/engine/cloud.py             test_cloud,test_loop_kit_cli,test_t3_integration
+kit/engine/cloud.py             test_cloud,test_loop_kit_cli,test_t3_integration,test_legacy_folder
 kit/engine/chat.py              test_permissions,test_chat,test_channel,test_chat_web,test_loop_kit_cli,test_win_acl,test_t3_integration
 kit/engine/channels.py          test_channel,test_chat,test_win_acl
 kit/engine/channel/*            test_channel
-kit/engine/scheduled.py         test_scheduled,test_scheduler,test_loop_kit_cli,test_schedule_api,test_win_acl,test_t3_integration
+kit/engine/scheduled.py         test_scheduled,test_scheduler,test_loop_kit_cli,test_schedule_api,test_win_acl,test_t3_integration,test_legacy_folder
 kit/engine/scheduler.py         test_scheduler,test_loop_kit_cli,test_win_acl,test_t3_integration
 kit/engine/permissions.py       test_monitor,test_permissions,test_tokens,test_doctor,test_token_auth,test_token_cli,test_t4_integration,test_problems_web,test_warnings_api,test_gate_answer
 kit/engine/tokens.py            test_tokens,test_doctor,test_token_auth,test_token_cli,test_t4_integration
 kit/engine/*                    @inst
 
 # The web page
-kit/web/model.py                @inst,test_worktime,test_agent_views,test_aggregates,test_chart_series,test_logs,test_model,test_parallel_views,test_series,test_timeline,test_verify_runner,test_verify_totals,test_status_controls,test_server,test_scheduled,test_problems_web,test_brief_views,test_rw_views,test_tests_ui
+kit/web/model.py                @inst,test_worktime,test_agent_views,test_aggregates,test_chart_series,test_logs,test_model,test_parallel_views,test_series,test_timeline,test_verify_runner,test_verify_totals,test_status_controls,test_server,test_scheduled,test_problems_web,test_brief_views,test_rw_views,test_tests_ui,test_legacy_folder,test_provider_badges
 kit/web/hub.js                  test_hub_page
 kit/web/overview.html           test_hub_page,test_sessions_web
 kit/web/overview.js             test_hub_page
@@ -121,13 +129,14 @@ kit/web/sessions.js             test_sessions_web,test_cloud
 kit/web/sessions.html           test_sessions_web,test_cloud
 kit/web/chat.js                 test_chat_web
 kit/web/tokens.js               test_token_auth
+kit/web/tokencheck.js           test_token_auth,test_server,test_hub_page,test_sessions_web
 kit/web/stale.js                test_live,test_hub_page
 kit/web/depmap.js               test_server
 kit/web/brief.js                test_server,test_brief_views
 kit/web/view.js                 test_server
-kit/web/tips.js                 test_server,test_controls_help
+kit/web/tips.js                 test_server,test_controls_help,test_ui_text
 kit/web/docs.js                 test_server,test_docs_web
-kit/web/explain.js              test_server
+kit/web/explain.js              test_server,test_ui_text
 kit/web/cardlog.js              test_server
 kit/web/filters.js              test_server
 kit/web/nest.js                 test_server
@@ -141,25 +150,26 @@ kit/web/brand/*                 test_server
 kit/web/*                       test_server,test_drawer_page,test_status_controls,test_sessions_web
 
 # The loop-kit command, setup, the demo
-kit/bin/*                       test_loop_kit_cli,test_config,test_controls_api,test_limit_time,test_live,test_loop_os,test_sandbox
+kit/bin/*                       test_loop_kit_cli,test_config,test_controls_api,test_limit_time,test_live,test_os_compat,test_sandbox
 setup.sh                        test_loop_kit_cli,test_docs_web
 setup.ps1                       test_loop_kit_cli,test_docs_web
 uninstall.sh                    test_loop_kit_cli
 uninstall.ps1                   test_loop_kit_cli
 kit/demo/*                      test_demo,test_loop_kit_cli
+kit/templates/adopt-knowledge.md test_adopt,test_templates
 kit/templates/*                 test_templates,test_editor_api
 tools/demo/*                    test_demo,test_loop_kit_cli
 kit/agents.conf.example         test_agents_custom,test_agents_qwen
 kit/config.env.example          test_config
 
 # Windows
-kit/win/run_loop.ps1            test_attempt_end,test_agents,test_loop_web_win,test_t3_integration
-kit/win/start.ps1               test_loop_kit_cli,test_loop_os,test_sandbox
+kit/win/runner.ps1              test_attempt_end,test_agents,test_web_win,test_t3_integration
+kit/win/start.ps1               test_loop_kit_cli,test_os_compat,test_sandbox
 kit/win/new_program.ps1         test_controls_win
-kit/win/autostart.ps1           test_loop_os
+kit/win/autostart.ps1           test_os_compat
 kit/win/install.ps1             test_loop_kit_cli,test_tiers
 kit/win/README.md               test_sandbox
-kit/win/lib.ps1                 test_loop_kit_cli,test_loop_web_win,test_t3_integration
+kit/win/lib.ps1                 test_loop_kit_cli,test_web_win,test_t3_integration
 kit/win/*                       -
 
 # Read by no Python unit test (the self-tests, docs, tools, this repository's own loop)
@@ -170,9 +180,15 @@ kit/make_bootstrap.sh           test_tiers
 tools/public/gitignore          test_worktrees
 tools/screenshots/README.md     test_sandbox
 tools/gen_controls_ref.py       test_gen_controls_ref
+tools/check_names.py            test_check_names
+tools/check_ui_text.py          test_ui_text
+tools/check_docs.py             test_check_docs
+tools/ui_text_baseline.json     test_ui_text
 tools/*                         -
 docs/*                          -
+loopster/*                      -
 loop/*                          -
+skills/status/*                 test_status_report,test_step_work
 skills/loop-status/*            test_status_report
 skills/*                        -
 claude-md/*                     -

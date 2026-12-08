@@ -51,7 +51,7 @@ class WorkTimeTest(unittest.TestCase):
         sys.path.insert(0, os.path.join(os.path.dirname(HERE)))
         import model
         with tempfile.TemporaryDirectory() as tmp:
-            loop = os.path.join(tmp, "loop")
+            loop = os.path.join(tmp, "loopster")
             os.makedirs(os.path.join(loop, ".state"))
             with open(os.path.join(loop, "TASKS.md"), "w", encoding="utf-8") as f:
                 f.write("<!-- program: demo -->\n# t\n\n## T1 — a\n\n- [x] **S001** one.\n- [ ] **S002** two.\n")

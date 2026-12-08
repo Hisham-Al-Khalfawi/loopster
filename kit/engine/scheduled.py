@@ -2,7 +2,7 @@
 """Scheduled controls (FEATURES § 12.6): the runner controls of 3.7 at a chosen time or after a chosen step,
 also across platforms.
 
-Rules live per platform in loop/.state/schedule.json (0600, atomic replace under loop/.state/schedule.lock):
+Rules live per platform in loopster/.state/schedule.json (0600, atomic replace under loopster/.state/schedule.lock):
     {"version": 1, "rules": [{"id": "r<8 hex>", "kind", "at", "step", "program", "seen", "watch", "pause",
                               "note", "created", "by", "src", "state", "fired", "result"}]}
 Kinds: pause-at <time>, pause-after-step <step>, stop-after-step <step>, resume-at <time>, start-at <time>,
@@ -30,9 +30,12 @@ from pathlib import Path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 if str(HERE.parent) not in sys.path:
-    sys.path.insert(0, str(HERE.parent))   # the loop (or kit) folder: controls, loop_os, loop_config
-import loop_config  # noqa: E402
-import loop_os  # noqa: E402
+    sys.path.insert(0, str(HERE.parent))   # the loop (or kit) folder: controls, os_compat, config
+import config  # noqa: E402
+import os_compat  # noqa: E402
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import aliases  # noqa: E402
 
 VERSION = 1
 PROBLEM_KINDS = ("retry-now", "resolve", "skip")   # FEATURES § 14.7: write the § 14.7 request at their time
@@ -54,7 +57,7 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
 PLATFORM_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}\Z")
 STEP_LINE_RE = re.compile(r"^- \[( |x|~)\] \*\*(S[0-9a-z]+)\*\*")
 PROGRAM_RE = re.compile(r"^<!-- program: ([a-z0-9][a-z0-9-]*) -->\s*$")
-TMUX_RE = re.compile(r"^loop-.+-[0-9a-f]{6}$")
+TMUX_RE = re.compile(r"^(?:loopster|loop)-.+-[0-9a-f]{6}$")  # names: old (a 4.x runner session until 5.0)
 EPOCH_RE = re.compile(r"^[0-9]{9,11}\Z")
 REL_RE = re.compile(r"^\+([0-9]{1,5})([mh])\Z")
 CLOCK_RE = re.compile(r"^([01]?[0-9]|2[0-3]):([0-5][0-9])\Z")
@@ -82,13 +85,13 @@ def _conflict(msg):
 # ---------------------------------------------------------------- times
 
 def _zone(tz):
-    """tzinfo of the display zone (LOOP_TZ, or TZ when given); None = the system's local time."""
+    """tzinfo of the display zone (LOOPSTER_TZ, or TZ when given); None = the system's local time."""
     import datetime as dt
-    mode, arg = loop_config.tz_spec(tz, warn=False)
+    mode, arg = config.tz_spec(tz, warn=False)
     if mode == "fixed":
         return dt.timezone(dt.timedelta(minutes=arg))
     if mode == "zone":
-        return loop_config._zone(arg)
+        return config._zone(arg)
     return None
 
 
@@ -106,7 +109,7 @@ def next_clock(hour, minute, now, tz=None):
 
 
 def parse_time(value, now, tz=None, check=False):
-    """Epoch seconds of VALUE: an epoch, ISO 8601 with a zone, HH:MM (the next such time in LOOP_TZ) or
+    """Epoch seconds of VALUE: an epoch, ISO 8601 with a zone, HH:MM (the next such time in LOOPSTER_TZ) or
     +<n>m / +<n>h. CHECK refuses a time in the past or more than 30 days ahead."""
     v = str(value if value is not None else "").strip()
     now = int(now)
@@ -140,9 +143,9 @@ def parse_time(value, now, tz=None, check=False):
 def show_time(t, tz=None):
     """'2026-12-06 18:00 GMT+3' in the display zone."""
     import datetime as dt
-    off = loop_config.tz_offset(t, warn=False, value=tz)
+    off = config.tz_offset(t, warn=False, value=tz)
     return dt.datetime.fromtimestamp(int(t) + off, dt.timezone.utc).strftime("%Y-%m-%d %H:%M") + " " + \
-        loop_config.label_of(off)
+        config.label_of(off)
 
 
 def _late_text(s):
@@ -170,9 +173,9 @@ def read(loop_dir):
     except FileNotFoundError:
         return {"version": VERSION, "rules": []}
     except (OSError, ValueError) as e:
-        raise _err(f"loop/.state/schedule.json is not readable ({e}); fix or remove it") from None
+        raise _err(f"loopster/.state/schedule.json is not readable ({e}); fix or remove it") from None
     if not isinstance(data, dict) or not isinstance(data.get("rules"), list):
-        raise _err("loop/.state/schedule.json has no rules list; fix or remove it")
+        raise _err("loopster/.state/schedule.json has no rules list; fix or remove it")
     data["rules"] = [r for r in data["rules"] if isinstance(r, dict) and RULE_ID_RE.match(str(r.get("id", "")))
                      and r.get("kind") in KINDS and r.get("state") in STATES]
     return data
@@ -191,7 +194,7 @@ def _write(loop_dir, data):
 
 
 def stop_flag(loop_dir):
-    """The runner's stop flag (lib.sh STOP_FILE): <git dir>/loop-stop, else loop/loop-stop."""
+    """The runner's stop flag (lib.sh STOP_FILE): <git dir>/loop-stop, else loopster/loop-stop."""
     loop_dir = Path(loop_dir)
     try:
         r = subprocess.run(["git", "-C", str(loop_dir.parent), "rev-parse", "--absolute-git-dir"],
@@ -239,7 +242,7 @@ def archived(loop_dir, slug):
 
 
 def queued(loop_dir):
-    """Program slugs of loop/queue/*.md."""
+    """Program slugs of loopster/queue/*.md."""
     out = []
     q = Path(loop_dir) / "queue"
     try:
@@ -279,23 +282,28 @@ def program_fact(loop_dir, slug, seen=0):
 # ---------------------------------------------------------------- platform discovery
 
 def platform_id(root):
-    """<basename>-<first 6 hex of sha1(root)>, as loop_web.py platform_id and the runner's tmux suffix."""
+    """<basename>-<first 6 hex of sha1(root)>, as server.py platform_id and the runner's tmux suffix."""
     return "%s-%s" % (os.path.basename(root.rstrip("/\\")) or "root", hashlib.sha1(root.encode()).hexdigest()[:6])
 
 
 def is_platform(root):
-    names = ("run_loop.sh", "run_loop.ps1") if loop_os.IS_WINDOWS else ("run_loop.sh",)
-    return any(os.path.isfile(os.path.join(root, "loop", n)) for n in names)
+    """A platform root: `loopster/` or a 4.x folder not migrated yet (RENAME.md § 5, `aliases.platform_folder`)."""
+    return aliases.platform_folder(root, ps1=os_compat.IS_WINDOWS) is not None
+
+
+def platform_dir(root):
+    """The installed folder of the platform at ROOT: `<root>/loopster`, or its 4.x folder until it migrates."""
+    return Path(root) / (aliases.platform_folder(root, ps1=os_compat.IS_WINDOWS) or "loopster")
 
 
 def scheduler_dir():
-    return Path(loop_config.kit_home()) / "scheduler"
+    return Path(config.kit_home()) / "scheduler"
 
 
 def _live_roots():
     """Roots of runner tmux sessions (POSIX) and of the machine scheduler's platforms list."""
     out = []
-    if not loop_os.IS_WINDOWS:
+    if not os_compat.IS_WINDOWS:
         try:
             r = subprocess.run(["tmux", "list-sessions", "-F", "#{session_name}\t#{session_path}"],
                                capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
@@ -313,18 +321,13 @@ def _live_roots():
 
 
 def platform_roots():
-    """Platform roots: runner sessions, the scheduler's list and a scan of LOOP_WEB_ROOTS (two levels deep)."""
+    """Platform roots: runner sessions, the scheduler's list and a scan of LOOPSTER_WEB_ROOTS (two levels deep)."""
     found = set()
     for r in _live_roots():
         if is_platform(r):
             found.add(os.path.realpath(r))
-    bases = loop_config.web_roots() or [os.path.expanduser(os.path.join("~", "projects"))]
-    scripts = ("run_loop.sh", "run_loop.ps1") if loop_os.IS_WINDOWS else ("run_loop.sh",)
-    for base in bases:
-        for pat in ("*", os.path.join("*", "*")):
-            for script in scripts:
-                for rl in Path(base).glob(os.path.join(pat, "loop", script)):
-                    found.add(os.path.realpath(str(rl.parent.parent)))
+    bases = config.web_roots() or [os.path.expanduser(os.path.join("~", "projects"))]
+    found.update(aliases.scan_roots(bases, ps1=os_compat.IS_WINDOWS))
     return sorted(found)
 
 
@@ -342,10 +345,10 @@ def _own_root(loop_dir):
 
 def _note_platform(loop_dir):
     """Add this platform's root to <kit home>/scheduler/platforms (the machine scheduler's list)."""
-    d = loop_os.private_dir(scheduler_dir())   # 0700; Windows: owner-only ACL
+    d = os_compat.private_dir(scheduler_dir())   # 0700; Windows: owner-only ACL
     root = _own_root(loop_dir)
     p = d / "platforms"
-    with loop_os.lock(d / "platforms.lock"):
+    with os_compat.lock(d / "platforms.lock"):
         try:
             lines = [x for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
         except OSError:
@@ -354,11 +357,11 @@ def _note_platform(loop_dir):
             return
         lines.append(root)
         tmp = d / ".platforms.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | loop_os.O_BINARY, 0o600)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os_compat.O_BINARY, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            loop_os.private_file(f.fileno())
+            os_compat.private_file(f.fileno())
             f.write("\n".join(lines) + "\n")
-        loop_os.replace(tmp, p)
+        os_compat.replace(tmp, p)
 
 
 def scheduler_running():
@@ -368,7 +371,7 @@ def scheduler_running():
         pid = int(re.search(r"[0-9]+", text).group(0))
     except (OSError, AttributeError, ValueError):
         return False
-    return loop_os.pid_alive(pid)
+    return os_compat.pid_alive(pid)
 
 
 # ---------------------------------------------------------------- rules
@@ -460,7 +463,7 @@ def _new_rule(loop_dir, kind, args, hours, until, indefinite, note, now, roots, 
         raise _err("give one of --hours, --until or --indefinite")
     rule = {"kind": kind, "at": None, "step": None, "program": None, "watch": None, "pause": {},
             "note": ctl._one_line_text(note, "note", NOTE_MAX), "created": now, "by": ctl._actor(),
-            "src": os.environ.get("LOOP_CONTROLS_SRC", "cli"), "state": "pending", "fired": None, "result": None}
+            "src": os.environ.get("LOOPSTER_CONTROLS_SRC", "cli"), "state": "pending", "fired": None, "result": None}
     if kind in TIME_KINDS:
         if len(args) != 1:
             raise _err(f"{kind} takes one time")
@@ -484,10 +487,10 @@ def _new_rule(loop_dir, kind, args, hours, until, indefinite, note, now, roots, 
             raise _err("resume-after names another platform, not this platform")
         root = find_platform(pid, roots)
         if root is None:
-            raise _err(f"no platform {pid} found (platform discovery: LOOP_WEB_ROOTS and runner sessions)")
+            raise _err(f"no platform {pid} found (platform discovery: LOOPSTER_WEB_ROOTS and runner sessions)")
         if root == own:
             raise _err("resume-after names another platform, not this platform")
-        other = Path(root) / "loop"
+        other = platform_dir(root)
         prog, marks = read_steps(other / "TASKS.md")
         where = f" in {pid}"
         if STEP_ID_RE.match(target):
@@ -522,7 +525,7 @@ def add(loop_dir, kind, args, hours=None, until=None, indefinite=False, note="",
     loop_dir = Path(loop_dir)
     now = int(time.time() if now is None else now)
     rule = _new_rule(loop_dir, kind, list(args or []), hours, until, indefinite, note, now, roots, step, reason)
-    with loop_os.lock(lock_path(loop_dir)):
+    with os_compat.lock(lock_path(loop_dir)):
         data = read(loop_dir)
         pend = [r for r in data["rules"] if r.get("state") == "pending"]
         dup = next((r for r in pend if _same(r, rule)), None)
@@ -548,7 +551,7 @@ def cancel(loop_dir, rid=None, all_=False):
     if not all_ and (not isinstance(rid, str) or not RULE_ID_RE.match(rid)):
         raise _err(f"bad rule id {rid!r} (r and 8 hex digits)")
     now = int(time.time())
-    with loop_os.lock(lock_path(loop_dir)):
+    with os_compat.lock(lock_path(loop_dir)):
         data = read(loop_dir)
         hit = [r for r in data["rules"] if r.get("state") == "pending" and (all_ or r["id"] == rid)]
         if not hit and not all_:
@@ -640,7 +643,7 @@ def rule_facts(loop_dir, rules, roots=None):
             root = _watch_root(w, roots)
             if root is None:
                 continue
-            other = Path(root) / "loop"
+            other = platform_dir(root)
             seen = int(w.get("seen") or 0)
             facts[r["id"]] = step_fact(other, w.get("program"), w["step"], seen) if w.get("step") \
                 else program_fact(other, w.get("program"), seen)
@@ -648,19 +651,19 @@ def rule_facts(loop_dir, rules, roots=None):
 
 
 def runner_active(loop_dir):
-    return loop_os.runner_active(loop_dir)
+    return os_compat.runner_active(loop_dir)
 
 
 def start_argv(loop_dir):
-    if loop_os.IS_WINDOWS:
-        pwsh = os.environ.get("LOOP_PWSH") or shutil.which("pwsh") or "pwsh"   # FEATURES § 12.12
+    if os_compat.IS_WINDOWS:
+        pwsh = os.environ.get("LOOPSTER_PWSH") or shutil.which("pwsh") or "pwsh"   # FEATURES § 12.12
         return [pwsh, "-NoProfile", "-File", str(Path(loop_dir) / "start.ps1")]
     return [str(Path(loop_dir) / "start.sh")]
 
 
 def run_start(loop_dir):
     """The platform's own start script: argv list, cwd the repository root, 60 s. Returns (exit code, last line)."""
-    kw = {} if loop_os.IS_WINDOWS else {"start_new_session": True}
+    kw = {} if os_compat.IS_WINDOWS else {"start_new_session": True}
     try:
         r = subprocess.run(start_argv(loop_dir), cwd=_own_root(loop_dir), stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, errors="replace", timeout=START_TIMEOUT, **kw)
@@ -715,7 +718,7 @@ def fire(loop_dir, now=None, kinds=None, roots=None):
     loop_dir = Path(loop_dir)
     ctl = _ctl()
     out = []
-    with loop_os.lock(lock_path(loop_dir)):
+    with os_compat.lock(lock_path(loop_dir)):
         data = read(loop_dir)
         now = int(time.time() if now is None else now)
         pend = [r for r in data["rules"] if r.get("state") == "pending" and (kinds is None or r["kind"] in kinds)]
@@ -795,7 +798,7 @@ def main(argv, loop_dir):
         else:
             print(f"schedule: added {r['id']} {r['kind']} {args_text(r)}")
         if r["kind"] in START_KINDS and not scheduler_running():
-            print("The machine scheduler is not running: run `loop-kit scheduler start`.")
+            print("The machine scheduler is not running: run `loopster scheduler start`.")
     elif a.op == "list":
         rules = list_rules(loop_dir, a.all)
         if a.json:

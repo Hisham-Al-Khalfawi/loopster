@@ -2,7 +2,7 @@
 """Chat box engine (FEATURES § 12.8): one message to one target of one project, logged per platform.
 
 Targets (`<kind>[:<id>]`):
-  note[:<step>]       a note under a pending step through the platform's own `loop/controls.py request note`
+  note[:<step>]       a note under a pending step through the platform's own `loopster/controls.py request note`
                       (text on stdin; one line, at most 1000 characters); default = the next step to start.
                       While the runner is active the request is queued and applied between attempts.
   bg:<session_id>     `[claude, --resume, <session_id>, --bg, <msg>]` for a background session of this project
@@ -16,12 +16,12 @@ start with `/`, `!` or `-`, cloud ones not with `/` or `!`; with claude.cmd a bg
 metacharacters; at most 10 messages a minute per project; one `claude` child at a time (cloud.py's lock).
 Argv lists only, never a shell.
 
-Log `loop/.state/chat.jsonl` (0600; last 500 entries or 1 MB): {time, actor, target, text, result, from}.
+Log `loopster/.state/chat.jsonl` (0600; last 500 entries or 1 MB): {time, actor, target, text, result, from}.
 Audit lines in controls.log (kind `chat`) carry the target and the length, never the text.
 
 API: parse_target(t); check_text(text, kind, exe); targets(root); send(root, target, text, actor, src);
 read_log(root, n); append_log(root, entry).
-CLI (also `loop-kit chat`):
+CLI (also `loopster chat`):
   chat.py send [--project <path|id>] [--target <t>] "<msg>" | --file <path|->
   chat.py targets [--project <path|id>] [--json]
   chat.py log [--project <path|id>] [--n 50] [--json]
@@ -37,11 +37,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))         # accounts, sessions, cloud
-sys.path.insert(0, str(HERE.parent))  # kit folder: loop_os, controls
+sys.path.insert(0, str(HERE.parent))  # kit folder: os_compat, controls
 import accounts  # noqa: E402
 import channels  # noqa: E402
 import cloud  # noqa: E402
-import loop_os  # noqa: E402
+import os_compat  # noqa: E402
 import sessions  # noqa: E402
 
 MSG_MAX = 4000
@@ -65,7 +65,7 @@ CHANNEL_OFF = "the terminal chat channel is off on this machine"
 NOTE_RUNNING = "A note under the running step reaches only its next attempt."
 CMDLINE_TEXT = "A background-session message travels on the command line: your own processes can see it while " \
                "claude runs."
-CHANNEL_QUEUED = "queued: the terminal session gets it at its channel's next poll of loop web"
+CHANNEL_QUEUED = "queued: the terminal session gets it at its channel's next poll of loopster web"
 SERVER = HERE / "channel" / "server.py"
 
 
@@ -148,7 +148,7 @@ def platform_id(root):
 
 def pending_steps(root):
     try:
-        text = (Path(root) / "loop" / "TASKS.md").read_text(encoding="utf-8")
+        text = (Path(root) / "loopster" / "TASKS.md").read_text(encoding="utf-8")
     except OSError:
         return []
     return [m.group(1) for m in (PENDING_RE.match(x) for x in text.splitlines()) if m]
@@ -156,7 +156,7 @@ def pending_steps(root):
 
 def _runner_active(root):
     try:
-        return bool(loop_os.runner_active(Path(root) / "loop"))
+        return bool(os_compat.runner_active(Path(root) / "loopster"))
     except Exception:
         return False
 
@@ -221,7 +221,7 @@ def targets(root, collect=None):
 
 # --- log ----------------------------------------------------------------------------------------------------
 def log_path(root):
-    return Path(root) / "loop" / ".state" / "chat.jsonl"
+    return Path(root) / "loopster" / ".state" / "chat.jsonl"
 
 
 def _rows(p):
@@ -248,7 +248,7 @@ def read_log(root, n=50):
 def append_log(root, entry):
     p = log_path(root)
     p.parent.mkdir(parents=True, exist_ok=True)
-    with loop_os.lock(p.with_name("chat.lock")):
+    with os_compat.lock(p.with_name("chat.lock")):
         lines = [json.dumps(r, ensure_ascii=False, sort_keys=True) for r in _rows(p)]
         lines.append(json.dumps(entry, ensure_ascii=False, sort_keys=True))
         lines = lines[-LOG_KEEP:]
@@ -256,14 +256,14 @@ def append_log(root, entry):
         while len(lines) > 1 and size > LOG_BYTES:
             size -= len(lines.pop(0).encode()) + 1
         tmp = p.with_name("chat.jsonl.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | loop_os.O_BINARY, 0o600)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os_compat.O_BINARY, 0o600)
         try:
-            loop_os.private_file(fd)
+            os_compat.private_file(fd)
             os.write(fd, ("\n".join(lines) + "\n").encode())
         finally:
             os.close(fd)
-        loop_os.owner_only(tmp)   # Windows: owner-only ACL (private_file is a no-op there)
-        loop_os.replace(tmp, p)
+        os_compat.owner_only(tmp)   # Windows: owner-only ACL (private_file is a no-op there)
+        os_compat.replace(tmp, p)
     return entry
 
 
@@ -278,7 +278,7 @@ def audit(root, kind, tid, n, result, src=None):
     """`chat: <kind> <id> <n> chars → <result>` in controls.log; never the text."""
     try:
         import controls  # noqa: E402
-        controls.audit(Path(root) / "loop", "chat", kind, None, "%s %d chars" % (tid or "-", n),
+        controls.audit(Path(root) / "loopster", "chat", kind, None, "%s %d chars" % (tid or "-", n),
                        result=result, src=src)
     except Exception:
         pass
@@ -295,10 +295,10 @@ def _send_note(root, sid, text, actor, src, run):
         if not steps:
             raise ChatError("no pending step to take a note")
         sid = steps[0]
-    loop = Path(root) / "loop"
+    loop = Path(root) / "loopster"
     ctl = loop / "controls.py"
     if not ctl.is_file():
-        raise ChatError("this loop has no controls.py (upgrade it)")
+        raise ChatError("this project's Loopster has no controls.py (upgrade it)")
     busy = _runner_active(root)
     argv = [sys.executable, "-B", str(ctl), "--loop-dir", str(loop), "--source", src]
     if actor and ACTOR_RE.match(actor):
@@ -336,7 +336,7 @@ def _send_bg(root, sid, text, collect, run, timeout):
     s = next((x for x in _bg_sessions(root, collect) if x["session_id"] == sid), None)
     if s is None:
         raise NotFound("background session %s cannot take a message here (exited background sessions of this "
-                       "project only; see loop-kit chat targets)" % sid)
+                       "project only; see loopster chat targets)" % sid)
     cwd = s.get("cwd")
     if not cwd or not os.path.isdir(cwd):
         raise ChatError("the session's folder no longer exists")
@@ -369,7 +369,7 @@ def _send_bg(root, sid, text, collect, run, timeout):
 
 def _send_cloud(root, cid, text, run):
     if not any(e["id"] == cid for e in _cloud_sessions(root)):
-        raise NotFound("cloud session %s is not registered for this project (see loop-kit cloud list)" % cid)
+        raise NotFound("cloud session %s is not registered for this project (see loopster cloud list)" % cid)
     try:
         r = cloud.send(cid, text, run=run)
     except cloud.RateLimited as e:
@@ -396,7 +396,7 @@ def send(root, target, text, actor=None, src="cli", now=None, run=subprocess.run
     check_text(text, kind)
     now = time.time() if now is None else now
     _rate(root, now)
-    actor = actor or os.environ.get("LOOP_CONTROLS_ACTOR") or loop_os.user_name()
+    actor = actor or os.environ.get("LOOPSTER_CONTROLS_ACTOR") or os_compat.user_name()
     src = src if src in ("cli", "web", "hub") else "cli"
     copy = None
     if kind == "note":
@@ -433,8 +433,8 @@ def _root(project):
         _, root = cloud.find_platform(project)
     except cloud.CloudError as e:
         raise ChatError(str(e))
-    if not (Path(root) / "loop").is_dir():
-        raise ChatError("%s is not a project with a loop (give --project <folder|id>)" % root)
+    if not (Path(root) / "loopster").is_dir():
+        raise ChatError("%s is not a project with Loopster (give --project <folder|id>)" % root)
     return root
 
 
@@ -491,7 +491,7 @@ def cmd_log(args):
 
 
 def channel_setup(account=None):
-    """The setup text of `loop-kit chat channel`: printed, never applied (FEATURES § 12.9)."""
+    """The setup text of `loopster chat channel`: printed, never applied (FEATURES § 12.9)."""
     server = str(SERVER.resolve())
     win = os.name == "nt"
     cmd, args = ("py", ["-3", "-B", server]) if win else ("python3", ["-B", server])
@@ -509,7 +509,7 @@ def channel_setup(account=None):
     on = channel_on()
     return "\n".join([
         "Loopster chat into terminal sessions (preview channel): " + ("on" if on else "off on this machine"),
-        "" if on else "Turn it on first: loop-kit policy set channel on (or the Controls drawer, after unlock).",
+        "" if on else "Turn it on first: loopster controls policy set channel on (or the Controls drawer, after unlock).",
         "",
         "1. Add the channel server to Claude Code once (user scope):",
         "   " + prefix + "claude mcp add --scope user loopster -- " + shown,
@@ -518,7 +518,7 @@ def channel_setup(account=None):
         "2. Start the terminal session with the channel loaded:",
         "   " + prefix + "claude --dangerously-load-development-channels server:loopster",
         "   Claude Code asks once to confirm and shows \"Channels (experimental)\".",
-        "3. Keep loop web running; the session appears as a chat target of its project.",
+        "3. Keep loopster web running; the session appears as a chat target of its project.",
         "",
         "Channels are a Claude Code research preview: they need claude.ai or Console API-key sign-in (not Bedrock,",
         "Agent Platform or Foundry); claude.ai Team and Enterprise organisations must turn on channelsEnabled.",
@@ -532,9 +532,9 @@ def cmd_channel(args):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="loop-kit chat", description="The chat box: a message to a loop step "
+    ap = argparse.ArgumentParser(prog="loopster chat", description="The chat box: a message to a Loopster step "
                                  "(note), a background session, a cloud session or (preview) a terminal session "
-                                 "of one project. Log: loop/.state/chat.jsonl.")
+                                 "of one project. Log: loopster/.state/chat.jsonl.")
     sub = ap.add_subparsers(dest="cmd", metavar="send|targets|log|channel")
     p = sub.add_parser("send", help="send one message (default target: a note under the next step)")
     p.add_argument("message", nargs="?")

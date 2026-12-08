@@ -1,15 +1,10 @@
 #!/usr/bin/env bash
-# Loopster command for bash (Linux, macOS). Installed by setup into <kit home>/bin/ and linked into LOOP_BIN_DIR
-# (default ~/.local/bin); works from the source tree (kit/bin/) too. Every subcommand is a thin wrapper over an
-# existing kit script; the table is in engine/loopkit.py. `loop-kit --help` lists them.
+# names: old-file — the old command name, an alias of `loopster` until Loopster 5.0 (RENAME.md § 5): runs the
+# `loopster` launcher beside it, which prints the rename notice once per day. 5.0 deletes this file.
 set -u
 src="${BASH_SOURCE[0]}"
 while [ -L "$src" ]; do                       # follow the PATH link back to <kit home>/bin/
   d="$(cd "$(dirname "$src")" && pwd -P)"; src="$(readlink "$src")"; case "$src" in /*) ;; *) src="$d/$src" ;; esac
 done
 here="$(cd "$(dirname "$src")" && pwd -P)"
-kit="$(dirname "$here")"
-py="${LOOP_PYTHON:-python3}"
-command -v "$py" >/dev/null 2>&1 || py=python
-command -v "$py" >/dev/null 2>&1 || { echo "loop-kit: Python 3 not found (install it, or set LOOP_PYTHON)" >&2; exit 1; }
-exec "$py" -B "$kit/engine/loopkit.py" --kit "$kit" --shell bash "$@"
+exec bash "$here/loopster" --alias loop-kit "$@"

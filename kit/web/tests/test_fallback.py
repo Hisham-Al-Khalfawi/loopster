@@ -1,5 +1,5 @@
 """Limit fallback guards kit/engine/fallback.py (FEATURES § 6.5, S011): the five guards, the CLI exit codes and
-LOOP_AGENT_PRICES pricing. Stub agents only (a custom agent in a temporary agents.conf); no real agent runs."""
+LOOPSTER_AGENT_PRICES pricing. Stub agents only (a custom agent in a temporary agents.conf); no real agent runs."""
 import io
 import json
 import os
@@ -34,7 +34,7 @@ OK_CHECK = lambda a: {"installed": True, "version": "1", "signed_in": None, "rea
 class Guards(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.loop = os.path.join(self.tmp.name, "loop")
+        self.loop = os.path.join(self.tmp.name, "loopster")
         os.makedirs(os.path.join(self.loop, ".state"))
         Path(self.loop, "TASKS.md").write_text(TASKS, encoding="utf-8")
 
@@ -85,8 +85,8 @@ class Guards(unittest.TestCase):
         conf = Path(self.tmp.name, "agents.conf")
         conf.write_text("[stub]\ntype = custom\ncommand = python3 -c pass {prompt_file}\nversion = python3 --version\n",
                         encoding="utf-8")
-        old = os.environ.get("LOOP_KIT_HOME")
-        os.environ["LOOP_KIT_HOME"] = self.tmp.name
+        old = os.environ.get("LOOPSTER_HOME")
+        os.environ["LOOPSTER_HOME"] = self.tmp.name
         try:
             for step, want in (("S001", 0), ("S005", 1)):
                 buf = io.StringIO()
@@ -99,16 +99,16 @@ class Guards(unittest.TestCase):
                 self.assertEqual(fallback.main(["eligible", "--loop-dir", self.loop]), 2)
         finally:
             if old is None:
-                os.environ.pop("LOOP_KIT_HOME", None)
+                os.environ.pop("LOOPSTER_HOME", None)
             else:
-                os.environ["LOOP_KIT_HOME"] = old
+                os.environ["LOOPSTER_HOME"] = old
 
 
 class Checkable(unittest.TestCase):
     """§ 21.4 (S016b): `checkable` = guard 3 alone, for the usage-limit chain of both runners."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.loop = os.path.join(self.tmp.name, "loop")
+        self.loop = os.path.join(self.tmp.name, "loopster")
         os.makedirs(os.path.join(self.loop, ".state"))
         Path(self.loop, "TASKS.md").write_text(TASKS, encoding="utf-8")
 
@@ -153,9 +153,9 @@ class Prices(unittest.TestCase):
             self.assertIsNone(fallback.price(str(info), "codex:gpt-6-high", "codex:gpt-6=1/10"))
 
     def test_price_from_builtin_table_with_date(self):
-        # FEATURES § 20.2: no LOOP_AGENT_PRICES, an agent that reports no cost, a model in the built-in table
+        # FEATURES § 20.2: no LOOPSTER_AGENT_PRICES, an agent that reports no cost, a model in the built-in table
         with tempfile.TemporaryDirectory() as d:
-            os.environ["LOOP_KIT_HOME"], old = d, os.environ.get("LOOP_KIT_HOME")
+            os.environ["LOOPSTER_HOME"], old = d, os.environ.get("LOOPSTER_HOME")
             try:
                 info = Path(d, "i")
                 usage = json.dumps({"totals": {"input": 1_000_000, "output": 1_000_000}})
@@ -169,9 +169,9 @@ class Prices(unittest.TestCase):
                 self.assertIsNone(fallback.price(str(info), "codex:gpt-unknown-9", ""))  # unknown model: n/a
             finally:
                 if old is None:
-                    os.environ.pop("LOOP_KIT_HOME", None)
+                    os.environ.pop("LOOPSTER_HOME", None)
                 else:
-                    os.environ["LOOP_KIT_HOME"] = old
+                    os.environ["LOOPSTER_HOME"] = old
 
 
 if __name__ == "__main__":

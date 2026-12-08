@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Learned pitfalls (FEATURES § 18.1): mine failed tool calls of the loop's attempts, pair each failure with the fix
 that later worked, confirm a pair after 3 attempts, drop it on a contradiction, and keep the confirmed ones in the
-`## Learned pitfalls {#k-pitfalls}` area of loop/knowledge/facts.md (through knowledge.learned_put/learned_remove).
+`## Learned pitfalls {#k-pitfalls}` area of loopster/knowledge/facts.md (through knowledge.learned_put/learned_remove).
 
-Rule-based: no model, no network, no project command. Reads loop/metrics.jsonl (and the archived programs'), the
+Rule-based: no model, no network, no project command. Reads loopster/metrics.jsonl (and the archived programs'), the
 PROGRESS files and the attempt transcripts; stores only counts, signatures and short normalized patterns in
-loop/.state/pitfalls.json (never transcript text).
+loopster/.state/pitfalls.json (never transcript text).
 
-    python3 -B loop/engine/pitfalls.py apply [--dry-run] [--json] [--repo <dir>]
-    python3 -B loop/engine/pitfalls.py apply --runner --program <slug> --step <id> --queue <file> [--repo <dir>]
-    python3 -B loop/engine/pitfalls.py list [--json] | candidates [--all] [--json]
-    python3 -B loop/engine/pitfalls.py prompt --tasks loop/TASKS.md --step <id>   (the proposer's review line)
-    python3 -B loop/engine/pitfalls.py drop <anchor|key> [--by owner|review] [--reason <text>]
-    python3 -B loop/engine/pitfalls.py propose --failure <text> --fix <text> --evidence <id>[,<id>…] [--json]
+    python3 -B loopster/engine/pitfalls.py apply [--dry-run] [--json] [--repo <dir>]
+    python3 -B loopster/engine/pitfalls.py apply --runner --program <slug> --step <id> --queue <file> [--repo <dir>]
+    python3 -B loopster/engine/pitfalls.py list [--json] | candidates [--all] [--json]
+    python3 -B loopster/engine/pitfalls.py prompt --tasks loopster/TASKS.md --step <id>   (the proposer's review line)
+    python3 -B loopster/engine/pitfalls.py drop <anchor|key> [--by owner|review] [--reason <text>]
+    python3 -B loopster/engine/pitfalls.py propose --failure <text> --fix <text> --evidence <id>[,<id>…] [--json]
 
 Exit codes (§ 0.2): 0 ok, 2 usage, 3 unknown anchor or key, 4 internal error.
 """
@@ -203,8 +203,8 @@ def _jsonl(path):
 
 def attempts(root):
     """The attempt lines of the active and archived programs' metrics, oldest first, each with its evidence id."""
-    files = [Path(root) / "loop" / "metrics.jsonl"] + sorted(Path(p) for p in glob.glob(
-        os.path.join(glob.escape(str(Path(root) / "loop" / "archive")), "*", "metrics.jsonl")))
+    files = [Path(root) / "loopster" / "metrics.jsonl"] + sorted(Path(p) for p in glob.glob(
+        os.path.join(glob.escape(str(Path(root) / "loopster" / "archive")), "*", "metrics.jsonl")))
     seen, rows = set(), []
     for f in files:
         for o in _jsonl(f):
@@ -227,8 +227,8 @@ def attempts(root):
 def progress_entries(root):
     """[{step, status, when, err}] of the PROGRESS files (active and archived): err = the normalized first
     Error/Fault/Why line."""
-    files = [Path(root) / "loop" / "PROGRESS.md"] + sorted(Path(p) for p in glob.glob(
-        os.path.join(glob.escape(str(Path(root) / "loop" / "archive")), "*", "PROGRESS.md")))
+    files = [Path(root) / "loopster" / "PROGRESS.md"] + sorted(Path(p) for p in glob.glob(
+        os.path.join(glob.escape(str(Path(root) / "loopster" / "archive")), "*", "PROGRESS.md")))
     out = []
     for f in files:
         try:
@@ -291,7 +291,7 @@ def calls_of(path, started, ended):
 # ---------------------------------------------------------------------------------------------- state
 
 def state_path(root):
-    return Path(root) / "loop" / ".state" / "pitfalls.json"
+    return Path(root) / "loopster" / ".state" / "pitfalls.json"
 
 
 def _empty_state():
@@ -446,7 +446,8 @@ class Miner:
         if eid in c["contradicted"]:
             return
         if c["state"] == "written":
-            if when < float(c.get("written_at") or 0):
+            # `when` is whole seconds; an attempt that started in the second of the write came after it
+            if when < int(float(c.get("written_at") or 0)):
                 return
             c["contradicted"].append(eid)
             self.drop(c, "loop", f"contradicted by {eid}", at=when)
@@ -585,7 +586,7 @@ def entry_lines(c, now):
 
 
 def _writable(root):
-    return os.environ.get("LOOP_KNOWLEDGE", "1") != "0" and (knowledge.knowledge_dir(root) / "facts.md").is_file()
+    return os.environ.get("LOOPSTER_KNOWLEDGE", "1") != "0" and (knowledge.knowledge_dir(root) / "facts.md").is_file()
 
 
 # ---------------------------------------------------------------------------------------------- commands
@@ -630,14 +631,14 @@ def apply(root, dry_run=False, now=None, cfg=None, budget=BUDGET_SECS, deadline=
             out["learned"].append({"anchor": c["anchor"], "title": title(c), "evidence": list(c["evidence"]),
                                    "kept": True})
     if wrote:
-        out["files"] = ["loop/knowledge/facts.md"]
+        out["files"] = ["loopster/knowledge/facts.md"]
     if not dry_run:
         save_state(root, st)
     return out
 
 
 RUNNER_SECS = 5.0
-FACTS = "loop/knowledge/facts.md"
+FACTS = "loopster/knowledge/facts.md"
 
 
 def facts_dirty(root):
@@ -651,8 +652,8 @@ def facts_dirty(root):
 
 
 def runner_lines(root, program, step, queue, now=None, cfg=None, deadline=None):
-    """The runner's call after every attempt that ends (§ 18.1 "The runner"), shared by run_loop.sh and
-    run_loop.ps1. Returns rows the runner relays: ("log", line), ("event", name, detail), ("file", path to
+    """The runner's call after every attempt that ends (§ 18.1 "The runner"), shared by runner.sh and
+    runner.ps1. Returns rows the runner relays: ("log", line), ("event", name, detail), ("file", path to
     commit), ("msg", commit message). Appends the owner-queue line of each learned pitfall itself."""
     root = Path(root)
     dirty = facts_dirty(root)
@@ -664,32 +665,32 @@ def runner_lines(root, program, step, queue, now=None, cfg=None, deadline=None):
     rows, files, msg = [], list(out["files"]), None
     day = gates._date(time.time() if now is None else now)
     for x in out["learned"]:
-        tail = " (kept in loop/.state: this project has no knowledge files)" if x.get("kept") else ""
+        tail = " (kept in loopster/.state: this project has no knowledge files)" if x.get("kept") else ""
         rows.append(("log", f"pitfall learned: {x['anchor']} — {x['title']} "
                             f"({len(x['evidence'])} confirmations: {', '.join(x['evidence'])}){tail}"))
         rows.append(("event", "pitfall_learned", x["title"]))
         line = (f"- {day} · pitfall learned: {x['title']} · {program} {step} · owner: keep it, or drop it with "
-                f"loop-kit pitfalls drop {x['anchor']} · meanwhile: workers follow it")
+                f"loopster pitfalls drop {x['anchor']} · meanwhile: workers follow it")
         if gates.append_queue(str(root / queue), line) and queue not in files:
             files.append(queue)
-        msg = msg or f"chore(loop): pitfall learned {x['anchor']} [{step}]"
+        msg = msg or f"chore(loopster): pitfall learned {x['anchor']} [{step}]"
     for x in out["dropped"]:
         why = x["reason"] if x.get("by") == "loop" else f"dropped by {x.get('by')}"
         rows.append(("log", f"pitfall dropped: {x['anchor']} — {x['title']} ({why})"))
         rows.append(("event", "pitfall_dropped", x["title"]))
-        msg = msg or f"chore(loop): pitfall dropped {x['anchor']} [{step}]"
+        msg = msg or f"chore(loopster): pitfall dropped {x['anchor']} [{step}]"
     if files:
         rows += [("file", f) for f in files] + [("msg", msg)]
     return rows
 
 
 PROPOSE_LINE = ("Learned pitfalls: if this program's failed attempts show a repeated mistake that "
-                "`loop-kit pitfalls candidates --all` does not pair with a fix, propose it with "
-                "`loop-kit pitfalls propose --failure … --fix … --evidence …` (at most 3).")
+                "`loopster pitfalls candidates --all` does not pair with a fix, propose it with "
+                "`loopster pitfalls propose --failure … --fix … --evidence …` (at most 3).")
 
 
 def prompt_line(tasks_text, step_id):
-    """The proposer's prompt line (LOOP_PITFALLS_PROPOSE=1, § 18.1) for a review step, else ''. A review step is
+    """The proposer's prompt line (LOOPSTER_PITFALLS_PROPOSE=1, § 18.1) for a review step, else ''. A review step is
     what testlevel.kind calls one (the same rule kit/PROMPT.md uses: "may insert follow-up steps" or "review")."""
     import testlevel
     for st in common.parse_tasks(tasks_text or ""):
@@ -747,7 +748,7 @@ def drop(root, ref, by="owner", reason=None, now=None):
         knowledge.learned_remove(root, anchor)
     save_state(root, st)
     return {"anchor": anchor or anchor_of(key), "title": title(c) if c.get("fix") else c["shape"], "by": by,
-            "reason": c["dropped_reason"], "files": ["loop/knowledge/facts.md"] if was_written and _writable(root) else []}
+            "reason": c["dropped_reason"], "files": ["loopster/knowledge/facts.md"] if was_written and _writable(root) else []}
 
 
 def propose(root, failure, fix, evidence, now=None):

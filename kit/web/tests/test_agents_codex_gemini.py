@@ -68,7 +68,7 @@ GEMINI_QUOTA = "\n".join([
 
 
 def req(**kw):
-    d = dict(prompt_file="/w/loop/.state/prompt.md", model="gpt-6.2-sol", effort="high", workdir="/w", out="/w/o")
+    d = dict(prompt_file="/w/loopster/.state/prompt.md", model="gpt-6.2-sol", effort="high", workdir="/w", out="/w/o")
     d.update(kw)
     return base.LaunchRequest(**d)
 
@@ -80,7 +80,7 @@ class CodexLaunch(unittest.TestCase):
             self.assertEqual(ln.argv, ["codex", "exec", "--json", "--cd", "/w", "-m", "gpt-6.2-sol", "-c",
                                        'model_reasoning_effort="high"',
                                        "--dangerously-bypass-approvals-and-sandbox", "-"], mode)
-            self.assertEqual((ln.stdin, ln.cwd), ("/w/loop/.state/prompt.md", "/w"))
+            self.assertEqual((ln.stdin, ln.cwd), ("/w/loopster/.state/prompt.md", "/w"))
 
     def test_no_effort_wrap_extras_env_oss(self):
         ln = codex.Codex(oss="ollama").launch(req(model="gpt-oss:20b", effort="", wrap=["srt", "--settings", "s"],
@@ -178,7 +178,7 @@ class GeminiLaunch(unittest.TestCase):
             ln = gemini.Gemini().launch(req(model="flash-lite", effort="", sandbox=mode))
             self.assertEqual(ln.argv, ["gemini", "-o", "stream-json", "--approval-mode", "yolo", "--skip-trust",
                                        "-m", "flash-lite", "-p", gemini.PROMPT_ARG], mode)
-            self.assertEqual((ln.stdin, ln.cwd), ("/w/loop/.state/prompt.md", "/w"))
+            self.assertEqual((ln.stdin, ln.cwd), ("/w/loopster/.state/prompt.md", "/w"))
             self.assertNotIn("--yolo", ln.argv)
 
     def test_wrap_bin_extras(self):
@@ -267,7 +267,7 @@ class Cli(unittest.TestCase):
     def run_cli(self, *args):
         with tempfile.TemporaryDirectory() as home:
             p = subprocess.run([sys.executable, "-B", str(CLI), *args], capture_output=True, text=True,
-                               env={**os.environ, "LOOP_KIT_HOME": home})
+                               env={**os.environ, "LOOPSTER_HOME": home})
         return p.returncode, (json.loads(p.stdout) if p.stdout.strip().startswith("{") else p.stdout)
 
     def test_launch_parse_limit(self):

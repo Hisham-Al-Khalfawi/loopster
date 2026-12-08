@@ -6,7 +6,7 @@ One entry per permission: id, group, label, allows (one plain sentence), risk (`
 `host`), admin_only, implies. The `settings.<group>` entries come from the groups of `controls.CATALOGUE`; the
 tables below map every /api/action action, request action, controls op, policy key, chat target kind, cloud
 action and hub verb to its permission. `test_permissions.py` checks them against the tables of `controls.py`,
-`loop_web.py`, `hub.py` and `chat.py`, so a new key, action or verb without a permission fails a test.
+`server.py`, `hub.py` and `chat.py`, so a new key, action or verb without a permission fails a test.
 
 API: catalogue(); by_id(); settings_perm(key); for_action(a); for_control(op, key); for_draft_submit(target,
 request); hub_own_perm(verb, key, target, request, op); normalize(perms, platforms) -> sorted ids with implied
@@ -51,7 +51,7 @@ _TABLE = (
     ("runner.stop-after-program", "Runner", "stop after the current program, and cancel that", CHANGE, PLATFORM),
     ("runner.kill", "Runner", "kill the running step (confirm = its id)", CHANGE, PLATFORM),
     ("runner.autostart", "Runner", "turn start at boot on or off", CHANGE, PLATFORM),
-    ("runner.upgrade", "Runner", "schedule a kit upgrade of the project's loop", CHANGE, PLATFORM),
+    ("runner.upgrade", "Runner", "schedule a kit upgrade of the project's Loopster", CHANGE, PLATFORM),
     ("schedule.add", "Schedule", "add a scheduled control (every kind)", CHANGE, PLATFORM),
     ("schedule.cancel", "Schedule", "cancel a scheduled control", CHANGE, PLATFORM),
     ("scheduler.start", "Schedule", "start the machine scheduler", CHANGE, MACHINE),
@@ -91,7 +91,7 @@ _TABLE = (
     ("notify.test", "Notifications", "send a test notification", CHANGE, PLATFORM),
     ("editor.drafts", "Program editor", "save and delete drafts", CHANGE, PLATFORM),
     ("chat.view", "Chat", "read a project's chat targets and log", VIEW, PLATFORM),
-    ("chat.note", "Chat", "send a chat note to a loop step", RUNS, PLATFORM),
+    ("chat.note", "Chat", "send a chat note to a Loopster step", RUNS, PLATFORM),
     ("chat.background", "Chat", "send a message to a background session", RUNS, PLATFORM),
     ("chat.cloud", "Chat", "send a chat message to a cloud session of the project", RUNS, PLATFORM),
     ("chat.channel", "Chat", "list terminal sessions on the preview channel and send to them", RUNS, PLATFORM),
@@ -107,7 +107,7 @@ _TABLE = (
     ("hub.full", "Hub", "through the hub: every verb of level full", RUNS, HOST),
     ("view.work", "Views", "the Work view: live feed, attempt replays and diffs", VIEW, PLATFORM),
     ("view.live", "Views", "the Live screen stream", VIEW, PLATFORM),
-    ("view.monitor", "Views", "turn the dashboard's monitoring of a project on or off; its loop keeps running",
+    ("view.monitor", "Views", "turn the dashboard's monitoring of a project on or off; its Loopster keeps running",
      CHANGE, PLATFORM),
     ("queue.seen", "Views", "mark the owner queue as read (the Warnings list)", CHANGE, PLATFORM),
     ("admin.tokens", "Admin only", "create, list, show and revoke tokens", ADMIN, MACHINE),
@@ -115,7 +115,7 @@ _TABLE = (
 )
 IMPLIES = {"hub.full": ["hub.actions"], "hub.actions": ["hub.view"]}
 
-# POST /api/action {action} (loop_web.FULL_ACTIONS)
+# POST /api/action {action} (web_server.FULL_ACTIONS)
 ACTION_PERM = {
     "pause": "runner.pause", "release": "runner.release", "resume": "runner.resume", "stop": "runner.stop",
     "stop-after-program": "runner.stop-after-program", "kill": "runner.kill", "autostart": "runner.autostart",
@@ -137,7 +137,7 @@ REQUEST_PERM.update({a: ACTION_PERM[a] for a in ("retry-now", "resolve", "skip",
 # POST /api/control {op}: set and unset go by the key's controls group (settings_perm)
 CONTROL_OP_PERM = {"reset": "settings.reset", "undo": "settings.reset", "preset": "settings.presets",
                    "override": "settings.overrides",
-                   # FEATURES § 21.3 (S024): the tier map goes with LOOP_VENDOR_POLICY (group Throughput)
+                   # FEATURES § 21.3 (S024): the tier map goes with LOOPSTER_VENDOR_POLICY (group Throughput)
                    "tiers": "settings.throughput"}
 # POST /api/policy {set: {key: …}}: each key needs its own permission
 POLICY_PERM = {"max_active_workers": "policy.max-active-workers", "priority": "policy.priority",

@@ -56,7 +56,7 @@
     if (items.length > 3) out.push("and " + (items.length - 3) + " more");
     return out.join("; ");
   }
-  function nameOf(p) { return String(p.name || p.id || "a loop"); }
+  function nameOf(p) { return String(p.name || p.id || "a project"); }
   // One project's state (§ 6c.2 B table, first match wins) → {state, why} (why names the project) or null (none).
   function projectState(p) {
     var name = nameOf(p), pend = pendingOf(p), alive = !!p.runner_active;
@@ -131,7 +131,7 @@
     };
     var upper, lower;
     if (!hasSel) { // hub and sessions pages: every monitored project of this machine on both claws
-      var all = acct.concat(states(mon)), idle = "no loop running and no steps pending";
+      var all = acct.concat(states(mon)), idle = "Loopster is not running and no steps are pending";
       upper = pickPart(all, tg.upper, "upper claw", idle);
       lower = pickPart(all, tg.lower, "lower claw", idle);
     } else {
@@ -244,7 +244,7 @@
       pop.id = "about-pop"; pop.hidden = true; pop.tabIndex = -1;
       pop.setAttribute("role", "dialog"); pop.setAttribute("aria-label", "About " + NAME);
       pop.appendChild(el("h2", "about-h", NAME));
-      pop.appendChild(el("p", "about-sub muted", "The autonomous loop for Claude Code, by " + AUTHOR + "."));
+      pop.appendChild(el("p", "about-sub muted", "Runs long work for Claude Code in small steps, by " + AUTHOR + "."));
       list = el("dl", "about-list");
       pop.appendChild(list);
       btn.parentNode.appendChild(pop);
@@ -350,7 +350,7 @@
       }
       load();
       win.setInterval(load, every || 20000);
-      win.addEventListener("loopweb:view", paint); // the View menu's switches and colours
+      win.addEventListener("loopster:view", paint); // the View menu's switches and colours
       doc.addEventListener("visibilitychange", function () { if (doc.visibilityState === "visible") load(); });
     };
   };
@@ -371,9 +371,9 @@
   }
   // The ⓘ tip's colour key; lvl = the machine's plan-usage warning level (warnPct).
   function tipLines(lvl) {
-    return ["Red (stopped): a loop stopped with steps left (crash, a fault, a limit, a gate), a usage limit reached or the connection lost.",
-      "Amber: plan usage at " + warnPct(lvl) + "% or more.", "Grey (paused): you stopped or paused a loop that still has steps left.",
-      "Pink (stopping): a loop is running but set to stop (stop flag, stop after its program, or a pending kit upgrade).", "Purple glow: a loop is running.", "No glow: nothing running and nothing pending."];
+    return ["Red (stopped): Loopster stopped with steps left (crash, a fault, a limit, a gate), a usage limit reached or the connection lost.",
+      "Amber: plan usage at " + warnPct(lvl) + "% or more.", "Grey (paused): you stopped or paused Loopster in a project that still has steps left.",
+      "Pink (stopping): Loopster is running but set to stop (stop flag, stop after its program, or a pending kit upgrade).", "Purple glow: Loopster is running.", "No glow: nothing running and nothing pending."];
   }
   var TIP_LINES = tipLines(WARN_PCT_DEFAULT);
   var OVERVIEW_LOGO_TIP = "On the Overview the logo shows no state; each project's card shows its own.";

@@ -1,6 +1,6 @@
 """Decimation and time line tests (S004, CHARTS § 4.8, § 5.3, § 5.5): LTTB that only selects raw points and
 keeps first, last, min and max; the exact window; step-attempt intervals for the Gantt; wait intervals from
-the typed loop.log events (3.6 and the 3.7 gate lines)."""
+the typed loopster.log events (3.6 and the 3.7 gate lines)."""
 import json
 import math
 import os
@@ -102,8 +102,8 @@ class WaitsTest(unittest.TestCase):
             line(T0 + 3700, "waiting for a machine slot (2 of 2 busy); rank 3 in the machine policy"),
             line(T0 + 3720, "machine slot 1 of 2 taken after waiting 20s"),
             line(T0 + 3730, "--- iteration 5 [x-beta]: step S002 on opus-high"),
-            line(T0 + 3800, "guard: weekly plan usage 91% ≥ 90% (LOOP_GUARD_WEEKLY); waiting until 2027-01-02 00:00 UTC"),
-            line(T0 + 4000, "guard: LOOP_GUARD_WEEKLY cleared; resuming"),
+            line(T0 + 3800, "guard: weekly plan usage 91% ≥ 90% (LOOPSTER_GUARD_WEEKLY); waiting until 2027-01-02 00:00 UTC"),
+            line(T0 + 4000, "guard: LOOPSTER_GUARD_WEEKLY cleared; resuming"),
             line(T0 + 4100, "stop requested by stop flag"),
             line(T0 + 4101, "=== loop end"),
             line(T0 + 5000, "=== loop start (pid 2)"),
@@ -141,7 +141,7 @@ class WaitsTest(unittest.TestCase):
 class TimelineTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="loop-web-timeline-")
-        lp = self.loop = os.path.join(self.tmp, "loop")
+        lp = self.loop = os.path.join(self.tmp, "loopster")
         a = os.path.join(lp, "archive", "20261101-1000-x-alpha")
         write(os.path.join(a, "TASKS.md"), ALPHA)
         write(os.path.join(a, "metrics.jsonl"), "\n".join(json.dumps(x) for x in [
@@ -156,7 +156,7 @@ class TimelineTest(unittest.TestCase):
         ]) + "\n")
         write(os.path.join(lp, ".state", "current"),
               "program=x-beta\nstep=S005\nrung=opus-high\nattempt=1\nstarted=4200\n")
-        write(os.path.join(lp, "loop.log"), "\n".join([
+        write(os.path.join(lp, "loopster.log"), "\n".join([
             line(2600, "=== loop start (pid 1)"),
             line(3300, "account usage limit reached; waiting 2 min (until 00:57 UTC), then retrying step S004 (wait 1)."),
             line(3450, "--- iteration 3 [x-beta]: step S004 on opus-high"),

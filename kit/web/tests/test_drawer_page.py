@@ -1,6 +1,6 @@
 """Controls drawer page skeleton (DRAWER §§ 2.7, 3.1, 3.5; S002).
 
-The page served at "/" (loop_web.STATIC) holds the drawer, its top-bar button and the drawer.js route, and still
+The page served at "/" (web_server.STATIC) holds the drawer, its top-bar button and the drawer.js route, and still
 has no inline script or style (CSP: default-src 'self'; style-src 'self')."""
 import os
 import re
@@ -11,7 +11,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, "..")
 sys.path.insert(0, WEB)
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 
 
 def read(name):
@@ -22,7 +22,7 @@ def read(name):
 class DrawerPageTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.html = read(loop_web.STATIC["/"][0])
+        cls.html = read(web_server.STATIC["/"][0])
 
     def test_drawer_and_parts(self):
         for part in ('id="ctl-drawer"', 'id="ctl-drawer-body"', 'id="ctl-backdrop"', 'id="ctl-close"',
@@ -46,21 +46,21 @@ class DrawerPageTest(unittest.TestCase):
         self.assertGreater(self.html.index('id="ctl-drawer"'), self.html.index("</main>"))
 
     def test_drawer_js_route_and_order(self):
-        self.assertEqual(loop_web.STATIC["/drawer.js"][0], "drawer.js")
+        self.assertEqual(web_server.STATIC["/drawer.js"][0], "drawer.js")
         self.assertTrue(os.path.isfile(os.path.join(WEB, "drawer.js")))
         self.assertLess(self.html.index('src="/drawer.js"'), self.html.index('src="/app.js"'))
 
     def test_alerts_js_route_and_top_bar(self):  # 4.1 S057: alert helpers before app.js; mute and sound chips
-        self.assertEqual(loop_web.STATIC["/alerts.js"][0], "alerts.js")
+        self.assertEqual(web_server.STATIC["/alerts.js"][0], "alerts.js")
         self.assertTrue(os.path.isfile(os.path.join(WEB, "alerts.js")))
         self.assertLess(self.html.index('src="/alerts.js"'), self.html.index('src="/app.js"'))
         page = self.html[self.html.index('<div id="lp-page"'):self.html.index("</nav>")]  # 4.5 S009q: Page group
         self.assertRegex(page, r'<button id="alert-mute"[^>]*aria-pressed="false"')
         self.assertRegex(page, r'<button id="alert-sound"[^>]*hidden')
-        self.assertNotIn("https:", loop_web.CSP)  # tones are made in the page; nothing loaded from outside
+        self.assertNotIn("https:", web_server.CSP)  # tones are made in the page; nothing loaded from outside
 
     def test_editor_js_route_and_safe_dom(self):  # 4.1 S021: program editor script before app.js; textContent only
-        self.assertEqual(loop_web.STATIC["/editor.js"][0], "editor.js")
+        self.assertEqual(web_server.STATIC["/editor.js"][0], "editor.js")
         self.assertLess(self.html.index('src="/editor.js"'), self.html.index('src="/app.js"'))
         js = read("editor.js")
         for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", ".style."):

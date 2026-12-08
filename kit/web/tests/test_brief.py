@@ -44,7 +44,7 @@ Owner decisions: keep it small.
 
 ## Context loading
 
-- `cat loop/RULES.md`.
+- `cat loopster/RULES.md`.
 
 ## T1 — First topic
 
@@ -67,7 +67,7 @@ USER_CLAUDE = """# Owner standing instructions
 <!-- loop-kit:begin -->
 ## Loop
 
-- Workers follow loop/PROMPT.md and never ask questions.
+- Workers follow loopster/PROMPT.md and never ask questions.
 <!-- loop-kit:end -->
 
 - Another PRIVATE line outside the block, never read.
@@ -90,14 +90,14 @@ class Fixture(unittest.TestCase):
         root = Path(self.tmp.name)
         self.repo = root / "repo"
         self.user = root / "home" / ".claude"
-        (self.repo / "loop").mkdir(parents=True)
+        (self.repo / "loopster").mkdir(parents=True)
         (self.repo / "docs").mkdir()
         (self.repo / "kit").mkdir()
         (self.repo / "skills" / "demo").mkdir(parents=True)
         self.user.mkdir(parents=True)
-        self.w("loop/RULES.md", RULES)
-        self.w("loop/PROMPT.md", PROMPT)
-        self.w("loop/TASKS.md", STEPS)
+        self.w("loopster/RULES.md", RULES)
+        self.w("loopster/PROMPT.md", PROMPT)
+        self.w("loopster/TASKS.md", STEPS)
         self.w("CLAUDE.md", REPO_CLAUDE)
         self.w("docs/SPEC.md", "# Spec\n\n## 2. Things\n\nThe thing does X.\n")
         self.w("kit/a.py", "def a():\n    pass\n")
@@ -171,9 +171,18 @@ class Parts(unittest.TestCase):
         self.assertNotIn("<!-- program:", h)
         self.assertIn("## Context loading", h)
         self.assertNotIn("## T1", h)
-        with_brief = STEPS.replace("Spec / plan:", "Brief: `loop/briefs/demo-prog.md` (compiled view)\nSpec / plan:")
+        with_brief = STEPS.replace("Spec / plan:", "Brief: `loopster/briefs/demo-prog.md` (compiled view)\nSpec / plan:")
         with_brief = with_brief.replace("demo-prog -->", "other-slug -->")
         self.assertEqual(brief.fingerprint(brief.part_text(with_brief, "header")), brief.fingerprint(h))
+
+    def test_header_drops_queued_by_line(self):
+        # new_program stamps `Queued-by:` on line 2 after the brief was built from the steps file (FEATURES § 20.4):
+        # the installed header must keep the brief's fingerprint, else every brief program is stale from S001.
+        h = brief.part_text(STEPS, "header")
+        first, rest = STEPS.split("\n", 1)
+        installed = first + "\nQueued-by: someone\n" + rest
+        self.assertEqual(brief.fingerprint(brief.part_text(installed, "header")), brief.fingerprint(h))
+        self.assertNotIn("Queued-by:", brief.part_text(installed, "header"))
 
     def test_bad_part_is_an_error(self):
         with self.assertRaises(ValueError):
@@ -192,7 +201,7 @@ class RuleItems(unittest.TestCase):
     def test_block_markers_are_not_items(self):
         block = brief.part_text(USER_CLAUDE, "block loop-kit")
         self.assertEqual([i.text for i in brief.rule_items(block)],
-                         ["Workers follow loop/PROMPT.md and never ask questions."])
+                         ["Workers follow loopster/PROMPT.md and never ask questions."])
 
 
 class SkeletonAndCheck(Fixture):
@@ -241,7 +250,7 @@ class SkeletonAndCheck(Fixture):
         self.assertTrue(any("at least 5 words" in e for e in errs), errs)
         self.assertTrue(any("matches no item" in e for e in errs), errs)
         dup = RULES + "\n## Again\n\n- Same words in a row here.\n- Same words in a row there.\n"
-        self.w("loop/RULES.md", dup)
+        self.w("loopster/RULES.md", dup)
         ctx = brief.Ctx(self.repo, self.user)
         text = brief.skeleton(ctx, STEPS).replace(": TODO", ": not needed by the demo")
         text = text.replace("— TODO", "— x")
@@ -251,7 +260,7 @@ class SkeletonAndCheck(Fixture):
 
     def test_user_claude_outside_block_never_read(self):
         self.assertEqual(brief.read_part(self.ctx, "~/.claude/CLAUDE.md", "block loop-kit"),
-                         "## Loop\n\n- Workers follow loop/PROMPT.md and never ask questions.")
+                         "## Loop\n\n- Workers follow loopster/PROMPT.md and never ask questions.")
         with self.assertRaises(ValueError):
             brief.read_part(self.ctx, "~/.claude/CLAUDE.md", "whole")
         for alias in ("~/.claude/./CLAUDE.md", "~/.claude//CLAUDE.md", "~/.claude/claude.md"):   # S039
@@ -273,7 +282,7 @@ class SkeletonAndCheck(Fixture):
 
     def test_stale_fingerprint_is_an_error(self):
         text = self.filled()
-        self.w("loop/RULES.md", RULES + "\n- Stack note: one more rule item that is new here.\n")
+        self.w("loopster/RULES.md", RULES + "\n- Stack note: one more rule item that is new here.\n")
         errs = brief.check(brief.Ctx(self.repo, self.user), text, steps_text=STEPS).errors
         self.assertIn("stale: rules; reconcile the brief, then run brief stamp", errs)
 
@@ -308,7 +317,7 @@ class SkeletonAndCheck(Fixture):
                                steps_text=STEPS).errors
             self.assertTrue(any("secret-looking value" in e for e in errs), (bad, errs))
             self.assertFalse(any(fake in e or "Hunter2" in e or "pa55word" in e for e in errs), errs)
-        for fine in ("token: `LOOP_WEB_TOKEN_FILE_PATH`", "key: LOOP_WORKER_LEAN_SETTING", "the token is read at run time"):
+        for fine in ("token: `LOOPSTER_WEB_TOKEN_FILE_PATH`", "key: LOOPSTER_WORKER_LEAN_SETTING", "the token is read at run time"):
             self.assertEqual(brief.secret_findings(fine), [], fine)
 
     def test_warnings(self):
@@ -333,39 +342,39 @@ class Stale(Fixture):
         self.assertEqual(r["stale"], [])
 
     def test_changed_with_snapshot_shows_lines(self):
-        self.w("loop/RULES.md", RULES.replace("- Stack: bash", "- Stack: zsh"))
+        self.w("loopster/RULES.md", RULES.replace("- Stack: bash", "- Stack: zsh"))
         r = brief.stale(self.ctx, self.b, step="S002")
         self.assertEqual(r["state"], "stale")
         self.assertEqual(r["topic"], "T1")
-        self.assertEqual(r["stale"], [{"key": "rules", "path": "loop/RULES.md", "part": "whole", "change": "changed",
+        self.assertEqual(r["stale"], [{"key": "rules", "path": "loopster/RULES.md", "part": "whole", "change": "changed",
                                        "old": "snapshot", "lines": 2}])
         rep = r["report"]
         self.assertTrue(rep.startswith("Brief stale: 1 of 6 sources changed since the brief was built ("), rep)
-        self.assertIn("- rules (loop/RULES.md, whole): changed\n", rep)
+        self.assertIn("- rules (loopster/RULES.md, whole): changed\n", rep)
         self.assertIn("  + - Stack: zsh and Python 3 standard library only.\n", rep)
         self.assertIn("  - - Stack: bash and Python 3 standard library only.\n", rep)
         self.assertTrue(rep.endswith("The changed lines above win over the brief.\n"))
 
     def test_no_snapshot_missing_source_and_prompt(self):
         import shutil
-        shutil.rmtree(self.repo / "loop" / ".state" / "brief-snap")
-        self.w("loop/RULES.md", RULES + "\n- New rule.\n")
-        self.w("loop/PROMPT.md", PROMPT + "More.\n")
+        shutil.rmtree(self.repo / "loopster" / ".state" / "brief-snap")
+        self.w("loopster/RULES.md", RULES + "\n- New rule.\n")
+        self.w("loopster/PROMPT.md", PROMPT + "More.\n")
         (self.repo / "docs" / "SPEC.md").unlink()
         rep = brief.stale(self.ctx, self.b)["report"]
-        self.assertIn("- rules (loop/RULES.md, whole): changed; old text not available: read this part\n", rep)
-        self.assertIn("- prompt (loop/PROMPT.md, whole): changed; it is your prompt already, nothing to read\n", rep)
+        self.assertIn("- rules (loopster/RULES.md, whole): changed; old text not available: read this part\n", rep)
+        self.assertIn("- prompt (loopster/PROMPT.md, whole): changed; it is your prompt already, nothing to read\n", rep)
         self.assertIn("- spec-spec (docs/SPEC.md, whole): missing on this machine; the brief's copy stands\n", rep)
         self.assertIn("3 of 6 sources changed", rep)
 
     def test_limits(self):
-        self.w("loop/RULES.md", RULES + "".join(f"- extra rule line number {i}\n" for i in range(150)))
+        self.w("loopster/RULES.md", RULES + "".join(f"- extra rule line number {i}\n" for i in range(150)))
         self.w("CLAUDE.md", REPO_CLAUDE + "".join(f"- repo line {i}\n" for i in range(70)))
         (self.user / "CLAUDE.md").write_text(USER_CLAUDE.replace("<!-- loop-kit:end -->", "".join(
             f"- user line {i}\n" for i in range(70)) + "<!-- loop-kit:end -->"), encoding="utf-8")
         self.w("docs/SPEC.md", self.repo.joinpath("docs/SPEC.md").read_text() + "".join(f"spec {i}\n" for i in range(70)))
         rep = brief.stale(self.ctx, self.b)["report"]
-        self.assertIn("  … 90 more changed lines: read loop/RULES.md, whole\n", rep)
+        self.assertIn("  … 90 more changed lines: read loopster/RULES.md, whole\n", rep)
         self.assertIn("  … 10 more changed lines: read CLAUDE.md, whole\n", rep)
         self.assertIn("  … 50 more changed lines: read docs/SPEC.md, whole\n", rep)
         changed = [ln for ln in rep.split("\n") if ln.startswith("  + ") or ln.startswith("  - ")]
@@ -373,25 +382,25 @@ class Stale(Fixture):
 
     def test_cli_write_and_exit_codes(self):
         p = self.save(self.text)
-        out = self.repo / "loop" / ".state" / "brief-stale"
+        out = self.repo / "loopster" / ".state" / "brief-stale"
         args = ["stale", "--repo", str(self.repo), "--brief", str(p), "--step", "S001", "--write", str(out), "--json"]
         rc, so = run_main(args, self.user)
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(so)["state"], "fresh")
         self.assertFalse(out.exists())
-        self.w("loop/RULES.md", RULES + "\n- New.\n")
+        self.w("loopster/RULES.md", RULES + "\n- New.\n")
         rc, so = run_main(args, self.user)
         self.assertEqual(rc, 1)
         self.assertEqual(json.loads(so)["topic"], "T1")
-        self.assertIn("rules (loop/RULES.md, whole): changed", out.read_text(encoding="utf-8"))
+        self.assertIn("rules (loopster/RULES.md, whole): changed", out.read_text(encoding="utf-8"))
         rc, _ = run_main(["stale", "--repo", str(self.repo), "--brief", str(p) + ".none", "--json"], self.user)
         self.assertEqual(rc, 3)
 
     def test_brief_line_default(self):
-        (self.repo / "loop" / "briefs").mkdir()
-        (self.repo / "loop" / "briefs" / "demo-prog.md").write_text(self.text, encoding="utf-8")
-        tasks = STEPS.replace("Spec / plan:", "Brief: `loop/briefs/demo-prog.md` (compiled view)\nSpec / plan:")
-        self.w("loop/TASKS.md", tasks)
+        (self.repo / "loopster" / "briefs").mkdir()
+        (self.repo / "loopster" / "briefs" / "demo-prog.md").write_text(self.text, encoding="utf-8")
+        tasks = STEPS.replace("Spec / plan:", "Brief: `loopster/briefs/demo-prog.md` (compiled view)\nSpec / plan:")
+        self.w("loopster/TASKS.md", tasks)
         rc, so = run_main(["stale", "--repo", str(self.repo), "--json"], self.user)
         self.assertEqual((rc, json.loads(so)["state"]), (0, "fresh"))
 
@@ -407,7 +416,7 @@ class TopicAndStamp(Fixture):
         self.assertNotIn("## Topic X2", out)
         self.assertNotIn("## Not applicable", out)
         self.assertNotIn("Brief stale", out)
-        state = self.repo / "loop" / ".state"
+        state = self.repo / "loopster" / ".state"
         state.mkdir(parents=True, exist_ok=True)
         (state / "brief-stale").write_text("Brief stale: 1 of 6 sources changed.\n", encoding="utf-8")
         self.assertTrue(brief.topic_text(self.ctx, b, "S002").rstrip().endswith("Brief stale: 1 of 6 sources changed."))
@@ -416,16 +425,16 @@ class TopicAndStamp(Fixture):
         text = self.filled()
         text = text[:text.index("## Topic X2")] + text[text.index("## Not applicable"):]
         out = brief.topic_text(self.ctx, brief.parse(text), "S003")
-        self.assertIn("No topic section for X2: do the Context loading reads of loop/TASKS.md.", out)
+        self.assertIn("No topic section for X2: do the Context loading reads of loopster/TASKS.md.", out)
 
     def test_stamp_refreshes_and_refuses_on_errors(self):
         p = self.save(self.filled())
-        self.w("loop/RULES.md", RULES.replace("## General\n", "## General\n\n\n"))   # changes no rule item
+        self.w("loopster/RULES.md", RULES.replace("## General\n", "## General\n\n\n"))   # changes no rule item
         self.assertIn("stale: rules; reconcile the brief, then run brief stamp", brief.check(self.ctx, p.read_text()).errors)
         rc, _ = run_main(["stamp", str(p), "--repo", str(self.repo)], self.user)
         self.assertEqual(rc, 0)
         self.assertEqual(brief.check(self.ctx, p.read_text()).errors, [])
-        snap = self.repo / "loop" / ".state" / "brief-snap" / "demo-prog" / "rules.txt"
+        snap = self.repo / "loopster" / ".state" / "brief-snap" / "demo-prog" / "rules.txt"
         self.assertIn("## General\n\n\n", snap.read_text(encoding="utf-8"))
         p.write_text(p.read_text().replace("## Shared\n", "## Shard\n"), encoding="utf-8")
         before = p.read_text()
@@ -452,21 +461,21 @@ class Cli(Fixture):
         self.assertEqual(rc, 2)
 
     def test_queued_brief_checks_against_its_queued_program(self):
-        # S039: a brief in loop/queue/briefs/<slug>.md is checked, stamped and stale-checked against the queued
-        # program file of that slug (loop/queue/*.md) when --steps is not given, not against the active TASKS.
+        # S039: a brief in loopster/queue/briefs/<slug>.md is checked, stamped and stale-checked against the queued
+        # program file of that slug (loopster/queue/*.md) when --steps is not given, not against the active TASKS.
         queued = STEPS.replace("demo-prog", "next-prog")
-        self.w("loop/queue/20260101000000-next-prog.md", queued)
-        self.w("loop/TASKS.md", STEPS.replace("Program: ", "Program: (another program) ", 1))
+        self.w("loopster/queue/20260101000000-next-prog.md", queued)
+        self.w("loopster/TASKS.md", STEPS.replace("Program: ", "Program: (another program) ", 1))
         text = brief.skeleton(self.ctx, queued)
         filled = "\n".join(ln[: -len("TODO")] + "not needed by this demo program"
                            if ln.startswith("- `") and ln.endswith(": TODO")
                            else ln.replace("— TODO", "— `a`: what the topic does there") for ln in text.split("\n"))
-        p = self.w("loop/queue/briefs/next-prog.md", filled)
+        p = self.w("loopster/queue/briefs/next-prog.md", filled)
         rc, so = run_main(["check", str(p), "--repo", str(self.repo)], self.user)
         self.assertEqual(rc, 0, so)
         rc, so = run_main(["stale", "--brief", str(p), "--repo", str(self.repo)], self.user)
         self.assertEqual((rc, so.strip()), (0, "brief: fresh"))
-        self.w("loop/queue/20260101000000-next-prog.md", queued.replace("Program: ", "Program: changed ", 1))
+        self.w("loopster/queue/20260101000000-next-prog.md", queued.replace("Program: ", "Program: changed ", 1))
         rc, so = run_main(["check", str(p), "--repo", str(self.repo)], self.user)
         self.assertEqual(rc, 1)
         self.assertIn("stale: tasks-header", so)
@@ -481,8 +490,8 @@ class Cli(Fixture):
         r = subprocess.run([sys.executable, "-B", str(KIT / "engine" / "brief.py"), "check", str(p), "--repo",
                             str(self.repo)], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        # loop-kit brief: no loop/engine/brief.py in this repository, so the kit's runs; relative paths from cwd
-        lk = [sys.executable, "-B", str(KIT / "engine" / "loopkit.py"), "--kit", str(KIT), "brief"]
+        # loop-kit brief: no loopster/engine/brief.py in this repository, so the kit's runs; relative paths from cwd
+        lk = [sys.executable, "-B", str(KIT / "engine" / "cli.py"), "--kit", str(KIT), "brief"]
         r = subprocess.run(lk + ["check", p.name, "--repo", str(self.repo)], capture_output=True, text=True,
                            env=env, cwd=str(p.parent))
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)

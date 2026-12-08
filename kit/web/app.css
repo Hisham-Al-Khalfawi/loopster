@@ -178,9 +178,10 @@ main { padding: var(--gap); max-width: 1400px; margin: 0 auto; }
 :root[data-motion="reduced"]:not([data-logo-glow-warn="off"]) .logo-glow[data-state="warn"],
 :root[data-motion="reduced"]:not([data-logo-glow-stopped="off"]) .logo-glow[data-state="stopped"] { animation: none !important;
   filter: drop-shadow(0 0 calc(3px * var(--glow-width, 1)) color-mix(in srgb, var(--glow) min(100%, calc(80% * var(--glow-intensity, 1))), transparent)) drop-shadow(0 0 calc(5px * var(--glow-width, 1)) color-mix(in srgb, var(--glow) min(100%, calc(70% * var(--glow-intensity, 1))), transparent)) drop-shadow(0 0 calc(12px * var(--glow-width, 1)) color-mix(in srgb, var(--glow) min(100%, calc(55% * var(--glow-intensity, 1))), transparent)); }
-.logo-tip-btn { box-sizing: border-box; width: 15px; height: 15px; padding: 0; margin: 2px 0 0 -6px; border: 1.5px solid currentColor;
-  border-radius: 50%; background: none; color: var(--muted); font: bold 10px/12px Georgia, serif; text-align: center; cursor: pointer;
-  align-self: flex-start; flex: none; }
+.logo-tip-btn { position: relative; box-sizing: border-box; width: 11px; height: 11px; padding: 0; margin: 2px 0 0 -6px;
+  border: 1px solid currentColor; border-radius: 50%; background: none; color: var(--muted); font: bold 8px/9px Georgia, serif;
+  text-align: center; cursor: pointer; align-self: flex-start; flex: none; }
+.logo-tip-btn::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; }
 .logo-tip-btn:hover { color: var(--text); }
 .logo-tip-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .logo-tip { position: absolute; left: 0; top: calc(100% + 6px); z-index: 25; width: 19rem; max-width: calc(100vw - 16px);
@@ -188,11 +189,11 @@ main { padding: var(--gap); max-width: 1400px; margin: 0 auto; }
   box-shadow: 0 6px 24px rgba(0, 0, 0, .18); font-size: 13px; font-weight: normal; line-height: 1.4; }
 .logo-tip p { margin: 4px 0 0; }
 /* Kit 4.5: the credit sits under the word "Loopster" (left edge = the word's: button padding 4 px + logo + 6 px
-   gap; the word sits 7 px above centre to make room); the version stays next to the logo, level with the word. */
-.brand-btn .logo-word { margin-bottom: 14px; }
-.brand-meta { display: inline-flex; align-self: center; margin-bottom: 14px; line-height: 1.2; }
-.brand-meta .brand-by { position: absolute; left: calc(var(--logo-px) + 10px); bottom: 4px; white-space: nowrap; }
-@media (max-width: 600px) { .brand-btn .logo-word, .brand-meta { margin-bottom: 12px; } .brand-meta .brand-by { bottom: 2px; } }
+   gap); the version stays next to the logo, level with the word. The word's midline is level with
+   the lobster's (both centred in the button, no lift: the word's x-height middle and the lobster's ink centre then
+   differ by under 1 px at every size); the credit sits 1 px above the button's bottom edge, under the descender. */
+.brand-meta { display: inline-flex; align-self: center; line-height: 1.2; }
+.brand-meta .brand-by { position: absolute; left: calc(var(--logo-px) + 10px); bottom: 1px; white-space: nowrap; }
 .brand-by { font-size: 11px; font-weight: normal; color: var(--muted); }
 .about-pop { position: absolute; left: 0; top: calc(100% + 6px); z-index: 25; width: 17rem; max-width: calc(100vw - 16px);
   padding: 10px 12px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius);
@@ -828,20 +829,26 @@ table.tree, table.fin { border-collapse: collapse; width: 100%; font-size: 13px;
 .view-logo-row input[type="number"] { width: 3.6em; }
 .view-ctl { display: inline-flex; align-items: center; gap: 3px; margin: 2px 10px 2px 0; }
 .view-ctl input:disabled { opacity: .6; }
-.view-tip-btn { box-sizing: border-box; width: 15px; height: 15px; padding: 0; border: 1.5px solid currentColor; border-radius: 50%;
-  background: none; color: var(--muted); font: bold 10px/12px Georgia, serif; text-align: center; cursor: pointer; flex: none; }
+.view-tip-btn { position: relative; box-sizing: border-box; width: 11px; height: 11px; padding: 0; border: 1px solid currentColor;
+  border-radius: 50%; background: none; color: var(--muted); font: bold 8px/9px Georgia, serif; text-align: center; cursor: pointer;
+  flex: none; }
+.view-tip-btn::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; }
 .view-tip-btn:hover { color: var(--text); }
 .view-tip-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .view-tip { font-size: 12px; margin: 2px 0 4px; padding: 4px 6px; border-left: 2px solid var(--border); }
 .view-tip[hidden] { display: none; }
 /* ⓘ tips on every control (OWNER-UX § 6b, 4.6 S002; tips.js): the button after a control and the one shared popover */
-.tip-btn { box-sizing: border-box; display: inline-block; width: 15px; height: 15px; padding: 0; margin: 0 4px; vertical-align: middle;
-  border: 1.5px solid currentColor; border-radius: 50%; background: none; color: var(--muted); font: bold 10px/12px Georgia, serif;
-  text-align: center; cursor: pointer; flex: none; }
+/* Smaller (11 px, was 15 px); the ::after keeps a 21 px click and touch area around it. */
+.tip-btn { position: relative; box-sizing: border-box; display: inline-block; width: 11px; height: 11px; padding: 0; margin: 0 3px;
+  vertical-align: middle; border: 1px solid currentColor; border-radius: 50%; background: none; color: var(--muted);
+  font: bold 8px/9px Georgia, serif; text-align: center; cursor: pointer; flex: none; }
+.tip-btn::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; }
 .tip-btn:hover, .tip-btn[aria-expanded="true"] { color: var(--text); }
 .tip-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 summary .tip-btn { margin-left: 6px; }
-.tip-pop { position: fixed; z-index: 1000; box-sizing: border-box; width: max-content; max-width: min(360px, calc(100vw - 16px));
+/* inset and margin undo the [popover] defaults (centred in the viewport); app.js/tips.js set left and top */
+.tip-pop { position: fixed; z-index: 1000; inset: auto; margin: 0; height: auto; overflow: visible; box-sizing: border-box;
+  width: max-content; max-width: min(360px, calc(100vw - 16px));
   padding: 8px 10px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
   box-shadow: 0 4px 14px rgba(0, 0, 0, .25); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
 .tip-pop[hidden] { display: none; }
@@ -1524,3 +1531,29 @@ table.ov-table { border-collapse: collapse; width: 100%; font-size: 13px; }
 .ov-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 600px) { .ovf { flex: 1 1 45%; } .ovf select, .ovf input { max-width: none; flex: 1; } }
 .top-link { white-space: nowrap; }
+/* Provider badges (FEATURES § 23.3, 4.10 S023): Okabe–Ito slots, no brand colours; text in the normal text colour,
+   a 3 px left border in the slot colour and a faint background of it. The same tokens colour the Timeline bars. */
+:root {
+  --prov-0: #0072B2; --prov-1: #2B8CC4; --prov-2: #009E73; --prov-3: #9A8C00;
+  --prov-4: #C98A00; --prov-5: #D55E00; --prov-6: #B8558F; --prov-7: #767676;
+  --prov-0-bg: rgba(0, 114, 178, .12); --prov-1-bg: rgba(43, 140, 196, .12); --prov-2-bg: rgba(0, 158, 115, .12); --prov-3-bg: rgba(154, 140, 0, .14);
+  --prov-4-bg: rgba(201, 138, 0, .14); --prov-5-bg: rgba(213, 94, 0, .12); --prov-6-bg: rgba(184, 85, 143, .12); --prov-7-bg: rgba(118, 118, 118, .14);
+}
+:root[data-theme="dark"] {
+  --prov-0: #56A0D3; --prov-1: #56B4E9; --prov-2: #33C49A; --prov-3: #F0E442;
+  --prov-4: #E69F00; --prov-5: #F07A2E; --prov-6: #CC79A7; --prov-7: #A0A0A0;
+  --prov-0-bg: rgba(86, 160, 211, .18); --prov-1-bg: rgba(86, 180, 233, .18); --prov-2-bg: rgba(51, 196, 154, .18); --prov-3-bg: rgba(240, 228, 66, .16);
+  --prov-4-bg: rgba(230, 159, 0, .18); --prov-5-bg: rgba(240, 122, 46, .18); --prov-6-bg: rgba(204, 121, 167, .18); --prov-7-bg: rgba(160, 160, 160, .18);
+}
+.prov-s0, .pv-s0 { --c: var(--prov-0); --cb: var(--prov-0-bg); } .prov-s1, .pv-s1 { --c: var(--prov-1); --cb: var(--prov-1-bg); }
+.prov-s2, .pv-s2 { --c: var(--prov-2); --cb: var(--prov-2-bg); } .prov-s3, .pv-s3 { --c: var(--prov-3); --cb: var(--prov-3-bg); }
+.prov-s4, .pv-s4 { --c: var(--prov-4); --cb: var(--prov-4-bg); } .prov-s5, .pv-s5 { --c: var(--prov-5); --cb: var(--prov-5-bg); }
+.prov-s6, .pv-s6 { --c: var(--prov-6); --cb: var(--prov-6-bg); } .prov-s7, .pv-s7 { --c: var(--prov-7); --cb: var(--prov-7-bg); }
+.prov { display: inline-block; margin-left: 6px; padding: 0 6px; border-left: 3px solid var(--c); border-radius: 4px;
+  background: var(--cb); color: var(--text); font-size: .8em; font-weight: 500; line-height: 1.5; white-space: nowrap; cursor: help; }
+.prov:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+option.prov-opt { border-left: 3px solid var(--c); background: var(--cb); color: var(--text); }
+.prov-col .prov { margin-left: 0; }
+.work-prov { display: flex; align-items: center; gap: 4px; margin: 0 0 8px; }
+.work-prov-id { font-weight: 600; }
+.tl-color { margin-left: 12px; }

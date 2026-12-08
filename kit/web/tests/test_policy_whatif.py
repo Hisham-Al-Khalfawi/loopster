@@ -1,5 +1,5 @@
 """Policy, what-if and live controls events (S020, CONTROLS §§ 9.4, 9.5, 9.7) on fixture platforms
-only (a 3.7 fixture and an old-kit fixture, built as in test_controls_api). LOOP_POLICY points into the temp
+only (a 3.7 fixture and an old-kit fixture, built as in test_controls_api). LOOPSTER_POLICY points into the temp
 folder, so the real machine policy is never read or written.
 """
 import json
@@ -18,7 +18,7 @@ STEPS = """# Loop tasks — demo
 
 ## Context loading
 
-- `cat loop/RULES.md`.
+- `cat loopster/RULES.md`.
 
 ## T1 — first
 
@@ -30,7 +30,7 @@ STEPS = """# Loop tasks — demo
 
 def mtimes(repo):
     out = {}
-    for d, _, files in os.walk(repo / "loop"):
+    for d, _, files in os.walk(repo / "loopster"):
         for f in files:
             p = os.path.join(d, f)
             out[p] = os.stat(p).st_mtime_ns
@@ -63,7 +63,7 @@ class PolicyApi(Base):
         st, body = self.request("POST", "/api/policy", {"set": {"max_active_workers": 2}})
         self.assertEqual(st, 200, body)
         self.assertEqual(body["policy"]["max_active_workers"], 2)
-        self.assertEqual(json.loads(Path(os.environ["LOOP_POLICY"]).read_text(encoding="utf-8"))["max_active_workers"], 2)
+        self.assertEqual(json.loads(Path(os.environ["LOOPSTER_POLICY"]).read_text(encoding="utf-8"))["max_active_workers"], 2)
         self.assertTrue(any(e.get("actor") == base.ACTOR for e in body["log"]), body["log"])
         st, body = self.request("POST", "/api/policy", {"set": {"max_active_workers": None}})
         self.assertEqual(st, 200, body)
@@ -79,7 +79,7 @@ class PolicyApi(Base):
 class WhatIf(Base):
     def test_ceiling_lowers_tokens_and_writes_nothing(self):
         before = mtimes(self.new)
-        st, body = self.request("POST", "/api/whatif", {"p": self.pid_new, "values": {"LOOP_CEILING_RUNG": "opus-medium"}},
+        st, body = self.request("POST", "/api/whatif", {"p": self.pid_new, "values": {"LOOPSTER_CEILING_RUNG": "opus-medium"}},
                                 token=None)
         self.assertEqual(st, 200, body)
         self.assertEqual(body["errors"], {})
@@ -88,7 +88,7 @@ class WhatIf(Base):
         changed = {s["id"]: (s["before"], s["after"]) for s in body["steps"]}
         self.assertEqual(changed, {"S002": ("opus-high", "opus-medium"), "S003": ("opus-xhigh", "opus-medium")})
         self.assertEqual(mtimes(self.new), before)
-        self.assertFalse((self.new / "loop" / ".state" / "controls.json").exists())
+        self.assertFalse((self.new / "loopster" / ".state" / "controls.json").exists())
 
     def test_override_and_unchanged(self):
         st, body = self.request("POST", "/api/whatif", {"p": self.pid_new, "overrides": {"S001": "haiku-low"}})
@@ -100,16 +100,16 @@ class WhatIf(Base):
         self.assertEqual(body["steps"], [])
 
     def test_invalid_value_in_errors(self):
-        st, body = self.request("POST", "/api/whatif", {"p": self.pid_new, "values": {"LOOP_CEILING_RUNG": "nope-high"}})
+        st, body = self.request("POST", "/api/whatif", {"p": self.pid_new, "values": {"LOOPSTER_CEILING_RUNG": "nope-high"}})
         self.assertEqual(st, 200, body)
-        self.assertIn("LOOP_CEILING_RUNG", body["errors"])
+        self.assertIn("LOOPSTER_CEILING_RUNG", body["errors"])
         st, body = self.request("POST", "/api/whatif", {"p": self.pid_new, "values": {"NOT_A_KEY": "1"}})
         self.assertEqual(st, 200, body)
         self.assertIn("NOT_A_KEY", body["errors"])
 
     def test_window_wait(self):
         st, body = self.request("POST", "/api/whatif", {"p": self.pid_new, "values": {
-            "LOOP_RUN_WINDOWS": "daily 00:00-00:01", "LOOP_RUN_TZ": "UTC"}})
+            "LOOPSTER_RUN_WINDOWS": "daily 00:00-00:01", "LOOPSTER_RUN_TZ": "UTC"}})
         self.assertEqual(st, 200, body)
         self.assertGreater(body["after"]["finish"], body["before"]["finish"])
         self.assertTrue(body["waits"] and body["waits"][0]["kind"] == "window")
@@ -143,12 +143,12 @@ class ReadOnlyWhatIf(Base):
 class ControlsEvent(Base):
     def test_overlay_write_sends_controls_event(self):
         plat = self.httpd.registry.get(self.pid_new)
-        client = base.loop_web.Client()
+        client = base.web_server.Client()
         plat.watch.clients = {client}
         try:
             plat.watch.start(plat.snapshot())
-            subprocess.run([sys.executable, "-B", str(self.new / "loop" / "controls.py"), "--loop-dir",
-                            str(self.new / "loop"), "set", "PAUSE_SECONDS", "30"], check=True, capture_output=True)
+            subprocess.run([sys.executable, "-B", str(self.new / "loopster" / "controls.py"), "--loop-dir",
+                            str(self.new / "loopster"), "set", "PAUSE_SECONDS", "30"], check=True, capture_output=True)
             plat.watch.tick()
             events = []
             while not client.q.empty():

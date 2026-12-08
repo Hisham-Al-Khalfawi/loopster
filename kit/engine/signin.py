@@ -6,16 +6,16 @@ call) says when it expires, as a date, "expires in N days/hours", or a JSON fiel
 says nothing about expiry the status is `unknown` and nothing is warned. The short-lived access token in the
 credentials file is renewed by Claude Code itself and is deliberately not read.
 
-Warn `--warn-days` (3) days ahead: `loop-kit doctor` shows a warning row, and the runners run `daily` once a day:
+Warn `--warn-days` (3) days ahead: `loopster doctor` shows a warning row, and the runners run `daily` once a day:
 owner-queue line, the `signin_expiring` notification event, the log line `sign-in expiring: …` and the red web
-banner (problems kind `signin`, from `loop/.state/signin.json`). The fix it recommends for unattended machines
+banner (problems kind `signin`, from `loopster/.state/signin.json`). The fix it recommends for unattended machines
 is `claude setup-token` (a long-lived token).
 
 CLI:
   signin.py check [--claude <bin>] [--now <epoch>] [--warn-days 3] [--json]
       one line `<status> …` (ok | expiring | expired | unknown); exit 1 when expiring or expired, else 0.
   signin.py daily --loop <loop dir> [--claude <bin>] [--now <epoch>] [--warn-days 3] [--program <slug>]
-      at most once in 23 hours (state `loop/.state/signin.json`); prints nothing, or for an expiry not warned
+      at most once in 23 hours (state `loopster/.state/signin.json`); prints nothing, or for an expiry not warned
       before two lines: `expiring <YYYY-MM-DD HH:MM UTC> <days left>` and the owner-queue line to append.
       Always exit 0 (a failed check never stops the runner).
 """
@@ -200,8 +200,8 @@ def daily(loop_dir, claude="claude", now=None, warn_days=WARN_DAYS, program=""):
         new["warned"] = r["expires"]
         today = dt.datetime.fromtimestamp(now, dt.timezone.utc).strftime("%Y-%m-%d")
         out = [f"{r['status']} {stamp(r['expires'])} {r['days_left']}",
-               f"- {today} · {r['detail']} · {program or 'loop'} sign-in · owner: {FIX} · "
-               f"meanwhile: the loop keeps running until the sign-in ends"]
+               f"- {today} · {r['detail']} · {program or 'loopster'} sign-in · owner: {FIX} · "
+               f"meanwhile: Loopster keeps running until the sign-in ends"]
     try:
         os.makedirs(os.path.dirname(_state_path(loop_dir)), exist_ok=True)
         tmp = _state_path(loop_dir) + ".tmp"
@@ -218,7 +218,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("check", "daily"):
         p = sub.add_parser(name)
-        p.add_argument("--claude", default=os.environ.get("LOOP_CLAUDE_BIN") or "claude")
+        p.add_argument("--claude", default=os.environ.get("LOOPSTER_CLAUDE_BIN") or "claude")
         p.add_argument("--now", type=int)
         p.add_argument("--warn-days", type=int, default=WARN_DAYS)
         if name == "check":

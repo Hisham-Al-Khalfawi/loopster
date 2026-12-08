@@ -7,7 +7,7 @@
   programs {count, slugs}, controls {kind: count}, and the § 19.2 row sums of the attempts of their programs.
 
 An attempt counts for its line's `actor`; a line without one (before 4.8) counts for its program's `Queued-by:`
-person, else `unknown`. Controls count for their own actor: `loop/.state/controls.log` (and `.1`) of each loop, and
+person, else `unknown`. Controls count for their own actor: `loopster/.state/controls.log` (and `.1`) of each loop, and
 the web server's `monitor.log` and `hub-actions.log` in STATE_DIR. Only actor strings are read and returned.
 
 CLI: python3 -B people.py [--loop DIR …] [--state DIR] [--since EPOCH] [--until EPOCH] [--json]"""
@@ -26,7 +26,7 @@ for _p in (HERE, os.path.dirname(HERE)):
         sys.path.insert(0, _p)
 import attempts  # noqa: E402
 import prices  # noqa: E402
-import loop_metrics  # noqa: E402
+import metrics  # noqa: E402
 
 ACTOR_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,64}\Z")  # controls.py NAME_RE (the audit actor format)
 QUEUED_RE = re.compile(r"^Queued-by:[ \t]*(\S+)[ \t]*$")
@@ -35,7 +35,7 @@ HEADER_LINES = 40
 UNKNOWN = attempts.UNKNOWN_ACTOR
 # § 19.2 "counted": attempts that ended for a reason of their own, not a limit, a kill or a pause
 NOT_COUNTED = ("limit", "limit_fable", "owner_kill", "env_fault", "blocked", "interrupted", "continue", "waiting")
-SPEND_KINDS = getattr(loop_metrics, "SPEND_KINDS", ("verify",))
+SPEND_KINDS = getattr(metrics, "SPEND_KINDS", ("verify",))
 
 
 def valid_actor(a):
@@ -89,7 +89,7 @@ def queued_by(path):
 
 
 def program_files(loop_dir):
-    """TASKS.md, the queued programs and the archived TASKS files of LOOP_DIR."""
+    """TASKS.md, the queued programs and the archived TASKS files of LOOPSTER_DIR."""
     out = [os.path.join(loop_dir, "TASKS.md")]
     for sub, name in (("queue", None), ("archive", "TASKS.md")):
         d = os.path.join(loop_dir, sub)
@@ -105,7 +105,7 @@ def program_files(loop_dir):
 
 
 def programs(loop_dir):
-    """{slug: actor or None} of every program LOOP_DIR knows (the first file naming a slug wins)."""
+    """{slug: actor or None} of every program LOOPSTER_DIR knows (the first file naming a slug wins)."""
     out = {}
     for p in program_files(loop_dir):
         slug, qb = _head(p)
@@ -134,7 +134,7 @@ def _audit_time(s):
 def controls(loop_dirs, state_dir=None, since=None, until=None, project_only=False):
     """[(actor, kind)] of every control in the window: controls.log lines (kind = their `kind`), monitor.log lines
     (`monitor`) and hub-actions.log lines (`hub`). PROJECT_ONLY (a project's own view): the monitor switches of
-    LOOP_DIRS' projects only and no hub actions (they act on other machines' projects); else machine-wide."""
+    LOOPSTER_DIRS' projects only and no hub actions (they act on other machines' projects); else machine-wide."""
     out = []
     pids = {platform_id(d) for d in loop_dirs} if project_only else None
 
@@ -185,7 +185,7 @@ def _finished(r):
 
 
 def platform_id(loop_dir):
-    """The web's id of the project whose loop is LOOP_DIR (loop_web.platform_id: <basename>-<sha1(root)[:6]>)."""
+    """The web's id of the project whose loop is LOOPSTER_DIR (web_server.platform_id: <basename>-<sha1(root)[:6]>)."""
     root = os.path.realpath(os.path.dirname(os.path.abspath(loop_dir).rstrip(os.sep)))
     return "%s-%s" % (os.path.basename(root) or "root", hashlib.sha1(root.encode()).hexdigest()[:6])
 
@@ -207,7 +207,7 @@ def people(loop_dirs, since=None, until=None, state_dir=None, tbl=None, project_
             if slug not in p["slugs"]:
                 p["slugs"].append(slug)
                 p["count"] += 1
-        for rec in loop_metrics.load_records(loop_metrics.history_files(d), kinds=True):
+        for rec in metrics.load_records(metrics.history_files(d), kinds=True):
             if not isinstance(rec, dict) or not _in(_num(rec.get("ended")), since, until):
                 continue
             kind = rec.get("kind")
@@ -245,7 +245,7 @@ def people(loop_dirs, since=None, until=None, state_dir=None, tbl=None, project_
     for r in rows.values():
         r["steps"] = len(r["_steps"])
         r["retried_steps"] = sum(1 for n in r["_steps"].values() if n > 1)
-        r["rw"] = loop_metrics.rw_level(r.pop("_recs"))
+        r["rw"] = metrics.rw_level(r.pop("_recs"))
         del r["_steps"]
         if r["cost_usd"] is not None:
             r["cost_usd"] = round(r["cost_usd"], 6)
@@ -269,14 +269,14 @@ def _table(rows):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="people.py", description="People: who queued programs and sent controls.")
-    ap.add_argument("--loop", action="append", help="a loop directory (repeatable; default: the loop of this file)")
+    ap.add_argument("--loop", action="append", help="a Loopster directory (repeatable; default: the one of this file)")
     ap.add_argument("--state", help="the web server's state directory (monitor.log, hub-actions.log)")
     ap.add_argument("--since", type=float)
     ap.add_argument("--until", type=float)
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     loops = a.loop or [os.path.dirname(HERE)]
-    rows = people(loops, since=a.since, until=a.until, state_dir=a.state or os.environ.get("LOOP_WEB_STATE"))
+    rows = people(loops, since=a.since, until=a.until, state_dir=a.state or os.environ.get("LOOPSTER_WEB_STATE"))
     if a.json:
         print(json.dumps({"people": rows}, sort_keys=True))
     else:

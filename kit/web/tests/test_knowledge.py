@@ -51,11 +51,11 @@ class Repo:
         self.root = Path(self.tmp.name)
         (self.root / "src").mkdir()
         (self.root / "docs").mkdir()
-        (self.root / "loop" / "knowledge").mkdir(parents=True)
+        (self.root / "loopster" / "knowledge").mkdir(parents=True)
         self.write("src/mod.py", MOD_PY)
         self.write("src/other.py", "def one():\n    pass\n")
         self.write("docs/spec.md", "# Spec\n\n## Part A\n\nText A.\n\n## Part B\n\nText B.\n")
-        self.write("loop/RULES.md", RULES)
+        self.write("loopster/RULES.md", RULES)
 
     def write(self, rel, text):
         p = self.root / rel
@@ -64,7 +64,7 @@ class Repo:
         return p
 
     def kn(self, name, text):
-        return self.write(f"loop/knowledge/{name}", text)
+        return self.write(f"loopster/knowledge/{name}", text)
 
     def outline_fp(self, rel):
         return fp(knowledge.source_text(self.root, knowledge.Src(rel, "outline", "0" * 12)))
@@ -219,7 +219,7 @@ class TestFingerprints(Base):
 
 class TestCheck(Base):
     def edit(self, name, old, new):
-        p = self.r.root / "loop" / "knowledge" / name
+        p = self.r.root / "loopster" / "knowledge" / name
         t = p.read_text(encoding="utf-8")
         self.assertIn(old, t)
         p.write_text(t.replace(old, new, 1), encoding="utf-8")
@@ -293,7 +293,7 @@ class TestCheck(Base):
             self.assertTrue(errs, bad)
             self.assertNotIn(value, "\n".join(self.r.check().errors))
             self.edit("facts.md", f"\n{bad}", "")
-        for fine in ('curl -H "Authorization: Bearer $LOOP_WEB_TOKEN"', "Authorization: Bearer <token>",
+        for fine in ('curl -H "Authorization: Bearer $LOOPSTER_WEB_TOKEN"', "Authorization: Bearer <token>",
                      "a token looks like `lt1.<id>.<43 characters>`"):
             self.assertEqual(brief.secret_findings(fine), [], fine)
 
@@ -313,7 +313,7 @@ class TestCheck(Base):
     def test_copied_rules_lines(self):
         lines = [ln for ln in RULES.split("\n") if ln.startswith("- ")]
         self.edit("facts.md", "- Python 3.", "- Python 3.\n" + "\n".join(lines))
-        self.assertTrue(self.errors_with("copied from loop/RULES.md"))
+        self.assertTrue(self.errors_with("copied from loopster/RULES.md"))
 
     def test_stale_is_only_a_warning(self):
         self.r.write("src/mod.py", MOD_PY + "\ndef delta():\n    pass\n")
@@ -348,16 +348,16 @@ class TestStaleStampSection(Base):
 
     def test_no_knowledge_files_exit_3(self):
         for n in ("map.md", "facts.md", "contracts.md"):
-            (self.r.root / "loop" / "knowledge" / n).unlink()
+            (self.r.root / "loopster" / "knowledge" / n).unlink()
         self.assertEqual(self.r.cli("stale")[0], 3)
         self.assertEqual(self.r.cli("check")[0], 3)
 
     def test_stamp_only_named_entries(self):
         self.r.write("src/mod.py", MOD_PY + "\ndef delta():\n    pass\n")
-        before = {n: (self.r.root / "loop/knowledge" / n).read_text() for n in ("map.md", "facts.md")}
+        before = {n: (self.r.root / "loopster/knowledge" / n).read_text() for n in ("map.md", "facts.md")}
         rc, out, err = self.r.cli("stamp", "k-mod-py")
         self.assertEqual(rc, 0, err)
-        after = {n: (self.r.root / "loop/knowledge" / n).read_text() for n in ("map.md", "facts.md")}
+        after = {n: (self.r.root / "loopster/knowledge" / n).read_text() for n in ("map.md", "facts.md")}
         self.assertEqual(after["facts.md"], before["facts.md"])
         changed = [(a, b) for a, b in zip(before["map.md"].split("\n"), after["map.md"].split("\n")) if a != b]
         self.assertEqual(len(changed), 1)
@@ -396,21 +396,21 @@ class TestSkeleton(unittest.TestCase):
             for rel, text in {"app/main.py": "def main():\n    pass\n", "app/sub/util.sh": "u() {\n :\n}\n",
                               "app/package-lock.json": "{}\n", "dist/out.js": "function x() {}\n",
                               "vendor/lib.py": "def v():\n pass\n", "node_modules/m/i.js": "x\n",
-                              "loop/run_loop.sh": "r() {\n :\n}\n", ".hidden/h.py": "x=1\n",
+                              "loopster/runner.sh": "r() {\n :\n}\n", ".hidden/h.py": "x=1\n",
                               "setup.sh": "s() {\n :\n}\n", "README.md": "# Demo\n"}.items():
                 p = root / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text(text, encoding="utf-8")
-            (root / "loop" / "knowledge").mkdir()
+            (root / "loopster" / "knowledge").mkdir()
             rc = subprocess.run([sys.executable, "-B", str(KIT / "engine" / "knowledge.py"), "skeleton", "--repo", d],
                                 capture_output=True, text=True)
             self.assertEqual(rc.returncode, 0, rc.stderr)
-            m = (root / "loop/knowledge/map.md").read_text()
+            m = (root / "loopster/knowledge/map.md").read_text()
             self.assertTrue(m.startswith(knowledge.MARKER + "\n# Knowledge map: "))
             self.assertIn("`app/main.py` outline @", m)
             self.assertIn("`app/sub/util.sh` outline @", m)
             self.assertIn("`setup.sh` outline @", m)
-            for skipped in ("package-lock", "dist/", "vendor/", "node_modules", "loop/", ".hidden"):
+            for skipped in ("package-lock", "dist/", "vendor/", "node_modules", "loopster/", ".hidden"):
                 self.assertNotIn(skipped, m, skipped)
             self.assertIn("## Tree {#k-tree}", m)
             again = subprocess.run([sys.executable, "-B", str(KIT / "engine" / "knowledge.py"), "skeleton", "--repo", d],
@@ -420,7 +420,7 @@ class TestSkeleton(unittest.TestCase):
             self.assertTrue([e for e in knowledge.check(root, k).errors if "TODO left" in e])
             # fill: replace TODO text and give the TODO entries a real source, then stamp
             for n in ("map.md", "facts.md", "contracts.md"):
-                p = root / "loop/knowledge" / n
+                p = root / "loopster/knowledge" / n
                 t = p.read_text().replace("Sources: TODO", "Sources: `setup.sh` @000000000000").replace("TODO", "filled")
                 p.write_text(t)
             k = knowledge.load(root)
@@ -434,7 +434,7 @@ class TestSkeleton(unittest.TestCase):
             (Path(d) / "a.py").write_text("def a():\n pass\n")
             knowledge.skeleton(Path(d), out_dir=Path(o))
             self.assertTrue((Path(o) / "facts.md").is_file())
-            self.assertFalse((Path(d) / "loop" / "knowledge").exists())
+            self.assertFalse((Path(d) / "loopster" / "knowledge").exists())
 
 
 BRIEF_TOPIC = """## Topic T1 — demo
@@ -462,7 +462,7 @@ BRIEF_TOPIC = """## Topic T1 — demo
 class TestBriefPointers(Base):
     def setUp(self):
         super().setUp()
-        self.r.write("loop/TASKS.md", "<!-- program: demo -->\n# Loop tasks\n\n## T1 — demo\n\n- [ ] **S001** do it\n")
+        self.r.write("loopster/TASKS.md", "<!-- program: demo -->\n# Loop tasks\n\n## T1 — demo\n\n- [ ] **S001** do it\n")
 
     def test_pointers_parsed(self):
         ptrs = knowledge.pointers("x\n- knowledge: map.md#k-a — why\n- knowledge: facts.md#k-b\n- `knowledge: no`\n")
@@ -472,7 +472,7 @@ class TestBriefPointers(Base):
         shared = "## Shared\n\n### Commands\n\n- knowledge: facts.md#k-languages — stack\n- knowledge: map.md#k-mod-py\n"
         topic = BRIEF_TOPIC + "\n- knowledge: map.md#k-gone — removed\n"
         block = knowledge.inline_block(self.r.root, [shared, topic])
-        self.assertTrue(block.startswith("## Knowledge (inlined from loop/knowledge/)\n"))
+        self.assertTrue(block.startswith("## Knowledge (inlined from loopster/knowledge/)\n"))
         order = [ln for ln in block.split("\n") if ln.startswith("<!-- ")]
         self.assertEqual(order, ["<!-- facts.md#k-languages -->", "<!-- map.md#k-mod-py -->", "<!-- map.md#k-src -->",
                                  "<!-- contracts.md#k-cli-one -->"])
@@ -480,7 +480,7 @@ class TestBriefPointers(Base):
         self.assertIn("knowledge: map.md#k-gone not found: search the code for this part", block)
 
     def test_topic_inlines_and_switch(self):
-        text = self.r.root / "loop" / "briefs" / "demo.md"
+        text = self.r.root / "loopster" / "briefs" / "demo.md"
         text.parent.mkdir(parents=True)
         text.write_text("x")
         b = brief.Brief()
@@ -488,13 +488,13 @@ class TestBriefPointers(Base):
         b.topics = [brief.Topic("T1", "demo", BRIEF_TOPIC)]
         ctx = brief.Ctx(self.r.root)
         out = brief.topic_text(ctx, b, "S001")
-        self.assertIn("## Knowledge (inlined from loop/knowledge/)", out)
+        self.assertIn("## Knowledge (inlined from loopster/knowledge/)", out)
         self.assertIn("### Languages {#k-languages}", out)
-        os.environ["LOOP_KNOWLEDGE"] = "0"
+        os.environ["LOOPSTER_KNOWLEDGE"] = "0"
         try:
             out = brief.topic_text(ctx, b, "S001")
         finally:
-            del os.environ["LOOP_KNOWLEDGE"]
+            del os.environ["LOOPSTER_KNOWLEDGE"]
         self.assertNotIn("## Knowledge (inlined", out)
         self.assertIn("- knowledge: facts.md#k-languages — stack", out)
 
@@ -506,9 +506,9 @@ class TestBriefPointers(Base):
         self.assertEqual(errs, [])
         self.assertTrue([w for w in warns if "stale" in w])
         import shutil
-        shutil.rmtree(self.r.root / "loop" / "knowledge")
+        shutil.rmtree(self.r.root / "loopster" / "knowledge")
         errs, _w = brief.knowledge_pointer_problems(self.r.root, "- knowledge: map.md#k-mod-py\n")
-        self.assertTrue(errs and "no loop/knowledge/" in errs[0])
+        self.assertTrue(errs and "no loopster/knowledge/" in errs[0])
 
     def test_stale_report_block(self):
         b = brief.Brief()
@@ -523,11 +523,11 @@ class TestBriefPointers(Base):
         self.assertIn("Knowledge stale: 2 of 4 sections this step reads have changed sources.", res["report"])
         self.assertIn("the files win over the knowledge.", res["report"])
         self.assertEqual(brief.stale(ctx, b, step="S001", knowledge=False)["state"], "fresh")
-        os.environ["LOOP_KNOWLEDGE"] = "0"
+        os.environ["LOOPSTER_KNOWLEDGE"] = "0"
         try:
             self.assertEqual(brief.stale(ctx, b, step="S001", knowledge=True)["state"], "fresh")
         finally:
-            del os.environ["LOOP_KNOWLEDGE"]
+            del os.environ["LOOPSTER_KNOWLEDGE"]
 
 
 class TestCli(Base):

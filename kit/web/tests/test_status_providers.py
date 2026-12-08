@@ -49,21 +49,21 @@ RECS = [
 class StatusProvidersTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="loop-status-pv-")
-        self.loop = os.path.join(self.tmp, "loop")
+        self.loop = os.path.join(self.tmp, "loopster")
         os.makedirs(os.path.join(self.loop, ".state"))
         with open(os.path.join(self.loop, "TASKS.md"), "w", encoding="utf-8") as f:
             f.write(TASKS)
         with open(os.path.join(self.loop, "metrics.jsonl"), "w", encoding="utf-8") as f:
             f.write("".join(json.dumps(r) + "\n" for r in RECS))
-        self.env = os.environ.get("LOOP_WEB_STATE")
-        os.environ["LOOP_WEB_STATE"] = os.path.join(self.tmp, "state")
+        self.env = os.environ.get("LOOPSTER_WEB_STATE")
+        os.environ["LOOPSTER_WEB_STATE"] = os.path.join(self.tmp, "state")
         self.d = S.collect(self.loop, now=9000, runner_active=False, facts={})
 
     def tearDown(self):
         if self.env is None:
-            os.environ.pop("LOOP_WEB_STATE", None)
+            os.environ.pop("LOOPSTER_WEB_STATE", None)
         else:
-            os.environ["LOOP_WEB_STATE"] = self.env
+            os.environ["LOOPSTER_WEB_STATE"] = self.env
         shutil.rmtree(self.tmp)
 
     def test_json_provider_rows(self):

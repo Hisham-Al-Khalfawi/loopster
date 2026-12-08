@@ -33,7 +33,7 @@ test("seen set: parse is forgiving, serialise round-trips, prune drops ids that 
   const s = { "S1:shop:S003": "S003:1:150", "P1:old:-": "flag:1" };
   assert.deepEqual(W.parseSeen(W.serializeSeen(s)), s);
   assert.deepEqual(W.pruneSeen(s, [rec()]), { "S1:shop:S003": "S003:1:150" });
-  assert.equal(W.SEEN_KEY, "loop.warnings.seen");
+  assert.equal(W.SEEN_KEY, "loopster.warnings.seen");
 });
 
 test("a null or missing sig is the empty sig", () => {
@@ -94,7 +94,7 @@ test("filter options: projects by name with Account and machine first; kinds wit
 
 test("filters are a LoopFilters set: remembered per browser and deep-linked as wproj, wkind, wsev, wseen", () => {
   assert.deepEqual(F.SETS.warnings.keys, ["wproj", "wkind", "wsev", "wseen"]);
-  assert.equal(F.SETS.warnings.store, "loopweb.filter.warnings");
+  assert.equal(F.SETS.warnings.store, "loopster.filter.warnings");
   assert.deepEqual(F.restore("warnings", '{"wsev":"warn"}', "#dlg=warnings&wproj=p1&wseen=1"),
     { wproj: "p1", wkind: "", wsev: "", wseen: "1" });
   assert.deepEqual(F.restore("warnings", '{"wsev":"warn"}', ""), { wproj: "", wkind: "", wsev: "warn", wseen: "" });
@@ -148,8 +148,8 @@ test("the left panel lists Warnings between Logs and Problems; its badge can car
   const panel = readFileSync(new URL("../panel.js", import.meta.url), "utf8");
   assert.match(panel, /badgeTone/);
   assert.equal(P.badgeText(3), "3");
-  assert.match(W.TIP, /^Warnings: things to keep an eye on or act on before they stop a loop/);
-  assert.match(W.TIP, /Problems lists what stops or blocks a loop now\.$/);
+  assert.match(W.TIP, /^Warnings: things to keep an eye on or act on before they stop Loopster/);
+  assert.match(W.TIP, /Problems lists what stops or blocks Loopster now\.$/);
 });
 
 test("pages load warnlist.js and the server serves it; no inline script", () => {
@@ -157,7 +157,7 @@ test("pages load warnlist.js and the server serves it; no inline script", () => 
     const html = readFileSync(new URL("../" + page, import.meta.url), "utf8");
     assert.match(html, /<script src="\/warnlist\.js" defer><\/script>/, page);
   }
-  const srv = readFileSync(new URL("../loop_web.py", import.meta.url), "utf8");
+  const srv = readFileSync(new URL("../server.py", import.meta.url), "utf8");
   assert.match(srv, /"\/warnlist\.js": \("warnlist\.js"/);
   const src = readFileSync(new URL("../warnlist.js", import.meta.url), "utf8");
   assert.doesNotMatch(src, /innerHTML|insertAdjacentHTML|document\.write/);

@@ -1,6 +1,6 @@
 # Configuration
 
-Loopster reads its configuration from a few plain-text files. Some belong to the machine (they apply to every loop on it), the others to one project (they live in its `loop/` folder and are committed with it).
+Loopster reads its configuration from a few plain-text files. Some belong to the machine (they apply to every project on it), the others to one project (they live in its `loopster/` folder and are committed with it).
 
 | File | Scope | Written by | Committed |
 |---|---|---|---|
@@ -8,52 +8,54 @@ Loopster reads its configuration from a few plain-text files. Some belong to the
 | `<kit home>/policy.json` | machine | `controls.py policy set`, the web page | no |
 | `<kit home>/web/presets.json` | machine | `controls.py preset save`, the web page | no |
 | environment variables | your shell or service | you | no |
-| `loop/models.conf` | project | `install` creates it once; you; the `save-defaults` request | yes |
-| `loop/.state/controls.json` (the overlay) | project | `controls.py`, the web page | no (gitignored) |
-| `loop/RULES.md` | project | `install` creates it once; the first program's S000 step; you | yes |
-| `loop/TASKS.md` and its step tags | project | `new_program`, workers, requests | yes |
-| `loop/PROMPT.md` | project | `install` (replaced by every kit upgrade) | yes |
+| `loopster/models.conf` | project | `install` creates it once; you; the `save-defaults` request | yes |
+| `loopster/.state/controls.json` (the overlay) | project | `controls.py`, the web page | no (gitignored) |
+| `loopster/RULES.md` | project | `install` creates it once; the first program's `S000` step; you | yes |
+| `loopster/TASKS.md` and its step tags | project | `new_program`, workers, requests | yes |
+| `loopster/PROMPT.md` | project | `install` (replaced by every kit upgrade) | yes |
 
-`<kit home>` is where setup installed Loopster: `~/.claude/loop-kit` on Linux and macOS, `$HOME\.claude\loop-kit` on Windows; `<CLAUDE_CONFIG_DIR>/loop-kit` when `CLAUDE_CONFIG_DIR` is set; or `LOOP_KIT_HOME` when that is set.
+`<kit home>` is where setup installed Loopster: `~/.claude/loopster` on Linux and macOS, `$HOME\.claude\loopster` on Windows; `<CLAUDE_CONFIG_DIR>/loopster` when `CLAUDE_CONFIG_DIR` is set; or `LOOPSTER_HOME` when that is set.
 
 ## config.env
 
 `<kit home>/config.env` holds this machine's defaults. Setup copies a commented example next to it as `config.env.example`; copy it and remove the `#` in front of what you want to change.
 
 ```bash
-cd ~/.claude/loop-kit && cp -n config.env.example config.env && chmod 600 config.env
+cd ~/.claude/loopster && cp -n config.env.example config.env && chmod 600 config.env
 "${EDITOR:-nano}" config.env
-python3 loop_config.py LOOP_TZ LOOP_WEB_PORT      # the effective values
+python3 config.py LOOPSTER_TZ LOOPSTER_WEB_PORT      # the effective values
 ```
 
 ```powershell
-Set-Location "$HOME\.claude\loop-kit"
+Set-Location "$HOME\.claude\loopster"
 if (-not (Test-Path config.env)) { Copy-Item config.env.example config.env }
 notepad config.env
-python loop_config.py LOOP_TZ LOOP_WEB_PORT
+python config.py LOOPSTER_TZ LOOPSTER_WEB_PORT
 ```
 
-Format: one `KEY=value` per line; a line starting with `#` is a comment; quotes around the whole value are removed. The file is read as data and never run, so `$VAR`, `$(…)` and escapes stay literal text. A line that does not parse, or an unknown key, is warned about and skipped; it never stops a tool. A path value may start with `~`. Windows line ends are accepted. `LOOP_CONFIG=<path>` reads another file instead (an empty value means no file).
+Format: one `KEY=value` per line; a line starting with `#` is a comment; quotes around the whole value are removed. The file is read as data and never run, so `$VAR`, `$(…)` and escapes stay literal text. A line that does not parse, or an unknown key, is warned about and skipped; it never stops a tool. A path value may start with `~`. Windows line ends are accepted. `LOOPSTER_CONFIG=<path>` reads another file instead (an empty value means no file).
 
 | Key | Meaning | Default |
 |---|---|---|
-| `LOOP_TZ` | Zone of every time shown (terminal dashboard, status line, the web page's default): `local`, a zone name (`Europe/Berlin`), or an offset (`+3`, `+05:30`, `-9.5`; a bare number is hours) | `local` (the system zone) |
-| `LOOP_WEB_PORT` | Port of `loop web` (it always listens on 127.0.0.1 only) | `8765` |
-| `LOOP_SSH_HINT` | `user@host` in the SSH tunnel command the web server prints | your user name @ this host name |
-| `LOOP_WEB_ROOTS` | Folders scanned for projects with a loop (`<root>/*/loop`, `<root>/*/*/loop`), separated by `:` (`;` on Windows) | `~/projects` |
-| `LOOP_PLAN_USAGE` | Plan-usage file written by the status line | `<kit home>/plan-usage.json` |
-| `LOOP_POLICY` | Machine policy file ([Controls](controls.md#machine-policy)) | `<kit home>/policy.json` |
-| `LOOP_PRESETS` | Saved presets file | `<kit home>/web/presets.json` |
-| `LOOP_CLAUDE_BIN` | The Claude Code command each worker runs | `claude` |
-| `LOOP_E2E_NODE_PATH` | `node_modules` folder holding Playwright, for the optional browser checks | empty (then `NODE_PATH`; else they skip) |
-| `LOOP_PERF_ROOT` | A project with a loop, for the optional read-only performance checks | empty (they skip) |
-| any key of [Controls](controls.md#settings) | A machine-wide default for that setting, e.g. `LOOP_RUN_TZ=Europe/Berlin` or `LOOP_SANDBOX=repo` | the kit default |
+| `LOOPSTER_TZ` | Zone of every time shown (terminal dashboard, status line, the web page's default): `local`, a zone name (`Europe/Berlin`), or an offset (`+3`, `+05:30`, `-9.5`; a bare number is hours) | `local` (the system zone) |
+| `LOOPSTER_WEB_PORT` | Port of `loopster web` (it always listens on 127.0.0.1 only) | `8765` |
+| `LOOPSTER_SSH_HINT` | `user@host` in the SSH tunnel command the web server prints | your user name @ this host name |
+| `LOOPSTER_WEB_ROOTS` | Folders scanned for projects with Loopster (`<root>/*/loopster`, `<root>/*/*/loopster`), separated by `:` (`;` on Windows) | `~/projects` |
+| `LOOPSTER_PLAN_USAGE` | Plan-usage file written by the status line | `<kit home>/plan-usage.json` |
+| `LOOPSTER_POLICY` | Machine policy file ([Controls](controls.md#machine-policy)) | `<kit home>/policy.json` |
+| `LOOPSTER_PRESETS` | Saved presets file | `<kit home>/web/presets.json` |
+| `LOOPSTER_CLAUDE_BIN` | The Claude Code command each worker runs | `claude` |
+| `LOOPSTER_E2E_NODE_PATH` | `node_modules` folder holding Playwright, for the optional browser checks | empty (then `NODE_PATH`; else they skip) |
+| `LOOPSTER_PERF_ROOT` | A project with Loopster, for the optional read-only performance checks | empty (they skip) |
+| `LOOPSTER_CLOCK` | Clock of the times the terminal shows: `24` (`14:32`) or `12` (`2:32 PM`) | `24` |
+| `LOOPSTER_STATUS_COLORS` | Your own state colours in the terminal dashboard, e.g. `done:#2da44e,run:#008080` ([Terminal dashboard](terminal-dashboard.md)) | the built-in colours |
+| any key of [Controls](controls.md#settings) | A machine-wide default for that setting, e.g. `LOOPSTER_RUN_TZ=Europe/Berlin` or `LOOPSTER_SANDBOX=repo` | the kit default |
 
-`LOOP_RUN_TZ` (the zone of run windows) is separate from `LOOP_TZ` (the zone times are shown in).
+`LOOPSTER_RUN_TZ` (the zone of run windows) is separate from `LOOPSTER_TZ` (the zone times are shown in).
 
 ## Precedence
 
-Machine keys (the first ten rows above), lowest first:
+Machine keys (the first twelve rows above), lowest first:
 
 1. the built-in default;
 2. `config.env`;
@@ -65,17 +67,17 @@ Controls settings, lowest first:
 1. the kit default;
 2. `config.env`;
 3. an environment variable of the same name;
-4. `loop/models.conf`;
-5. the overlay `loop/.state/controls.json`.
+4. `loopster/models.conf`;
+5. the overlay `loopster/.state/controls.json`.
 
 The machine policy (`policy.json`) is applied after these layers; where it and a project setting both set a guard, the stricter one wins. `controls.py show` names the layer each value came from:
 
 ```bash
-python3 loop/controls.py show
+python3 loopster/controls.py show
 ```
 
 ```powershell
-python loop\controls.py show
+python loopster\controls.py show
 ```
 
 ## Environment variables
@@ -84,49 +86,49 @@ Every key of `config.env` and every [Controls](controls.md#settings) setting can
 
 | Variable | Meaning |
 |---|---|
-| `LOOP_KIT_HOME` | Use this folder as `<kit home>` |
-| `CLAUDE_CONFIG_DIR` | Claude Code's own configuration folder; `<kit home>` is `loop-kit` inside it |
-| `LOOP_CONFIG` | Read this file instead of `<kit home>/config.env` (empty = none) |
-| `LOOP_PYTHON` | The Python command the PowerShell scripts use (else `py -3`, `python`, `python3`, skipping the Microsoft Store stub) |
-| `LOOP_WEB_STATE` | Folder of the web server's token, logs and state (default `<kit home>/web/state`) |
-| `LOOP_OWNER_QUEUE` | The owner-queue file, relative to the repository (default `loop/OWNER_QUEUE.md`); normally set in `models.conf` |
+| `LOOPSTER_HOME` | Use this folder as `<kit home>` |
+| `CLAUDE_CONFIG_DIR` | Claude Code's own configuration folder; `<kit home>` is `loopster` inside it |
+| `LOOPSTER_CONFIG` | Read this file instead of `<kit home>/config.env` (empty = none) |
+| `LOOPSTER_PYTHON` | The Python command the PowerShell scripts use (else `py -3`, `python`, `python3`, skipping the Microsoft Store stub) |
+| `LOOPSTER_WEB_STATE` | Folder of the web server's token, logs and state (default `<kit home>/web/state`) |
+| `LOOPSTER_OWNER_QUEUE` | The owner-queue file, relative to the repository (default `loopster/OWNER_QUEUE.md`); normally set in `models.conf` |
 | `NO_COLOR` | Any value: the terminal dashboard prints without colour |
-| `LOOP_DEMO_NOW` | The demo's clock (epoch seconds or ISO 8601 UTC), for reproducible demo data |
+| `LOOPSTER_DEMO_NOW` | The demo's clock (epoch seconds or ISO 8601 UTC), for reproducible demo data |
 
-Variables a test sets (`LOOP_NO_FLOCK`, `LOOP_CRONTAB_BIN`, `LOOP_SCHTASKS_FAKE` and the like) are not meant for daily use.
+Variables a test sets (`LOOPSTER_NO_FLOCK`, `LOOPSTER_CRONTAB_BIN`, `LOOPSTER_SCHTASKS_FAKE` and the like) are not meant for daily use.
 
-An environment variable must be set where the runner starts. For a runner started at boot, put the value into `config.env` or `loop/models.conf` instead.
+An environment variable must be set where the runner starts. For a runner started at boot, put the value into `config.env` or `loopster/models.conf` instead.
 
 ```bash
-LOOP_SANDBOX=repo loop/start.sh
+LOOPSTER_SANDBOX=repo loopster/start.sh
 ```
 
 ```powershell
-$env:LOOP_SANDBOX = 'repo'; loop\start.ps1
+$env:LOOPSTER_SANDBOX = 'repo'; loopster\start.ps1
 ```
 
-## loop/models.conf
+## loopster/models.conf
 
-The project's committed baseline for the [Controls](controls.md#settings) settings, created from the kit's template the first time a loop is installed (install never overwrites it). It holds `KEY="value"` lines; the template lists the main keys with comments, most of them commented out.
+The project's committed baseline for the [Controls](controls.md#settings) settings, created from the kit's template the first time Loopster is installed (install never overwrites it). It holds `KEY="value"` lines; the template lists the main keys with comments, most of them commented out.
 
 ```bash
-LOOP_LADDER="haiku-low sonnet-medium sonnet-high sonnet-xhigh opus-medium opus-high opus-xhigh fable-high"
-LOOP_DEFAULT_RUNG="opus-medium"
-LOOP_FABLE_FALLBACK="opus-xhigh"
-LOOP_OWNER_QUEUE="loop/OWNER_QUEUE.md"
-# LOOP_TURN_BUDGET=50
+LOOPSTER_LADDER="haiku-low sonnet-medium sonnet-high sonnet-xhigh opus-medium opus-high opus-xhigh fable-high"
+LOOPSTER_DEFAULT_RUNG="opus-medium"
+LOOPSTER_FABLE_FALLBACK="opus-xhigh"
+LOOPSTER_OWNER_QUEUE="loopster/OWNER_QUEUE.md"
+# LOOPSTER_TURN_BUDGET=50
 ```
 
-Edit it by hand and commit, or let `request save-defaults` move the overlay's values into it. Changes are read before the next attempt; no restart is needed. A value must not hold `"`, `` ` ``, `$` or `\` (`LOOP_RUNG_TRIAL_PIN_RE` is written in single quotes and may hold `\`). On Windows, edit it with any editor that keeps UTF-8; either line end is read.
+Edit it by hand and commit, or let `request save-defaults` move the overlay's values into it. Changes are read before the next attempt; no restart is needed. A value must not hold `"`, `` ` ``, `$` or `\` (`LOOPSTER_RUNG_TRIAL_PIN_RE` is written in single quotes and may hold `\`). On Windows, edit it with any editor that keeps UTF-8; either line end is read.
 
 ```powershell
-notepad loop\models.conf
-git add loop/models.conf; git commit -m "chore(loop): ceiling opus-high"
+notepad loopster\models.conf
+git add loopster/models.conf; git commit -m "chore(loopster): ceiling opus-high"
 ```
 
 ## Step tags
 
-Every step line in `loop/TASKS.md` carries a tag in braces after its id:
+Every step line in `loopster/TASKS.md` carries a tag in braces after its id:
 
 ```text
 - [ ] **S012** {rung:opus-medium est:12m tok:2M} Add the export endpoint. Files: api/export.py. Verify: pytest tests/test_export.py
@@ -134,56 +136,82 @@ Every step line in `loop/TASKS.md` carries a tag in braces after its id:
 
 | Field | Meaning | Default when missing |
 |---|---|---|
-| `rung:<model>-<effort>` | The rung the step runs on; it must be on the loop's ladder | `LOOP_DEFAULT_RUNG` (a warning) |
+| `rung:<model>-<effort>` | The rung the step runs on; it must be on the project's ladder | `LOOPSTER_DEFAULT_RUNG` (a warning) |
 | `est:<n>m` | Expected minutes (`12m`, `1h`) | the median of finished steps on that rung |
 | `tok:<n>[kMG]` | Expected tokens, cache reads included (`800k`, `2M`) | the median of finished steps on that rung |
+| `tier:t1`…`tier:t6` | How strong the step must be, instead of a rung; your tier map picks the agent and model ([Tiers](writing-programs.md#tiers-and-step-keys)). A tag holds `tier:` or `rung:`, never both | the default rung |
 | `pin` | A bare word: the [rung trial](controls.md#models) never shifts this step | not pinned |
+| `after:<ids>` | The steps this step needs first, e.g. `after:S004,S005`; `par` means it needs only the last step before it that has neither ([Step order](writing-programs.md#step-order-and-after)) | waits for every earlier step |
+| `needs:<items>` | Something from your computer or from you, e.g. `needs:bwrap` ([Prerequisites](writing-programs.md#prerequisites-with-needs)) | nothing |
+| `tests:<level>` | How many tests the step runs: `full`, `smart`, `changed`, `fast` or `off` ([Tests for each step](writing-programs.md#tests-for-each-step)) | the project's setting |
+| `vendors:`, `local-only`, `caps:` | Which agents may run the step ([Step keys](writing-programs.md#tiers-and-step-keys)) | any agent of the tier |
 
-`est` and `tok` feed the status tables, the projected finish, `LOOP_RELATIVE_CAP` and `LOOP_STEP_TOKEN_CAP`. `max` effort is never a rung. [Writing programs](writing-programs.md) explains how to choose them. Check a steps file before you hand it over:
+`est` and `tok` feed the status tables, the projected finish, `LOOPSTER_RELATIVE_CAP` and `LOOPSTER_STEP_TOKEN_CAP`. `max` effort is never a rung. [Writing programs](writing-programs.md) explains how to choose them. Check a steps file before you hand it over:
 
 ```bash
-loop/new_program.sh --check steps.md
+loopster/new_program.sh --check steps.md
 ```
 
 ```powershell
-loop\new_program.ps1 -Check steps.md
+loopster\new_program.ps1 -Check steps.md
 ```
 
-## loop/RULES.md
+## Older projects (adoption)
 
-The project's rules for every worker: build, test and run commands, conventions, what not to touch, lessons learned. Install creates it from a template with a pending "Project specifics" section; the first program's S000 step fills that in by looking at the repository. It is yours: install and kit upgrades never overwrite it, and workers read it at the start of every step. Keep it short, since every worker pays for every line.
+Three Worker settings decide whether Loopster adds knowledge files and a brief when a phase starts. `LOOPSTER_ADOPT` (`on` or `off`, default `on`; `off` behaves as 4.9), `LOOPSTER_ADOPT_BRIEF_MIN` (default `10`; `0` = every phase) and `LOOPSTER_ADOPT_TIER` (default `t5`). They apply from the next phase start on, never to a running phase.
 
 ```bash
-"${EDITOR:-nano}" loop/RULES.md && git add loop/RULES.md && git commit -m "chore(loop): rules"
+python3 loopster/controls.py set LOOPSTER_ADOPT off
 ```
 
 ```powershell
-notepad loop\RULES.md; git add loop/RULES.md; git commit -m "chore(loop): rules"
+py -3 loopster\controls.py set LOOPSTER_ADOPT off
 ```
 
-Program-specific context (what one program is about, its decisions) belongs in the header of `loop/TASKS.md` instead, under `## Context loading`.
+What adoption does: [Older projects are adopted automatically](concepts.md#older-projects-are-adopted-automatically).
 
-## loop/PROMPT.md
+## loopster/RULES.md
 
-The prompt every worker session starts with: do only the first unchecked step, verify it, record it in `loop/PROGRESS.md`, commit, exit; never ask questions; how to hand off, report an environment fault or a decision it took. It is the kit's file: install copies it and every kit upgrade replaces it, so do not edit it; put project rules into `loop/RULES.md`. `loop/VERIFY_PROMPT.md` is the same for the verifier session of [Verification](verification.md).
+The project's rules for every worker: build, test and run commands, conventions, what not to touch, lessons learned. Install creates it from a template with a pending "Project specifics" section; the first program's `S000` step fills that in by looking at the repository. It is yours: install and kit upgrades never overwrite it, and workers read it at the start of every step. Keep it short, since every worker pays for every line.
 
 ```bash
-diff loop/PROMPT.md ~/.claude/loop-kit/PROMPT.md && echo "PROMPT.md matches the installed kit"
+"${EDITOR:-nano}" loopster/RULES.md && git add loopster/RULES.md && git commit -m "chore(loopster): rules"
 ```
 
 ```powershell
-if ((Get-FileHash loop\PROMPT.md).Hash -eq (Get-FileHash "$HOME\.claude\loop-kit\PROMPT.md").Hash) { 'PROMPT.md matches the installed kit' }
+notepad loopster\RULES.md; git add loopster/RULES.md; git commit -m "chore(loopster): rules"
 ```
 
-## Other files in loop/
+Program-specific context (what one program is about, its decisions) belongs in the header of `loopster/TASKS.md` instead, under `## Context loading`.
+
+## loopster/PROMPT.md
+
+The prompt every worker session starts with: do only the first unchecked step, verify it, record it in `loopster/PROGRESS.md`, commit, exit; never ask questions; how to hand off, report an environment fault or a decision it took. It is the kit's file: install copies it and every kit upgrade replaces it, so do not edit it; put project rules into `loopster/RULES.md`. `loopster/VERIFY_PROMPT.md` is the same for the verifier session of [Verification](verification.md).
+
+```bash
+diff loopster/PROMPT.md ~/.claude/loopster/PROMPT.md && echo "PROMPT.md matches the installed kit"
+```
+
+```powershell
+if ((Get-FileHash loopster\PROMPT.md).Hash -eq (Get-FileHash "$HOME\.claude\loopster\PROMPT.md").Hash) { 'PROMPT.md matches the installed kit' }
+```
+
+## Other files in loopster/
 
 | Path | What it is |
 |---|---|
-| `loop/TASKS.md` | The running program: header, context, steps ([Writing programs](writing-programs.md)) |
-| `loop/PROGRESS.md` | One entry per worker session, newest at the bottom |
-| `loop/OWNER_QUEUE.md` | What the loop left for you: decisions it took, credentials it worked around, deferred steps |
-| `loop/queue/` | Programs waiting to run, in name order (gitignored) |
-| `loop/archive/` | Finished programs with their tasks, progress and metrics |
-| `loop/KIT_VERSION` | The kit version this loop was installed from |
-| `loop/.state/` | Runner state: overlay, requests, metrics, locks (gitignored; never edit by hand) |
-| `loop/loop.log` | The runner's log |
+| `loopster/TASKS.md` | The running program: header, context, steps ([Writing programs](writing-programs.md)) |
+| `loopster/PROGRESS.md` | One entry per worker session, newest at the bottom |
+| `loopster/OWNER_QUEUE.md` | What Loopster left for you: decisions it took, credentials it worked around, deferred steps |
+| `loopster/queue/` | Programs waiting to run, in name order (gitignored) |
+| `loopster/archive/` | Finished programs with their tasks, progress and metrics |
+| `loopster/KIT_VERSION` | The kit version this project was installed from |
+| `loopster/.state/` | Runner state: overlay, requests, metrics, locks (gitignored; never edit by hand) |
+| `loopster/loopster.log` | The runner's log |
+
+## If something goes wrong
+
+- **A tool prints a warning about `config.env`.** A line did not parse or names an unknown key. The tool skips that line and goes on. Fix the spelling, then check with `python3 config.py <KEY>` in `<kit home>`.
+- **A setting seems to have no effect.** Run `python3 loopster/controls.py show`: it names the layer each value came from. A value in the overlay or in `models.conf` wins over `config.env` and the environment.
+- **A setting works by hand but not after a reboot.** A runner started at boot does not see your shell's variables. Put the value into `config.env` or `loopster/models.conf`.
+- **`new_program.sh --check` reports a tag error.** Each step has either `rung:` or `tier:`, a rung on your ladder, and an `est:` like `12m`. The message names the step and the field.

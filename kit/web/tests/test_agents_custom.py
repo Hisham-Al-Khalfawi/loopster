@@ -19,7 +19,7 @@ from agents import base, custom  # noqa: E402
 CLI = KIT / "engine" / "agents" / "cli.py"
 LOCAL = """[local]
 type    = custom
-command = opencode run -m ollama/{model} --file {prompt_file} --auto "Follow the loop worker instructions in the attached file."
+command = opencode run -m ollama/{model} --file {prompt_file} --auto "Follow the Loopster worker instructions in the attached file."
 stdin   = none
 output  = text
 tokens  = regex:(?P<total>[0-9]+) tokens
@@ -48,10 +48,10 @@ class Template(unittest.TestCase):
 
     def test_argv_split_then_substituted(self):
         a = make(LOCAL)
-        l = a.launch(req(model="qwen3-coder:30b", workdir="/w", out="/o", env={"LOOP_STEP_ID": "S1"}))
+        l = a.launch(req(model="qwen3-coder:30b", workdir="/w", out="/o", env={"LOOPSTER_STEP_ID": "S1"}))
         self.assertEqual(l.argv, ["opencode", "run", "-m", "ollama/qwen3-coder:30b", "--file", "/tmp/p.md", "--auto",
-                                  "Follow the loop worker instructions in the attached file."])
-        self.assertEqual((l.stdin, l.cwd, l.env), (None, "/w", {"LOOP_STEP_ID": "S1"}))
+                                  "Follow the Loopster worker instructions in the attached file."])
+        self.assertEqual((l.stdin, l.cwd, l.env), (None, "/w", {"LOOPSTER_STEP_ID": "S1"}))
 
     def test_hostile_paths_stay_one_element(self):
         a = make("[x]\ncommand = tool --in={prompt_file} {workdir} {out_file}\n", "x")
@@ -186,7 +186,7 @@ class Example(unittest.TestCase):
 
 class Cli(unittest.TestCase):
     def run_cli(self, *args, home):
-        env = dict(os.environ, LOOP_KIT_HOME=home)
+        env = dict(os.environ, LOOPSTER_HOME=home)
         p = subprocess.run([sys.executable, "-B", str(CLI), *args], capture_output=True, text=True, env=env)
         return p.returncode, (json.loads(p.stdout) if p.stdout.strip().startswith("{") else p.stdout)
 

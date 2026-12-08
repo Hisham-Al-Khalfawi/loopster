@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Multi-server hub transport (FEATURES § 10): reads other machines' loops read-only over SSH.
+"""Multi-server hub transport (FEATURES § 10): reads other machines' Loopster projects read-only over SSH.
 
 `hosts.conf` (<kit home>/hosts.conf, parsed never sourced) names the hosts; each poll is one `ssh` process
 started with an argv list (no shell) that runs the remote kit's `loop_web.py --dump summary|platform <id>` and
 nothing else. The output is capped, parsed as JSON and checked against the dump schema; failures keep the last
 good data and back off. `ssh_argv` is the one place the ssh command line is built (remote control reuses it).
 
-CLI (also `loop-kit hub key|test`):
+CLI (also `loopster hub key|test`):
   hub.py key [--remote-os posix|windows] [--key <path>]   create the dedicated key, print authorized_keys lines
   hub.py key --control [--key <path>]                      the second key, forced to `--remote-action` (§ 12.7)
   hub.py test [<hosts.conf>]                               one poll per host, one line each (exit 1 = a failure)
@@ -43,12 +43,14 @@ KEYS = ("ssh", "port", "identity", "os", "interval", "timeout", "control", "cont
 OS_VALUES = ("auto", "posix", "windows")
 CONTROL_VALUES = ("off", "actions", "full")  # remote control levels (FEATURES § 12.7)
 LOCAL = "local"  # the id of "this machine" (no SSH); a section may not use it
-POSIX_CMD = "python3 -B ~/.claude/loop-kit/web/loop_web.py --dump"
-WINDOWS_CMD = 'py -3 -B "%USERPROFILE%\\.claude\\loop-kit\\web\\loop_web.py" --dump'
+# names: old — the old path on the REMOTE machine on purpose: a remote may still run 4.8, and on 4.9 the `loop-kit`
+# kit home link and the `web/loop_web.py` alias script keep it working; point it at loopster/web/server.py at 5.0.
+POSIX_CMD = "python3 -B ~/.claude/loop-kit/web/loop_web.py --dump"  # names: old
+WINDOWS_CMD = 'py -3 -B "%USERPROFILE%\\.claude\\loop-kit\\web\\loop_web.py" --dump'  # names: old
 KEY_PATH = "~/.ssh/loop_hub_ed25519"
 # Remote control (FEATURES § 12.7): a second key forced to `--remote-action`; the request goes on stdin only.
-POSIX_CTL_CMD = "python3 -B ~/.claude/loop-kit/web/loop_web.py --remote-action"
-WINDOWS_CTL_CMD = 'py -3 -B "%USERPROFILE%\\.claude\\loop-kit\\web\\loop_web.py" --remote-action'
+POSIX_CTL_CMD = "python3 -B ~/.claude/loop-kit/web/loop_web.py --remote-action"  # names: old
+WINDOWS_CTL_CMD = 'py -3 -B "%USERPROFILE%\\.claude\\loop-kit\\web\\loop_web.py" --remote-action'  # names: old
 CTL_KEY_PATH = "~/.ssh/loop_hub_ctl_ed25519"
 LEVELS = {"off": 0, "actions": 1, "full": 2}
 # `actions` = the local runner and Schedule buttons, plus the read verbs they need (runner state, schedule list)
@@ -66,7 +68,7 @@ ANSWER_MAX = 64 * 1024
 READ_ANSWER_MAX = 320 * 1024  # read verbs may carry a whole draft or template
 ACTIONS_PER_MINUTE = 30
 SECURITY_NOTE = ("Whoever holds this hub's write token can run code on every host at `full`: append-step and "
-                 "queue-program give that host's loop workers new instructions, which they carry out with that "
+                 "queue-program give that host's Loopster workers new instructions, which they carry out with that "
                  "host's worker permissions. `actions` cannot add work: it pauses, resumes, stops, kills and "
                  "schedules only the work already planned. Set `full` only for machines whose owner trusts every "
                  "holder of the hub token; the remote's own cap (remote_control) is its owner's veto.")
@@ -98,8 +100,8 @@ class HostsError(ValueError):
 
 
 def kit_home():
-    import loop_config  # noqa: E402  (kit folder: installed beside engine/)
-    return Path(loop_config.kit_home())
+    import config  # noqa: E402  (kit folder: installed beside engine/)
+    return Path(config.kit_home())
 
 
 def default_hosts_file():
@@ -340,8 +342,8 @@ def audit_action(path, entry):
 
 
 def ssh_command():
-    """["ssh"] (ssh.exe of the built-in OpenSSH client on Windows); LOOP_HUB_SSH names another binary."""
-    return [os.environ.get("LOOP_HUB_SSH") or shutil.which("ssh") or "ssh"]
+    """["ssh"] (ssh.exe of the built-in OpenSSH client on Windows); LOOPSTER_HUB_SSH names another binary."""
+    return [os.environ.get("LOOPSTER_HUB_SSH") or shutil.which("ssh") or "ssh"]
 
 
 def _cap(v, depth=0):
@@ -424,7 +426,7 @@ def check_overview(v):
 def check_dump(obj, scope="summary"):
     """The dump with unknown keys dropped and every string capped; ValueError when it is not a dump."""
     if not isinstance(obj, dict) or obj.get("dump") != 1:
-        raise ValueError("not a loop dump (schema 1)")
+        raise ValueError("not a Loopster dump (schema 1)")
     if obj.get("error"):
         raise ValueError("remote: %s" % str(obj["error"])[:200])
     out = {k: _cap(obj[k]) for k in TOP_KEYS if k in obj and k not in ("platforms", "accounts", "sessions",
@@ -460,7 +462,7 @@ def classify(host, rc, err):
     if "unrecognized arguments: --dump" in low:  # a 3.x loop_web.py has no --dump
         return "kit 3.x on %s: update it to 4.0" % host["name"]
     if "permission denied" in low:
-        return "permission denied: add the hub key to the remote's authorized_keys (loop-kit hub key)"
+        return "permission denied: add the hub key to the remote's authorized_keys (loopster hub key)"
     if "could not resolve hostname" in low:
         return "host name not found: %s" % host["ssh"]
     if "connection refused" in low:
@@ -661,7 +663,7 @@ def cmd_key(args):
     path = Path(os.path.expanduser(key))
     if not path.exists():
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        keygen = shutil.which(os.environ.get("LOOP_HUB_SSH_KEYGEN") or "ssh-keygen")
+        keygen = shutil.which(os.environ.get("LOOPSTER_HUB_SSH_KEYGEN") or "ssh-keygen")
         if not keygen:
             print("hub key: ssh-keygen not found (install the OpenSSH client)", file=sys.stderr)
             return 1
@@ -695,7 +697,7 @@ def cmd_key(args):
         print('command="%s",restrict %s' % (cmd.replace('"', '\\"'), pub))
     if control:
         print("\nThen in hosts.conf, under that host: control = actions (or full) and control_identity = %s" % key)
-        print("On the remote machine its owner allows it: loop-kit policy set remote_control actions (or full)")
+        print("On the remote machine its owner allows it: loopster policy set remote_control actions (or full)")
         print("\nSecurity: " + SECURITY_NOTE)
     else:
         print("\nThen in hosts.conf: identity = %s" % key)
@@ -722,7 +724,7 @@ def cmd_test(args):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="loop-kit hub", description="multi-server hub (read-only over SSH)")
+    ap = argparse.ArgumentParser(prog="loopster hub", description="multi-server hub (read-only over SSH)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     k = sub.add_parser("key", help="create the dedicated hub key and print the authorized_keys lines")
     k.add_argument("--remote-os", choices=("any", "posix", "windows"), default="any")

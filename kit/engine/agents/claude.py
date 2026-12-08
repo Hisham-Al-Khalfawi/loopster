@@ -1,9 +1,9 @@
-"""Claude Code adapter (FEATURES § 6.2, S008): the worker argv of run_loop.sh 3.x `run_worker`, extracted.
+"""Claude Code adapter (FEATURES § 6.2, S008): the worker argv of runner.sh 3.x `run_worker`, extracted.
 
 argv = [wrap…] [env K=V…] <claude> -p <prompt> [--dangerously-skip-permissions] [--resume <id>]
        [--output-format stream-json --verbose] [--model <m> [--effort <e>]] [extra args…]
-with the prompt in argv (run_loop.sh) or, PROMPT_ON='stdin', on standard input (run_loop.ps1: `-p` without a
-value). The bash runner keeps its own Claude path; this adapter is what run_loop.ps1 and the other-agent code
+with the prompt in argv (runner.sh) or, PROMPT_ON='stdin', on standard input (runner.ps1: `-p` without a
+value). The bash runner keeps its own Claude path; this adapter is what runner.ps1 and the other-agent code
 paths call, and kit/web/tests/test_agents.py pins it to the 3.x argv byte for byte."""
 import os
 import sys
@@ -57,9 +57,9 @@ class Claude(base.Agent):
         return base.Launch(argv=argv, env={}, stdin=stdin, cwd=req.workdir or None)
 
     def parse(self, raw):
-        """stream-json (or plain text) -> Result, with loop_metrics.py extract's rules."""
+        """stream-json (or plain text) -> Result, with metrics.py extract's rules."""
         import json
-        import loop_metrics as lm
+        import metrics as lm
         text_parts, result_obj, result_at = [], None, None
         for line in (raw or "").splitlines():
             obj = lm._json_line(line)

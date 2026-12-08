@@ -31,7 +31,7 @@ QWEN_OK = "\n".join([
     '"mcp_servers":[],"model":"deepseek-chat","permission_mode":"yolo","qwen_code_version":"0.29.6"}',
     '{"type":"assistant","uuid":"m1","session_id":"q-1","parent_tool_use_id":null,"message":{"id":"m1",'
     '"type":"message","role":"assistant","model":"deepseek-chat","content":[{"type":"tool_use","id":"c1",'
-    '"name":"read_file","input":{"path":"loop/TASKS.md"}}],"stop_reason":"tool_use","usage":{"input_tokens":700,'
+    '"name":"read_file","input":{"path":"loopster/TASKS.md"}}],"stop_reason":"tool_use","usage":{"input_tokens":700,'
     '"output_tokens":20}}}',
     '{"type":"user","uuid":"u1","session_id":"q-1","parent_tool_use_id":null,"message":{"role":"user",'
     '"content":[{"type":"tool_result","tool_use_id":"c1","content":"- [ ] **S001**"}]}}',
@@ -59,17 +59,17 @@ LOCAL = {"type": "qwen", "provider": "local", "base_url": "http://localhost:1143
 
 
 def req(**kw):
-    d = dict(prompt_file="/w/loop/.state/prompt.md", model="qwen3-coder-plus", effort="", workdir="/w", out="/w/o")
+    d = dict(prompt_file="/w/loopster/.state/prompt.md", model="qwen3-coder-plus", effort="", workdir="/w", out="/w/o")
     d.update(kw)
     return base.LaunchRequest(**d)
 
 
 class Launch(unittest.TestCase):
     def test_plain_qwen(self):
-        ln = qwen.Qwen().launch(req(env={"LOOP_STEP_ID": "S1"}))
+        ln = qwen.Qwen().launch(req(env={"LOOPSTER_STEP_ID": "S1"}))
         self.assertEqual(ln.argv, ["qwen", "-o", "stream-json", "--approval-mode", "yolo", "-m", "qwen3-coder-plus",
                                    "-p", qwen.PROMPT_ARG])
-        self.assertEqual((ln.env, ln.stdin, ln.cwd), ({"LOOP_STEP_ID": "S1"}, "/w/loop/.state/prompt.md", "/w"))
+        self.assertEqual((ln.env, ln.stdin, ln.cwd), ({"LOOPSTER_STEP_ID": "S1"}, "/w/loopster/.state/prompt.md", "/w"))
 
     def test_openai_compatible(self):
         ln = qwen.Qwen(DS).launch(req(model="deepseek-chat", wrap=["srt"], bin=["/opt/qwen"], extra_args=["--x"]))
@@ -189,8 +189,8 @@ class KeyCopy(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             Path(home, "agents.conf").write_text("[deepseek]\ntype = qwen\nprovider = deepseek\n"
                                                  "base_url = https://api.deepseek.com\nkey_env = DS_TEST_KEY\n")
-            env = dict(os.environ, LOOP_KIT_HOME=home, DS_TEST_KEY=SENTINEL)
-            env.pop("LOOP_ACCOUNTS", None)
+            env = dict(os.environ, LOOPSTER_HOME=home, DS_TEST_KEY=SENTINEL)
+            env.pop("LOOPSTER_ACCOUNTS", None)
             p = subprocess.run([sys.executable, "-B", str(KIT / "engine" / "accounts.py"), "launch-env", "--agent",
                                 "deepseek", "--choice", ""], capture_output=True, text=True, env=env)
             self.assertEqual((p.returncode, p.stdout), (0, "account=default\nenv_from OPENAI_API_KEY DS_TEST_KEY\n"))
@@ -202,7 +202,7 @@ class Doctor(unittest.TestCase):
         import doctor
         with tempfile.TemporaryDirectory() as home:
             Path(home, "agents.conf").write_text(conf_text)
-            env = doctor.Env(os_name="linux", environ=dict(environ, LOOP_KIT_HOME=home, LOOP_CONFIG="/dev/null"))
+            env = doctor.Env(os_name="linux", environ=dict(environ, LOOPSTER_HOME=home, LOOPSTER_CONFIG="/dev/null"))
             env.run = lambda argv, timeout=20, env=None: (0, json.dumps({"installed": True, "version": "0.29.6"}))
             d = doctor.Doctor(env)
             d.check_agents()
@@ -255,7 +255,7 @@ class FakeQwen(unittest.TestCase):
             (d / "prompt.md").write_text("PROMPT-TEXT\n")
             (d / "out.raw").write_text("")
             Path(d / "fixture").write_text(QWEN_OK)
-            env = dict(os.environ, LOOP_KIT_HOME=str(d), FAKE_ARGS=str(d / "args"), FAKE_OUT=str(d / "fixture"))
+            env = dict(os.environ, LOOPSTER_HOME=str(d), FAKE_ARGS=str(d / "args"), FAKE_OUT=str(d / "fixture"))
             p = subprocess.run([sys.executable, "-B", str(CLI), "launch", "--agent", "deepseek", "--model",
                                 "deepseek-chat", "--prompt-file", str(d / "prompt.md"), "--workdir", str(d), "--json"],
                                capture_output=True, text=True, env=env)
@@ -285,7 +285,7 @@ class LaunchNotes(unittest.TestCase):
     writes them for the bash runner (--nul keeps its field layout)."""
     def launch(self, d, agent, model, effort, *extra, env=None):
         (d / "prompt.md").write_text("PROMPT-TEXT\n")
-        e = dict(os.environ, LOOP_KIT_HOME=str(d))
+        e = dict(os.environ, LOOPSTER_HOME=str(d))
         for k in ("GEMINI_CLI_SYSTEM_SETTINGS_PATH", "QWEN_CODE_SYSTEM_SETTINGS_PATH"):
             e.pop(k, None)
         e.update(env or {})

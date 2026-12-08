@@ -1,6 +1,6 @@
 """Parking kit/engine/parking.py (FEATURES § 14.3; S008), in temporary git repositories: park commits exactly a
-step's attempt files (staged and unstaged changes, new files, deletions, a staged rename) to loop/parked/<id> without
-moving HEAD, verifies the commit and only then cleans those paths; foreign (baseline) files, loop/ files, ignored files
+step's attempt files (staged and unstaged changes, new files, deletions, a staged rename) to loopster/parked/<id> without
+moving HEAD, verifies the commit and only then cleans those paths; foreign (baseline) files, loopster/ files, ignored files
 and nested repositories are left alone; unpark brings the files back (as they were, or by a clean three-way merge),
 all or nothing; a conflict keeps the branch, writes nothing and adds the runner's note under the step; drop and list;
 the CLI and its exit codes."""
@@ -63,14 +63,14 @@ def status(repo):
 
 
 def baseline(repo, step, program=PROG):
-    """loop/.state/baseline.dirty as the runner's baseline_ensure writes it (lib.sh dirty_snapshot)."""
+    """loopster/.state/baseline.dirty as the runner's baseline_ensure writes it (lib.sh dirty_snapshot)."""
     lines = [f"# program={program} step={step}", "# started=1"]
     for path, xy in status(repo).items():
-        if path in ("loop/TASKS.md", "loop/PROGRESS.md") or path.startswith("loop/archive/"):
+        if path in ("loopster/TASKS.md", "loopster/PROGRESS.md") or path.startswith("loopster/archive/"):
             continue
         h = git(repo, "hash-object", "--", path, check=False).strip() or "-"
         lines.append(f"{h} {xy} {path}")
-    write(repo, "loop/.state/baseline.dirty", "\n".join(lines) + "\n")
+    write(repo, "loopster/.state/baseline.dirty", "\n".join(lines) + "\n")
 
 
 def commit(repo, subject, **files):
@@ -90,10 +90,10 @@ class Base(unittest.TestCase):
         for k, v in (("user.name", "Test"), ("user.email", "test@example.invalid"), ("commit.gpgsign", "false"),
                      ("core.autocrlf", "false")):
             git(r, "config", k, v)
-        write(r, ".gitignore", "*.o\nloop/.state/\n")
+        write(r, ".gitignore", "*.o\nloopster/.state/\n")
         for rel, text in (("a.txt", LINES), ("b.txt", "bee\n"), ("c.txt", "sea\n"), ("gone.txt", "gone\n"),
                           ("ren_src.txt", "moving\n"), ("owner.txt", "owner\n"), ("other.txt", "other\n"),
-                          ("loop/TASKS.md", TASKS), ("loop/PROGRESS.md", "# progress\n")):
+                          ("loopster/TASKS.md", TASKS), ("loopster/PROGRESS.md", "# progress\n")):
             write(r, rel, text)
         git(r, "add", "-A")
         git(r, "commit", "-q", "-m", "init")
@@ -108,12 +108,12 @@ class Base(unittest.TestCase):
         return pk.unpark(str(self.repo), step, now=kw.pop("now", 6000), date="2026-12-06", program=PROG, **kw)
 
     def branch_file(self, rel, step="S010"):
-        p = subprocess.run(["git", "-C", str(self.repo), "show", f"loop/parked/{step}:{rel}"], capture_output=True,
+        p = subprocess.run(["git", "-C", str(self.repo), "show", f"loopster/parked/{step}:{rel}"], capture_output=True,
                            text=True)
         return p.stdout if p.returncode == 0 else None
 
     def branches(self):
-        return sorted(git(self.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/loop/").split())
+        return sorted(git(self.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/loopster/").split())
 
     def dirty_attempt(self):
         """The owner's file dirty before the step, then the step's own work of every kind."""
@@ -128,7 +128,7 @@ class Base(unittest.TestCase):
         git(r, "mv", "ren_src.txt", "ren_dst.txt")                   # staged rename
         write(r, "newdir/sub/new.txt", "new\n")                      # new file in new directories
         write(r, "newdir/build.o", "ignored\n")                      # ignored: never touched
-        write(r, "loop/PROGRESS.md", "# progress\nentry\n")          # loop file: never parked
+        write(r, "loopster/PROGRESS.md", "# progress\nentry\n")          # loop file: never parked
         write(r, "owner.txt", "owner edit again\n")                  # foreign file changed during the attempt
 
 
@@ -141,17 +141,17 @@ class ParkTest(Base):
         self.assertEqual(res["status"], "parked")
         want = ["a.txt", "b.txt", "c.txt", "gone.txt", "newdir/sub/new.txt", "ren_dst.txt", "ren_src.txt"]
         self.assertEqual(res["files"], want)
-        self.assertEqual(res["ref"], "loop/parked/S010")
+        self.assertEqual(res["ref"], "loopster/parked/S010")
         self.assertEqual(res["base"], self.head)
         self.assertEqual(sorted(res["deleted"]), ["c.txt", "gone.txt", "ren_src.txt"])
         # HEAD and the checked-out branch did not move
         self.assertEqual(git(r, "rev-parse", "HEAD").strip(), self.head)
         self.assertEqual(git(r, "symbolic-ref", "--short", "HEAD").strip(), "main")
         # the commit: parent HEAD, subject without [id], body
-        self.assertEqual(git(r, "rev-parse", "loop/parked/S010^").strip(), self.head)
-        self.assertEqual(git(r, "rev-parse", "loop/parked/S010").strip(), res["sha"])
-        msg = git(r, "log", "-1", "--format=%B", "loop/parked/S010")
-        self.assertTrue(msg.startswith("chore(loop): park S010\n"), msg)
+        self.assertEqual(git(r, "rev-parse", "loopster/parked/S010^").strip(), self.head)
+        self.assertEqual(git(r, "rev-parse", "loopster/parked/S010").strip(), res["sha"])
+        msg = git(r, "log", "-1", "--format=%B", "loopster/parked/S010")
+        self.assertTrue(msg.startswith("chore(loopster): park S010\n"), msg)
         self.assertIn("Blocked: probe: probe `pg_isready` exited 2", msg)
         self.assertIn(f"Base: {self.head}", msg)
         self.assertIn("Files: " + ", ".join(want), msg)
@@ -163,11 +163,11 @@ class ParkTest(Base):
         for gone in ("c.txt", "gone.txt", "ren_src.txt", "newdir/build.o"):
             self.assertIsNone(self.branch_file(gone), gone)
         self.assertEqual(self.branch_file("owner.txt"), "owner\n")
-        self.assertEqual(self.branch_file("loop/PROGRESS.md"), "# progress\n")
+        self.assertEqual(self.branch_file("loopster/PROGRESS.md"), "# progress\n")
         # the tree: only the foreign file and the loop file stay dirty, with their content
-        self.assertEqual(status(r), {"owner.txt": " M", "loop/PROGRESS.md": " M"})
+        self.assertEqual(status(r), {"owner.txt": " M", "loopster/PROGRESS.md": " M"})
         self.assertEqual(read(r, "owner.txt"), "owner edit again\n")
-        self.assertEqual(read(r, "loop/PROGRESS.md"), "# progress\nentry\n")
+        self.assertEqual(read(r, "loopster/PROGRESS.md"), "# progress\nentry\n")
         self.assertEqual(read(r, "a.txt"), LINES)
         self.assertEqual(read(r, "ren_src.txt"), "moving\n")
         self.assertFalse((r / "ren_dst.txt").exists())
@@ -177,18 +177,18 @@ class ParkTest(Base):
     def test_nothing_to_park(self):
         write(self.repo, "owner.txt", "owner edit\n")
         baseline(self.repo, "S010dx")
-        write(self.repo, "loop/PROGRESS.md", "# progress\nx\n")
+        write(self.repo, "loopster/PROGRESS.md", "# progress\nx\n")
         res = self.park("S010dx")
         self.assertTrue(res["ok"])
         self.assertEqual(res["status"], "nothing")
         self.assertEqual(self.branches(), [])
-        self.assertEqual(status(self.repo), {"owner.txt": " M", "loop/PROGRESS.md": " M"})
+        self.assertEqual(status(self.repo), {"owner.txt": " M", "loopster/PROGRESS.md": " M"})
 
     def test_diagnose_step_parks_under_its_own_id(self):
         baseline(self.repo, "S010dx")
         write(self.repo, "b.txt", "dx\n")
         res = self.park("S010dx")
-        self.assertEqual(res["ref"], "loop/parked/S010dx")
+        self.assertEqual(res["ref"], "loopster/parked/S010dx")
         self.assertEqual(self.branch_file("b.txt", "S010dx"), "dx\n")
         self.assertEqual(status(self.repo), {})
 
@@ -206,7 +206,7 @@ class ParkTest(Base):
         baseline(self.repo, "S010")
         write(self.repo, "b.txt", "dx\n")
         res = self.park(step="S010dx")
-        self.assertEqual((res["status"], res["ref"], res["files"]), ("parked", "loop/parked/S010dx", ["b.txt"]))
+        self.assertEqual((res["status"], res["ref"], res["files"]), ("parked", "loopster/parked/S010dx", ["b.txt"]))
         self.assertEqual(self.branch_file("b.txt", step="S010dx"), "dx\n")
 
     def test_fail_closed_without_baseline(self):
@@ -261,7 +261,7 @@ class UnparkTest(Base):
         self.assertEqual(st["owner.txt"], " M")
         self.assertEqual(read(r, "owner.txt"), "owner edit again\n")  # foreign file untouched throughout
         self.assertEqual(read(r, "other.txt"), "other changed\n")
-        self.assertEqual(self.branches(), ["loop/parked/S010"])      # stays until the step is done
+        self.assertEqual(self.branches(), ["loopster/parked/S010"])      # stays until the step is done
         self.assertEqual(self.unpark()["status"], "already")         # the next attempt does not restore again
         self.assertEqual(pk.drop(str(r), "S010")["status"], "removed")
         self.assertEqual(self.branches(), [])
@@ -287,36 +287,36 @@ class UnparkTest(Base):
         write(r, "b.txt", "bee step\n")
         parked = self.park()
         commit(r, "fix: same line [S011]", **{"a.txt": LINES.replace("line 2\n", "line 2 head\n")})
-        res = self.unpark(tasks="loop/TASKS.md")
+        res = self.unpark(tasks="loopster/TASKS.md")
         self.assertFalse(res["ok"])
         self.assertEqual(res["status"], "conflict")
         self.assertEqual(res["conflicts"], ["a.txt"])
         self.assertEqual(read(r, "b.txt"), "bee\n")                  # all or nothing: b.txt not restored either
         self.assertEqual(read(r, "a.txt"), LINES.replace("line 2\n", "line 2 head\n"))
-        self.assertEqual(self.branches(), ["loop/parked/S010"])
+        self.assertEqual(self.branches(), ["loopster/parked/S010"])
         note = (f"  - Note from runner (2026-12-06): parked work conflicts with a.txt (changed since by S011); it is "
-                f"kept on branch loop/parked/S010 (git diff {parked['base'][:12]} loop/parked/S010); this attempt "
+                f"kept on branch loopster/parked/S010 (git diff {parked['base'][:12]} loopster/parked/S010); this attempt "
                 f"starts clean")
         self.assertEqual(res["note"], note)
-        lines = read(r, "loop/TASKS.md").split("\n")
+        lines = read(r, "loopster/TASKS.md").split("\n")
         i = next(n for n, x in enumerate(lines) if x.startswith("- [ ] **S010**"))
         self.assertEqual(lines[i + 1], note)
-        self.assertEqual(res["files"], ["loop/TASKS.md"])
+        self.assertEqual(res["files"], ["loopster/TASKS.md"])
         self.assertEqual(res["owner_queue"], f"- 2026-12-06 · parked work of S010 not restored · {PROG} S010 · owner: "
-                         "compare branch loop/parked/S010 with the step's result, then delete it (git branch -D "
-                         "loop/parked/S010) · meanwhile: the step ran from a clean tree")
+                         "compare branch loopster/parked/S010 with the step's result, then delete it (git branch -D "
+                         "loopster/parked/S010) · meanwhile: the step ran from a clean tree")
         # later attempts do not try again (no second note); the branch is the owner's to compare
-        again = self.unpark(tasks="loop/TASKS.md")
+        again = self.unpark(tasks="loopster/TASKS.md")
         self.assertEqual(again["status"], "kept")
-        self.assertEqual(read(r, "loop/TASKS.md").count("Note from runner"), 1)
+        self.assertEqual(read(r, "loopster/TASKS.md").count("Note from runner"), 1)
         self.assertEqual(pk.drop(str(r), "S010")["status"], "kept")
         # the step is blocked again with new work: the kept branch is renamed first, never replaced
         baseline(r, "S010")
         write(r, "b.txt", "second try\n")
         res2 = self.park(now=7000)
-        self.assertEqual(res2["renamed"], "loop/parked/S010-7000")
-        self.assertEqual(self.branches(), ["loop/parked/S010", "loop/parked/S010-7000"])
-        self.assertEqual(git(r, "rev-parse", "loop/parked/S010-7000").strip(), parked["sha"])
+        self.assertEqual(res2["renamed"], "loopster/parked/S010-7000")
+        self.assertEqual(self.branches(), ["loopster/parked/S010", "loopster/parked/S010-7000"])
+        self.assertEqual(git(r, "rev-parse", "loopster/parked/S010-7000").strip(), parked["sha"])
 
     def test_conflict_when_the_path_is_dirty_now(self):
         r = self.repo
@@ -357,7 +357,7 @@ class UnparkTest(Base):
         write(r, "c.txt", "sea step\n")
         res = self.park(now=8000)
         self.assertIsNone(res["renamed"])
-        self.assertEqual(self.branches(), ["loop/parked/S010"])
+        self.assertEqual(self.branches(), ["loopster/parked/S010"])
         self.assertEqual(res["files"], ["b.txt", "c.txt"])
         self.assertEqual(self.branch_file("b.txt"), "bee step\n")
         self.assertEqual(self.unpark(now=9000)["status"], "restored")
@@ -380,7 +380,7 @@ class CliTest(Base):
         self.assertEqual((data["status"], data["files"]), ("parked", ["b.txt"]))
         rc, out, _ = self.cli("list", "--repo", str(self.repo))
         self.assertEqual(rc, 0)
-        self.assertTrue(out.startswith("loop/parked/S010 "), out)
+        self.assertTrue(out.startswith("loopster/parked/S010 "), out)
         rc, out, _ = self.cli("unpark", "--repo", str(self.repo), "--step", "S010")
         self.assertEqual((rc, out.strip()), (0, "restored 1"))
         rc, out, _ = self.cli("drop", "--repo", str(self.repo), "--step", "S010")
@@ -391,7 +391,7 @@ class CliTest(Base):
         write(self.repo, "b.txt", "bee step\n")
         rc, out, _ = self.cli("park", "--repo", str(self.repo), "--step", "S010")
         self.assertEqual(rc, 0)
-        self.assertRegex(out.strip(), r"^parked 1 loop/parked/S010 [0-9a-f]{40,64} [0-9a-f]{40,64}$")
+        self.assertRegex(out.strip(), r"^parked 1 loopster/parked/S010 [0-9a-f]{40,64} [0-9a-f]{40,64}$")
         rc, out, _ = self.cli("park", "--repo", str(self.repo), "--step", "S010")
         self.assertEqual((rc, out.strip()), (0, "nothing"))
 

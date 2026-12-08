@@ -1,4 +1,4 @@
-"""Why an attempt ended (OWNER-UX § 6f.1, 4.5 S009b): `loop_metrics.py record` writes `end` into every attempt record
+"""Why an attempt ended (OWNER-UX § 6f.1, 4.5 S009b): `metrics.py record` writes `end` into every attempt record
 (ticked, handoff, incomplete, failed, no-progress, limit, fable-limit, env-fault, safety-cap, owner-kill,
 merge-conflict, …) and keeps the runner's escalation target `escalate_to`; both runners pass the PROGRESS entry's
 status and the target; the worker contract asks for `Why:`, `Delays:` and `Issues:` lines."""
@@ -13,11 +13,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 KIT = HERE.parent.parent
 sys.path.insert(0, str(KIT))
-import loop_metrics  # noqa: E402
+import metrics  # noqa: E402
 
 
 def record(loop_dir, *pairs):
-    subprocess.run([sys.executable, "-B", str(KIT / "loop_metrics.py"), "record", str(loop_dir), "-"] + list(pairs),
+    subprocess.run([sys.executable, "-B", str(KIT / "metrics.py"), "record", str(loop_dir), "-"] + list(pairs),
                    check=True, capture_output=True)
     lines = (Path(loop_dir) / "metrics.jsonl").read_text(encoding="utf-8").splitlines()
     return json.loads(lines[-1])
@@ -25,7 +25,7 @@ def record(loop_dir, *pairs):
 
 class EndOf(unittest.TestCase):
     def test_vocabulary(self):
-        e = loop_metrics.end_of
+        e = metrics.end_of
         self.assertEqual(e("done"), "ticked")
         self.assertEqual(e("done_orphan"), "ticked")
         self.assertEqual(e("handoff"), "handoff")
@@ -74,7 +74,7 @@ class RunnerContract(unittest.TestCase):
     """Both runners pass the PROGRESS status and the escalation target to the counted-attempt records."""
 
     def test_bash_runner(self):
-        t = (KIT / "run_loop.sh").read_text(encoding="utf-8")
+        t = (KIT / "runner.sh").read_text(encoding="utf-8")
         self.assertIn('record_attempt "handoff" "entry_status=$ent_st" "escalate_to=$esc_to"', t)
         self.assertIn('"entry_status=$status" "escalate_to=$esc_to"', t)   # parallel workers
         self.assertEqual(t.count('esc_to="$(policy_up "$RUNG")"'), 2)
@@ -83,7 +83,7 @@ class RunnerContract(unittest.TestCase):
         self.assertLess(i, t.index('record_attempt "handoff" "entry_status=$ent_st"'))
 
     def test_powershell_runner(self):
-        t = (KIT / "win" / "run_loop.ps1").read_text(encoding="utf-8")
+        t = (KIT / "win" / "runner.ps1").read_text(encoding="utf-8")
         self.assertIn('''record_attempt 'handoff' (@("entry_status=$entSt") + $ex)''', t)
         self.assertIn('@("entry_status=$status", "escalate_to=$escTo")', t)
         self.assertEqual(len(re.findall(r"if \(\$up -ne \$script:RUNG\) \{ \$escTo = \$up \}", t)), 2)

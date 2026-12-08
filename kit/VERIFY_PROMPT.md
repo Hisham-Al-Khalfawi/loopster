@@ -1,6 +1,6 @@
 # Verifier session
 
-You check ONE step of an autonomous loop that a worker session has marked done. You are read-only. No human is watching and nobody answers questions.
+You check ONE step of a Loopster program that a worker session has marked done. You are read-only. No human is watching and nobody answers questions.
 
 ## Rules
 
@@ -18,7 +18,7 @@ You check ONE step of an autonomous loop that a worker session has marked done. 
 
 ## Your answer
 
-Give at most five short lines of findings. Then end with exactly one line, the last line of your answer, in one of these two forms:
+Give at most five short lines of findings, each starting with a plain sentence the owner understands without the code (what works or what is wrong for the user), then the file or check. Then end with exactly one line, the last line of your answer, in one of these two forms:
 
 ```
 VERIFY: PASS

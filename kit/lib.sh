@@ -1,46 +1,69 @@
-# Shared helpers for loop/run_loop.sh, loop/new_program.sh and loop/start.sh. Source, do not run.
+# Shared helpers for loopster/runner.sh, loopster/new_program.sh and loopster/start.sh. Source, do not run.
 # shellcheck shell=bash
 
-LOOP_DIR="${LOOP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
-REPO_ROOT="${REPO_ROOT:-$(git -C "$LOOP_DIR" rev-parse --show-toplevel 2>/dev/null || dirname "$LOOP_DIR")}"
-TASKS_FILE="$LOOP_DIR/TASKS.md"
-PROGRESS_FILE="$LOOP_DIR/PROGRESS.md"
-PROGRESS_TEMPLATE="$LOOP_DIR/PROGRESS.template.md"
-QUEUE_DIR="$LOOP_DIR/queue"        # gitignored: programs waiting their turn
-ARCHIVE_DIR="$LOOP_DIR/archive"    # committed: finished programs (TASKS + PROGRESS)
-LOCK_FILE="$LOOP_DIR/.lock"
-LOG_FILE="$LOOP_DIR/loop.log"
-STATE_DIR="$LOOP_DIR/.state"      # gitignored: attempts per step, Fable skip, current attempt (kit 2.0)
-METRICS_FILE="$LOOP_DIR/metrics.jsonl"  # gitignored: one record per attempt of the active program
+# Old names (RENAME.md § 5): aliases.sh beside this file holds the alias tables; an old LOOP_* environment variable
+# is exported under its LOOPSTER_* name (new wins) with the once-per-day notice, on stderr or appended to
+# LOOPSTER_ALIAS_LOG (the runner sets it to its log before sourcing this file).
+# shellcheck source=/dev/null
+if [ -f "$(dirname "${BASH_SOURCE[0]}")/aliases.sh" ]; then
+  . "$(dirname "${BASH_SOURCE[0]}")/aliases.sh"
+  loopster_env_compat ${LOOPSTER_ALIAS_LOG:+"$LOOPSTER_ALIAS_LOG"}
+else
+  loopster_conf_text() { [ -f "$1" ] && cat "$1"; return 0; }
+  loopster_old_env() { LOOPSTER_OLD_ENV=(); }
+fi
+
+LOOPSTER_DIR="${LOOPSTER_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+# Started through the 4.x link `loop` -> `loopster` (RENAME.md § 6.1, until 5.0): use the real folder, so git paths  # names: old
+# never cross the link.
+[ -L "$LOOPSTER_DIR" ] && LOOPSTER_DIR="$(cd "$LOOPSTER_DIR" && pwd -P)"
+REPO_ROOT="${REPO_ROOT:-$(git -C "$LOOPSTER_DIR" rev-parse --show-toplevel 2>/dev/null || dirname "$LOOPSTER_DIR")}"
+TASKS_FILE="$LOOPSTER_DIR/TASKS.md"
+PROGRESS_FILE="$LOOPSTER_DIR/PROGRESS.md"
+PROGRESS_TEMPLATE="$LOOPSTER_DIR/PROGRESS.template.md"
+QUEUE_DIR="$LOOPSTER_DIR/queue"        # gitignored: programs waiting their turn
+ARCHIVE_DIR="$LOOPSTER_DIR/archive"    # committed: finished programs (TASKS + PROGRESS)
+LOCK_FILE="$LOOPSTER_DIR/.lock"
+LOG_FILE="$LOOPSTER_DIR/loopster.log"
+STATE_DIR="$LOOPSTER_DIR/.state"      # gitignored: attempts per step, Fable skip, current attempt (kit 2.0)
+METRICS_FILE="$LOOPSTER_DIR/metrics.jsonl"  # gitignored: one record per attempt of the active program
 # Owner queue (kit 3.0): items the loop could not settle, relative to the repo root; spans programs.
-LOOP_OWNER_QUEUE="${LOOP_OWNER_QUEUE:-loop/OWNER_QUEUE.md}"
-S000_STEP='- [ ] **S000** {rung:sonnet-high est:15m tok:3M} Fill the "Project specifics" section of `loop/RULES.md` from the repository itself: stack; install; exact commands to build, run all unit tests, run one test, run integration/e2e tests, lint and type-check (give each a short name for Verify lines); how to start the app and check it works; required services/containers; slow or flaky areas; paths not to touch. Then delete the PROJECT-SPECIFICS-PENDING line. Verify: each command written there was run once and behaved as described (results in the PROGRESS entry); `grep -c PROJECT-SPECIFICS-PENDING loop/RULES.md` prints 0.'
+LOOPSTER_OWNER_QUEUE="${LOOPSTER_OWNER_QUEUE:-loopster/OWNER_QUEUE.md}"
+S000_STEP='- [ ] **S000** {rung:sonnet-high est:15m tok:3M} Fill the "Project specifics" section of `loopster/RULES.md` from the repository itself: stack; install; exact commands to build, run all unit tests, run one test, run integration/e2e tests, lint and type-check (give each a short name for Verify lines); how to start the app and check it works; required services/containers; slow or flaky areas; paths not to touch. Then delete the PROJECT-SPECIFICS-PENDING line. Verify: each command written there was run once and behaved as described (results in the PROGRESS entry); `grep -c PROJECT-SPECIFICS-PENDING loopster/RULES.md` prints 0.'
 
 # Machine config (kit 4.0, GENERALIZE § 2): <kit home>/config.env, PARSED here, never sourced. Same grammar as
-# loop_config.py: KEY=value lines, '#' comments, blank lines, optional quotes around the whole value, CRLF ok.
-# loop_kit_home: LOOP_KIT_HOME, else ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/loop-kit.
+# config.py: KEY=value lines, '#' comments, blank lines, optional quotes around the whole value, CRLF ok.
+# loop_kit_home: LOOPSTER_HOME, else LOOP_KIT_HOME, else ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/loopster; the old folder  # names: old
+# <claude home>/loop-kit only while setup has not moved it (RENAME.md § 2; engine/aliases.py kit_home).  # names: old
 loop_kit_home() {
-  if [ -n "${LOOP_KIT_HOME:-}" ]; then printf '%s\n' "$LOOP_KIT_HOME"; else printf '%s/loop-kit\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; fi
+  local base="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  if [ -n "${LOOPSTER_HOME:-}" ]; then printf '%s\n' "$LOOPSTER_HOME"
+  elif [ -n "${LOOP_KIT_HOME:-}" ]; then printf '%s\n' "$LOOP_KIT_HOME"  # names: old
+  elif [ ! -e "$base/loopster" ] && [ -d "$base/loop-kit" ]; then printf '%s/loop-kit\n' "$base"  # names: old
+  else printf '%s/loopster\n' "$base"; fi
 }
-# loop_config_path: LOOP_CONFIG when set (empty = no file), else <kit home>/config.env.
-loop_config_path() { if [ -n "${LOOP_CONFIG+x}" ]; then printf '%s\n' "$LOOP_CONFIG"; else printf '%s/config.env\n' "$(loop_kit_home)"; fi; }
+# loop_config_path: LOOPSTER_CONFIG when set (empty = no file), else <kit home>/config.env.
+loop_config_path() { if [ -n "${LOOPSTER_CONFIG+x}" ]; then printf '%s\n' "$LOOPSTER_CONFIG"; else printf '%s/config.env\n' "$(loop_kit_home)"; fi; }
 # loop_config_file_get KEY: the file's value (last line wins); status 1 when the file or the key is absent.
+# An old LOOP_* key in the file is read as its LOOPSTER_* name; the new key wins when the file has both (RENAME § 5).
 loop_config_file_get() {
-  local f line k v out="" found=1
+  local f line k v out="" found=1 oldk="" oldout="" oldfound=1
   f="$(loop_config_path)"; [ -n "$f" ] && [ -f "$f" ] && [ -r "$f" ] || return 1
+  oldk="$(loopster_setting_old "$1" 2>/dev/null)" || oldk=""
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
     line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
     case "$line" in ''|'#'*) continue ;; esac
     k="${line%%=*}"; [ "$k" != "$line" ] || continue
     k="${k%"${k##*[![:space:]]}"}"
-    [ "$k" = "$1" ] || continue
+    [ "$k" = "$1" ] || { [ -n "$oldk" ] && [ "$k" = "$oldk" ]; } || continue
     v="${line#*=}"; v="${v#"${v%%[![:space:]]*}"}"
     if [ "${#v}" -ge 2 ] && [ "${v:0:1}" = "${v: -1}" ] && { [ "${v:0:1}" = '"' ] || [ "${v:0:1}" = "'" ]; }; then
       v="${v:1:${#v}-2}"
     fi
-    out="$v"; found=0
+    if [ "$k" = "$1" ]; then out="$v"; found=0; else oldout="$v"; oldfound=0; fi
   done <"$f"
+  if [ "$found" != 0 ] && [ "$oldfound" = 0 ]; then out="$oldout"; found=0; fi
   [ "$found" = 0 ] && printf '%s\n' "$out"
   return "$found"
 }
@@ -69,7 +92,7 @@ progress_of() {
   echo "$d/$t steps ($(( d * 100 / t ))%)$( [ "${k:-0}" -gt 0 ] && echo ", $k deferred")"
 }
 # Graceful-stop flag inside .git (never shows in `git status`, so workers never see a dirty tree).
-STOP_FILE="$(git -C "$REPO_ROOT" rev-parse --absolute-git-dir 2>/dev/null || echo "$LOOP_DIR")/loop-stop"
+STOP_FILE="$(git -C "$REPO_ROOT" rev-parse --absolute-git-dir 2>/dev/null || echo "$LOOPSTER_DIR")/loop-stop"
 # Number of unchecked steps in a tasks file (0 when the file does not exist). Deferred (`- [~]`) and
 # ticked steps do not count: a program whose remaining steps are all deferred is finished.
 unchecked_in() { [ -f "$1" ] || { echo 0; return; }; grep -c '^- \[ \]' "$1" || true; }
@@ -81,8 +104,8 @@ program_slug() {
   echo "${s:-program}"
 }
 
-LOCK_DIR="$LOOP_DIR/.lock.d"       # lock fallback where flock(1) is missing (e.g. macOS)
-have_flock() { [ -z "${LOOP_NO_FLOCK:-}" ] && command -v flock >/dev/null 2>&1; }  # LOOP_NO_FLOCK=1 forces the fallback (tests)
+LOCK_DIR="$LOOPSTER_DIR/.lock.d"       # lock fallback where flock(1) is missing (e.g. macOS)
+have_flock() { [ -z "${LOOPSTER_NO_FLOCK:-}" ] && command -v flock >/dev/null 2>&1; }  # LOOPSTER_NO_FLOCK=1 forces the fallback (tests)
 
 # True when <pid> is alive and its command line contains <pattern> (a pid from before a reboot may
 # now belong to an unrelated process).
@@ -118,24 +141,24 @@ start_unlock() { have_flock && return 0; pid_dir_unlock "$START_LOCK.d"; }
 # Waits up to 3 s: a status probe (loop_runner_active) may hold the lock for an instant.
 loop_lock_acquire() {
   if have_flock; then exec 9>"$LOCK_FILE"; flock -w 3 9; return; fi
-  pid_dir_lock "$LOCK_DIR" 3 run_loop.sh
+  pid_dir_lock "$LOCK_DIR" 3 runner.sh
 }
 loop_lock_release() {
   have_flock && return 0
   [ "$(cat "$LOCK_DIR/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$LOCK_DIR"
   return 0
 }
-loop_runner_active() { # true when a run_loop.sh holds this repo's lock
+loop_runner_active() { # true when a runner.sh holds this repo's lock
   if have_flock; then
     [ -f "$LOCK_FILE" ] || return 1
     ! flock -n "$LOCK_FILE" true 2>/dev/null
     return
   fi
-  pid_runs "$(cat "$LOCK_DIR/pid" 2>/dev/null || true)" run_loop.sh
+  pid_runs "$(cat "$LOCK_DIR/pid" 2>/dev/null || true)" runner.sh
 }
 
-# Kit upgrade at a boundary (kit 3.7, CONTROLS § 4): loop/.state/upgrade-pending (from, to, t) exists from the
-# runner's hand-over until loop/upgrade_helper.sh restarts it. upgrade_pending_fresh: true while it is younger
+# Kit upgrade at a boundary (kit 3.7, CONTROLS § 4): loopster/.state/upgrade-pending (from, to, t) exists from the
+# runner's hand-over until loopster/upgrade_helper.sh restarts it. upgrade_pending_fresh: true while it is younger
 # than 15 min (the watchdog and start.sh from the watchdog start nothing then, so the old runner cannot take
 # the lock before the install); an older one (the helper died) is removed and ignored.
 UPGRADE_PENDING="$STATE_DIR/upgrade-pending"
@@ -147,9 +170,9 @@ upgrade_pending_fresh() {
   rm -f "$UPGRADE_PENDING"; return 1
 }
 
-# This boot's id (empty where unknown). LOOP_BOOT_ID overrides it (tests).
+# This boot's id (empty where unknown). LOOPSTER_BOOT_ID overrides it (tests).
 boot_id() {
-  [ -n "${LOOP_BOOT_ID:-}" ] && { echo "$LOOP_BOOT_ID"; return; }
+  [ -n "${LOOPSTER_BOOT_ID:-}" ] && { echo "$LOOPSTER_BOOT_ID"; return; }
   cat /proc/sys/kernel/random/boot_id 2>/dev/null || sysctl -n kern.boottime 2>/dev/null || true
 }
 
@@ -194,7 +217,7 @@ dirty_list() {
 # runner edit and commit them, so they are never in a step's baseline, never attempt files and never
 # foreign files. step_dirty_list: dirty_list without them; loop_dirty_list: only them.
 loop_owned() {
-  case "$1" in loop/TASKS.md|loop/PROGRESS.md|loop/archive/*|"$LOOP_OWNER_QUEUE") return 0 ;; esac
+  case "$1" in loopster/TASKS.md|loopster/PROGRESS.md|loopster/archive/*|"$LOOPSTER_OWNER_QUEUE") return 0 ;; esac
   return 1
 }
 step_dirty_list() { local l; dirty_list | while IFS= read -r l; do loop_owned "${l:3}" || printf '%s\n' "$l"; done; }
@@ -241,7 +264,7 @@ foreign_changed() {
 
 # ---- kill the worker tree (kit 3.7, CONTROLS § 3) ---------------------------------------------------
 # proc_tree <pid>: <pid> and its descendants in its session, one per line. Jobs a worker started with
-# loop/detach.sh run in their own session (setsid) and are left alive, as with the safety cap.
+# loopster/detach.sh run in their own session (setsid) and are left alive, as with the safety cap.
 proc_tree() {
   ps -A -o pid=,ppid=,sess= 2>/dev/null | awk -v root="$1" '
     { ses[$1] = $3; kids[$2] = kids[$2] " " $1 }
@@ -281,7 +304,7 @@ insert_diagnose_step() {
   local id="$1" line
   grep -q "^- \[.\] \*\*${id}dx\*\*" "$TASKS_FILE" && return 1
   grep -q "^- \[ \] \*\*${id}\*\*" "$TASKS_FILE" || return 1
-  line="- [ ] **${id}dx** {rung:$2 est:30m tok:4M} Diagnose and fix why $id keeps failing: read every PROGRESS entry and loop.log excerpt for $id; find the root cause; fix it (code, environment, wrong assumption in the plan) or record why it cannot be fixed; add a \"Note from ${id}dx\" under $id; add an indented \"  - Dependents: <ids>|none\" line under $id naming the later steps that cannot succeed without it. Verify: the root cause is named in PROGRESS and the Dependents line exists."
+  line="- [ ] **${id}dx** {rung:$2 est:30m tok:4M} Diagnose and fix why $id keeps failing: read every PROGRESS entry and loopster.log excerpt for $id; find the root cause; fix it (code, environment, wrong assumption in the plan) or record why it cannot be fixed; add a \"Note from ${id}dx\" under $id; add an indented \"  - Dependents: <ids>|none\" line under $id naming the later steps that cannot succeed without it. Verify: the root cause is named in PROGRESS and the Dependents line exists."
   DX_LINE="$line" awk -v id="$id" '!d && index($0, "- [ ] **" id "**") == 1 { print ENVIRON["DX_LINE"]; d = 1 } { print }' \
     "$TASKS_FILE" >"$TASKS_FILE.tmp" && mv -f "$TASKS_FILE.tmp" "$TASKS_FILE"
 }
@@ -316,15 +339,15 @@ step_text() {
 }
 # owner_queue_add <line>: appends to the owner-queue file, created with its two-line header first.
 owner_queue_add() {
-  local f="$REPO_ROOT/$LOOP_OWNER_QUEUE"
+  local f="$REPO_ROOT/$LOOPSTER_OWNER_QUEUE"
   mkdir -p "$(dirname "$f")" || return 1
-  [ -f "$f" ] || printf '%s\n%s\n' '# Owner queue' 'Items the loop could not settle. The loop only appends; delete or edit lines once handled.' >"$f"
+  [ -f "$f" ] || printf '%s\n%s\n' '# Owner queue' 'Items Loopster could not settle. Loopster only appends; delete or edit lines once handled.' >"$f"
   printf '%s\n' "$1" >>"$f"
 }
 deferred_ids() { grep -o '^- \[~\] \*\*S[0-9a-z]*\*\*' "$1" 2>/dev/null | grep -o 'S[0-9a-z]*' | tr '\n' ' ' | sed 's/ $//'; }
 
 # ---- status facts (kit 3.0) --------------------------------------------------------------------
-# current_wait: what an active runner is waiting for, from the last runner event in loop.log:
+# current_wait: what an active runner is waiting for, from the last runner event in loopster.log:
 # "usage limit until <t>" or "environment fault (<kind>) until <t>"; empty when it is not waiting.
 current_wait() {
   loop_runner_active || return 0
@@ -346,7 +369,7 @@ current_wait() {
   tail -n 200 "$LOG_FILE" 2>/dev/null | log_strip_suffixes | awk '
     !/^\[[^]]*\] / { next }
     { msg = $0; sub(/^\[[^]]*\] /, "", msg) }
-    msg ~ /^(--- iteration|step done:|=== loop (start|end))/ { w = ""; next }
+    msg ~ /^(--- iteration|step done:|=== (Loopster|loop) (start|end))/ { w = ""; next }  # names: old (4.x log words read until 5.0)
     msg ~ /^(account usage limit reached;|environment fault \().*waiting [0-9]+ min \(until [^)]*\)/ {
       u = msg; sub(/.*waiting [0-9]+ min \(until /, "", u); sub(/\).*/, "", u)
       if (msg ~ /^account/) w = "usage limit until " u
@@ -354,13 +377,13 @@ current_wait() {
     }
     END { if (w != "") print w }'
 }
-# status_facts: the "key: value" lines start.sh --status prints and loop/status.py parses: stop flag,
+# status_facts: the "key: value" lines start.sh --status prints and loopster/status.py parses: stop flag,
 # autostart, deferred steps of the active program, owner-queue lines; waiting and interrupted only
 # when they apply.
 status_facts() {
   local a k ids q w id
   if [ -e "$STOP_FILE" ]; then echo "stop flag: set"; else echo "stop flag: not set"; fi
-  a="$("$LOOP_DIR/autostart.sh" status 2>/dev/null | sed -n '1s/^autostart: //p')"
+  a="$("$LOOPSTER_DIR/autostart.sh" status 2>/dev/null | sed -n '1s/^autostart: //p')"
   echo "autostart: ${a:-unknown}"
   ids="$(deferred_ids "$TASKS_FILE")"
   k="$(printf '%s' "$ids" | wc -w | tr -d ' ')"
@@ -368,7 +391,7 @@ status_facts() {
   w="$(current_wait)"
   [ -n "$w" ] && echo "waiting: $w"
   # models.conf may move the owner queue (read in a subshell: nothing else of it leaks out)
-  q="$( [ -f "$LOOP_DIR/models.conf" ] && . "$LOOP_DIR/models.conf" >/dev/null 2>&1; echo "$LOOP_OWNER_QUEUE" )"
+  q="$( [ -f "$LOOPSTER_DIR/models.conf" ] && eval "$(loopster_conf_text "$LOOPSTER_DIR/models.conf")" >/dev/null 2>&1; echo "$LOOPSTER_OWNER_QUEUE" )"
   k="$(grep -c '^- ' "$REPO_ROOT/$q" 2>/dev/null)"
   echo "owner queue: ${k:-0} line(s)"
   # a leftover .state/current with no runner: the next start resumes that step
@@ -386,13 +409,13 @@ path_hash() {
   elif command -v shasum >/dev/null 2>&1; then printf '%s' "$1" | shasum | cut -c1-6
   else printf '%s' "$1" | cksum | cut -d' ' -f1; fi
 }
-# platform_id <repo root>: <basename>-<path_hash>, the id loop_web.py and the machine policy (CONTROLS § 5) use.
+# platform_id <repo root>: <basename>-<path_hash>, the id server.py and the machine policy (CONTROLS § 5) use.
 platform_id() { printf '%s-%s' "$(basename "$1")" "$(path_hash "$1")"; }
 
 # Runner-commit marker (kit 3.0): before each of its own edits that it then commits (archive, install,
-# diagnose, defer) the runner writes loop/.state/runner-commit (`msg=<commit message>`, one
+# diagnose, defer) the runner writes loopster/.state/runner-commit (`msg=<commit message>`, one
 # `path=<repo-relative path>` line per path) and deletes it once the commit succeeded. A marker left at
-# start means the runner died between its edit and its commit; run_loop.sh then commits exactly those
+# start means the runner died between its edit and its commit; runner.sh then commits exactly those
 # paths. Loop files are never committed without a marker. A marker still there from a commit that
 # failed earlier in this run keeps its paths (the new commit's message wins).
 RUNNER_COMMIT_FILE="$STATE_DIR/runner-commit"
@@ -413,79 +436,80 @@ loop_commit() {
   git -C "$REPO_ROOT" commit -q -m "$msg" -- "$@" || return 1
 }
 
-# Move the finished active program into loop/archive/<date>-<slug>/ and commit.
+# Move the finished active program into loopster/archive/<date>-<slug>/ and commit.
 archive_active_program() {
   [ -f "$TASKS_FILE" ] || return 0
   local slug dest rel_dest
   local deferred msg
   slug="$(program_slug "$TASKS_FILE")"
-  msg="chore(loop): archive finished program $slug"
+  msg="chore(loopster): archive finished program $slug"
   # Kit 3.0: a program whose remaining steps are all deferred is archived too; its record says so.
   deferred="$(deferred_ids "$TASKS_FILE")"
-  [ -n "$deferred" ] && msg="chore(loop): archive program $slug (deferred: $deferred)"
+  [ -n "$deferred" ] && msg="chore(loopster): archive program $slug (deferred: $deferred)"
   dest="$ARCHIVE_DIR/$(date -u +%Y%m%d-%H%M)-$slug"
   rel_dest="${dest#"$REPO_ROOT"/}"
   # Kit 4.2 (FEATURES § 15.3): the program's brief moves with it (no brief: nothing changes).
-  local -a bpath=(); [ -f "$LOOP_DIR/briefs/$slug.md" ] && bpath=("loop/briefs/$slug.md")
-  runner_commit_begin "$msg" "loop/TASKS.md" "loop/PROGRESS.md" "$rel_dest" ${bpath[@]+"${bpath[@]}"}
+  local -a bpath=(); [ -f "$LOOPSTER_DIR/briefs/$slug.md" ] && bpath=("loopster/briefs/$slug.md")
+  runner_commit_begin "$msg" "loopster/TASKS.md" "loopster/PROGRESS.md" "$rel_dest" ${bpath[@]+"${bpath[@]}"}
   if [ -n "$deferred" ]; then
     [ -f "$PROGRESS_FILE" ] && printf '\n### %s — ARCHIVED WITH DEFERRED STEPS — %s\n- Deferred: %s (marked `- [~]` in TASKS.md, each with its reason)\n- Owner queue: %s (one line per deferred step)\n- Done: %s\n' \
-      "$slug" "$(date -u '+%Y-%m-%d %H:%M UTC')" "$deferred" "$LOOP_OWNER_QUEUE" "$(progress_of "$TASKS_FILE")" >>"$PROGRESS_FILE"
+      "$slug" "$(date -u '+%Y-%m-%d %H:%M UTC')" "$deferred" "$LOOPSTER_OWNER_QUEUE" "$(progress_of "$TASKS_FILE")" >>"$PROGRESS_FILE"
   fi
   mkdir -p "$dest"
-  git -C "$REPO_ROOT" mv -f "loop/TASKS.md" "$rel_dest/TASKS.md"
+  git -C "$REPO_ROOT" mv -f "loopster/TASKS.md" "$rel_dest/TASKS.md"
   if [ -f "$PROGRESS_FILE" ]; then
-    git -C "$REPO_ROOT" mv -f "loop/PROGRESS.md" "$rel_dest/PROGRESS.md"
+    git -C "$REPO_ROOT" mv -f "loopster/PROGRESS.md" "$rel_dest/PROGRESS.md"
   fi
   if [ "${#bpath[@]}" -gt 0 ]; then
-    git -C "$REPO_ROOT" mv -f "loop/briefs/$slug.md" "$rel_dest/brief.md" 2>/dev/null \
-      || { mv -f "$LOOP_DIR/briefs/$slug.md" "$dest/brief.md" && git -C "$REPO_ROOT" add -- "$rel_dest/brief.md" 2>/dev/null; }
+    git -C "$REPO_ROOT" mv -f "loopster/briefs/$slug.md" "$rel_dest/brief.md" 2>/dev/null \
+      || { mv -f "$LOOPSTER_DIR/briefs/$slug.md" "$dest/brief.md" && git -C "$REPO_ROOT" add -- "$rel_dest/brief.md" 2>/dev/null; }
     rm -rf "$STATE_DIR/brief-snap/$slug" "$STATE_DIR/brief-stale"
   fi
   # Kit 2.0: the program's attempt records travel with it (committed history for calibration and reports).
-  if command -v python3 >/dev/null 2>&1 && [ -f "$LOOP_DIR/loop_metrics.py" ] && [ -f "$METRICS_FILE" ]; then
-    if [ "$(python3 "$LOOP_DIR/loop_metrics.py" archive "$LOOP_DIR" "$slug" "$dest" 2>/dev/null)" = "1" ]; then
+  if command -v python3 >/dev/null 2>&1 && [ -f "$LOOPSTER_DIR/metrics.py" ] && [ -f "$METRICS_FILE" ]; then
+    if [ "$(python3 "$LOOPSTER_DIR/metrics.py" archive "$LOOPSTER_DIR" "$slug" "$dest" 2>/dev/null)" = "1" ]; then
       git -C "$REPO_ROOT" add -- "$rel_dest/metrics.jsonl" 2>/dev/null || true
     fi
   fi
   # Kit 4.5 (OWNER-UX § 6f): a small summary per kept attempt stream travels with it; the raw streams stay local.
-  if command -v python3 >/dev/null 2>&1 && [ -f "$LOOP_DIR/engine/activity.py" ] && [ -d "$STATE_DIR/activity/$slug" ]; then
-    if [ "$(python3 -B "$LOOP_DIR/engine/activity.py" archive --loop "$LOOP_DIR" --program "$slug" --dest "$dest" 2>/dev/null)" = "1" ]; then
+  if command -v python3 >/dev/null 2>&1 && [ -f "$LOOPSTER_DIR/engine/activity.py" ] && [ -d "$STATE_DIR/activity/$slug" ]; then
+    if [ "$(python3 -B "$LOOPSTER_DIR/engine/activity.py" archive --loop "$LOOPSTER_DIR" --program "$slug" --dest "$dest" 2>/dev/null)" = "1" ]; then
       git -C "$REPO_ROOT" add -- "$rel_dest/activity.json" 2>/dev/null || true
     fi
   fi
   if git -C "$REPO_ROOT" commit -q -m "$msg" -- \
-    "loop/TASKS.md" "loop/PROGRESS.md" "$rel_dest" ${bpath[@]+"${bpath[@]}"} 2>/dev/null \
-    || git -C "$REPO_ROOT" commit -q -m "$msg" -- "loop/TASKS.md" "$rel_dest" ${bpath[@]+"${bpath[@]}"}; then
+    "loopster/TASKS.md" "loopster/PROGRESS.md" "$rel_dest" ${bpath[@]+"${bpath[@]}"} 2>/dev/null \
+    || git -C "$REPO_ROOT" commit -q -m "$msg" -- "loopster/TASKS.md" "$rel_dest" ${bpath[@]+"${bpath[@]}"}; then
     runner_commit_end
   else
-    loop_log "could not commit the archive of $slug; the next start completes it (loop/.state/runner-commit)"
+    loop_log "could not commit the archive of $slug; the next start completes it (loopster/.state/runner-commit)"
   fi
   loop_log "archived program $slug -> $rel_dest${deferred:+ (deferred: $deferred)}"
 }
 
 # Install a tasks file as the active program (fresh PROGRESS.md) and commit. Kit 4.2 (FEATURES § 15.3): with
-# <brief file> (new_program --brief, or the queued copy at promotion) the brief becomes loop/briefs/<slug>.md in
+# <brief file> (new_program --brief, or the queued copy at promotion) the brief becomes loopster/briefs/<slug>.md in
 # the same start commit and its source snapshots are written; without it nothing changes.
 install_program() {
-  local src="$1" brief="${2:-}" slug; local -a bpath=()
+  local src="$1" brief="${2:-}" slug; local -a bpath=() opath=()
   slug="$(program_slug "$src")"
-  [ -n "$brief" ] && [ -f "$brief" ] && bpath=("loop/briefs/$slug.md")
-  runner_commit_begin "chore(loop): start program $slug" "loop/TASKS.md" "loop/PROGRESS.md" ${bpath[@]+"${bpath[@]}"}
+  [ -n "$brief" ] && [ -f "$brief" ] && bpath=("loopster/briefs/$slug.md")
+  [ -n "${ADOPT_OQ:-}" ] && opath=("$LOOPSTER_OWNER_QUEUE"); ADOPT_OQ=""   # kit 4.10: adoption's owner-queue line (§ 22.2)
+  runner_commit_begin "chore(loopster): start program $slug" "loopster/TASKS.md" "loopster/PROGRESS.md" ${bpath[@]+"${bpath[@]}"} ${opath[@]+"${opath[@]}"}
   cp "$src" "$TASKS_FILE"
   if [ "${#bpath[@]}" -gt 0 ]; then
-    mkdir -p "$LOOP_DIR/briefs"
-    [ "$brief" -ef "$LOOP_DIR/briefs/$slug.md" ] || cp "$brief" "$LOOP_DIR/briefs/$slug.md"
+    mkdir -p "$LOOPSTER_DIR/briefs"
+    [ "$brief" -ef "$LOOPSTER_DIR/briefs/$slug.md" ] || cp "$brief" "$LOOPSTER_DIR/briefs/$slug.md"
   fi
-  # A freshly bootstrapped repo: the first program starts by teaching loop/RULES.md the project.
-  if grep -q 'PROJECT-SPECIFICS-PENDING' "$LOOP_DIR/RULES.md" 2>/dev/null && ! grep -qE '^- \[[ x~]\] \*\*S000\*\*' "$TASKS_FILE"; then
+  # A freshly bootstrapped repo: the first program starts by teaching loopster/RULES.md the project.
+  if grep -q 'PROJECT-SPECIFICS-PENDING' "$LOOPSTER_DIR/RULES.md" 2>/dev/null && ! grep -qE '^- \[[ x~]\] \*\*S000\*\*' "$TASKS_FILE"; then
     awk -v step="$S000_STEP" '!done && /^- \[ \] \*\*S/ { print step; done=1 } { print }' "$TASKS_FILE" >"$TASKS_FILE.tmp" \
       && mv "$TASKS_FILE.tmp" "$TASKS_FILE"
   fi
   cp "$PROGRESS_TEMPLATE" "$PROGRESS_FILE"
-  if loop_commit "chore(loop): start program $slug" "loop/TASKS.md" "loop/PROGRESS.md" ${bpath[@]+"${bpath[@]}"}; then runner_commit_end
-  else loop_log "could not commit the start of program $slug; the next start completes it (loop/.state/runner-commit)"; fi
-  [ "${#bpath[@]}" -gt 0 ] && brief_snapshot "$LOOP_DIR/briefs/$slug.md"
+  if loop_commit "chore(loopster): start program $slug" "loopster/TASKS.md" "loopster/PROGRESS.md" ${bpath[@]+"${bpath[@]}"} ${opath[@]+"${opath[@]}"}; then runner_commit_end
+  else loop_log "could not commit the start of program $slug; the next start completes it (loopster/.state/runner-commit)"; fi
+  [ "${#bpath[@]}" -gt 0 ] && brief_snapshot "$LOOPSTER_DIR/briefs/$slug.md"
   loop_log "started program $slug ($(unchecked_in "$TASKS_FILE") steps)"
 }
 
@@ -498,7 +522,7 @@ brief_of() {
 # brief_line_set <tasks file> <brief path>: the header's `Brief:` line, directly after `Spec / plan:`, else after the
 # `# ` title line, else first; an existing `Brief:` line of the header is replaced.
 brief_line_set() {
-  local line="Brief: \`$2\` (compiled view; loop/RULES.md, CLAUDE.md and the spec stay the source of truth)"
+  local line="Brief: \`$2\` (compiled view; loopster/RULES.md, CLAUDE.md and the spec stay the source of truth)"
   awk -v L="$line" '
     hdr == 0 && /^## / { hdr = 1 }
     hdr == 0 && /^Brief: `/ { next }
@@ -508,11 +532,11 @@ brief_line_set() {
     END { at = spec ? spec : title; if (!at) print L
           for (i = 1; i <= n; i++) { print a[i]; if (i == at) print L } }' "$1" >"$1.brief.tmp" && mv -f "$1.brief.tmp" "$1"
 }
-# brief_snapshot <brief file>: the snapshots of its sources (loop/.state/brief-snap/<slug>/, for the changed-lines
+# brief_snapshot <brief file>: the snapshots of its sources (loopster/.state/brief-snap/<slug>/, for the changed-lines
 # report); a failure only costs the old text of the report.
 brief_snapshot() {
-  command -v python3 >/dev/null 2>&1 && [ -f "$LOOP_DIR/engine/brief.py" ] || return 0
-  python3 -B "$LOOP_DIR/engine/brief.py" snapshot "$1" --repo "$REPO_ROOT" >/dev/null 2>&1 6>&- 9>&- || true
+  command -v python3 >/dev/null 2>&1 && [ -f "$LOOPSTER_DIR/engine/brief.py" ] || return 0
+  python3 -B "$LOOPSTER_DIR/engine/brief.py" snapshot "$1" --repo "$REPO_ROOT" >/dev/null 2>&1 6>&- 9>&- || true
 }
 
 next_queued() { ls "$QUEUE_DIR"/*.md 2>/dev/null | sort | head -n 1; }
@@ -539,7 +563,56 @@ advance_program() {
   fi
   next="$(next_queued)"
   [ -n "$next" ] || return 1
-  # kit 4.2: a queued brief (loop/queue/briefs/<slug>.md) moves to loop/briefs/ with the start (§ 15.3)
+  # kit 4.2: a queued brief (loopster/queue/briefs/<slug>.md) moves to loopster/briefs/ with the start (§ 15.3)
   local qb; qb="$QUEUE_DIR/briefs/$(program_slug "$next").md"; [ -f "$qb" ] || qb=""
+  # kit 4.10 (FEATURES § 22.1): adoption, before install_program copies the queued file
+  adopt_program "$next"; [ $? -eq 3 ] && return 0
   install_program "$next" "$qb" && rm -f "$next" ${qb:+"$qb"} || return 1
+}
+
+# ---- adoption (kit 4.10, FEATURES § 22) ---------------------------------------------------------------------
+# adopt_program <queued file>: the knowledge rule and the brief rule for the program about to start (adopt.py plan).
+# Returns 3 when the bootstrap knowledge-files was installed instead (the queued file and its queued brief stay
+# queued); otherwise 0, with S000b written into the queued file when the brief rule applied. LOOPSTER_ADOPT=off: no
+# Python call and nothing logged (4.9 bytes). A missing or failing adopt.py never stops a start (§ 22.5).
+ADOPT_OQ=""
+adopt_program() {
+  [ "${LOOPSTER_ADOPT:-on}" = off ] && return 0
+  local next="$1" slug eng="$LOOPSTER_DIR/engine/adopt.py" js rc f kn kr km bn br n mn q
+  slug="$(program_slug "$next")"
+  command -v python3 >/dev/null 2>&1 || { loop_log "adopt: skipped for $slug (no python3)"; return 0; }
+  [ -f "$eng" ] || { loop_log "adopt: skipped for $slug (adopt.py missing)"; return 0; }
+  js="$(python3 -B "$eng" plan --repo "$REPO_ROOT" --program-file "$next" --json 2>/dev/null 6>&- 9>&-)"; rc=$?
+  [ "$rc" -eq 0 ] || { loop_log "adopt: skipped for $slug (adopt.py exit $rc)"; return 0; }
+  IFS='|' read -r kn kr km bn br n mn <<<"$(printf '%s' "$js" | python3 -c 'import json, sys
+d = json.load(sys.stdin); k = d["knowledge"]; b = d["brief"]
+print("|".join([str(k["needed"]).lower(), k["reason"], ", ".join(k["missing"]), str(b["needed"]).lower(), b["reason"],
+                str(d.get("open_steps") or 0), str(b.get("min", ""))]))' 2>/dev/null)"
+  [ -n "$kn" ] || { loop_log "adopt: skipped for $slug (adopt.py exit 4)"; return 0; }
+  if [ "$kn" = true ]; then
+    f="$STATE_DIR/adopt-knowledge.md"; mkdir -p "$STATE_DIR"
+    if python3 -B "$eng" knowledge-program --repo "$REPO_ROOT" --out "$f" >/dev/null 2>&1 6>&- 9>&-; then
+      loop_log "adopt: knowledge files first (missing: $km)"
+      install_program "$f" ""; rm -f "$f"; return 3
+    fi
+    rm -f "$f"; loop_log "adopt: skipped for $slug (knowledge-program failed)"; return 0
+  fi
+  if [ "$kr" = ran-before ]; then
+    loop_log "adopt: knowledge files still missing after knowledge-files (missing: $km); not run again"
+    q="knowledge files still missing after the knowledge-files program (missing: $km) ·"
+    if ! grep -qF "· $q" "$REPO_ROOT/$LOOPSTER_OWNER_QUEUE" 2>/dev/null; then
+      owner_queue_add "- $(date -u +%Y-%m-%d) · $q $slug adopt · owner: build them by hand (python3 -B loopster/engine/adopt.py knowledge-program --out <file>, then loopster/new_program.sh knowledge-files <file>) or set LOOPSTER_ADOPT off · meanwhile: programs start without them" \
+        && ADOPT_OQ=1 || loop_log "could not write the owner queue $LOOPSTER_OWNER_QUEUE"
+    fi
+  fi
+  if [ "$bn" = true ]; then
+    if python3 -B "$eng" brief-step "$slug" --repo "$REPO_ROOT" --insert "$next" >/dev/null 2>&1 6>&- 9>&-; then
+      loop_log "adopt: brief step S000b for $slug ($n open steps)"
+    else
+      rc=$?; loop_log "adopt: skipped for $slug (adopt.py exit $rc)"
+    fi
+  elif [ "$br" = below-min ]; then
+    loop_log "adopt: no brief step for $slug ($n open steps < $mn)"
+  fi
+  return 0
 }

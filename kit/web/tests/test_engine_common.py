@@ -11,6 +11,9 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 KIT = Path(__file__).resolve().parents[2]
+OWN_DIR = KIT.parent / "loopster"
+if not OWN_DIR.is_dir():
+    OWN_DIR = KIT.parent / "loop"  # names: old (this checkout before the 4.9 move)
 sys.path.insert(0, str(KIT))
 sys.path.insert(0, str(KIT / "engine"))
 import controls  # noqa: E402
@@ -85,8 +88,8 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(common.first_open(self.steps).id, "S002")
 
     def test_same_as_controls_on_archived_programs(self):
-        files = sorted((KIT.parent / "loop" / "archive").glob("*/TASKS.md"))
-        files.append(KIT.parent / "loop" / "TASKS.md")
+        files = sorted((OWN_DIR / "archive").glob("*/TASKS.md"))
+        files.append(OWN_DIR / "TASKS.md")
         files = [f for f in files if f.is_file()]
         if not files:
             self.skipTest("no archived programs in this checkout")

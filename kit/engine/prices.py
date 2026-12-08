@@ -2,16 +2,16 @@
 """Prices and the one cost definition (FEATURES § 20.2). The only price logic of the kit: `fallback.py price`,
 `status.py`, `dashboard.py` and the web all call it; no view computes a cost itself.
 
-  prices.py list [--json]      the effective table (`loop-kit prices`): one row per provider and model, with its
-                               source (LOOP_AGENT_PRICES, prices.conf line n, built-in) and date
+  prices.py list [--json]      the effective table (`loopster prices`): one row per provider and model, with its
+                               source (LOOPSTER_AGENT_PRICES, prices.conf line n, built-in) and date
 
 - BUILTIN: dated defaults in $ per million tokens {provider, model, input, output, cache_read, cache_write, date,
   source}; `model` is an exact id or a prefix ending in `*` (the most specific match wins). Nothing is fetched.
 - `<kit home>/prices.conf` (optional; parsed, never sourced; refused when group- or other-writable, Windows: an ACL
   beyond the user and SYSTEM, as accounts.conf): `<provider>:<model> = <in>/<out>[/<cache read>[/<cache write>]]
   [@<YYYY-MM-DD>]`. A bad line is reported with its number and skipped.
-- LOOP_AGENT_PRICES (§ 6.8): `<agent>:<model>=<in>/<out>[/<cached>] …`, keys mapped to the agent's provider.
-- Order: LOOP_AGENT_PRICES > prices.conf > built-in.
+- LOOPSTER_AGENT_PRICES (§ 6.8): `<agent>:<model>=<in>/<out>[/<cached>] …`, keys mapped to the agent's provider.
+- Order: LOOPSTER_AGENT_PRICES > prices.conf > built-in.
 - cost_of(rec) on a metrics line -> {usd, source: reported|priced|local|none, price_date}; sum_costs(recs) for
   the views (the `*` / "n of m attempts priced" rule).
 """
@@ -90,12 +90,12 @@ class PricesError(Exception):
 
 
 def parse_prices(text):
-    """LOOP_AGENT_PRICES 'codex:gpt-6.2-sol=1.25/10/0.125 …' -> {'codex:gpt-6.2-sol': (in, out, cached)}."""
+    """LOOPSTER_AGENT_PRICES 'codex:gpt-6.2-sol=1.25/10/0.125 …' -> {'codex:gpt-6.2-sol': (in, out, cached)}."""
     out = {}
     for item in (text or "").split():
         m = AGENT_RE.match(item)
         if not m:
-            raise ValueError(f"LOOP_AGENT_PRICES item {item!r}: <agent>:<model>=<in>/<out>[/<cached>] expected")
+            raise ValueError(f"LOOPSTER_AGENT_PRICES item {item!r}: <agent>:<model>=<in>/<out>[/<cached>] expected")
         inp, outp = float(m.group(2)), float(m.group(3))
         out[m.group(1)] = (inp, outp, float(m.group(4)) if m.group(4) else inp)
     return out
@@ -130,8 +130,8 @@ def parse_conf(text, origin="prices.conf"):
 
 def conf_path():
     sys.path.insert(0, os.path.dirname(HERE))
-    import loop_config  # noqa: E402
-    return os.path.join(str(loop_config.kit_home()), "prices.conf")
+    import config  # noqa: E402
+    return os.path.join(str(config.kit_home()), "prices.conf")
 
 
 def read_conf(path=None):
@@ -159,7 +159,7 @@ def read_conf(path=None):
 
 
 def agent_entries(text, agent_conf=None):
-    """LOOP_AGENT_PRICES as table entries, each key mapped to its agent's provider. A bad value gives none."""
+    """LOOPSTER_AGENT_PRICES as table entries, each key mapped to its agent's provider. A bad value gives none."""
     try:
         items = parse_prices(text)
     except ValueError:
@@ -169,15 +169,15 @@ def agent_entries(text, agent_conf=None):
         agent, _, model = key.partition(":")
         out.append({"provider": attempts.provider_of(agent, agent_conf), "model": model, "agent": agent,
                     "input": inp, "output": outp, "cache_read": cached, "cache_write": inp, "date": None,
-                    "source": "LOOP_AGENT_PRICES"})
+                    "source": "LOOPSTER_AGENT_PRICES"})
     return out
 
 
 def table(agent_prices=None, conf=None, agent_conf=None):
-    """The effective table: a list of layers, strongest first (LOOP_AGENT_PRICES, prices.conf, built-in).
-    agent_prices None = the environment's LOOP_AGENT_PRICES; conf None = read <kit home>/prices.conf."""
+    """The effective table: a list of layers, strongest first (LOOPSTER_AGENT_PRICES, prices.conf, built-in).
+    agent_prices None = the environment's LOOPSTER_AGENT_PRICES; conf None = read <kit home>/prices.conf."""
     if agent_prices is None:
-        agent_prices = os.environ.get("LOOP_AGENT_PRICES", "")
+        agent_prices = os.environ.get("LOOPSTER_AGENT_PRICES", "")
     if conf is None:
         conf = read_conf()
     return [agent_entries(agent_prices, agent_conf), list(conf.get("entries") or []), list(BUILTIN)]
@@ -187,8 +187,8 @@ _CACHE = {}
 
 
 def default_table():
-    """table() once per process and LOOP_AGENT_PRICES value (the views price many lines)."""
-    key = (os.environ.get("LOOP_AGENT_PRICES", ""), os.environ.get("LOOP_KIT_HOME", ""))
+    """table() once per process and LOOPSTER_AGENT_PRICES value (the views price many lines)."""
+    key = (os.environ.get("LOOPSTER_AGENT_PRICES", ""), os.environ.get("LOOPSTER_HOME", ""), os.environ.get("LOOPSTER_HOME", ""))
     if key not in _CACHE:
         try:
             _CACHE[key] = table()
@@ -335,8 +335,8 @@ def rows(tbl=None):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="loop-kit prices", description="the effective price table ($ per million "
-                                 "tokens): LOOP_AGENT_PRICES > <kit home>/prices.conf > built-in")
+    ap = argparse.ArgumentParser(prog="loopster prices", description="the effective price table ($ per million "
+                                 "tokens): LOOPSTER_AGENT_PRICES > <kit home>/prices.conf > built-in")
     sub = ap.add_subparsers(dest="cmd")
     ls = sub.add_parser("list")
     ls.add_argument("--json", action="store_true")

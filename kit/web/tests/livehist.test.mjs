@@ -25,7 +25,7 @@ test("stepButton: running → live, finished/failed/deferred/retried → history
   assert.equal(on("done", 0).mode, "history"); // a done step always has a session (or its summary)
 });
 
-test("stepButton: hidden when LOOP_LIVE_VIEW is off or the View says hidden; locked says how to unlock", () => {
+test("stepButton: hidden when LOOPSTER_LIVE_VIEW is off or the View says hidden; locked says how to unlock", () => {
   assert.equal(L.stepButtonState({ state: "done" }, false, true, "button").show, false);
   assert.equal(L.stepButtonState({ state: "done" }, undefined, true, "button").show, false);
   assert.equal(L.stepButtonState({ state: "done" }, true, true, "hidden").show, false);

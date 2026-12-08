@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
-"""Live full-screen monitor of a repository's autonomous loop (kit 3.3; tokens panel 3.4; pending steps 3.5).
+"""Live full-screen monitor of a repository's Loopster (kit 3.3; tokens panel 3.4; pending steps 3.5).
 
-Purpose: one still screen, redrawn every second, that shows where the loop is: the current
+Purpose: one still screen, redrawn every second, that shows where Loopster is: the current
 program and step with running clocks, expected times and completion, and, for a build of
 several programs (same slug prefix, e.g. fp3-), the build's working time, wall time since it
 began, time left and completion; then tokens, and the running program's pending steps with
 their model, effort, expected time and expected tokens (as many as the terminal has room for).
-It only reads; it never changes the loop.
+It only reads; it never changes Loopster.
 
 Run it in a terminal, outside Claude:
-  python3 loop/dashboard.py                      (inside a repository with the kit installed)
+  python3 loopster/dashboard.py                      (inside a repository with the kit installed)
   python3 <kit home>/dashboard.py --repo <path to repo>
 Options: --tz Z (zone of shown times: local, a zone name, +3, +05:30 or hours; default the
-machine's LOOP_TZ, else the system zone),
---prefix P (build prefix; default the one loop/status.py reports), --data-every 5 (seconds
+machine's LOOPSTER_TZ, else the system zone),
+--prefix P (build prefix; default the one loopster/status.py reports), --data-every 5 (seconds
 between reads), --once (print one frame and exit; --pending prints the pending-steps view),
-NO_COLOR=1. Keys: p switches between the dashboard and the full pending-steps view (j/k or the
-arrows scroll a line, space/b or PgDn/PgUp a page, g to the top); ? shows the help (keys, version,
+--theme dark|light|auto (auto = today's colours; light for white backgrounds), --color, NO_COLOR=1.
+Keys: p switches between the dashboard and the full pending-steps view (j/k or the arrows scroll a line, space/b or PgDn/PgUp a page, g to the top); ? shows the help (keys, version,
 author); q or Ctrl-C quits.
 
-Reads `python3 loop/status.py --json` (kit 3.2 or newer) and `loop/metrics.jsonl`.
+Reads `python3 loopster/status.py --json` (kit 3.2 or newer) and `loopster/metrics.jsonl`.
 """
 import argparse
 import glob
@@ -31,10 +31,11 @@ import shutil
 import signal
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 
-sys.dont_write_bytecode = True  # importing the repository's loop_metrics.py must not leave loop/__pycache__ behind
+sys.dont_write_bytecode = True  # importing the repository's metrics.py must not leave loopster/__pycache__ behind
 
 # One colour per figure (256-colour palette), so each of the 11 figures is easy to find.
 C = {
@@ -60,11 +61,31 @@ C = {
     "pend_effort": 181,  # pending steps: effort (misty rose)
 }
 USE_COLOR = not os.environ.get("NO_COLOR")
+STEP_PAINT = None  # termcolor.Painter for the step lines (OWNER-UX § 6l Terminal), set by main(); None = plain lines
 HEAD, OK, BAD, WARN = 250, 71, 131, 137  # headings, runner running, runner stopped / errors, waits
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import loop_config  # noqa: E402  (installed beside this file)
+# --theme (OWNER-UX § 5): dark and auto keep today's colours; light swaps every screen colour for a darker one
+# that reads on a white background (headings dark grey instead of light grey).
+DARK_C, DARK_BASE = dict(C), (HEAD, OK, BAD, WARN)
+LIGHT_BASE = (236, 28, 124, 130)
+LIGHT_C = {"program": 25, "prog_clock": 136, "prog_exp": 96, "prog_pct": 28, "step": 132, "step_clock": 130,
+           "step_exp": 30, "work": 31, "finish": 90, "since": 60, "build_pct": 58, "tok_total": 61,
+           "tok_week": 94, "tok_left": 64, "tok_exp": 97, "tok_eff": 131, "tok_rate": 23, "tok_mix": 58,
+           "pend_model": 94, "pend_effort": 125}
+THEME = "dark"
 
-TZ_SPEC = None  # display zone: --tz when given, else the machine's LOOP_TZ (loop_config)
+
+def set_theme(theme):
+    """Colours of the whole screen for THEME: light, else dark (auto = today's colours)."""
+    global HEAD, OK, BAD, WARN, THEME
+    THEME = "light" if theme == "light" else "dark"
+    HEAD, OK, BAD, WARN = LIGHT_BASE if THEME == "light" else DARK_BASE
+    C.clear()
+    C.update(LIGHT_C if THEME == "light" else DARK_C)
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import config  # noqa: E402  (installed beside this file)
+
+TZ_SPEC = None  # display zone: --tz when given, else the machine's LOOPSTER_TZ (config)
 
 # Terminal layer (WINDOWS.md § 5.7): key input, ANSI output and size. termios/tty/select are POSIX only
 # and msvcrt Windows only, so they are imported where used. Tests override IS_WINDOWS, _msvcrt, _kernel32.
@@ -75,7 +96,7 @@ ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
 
 
 
-# FEATURES § 2.5: the runner-verification result per attempt (same marks as loop_metrics.verify_marks).
+# FEATURES § 2.5: the runner-verification result per attempt (same marks as metrics.verify_marks).
 VERIFY_MARKS = {"pass": "✓", "unchecked": "?", "fail": "✗", "error": "!"}
 
 
@@ -199,6 +220,91 @@ def dim(text):
     return "\x1b[2m%s\x1b[0m" % text if USE_COLOR else text
 
 
+def termcolor():
+    """engine/termcolor.py beside this file (kit 4.9), else None (plain step lines without marks)."""
+    try:
+        eng = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
+        if eng not in sys.path:
+            sys.path.append(eng)
+        import termcolor as tc  # noqa: E402
+        return tc
+    except ImportError:
+        return None
+
+
+def tree_mods():
+    """(nesting, worktime, stepstate) from engine/ beside this file (kit 4.9), else None (flat lists)."""
+    if termcolor() is None:   # puts engine/ on sys.path
+        return None
+    try:
+        import nesting
+        import worktime
+        import stepstate
+        return nesting, worktime, stepstate
+    except ImportError:
+        return None
+
+
+def tree_view(st, now, keys=None):
+    """OWNER-UX §§ 6h, 6i: {"par", "kids", "totals", "rollup", "live"} from status.py's `tree`, the running
+    attempts counted up to NOW (this screen redraws every second, so parents tick); None when nothing nests.
+    keys: {id: state key} of the steps the caller lists (for the parents' roll-up colour and mark)."""
+    t, mods = (st or {}).get("tree"), tree_mods()
+    if not t or not t.get("ids") or mods is None:
+        return None
+    nesting, worktime, stepstate = mods
+    par = nesting.parents(t["ids"])
+    kids = nesting.children(par)
+    if not kids:
+        return None
+    keys = dict(keys or {})
+    below = stepstate.tree_rollup(keys, par)
+    run = t.get("running") or {}
+    return {"par": par, "kids": kids, "totals": worktime.live_totals(t, now), "nesting": nesting,
+            "rollup": {p: stepstate.rollup(([keys[p]] if p in keys else []) + [below[p]]) for p in below},
+            "live": {p for p in kids for r in run if p in nesting.path(r, par)}}
+
+
+def parent_text(tv, sid):
+    """'  · work 0:16:00 (3 sub-steps, live)' on a parent's line, '' on any other."""
+    if not tv or sid not in tv["kids"]:
+        return ""
+    n = len(tv["kids"][sid])
+    return "  · work %s (%d sub-step%s%s)" % (clock(tv["totals"].get(sid, 0)), n, "" if n == 1 else "s",
+                                             ", live" if sid in tv["live"] else "")
+
+
+def step_line(text, key, now=None, badge=""):
+    """A step line (OWNER-UX § 6l Terminal): TEXT and its state mark, the whole line in the state colour; running
+    and retry lines alternate between full and dimmed colour each second (this screen redraws every second).
+    BADGE (`pbadge`, already in TEXT) takes its provider colour, then the state colour resumes (FEATURES § 23.3)."""
+    tc = termcolor()
+    if tc is None:
+        return text
+    text += " " + tc.mark(key)
+    if STEP_PAINT is None or not USE_COLOR:
+        return text
+    dim = tc.blink_dim(key, time.time() if now is None else now)
+    line = STEP_PAINT.line(text, key, dim=dim)
+    return STEP_PAINT.badge(line, badge, key, dim) if badge and hasattr(STEP_PAINT, "badge") else line
+
+
+def pbadge(st, x):
+    """' [openai +1]' after step X's id when the project shows provider badges (FEATURES § 23.5), else ''."""
+    tc = termcolor()
+    if tc is None or not hasattr(tc, "badge_text"):
+        return ""
+    return tc.badge_text(x, (st or {}).get("show_provider_badges"))
+
+
+def running_key(c, st=None):
+    """run / retry of a running step; halt while the runner is held on it (a wait)."""
+    tc = termcolor()
+    if (st or {}).get("wait"):
+        return "halt"
+    return tc.running_key((c or {}).get("attempt")) if tc is not None else "run"
+
+
 def clock(secs):
     """Running counter: '1d 02:43:12' or '02:43:12'."""
     secs = max(0, int(secs))
@@ -237,10 +343,10 @@ def bar(frac, width, color):
 
 
 def at(ts, seconds=False):
-    """Timestamp in the display zone (the machine's LOOP_TZ or --tz)."""
+    """Timestamp in the display zone (the machine's LOOPSTER_TZ or --tz)."""
     fmt = "%Y-%m-%d %H:%M:%S " if seconds else "%Y-%m-%d %H:%M "
-    off = loop_config.tz_offset(ts, value=TZ_SPEC)
-    return time.strftime(fmt, time.gmtime(ts + off)) + loop_config.label_of(off)
+    off = config.tz_offset(ts, value=TZ_SPEC)
+    return time.strftime(fmt, time.gmtime(ts + off)) + config.label_of(off)
 
 
 def wait_text(st):
@@ -295,11 +401,11 @@ def tok(n):
     return "%d" % n
 
 
-PLAN_FILE = loop_config.get("LOOP_PLAN_USAGE")
+PLAN_FILE = config.get("LOOPSTER_PLAN_USAGE")
 
 
 def read_plan_usage():
-    """Plan usage limits as last seen by Claude Code (written by loop-kit's status-line hook), or None.
+    """Plan usage limits as last seen by Claude Code (written by the Loopster status-line hook), or None.
 
     Format: {"updated": <epoch>, "five_hour": {"used_percentage": n, "resets_at": <epoch>},
              "seven_day": {...}}. Plans state limits as percentages and reset times, not tokens.
@@ -312,8 +418,9 @@ def read_plan_usage():
 
 
 USAGE_STALE_S = 30 * 60
+USAGE_ROOM = 70   # columns the dashboard's usage rows may use after the label (render() passes the screen's room)
 USAGE_HINT = ("Plan usage is not available: set Claude Code's status line to "
-              "\"python3 ~/.claude/loop-kit/statusline.py\" (claude.ai Pro, Max or Ultra plans; "
+              "\"python3 ~/.claude/loopster/statusline.py\" (claude.ai Pro, Max or Ultra plans; "
               "figures appear after a session's first reply).")
 USAGE_STALE_NOTE = ("No Claude Code session has refreshed the status line for over 30 minutes, "
                     "so these figures may be out of date.")
@@ -360,6 +467,53 @@ def usage_view(rec, now=None):
             "stale_note": USAGE_STALE_NOTE if stale else None, "hint": None if rows else USAGE_HINT, "rows": rows}
 
 
+def ago_text(secs):
+    """'2 hr 14 min', '3 min', 'less than a minute' (the usage block's words, OWNER-UX § 1)."""
+    m = max(0, int(secs or 0)) // 60
+    if m < 1:
+        return "less than a minute"
+    d, h, m = m // 1440, m % 1440 // 60, m % 60
+    parts = (["%d day%s" % (d, "" if d == 1 else "s")] if d else []) + (["%d hr" % h] if h else []) \
+        + (["%d min" % m] if m and not d else [])
+    return " ".join(parts)
+
+
+def usage_lines(view, now=None, when=None, width=20):
+    """The usage block as text lines (OWNER-UX § 1, terminal form of the web card; status.py table and --steps,
+    dashboard.py): heading, one row per window ('Current session · Resets in 2 hr 14 min · <bar> 37% used'),
+    'Last updated 3 min ago', the stale note; not available: one line saying how to enable it, never zeros.
+    VIEW: usage_view(); WHEN(epoch) formats a time (default config.fmt_when in the display zone)."""
+    now = time.time() if now is None else now
+    when = when or (lambda ts: config.fmt_when(ts, now, value=TZ_SPEC))
+    view = view or {}
+    if not view.get("available"):
+        return [view.get("hint") or USAGE_HINT]
+    out = ["Plan usage limits"]
+    for r in view.get("rows") or []:
+        name = r["label"] + (" · " + r["sub"] if r.get("sub") else "")
+        res = r.get("resets_at")
+        if r.get("expired"):
+            out.append("  %s · Reset at %s; no newer figure yet" % (name, when(res)))
+            continue
+        if res is None:
+            reset = ""
+        elif r.get("key") == "five_hour":
+            reset = " · Resets in " + ago_text(res - now)
+        else:
+            reset = " · Resets " + when(res)
+        pct = r.get("used_percentage")
+        if pct is None:
+            out.append("  %s%s · no figure yet" % (name, reset))
+            continue
+        full = int(round(min(100.0, max(0.0, float(pct))) / 100.0 * width))
+        out.append("  %s%s · %s %.0f%% used" % (name, reset, "█" * full + "░" * (width - full), float(pct)))
+    if view.get("age") is not None:
+        out.append("  Last updated %s ago" % ago_text(view["age"]))
+    if view.get("stale_note"):
+        out.append("  " + view["stale_note"])
+    return out
+
+
 RUNG_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "minimal")  # engine/common.py LABEL_EFFORTS
 
 
@@ -392,19 +546,47 @@ def running_lines(st, now, lab, room=80):
     for c in run:
         el = max(0, now - (c.get("started") or now))
         est = c.get("est_secs") or 0
-        name = "%s · %s" % (c.get("id", "?"), c.get("name") or c.get("title") or "")
-        out.append(lab("   " + (c.get("worker") or "?")) + paint(name[:max(10, room - 30)], C["step"])
-                   + "  " + paint(clock(el), C["step_clock"])
-                   + dim("  of ~%s · %s · attempt %s" % (span(est), rung_text(c.get("rung"), is_fallback(c)),
-                                                       c.get("attempt", "1"))))
+        pb = pbadge(st, c)
+        name = "%s%s · %s" % (c.get("id", "?"), pb, c.get("name") or c.get("title") or "")
+        out.append(lab("   " + (c.get("worker") or "?")) + step_line(
+            name[:max(10, room - 30)] + "  " + clock(el) + "  of ~%s · %s · attempt %s" % (
+                span(est), rung_text(c.get("rung"), is_fallback(c)), c.get("attempt", "1")), running_key(c), now, pb))
     return out
 
 
-def token_lines(st, rows, all_rows, plan, now, lab, vrows=(), all_vrows=()):
+FINISHED_ROWS = 3  # finished steps the STEP section lists, newest first
+
+
+def finished_lines(st, now, lab, room=80):
+    """OWNER-UX § 2: the last finished steps, each with its finish time in the display zone and clock (today
+    14:32, other days Mon 14:32, other years the date; no time when the log has no `step done:` line)."""
+    rows = (st.get("done_steps") or [])[-FINISHED_ROWS:][::-1]
+    keys = {x.get("id"): "halt" if x.get("outcome") == "deferred" else "done" for x in rows}
+    tc = termcolor()
+    every = {x.get("id"): (tc.remaining_key(x) if tc is not None else "todo") for x in st.get("remaining_list") or []}
+    every.update({x.get("id"): "halt" if x.get("outcome") == "deferred" else "done" for x in st.get("done_steps") or []})
+    if (st.get("current") or {}).get("id"):
+        every[st["current"]["id"]] = running_key(st["current"], st)
+    tv = tree_view(st, now, every)
+    by_id = {x.get("id"): x for x in rows}
+    order = tv["nesting"].tree_order(list(by_id), tv["par"]) if tv else [(i, 0) for i in by_id]
+    out = []
+    for i, (sid, dep) in enumerate(order):   # OWNER-UX § 6h: a sub-step listed with its parent sits under it
+        x = by_id[sid]
+        when = config.fmt_when(x["finished"], now, value=TZ_SPEC) if x.get("finished") else ""
+        pb = pbadge(st, x)
+        text = "  " * dep + ("%s%s · %s" % (x.get("id", "?"), pb, x.get("name") or ""))[:max(10, room - 16 - 2 * dep)] + (
+            "  " + when if when else "") + parent_text(tv, sid)
+        out.append(lab("   Finished" if i == 0 else "") + step_line(
+            text, (tv["rollup"].get(sid) if tv else None) or keys[sid], now, pb))
+    return out
+
+
+def token_lines(st, rows, all_rows, plan, now, lab, vrows=(), all_vrows=(), room=None):
     """The TOKENS section: spend, plan limits, expected need, efficiency, rate and mix. `vrows`/`all_vrows`:
     the verifier-session records (kind: verify, FEATURES § 2.5) beside `rows`/`all_rows` (attempts): counted in
     spend, cost, week, burn rate and the model mix, never in the expected need, efficiency or median step."""
-    out = [paint("TOKENS  (loop sessions; input + output + cache writes + cache reads)", HEAD)]
+    out = [paint("TOKENS  (Loopster sessions; input + output + cache writes + cache reads)", HEAD)]
     b = st.get("build") or {}
     cur = st.get("current") or {}
     live = sum((c.get("tokens_so_far") or 0) for c in (st.get("running") or [cur]))
@@ -425,20 +607,25 @@ def token_lines(st, rows, all_rows, plan, now, lab, vrows=(), all_vrows=()):
     w_cost = sum(cost_of(r) for r in in_week)
     out.append(lab("13 Spent this week") + paint(tok(w_tok), C["tok_week"]) + dim("   cost $%.2f   %s" % (w_cost, w_label)))
 
-    # Plan usage limits: percentages and reset times only (no plan publishes a token cap).
-    def limit_line(label, key):
-        lim = (plan or {}).get(key) or {}
-        if lim.get("used_percentage") is None:
-            return lab(label) + dim("– not available yet (needs the status-line hook; see loop-status skill)")
-        used = float(lim["used_percentage"])
-        txt = paint("%.0f%% left" % max(0.0, 100 - used), C["tok_left"]) + dim("   %.0f%% used" % used)
-        if lim.get("resets_at"):
-            txt += dim("   resets " + at(lim["resets_at"]) + " (in " + clock(lim["resets_at"] - now) + ")")
-        return lab(label) + txt
-    out.append(limit_line("14 Left this week (plan limit)", "seven_day"))
-    out.append(limit_line("15 Left this session (5-hour limit)", "five_hour"))
-    if plan and plan.get("updated"):
-        out.append(lab("") + dim("plan figures as Claude Code last saw them, %s ago" % clock(now - plan["updated"])))
+    # Plan usage limits (OWNER-UX § 1): the claude.ai-style block, percentages and reset times only.
+    # Each row fits one screen row (ROOM columns after the label), so the frame never scrolls (S006).
+    room = max(20, room or USAGE_ROOM)
+    ulines = usage_lines(usage_view(plan, now), now, width=10)
+    if len(ulines) == 1:   # not available: how to enable it (wrapped, the command kept whole), never zeros
+        cmd = re.search(r'"[^"]*"', ulines[0])   # the status-line command stays on one row
+        hint = ulines[0].replace(cmd.group(0), cmd.group(0).replace(" ", "\0")) if cmd else ulines[0]
+        for i, u in enumerate(textwrap.wrap(hint, room, break_long_words=False, break_on_hyphens=False)):
+            out.append(lab("14 Plan usage limits" if i == 0 else "") + dim(u.replace("\0", " ")))
+    else:
+        out.append(lab("14 Plan usage limits") + dim("as Claude Code last saw them"))
+        for u in ulines[1:]:
+            u = u.strip()
+            if len(u) > room:   # the bar goes first, then the middle is cut: the percentage stays
+                u = re.sub(" [█░]+ ", " ", u)
+                pct = re.search(r" · [\d.]+% used$", u) if len(u) > room else None
+                tail = pct.group(0) if pct else ""
+                u = u if len(u) <= room else u[:room - 1 - len(tail)] + "…" + tail
+            out.append(lab("") + (paint(u, C["tok_left"], bold=False) if "% used" in u else dim(u)))
 
     # Expected need for the whole build.
     last = {}
@@ -478,7 +665,7 @@ def token_lines(st, rows, all_rows, plan, now, lab, vrows=(), all_vrows=()):
     if w_tok and week.get("used_percentage"):
         est_cap = w_tok / (float(week["used_percentage"]) / 100.0)
         out.append(lab("   weekly limit, estimated") + paint("≈ " + tok(est_cap), C["tok_left"], bold=False)
-                   + dim("   from loop spend ÷ % used (other Claude use counts too)"))
+                   + dim("   from Loopster spend ÷ % used (other Claude use counts too)"))
 
     # Mix: what the tokens are, and which models spent them.
     parts = {"cache_read": 0, "cache_write": 0, "input": 0, "output": 0}
@@ -509,7 +696,7 @@ def token_lines(st, rows, all_rows, plan, now, lab, vrows=(), all_vrows=()):
     return out
 
 
-# TASKS.md headings that are not step sections (same set as loop/status.py).
+# TASKS.md headings that are not step sections (same set as loopster/status.py).
 HEADER_SECTIONS = {"context loading", "project rules", "step format", "owner decisions", "decisions",
                    "conventions", "adopted concepts"}
 _LM = {}
@@ -575,10 +762,10 @@ def providers_text(recs, most=3):
 
 
 def repo_metrics_module(loop):
-    """The repository's own loop/loop_metrics.py (imported once), or None."""
+    """The repository's own loopster/metrics.py (imported once), or None."""
     if loop not in _LM:
         _LM[loop] = None
-        path = os.path.join(loop, "loop_metrics.py")
+        path = os.path.join(loop, "metrics.py")
         try:
             spec = importlib.util.spec_from_file_location("loop_metrics_%d" % len(_LM), path)
             mod = importlib.util.module_from_spec(spec)
@@ -594,13 +781,13 @@ def pending_steps(repo, st):
 
     Each: id, rung, est_secs, est_tokens, name, section. status.py 3.5+ gives all of them in
     `remaining_list`; an older status.py lacks est_tokens and section, so those come from
-    loop/TASKS.md (step tag and ## heading) and the repository's own loop_metrics estimate,
+    loopster/TASKS.md (step tag and ## heading) and the repository's own metrics estimate,
     the same figures status.py uses.
     """
     items = [dict(x) for x in (st.get("remaining_list") or [])]
     if all("est_tokens" in x and "section" in x for x in items):
         return items
-    loop = os.path.join(repo, "loop")
+    loop = os.path.join(repo, "loopster")
     tags, sections, section = {}, {}, ""
     try:
         with open(os.path.join(loop, "TASKS.md"), encoding="utf-8") as f:
@@ -629,12 +816,29 @@ def pending_steps(repo, st):
     return items
 
 
-def pending_lines(items, width, room, lab, skip=0, more="p: the full list"):
+def pending_lines(items, width, room, lab, skip=0, more="p: the full list", tree=None, now=None, current=None,
+                  badges=False):
     """21: the pending steps, one row each (model, effort, expected time, expected tokens, name).
 
     room: rows the list may use, section headings and the "more" lines included (None = no limit).
     skip: steps scrolled past at the top (the pending view).
+    badges: status.py's `show_provider_badges` (FEATURES § 23.5): a step with an attempt (a retry waiting) shows
+    its provider badge at the start of its STEP column, so the columns stay aligned.
+    tree: status.py's `tree` (kit 4.9): sub-steps sit under their parents, two spaces a level, and a parent's
+    row ends with its work time (own + sub-steps, the running attempt counted up to NOW). current: the running
+    step (its state key joins the parents' roll-up).
     """
+    tc0 = termcolor()
+    keys = {x.get("id"): (tc0.remaining_key(x) if tc0 is not None else "todo") for x in items}
+    if current and current.get("id"):
+        keys[current["id"]] = running_key(current)
+    tv = tree_view({"tree": tree}, now if now is not None else time.time(), keys) if tree else None
+    depth = {}
+    if tv:
+        by_id = {x.get("id"): x for x in items}
+        order = tv["nesting"].tree_order(list(by_id), tv["par"])
+        items = [by_id[i] for i, _ in order]
+        depth = dict(order)
     out = ["", paint("PENDING STEPS  (running program, after the current step, in run order)", HEAD)]
     if not items:
         out.append(lab("21 Pending steps") + dim("none: the current step is the program's last"))
@@ -662,11 +866,19 @@ def pending_lines(items, width, room, lab, skip=0, more="p: the full list"):
             last_sec = sec
         model, _, effort = (x.get("rung") or "?").partition("-")
         t = x.get("est_tokens")
-        body.append("  " + paint("%-7s" % x.get("id", "?"), C["step"]) + " " + paint("%-7s" % model, C["pend_model"])
-                    + " " + paint("%-7s" % (effort or "–"), C["pend_effort"]) + " " + paint("%9s" % span(x.get("est_secs") or 0), C["step_exp"])
-                    + " " + paint("%8s" % (tok(t) if t else "–"), C["tok_exp"]) + "  "
-                    + (paint(short_labels(x) + " ", WARN) if x.get("labels") else "")
-                    + (x.get("name") or "")[:max(10, name_w - len(short_labels(x)) - 1) if x.get("labels") else name_w])
+        tc = termcolor()
+        key = tc.remaining_key(x) if tc is not None else "todo"
+        key = (tv["rollup"].get(x.get("id")) if tv else None) or key
+        dep = depth.get(x.get("id"), 0)
+        extra = parent_text(tv, x.get("id"))
+        pb = pbadge({"show_provider_badges": badges}, x)
+        name_room = name_w - (len(key) + 3 if tc is not None else 0) - 2 * dep - len(extra) - len(pb)
+        body.append("  " + step_line("  " * dep + "%-7s %-7s %-7s %9s %8s  " % (
+            x.get("id", "?"), model, effort or "–", span(x.get("est_secs") or 0), tok(t) if t else "–")
+            + (pb[1:] + " " if pb else "")
+            + (short_labels(x) + " " if x.get("labels") else "")
+            + (x.get("name") or "")[:max(10, name_room - len(short_labels(x)) - 1) if x.get("labels") else max(10, name_room)]
+            + extra, key, None, pb))
         shown += 1
     rest = items[skip + shown:]
     if rest:
@@ -730,22 +942,22 @@ def warnings_line(st, width):
 
 
 class Data:
-    """Latest snapshot of the loop, refreshed by a background thread so the clock never stutters."""
+    """Latest snapshot of Loopster, refreshed by a background thread so the clock never stutters."""
 
     def __init__(self, repo, prefix):
-        self.repo, self.prefix = repo, prefix  # None: the build prefix loop/status.py reports
+        self.repo, self.prefix = repo, prefix  # None: the build prefix loopster/status.py reports
         self.name = os.path.basename(os.path.abspath(repo)).upper()
         self.build_prefix = prefix or ""
         self.status, self.metrics, self.error, self.read_at = None, [], None, 0.0
         self.all_metrics, self.plan, self.pending = [], None, []
         self.verify_metrics, self.all_verify_metrics = [], []
-        self.problems_text = None   # `loop-kit problems` text while the loop has a problem (key e)
+        self.problems_text = None   # `loopster problems` text while the loop has a problem (key e)
         self.lock = threading.Lock()
 
     def refresh(self):
         try:
             out = subprocess.run(
-                [sys.executable, "-I", os.path.join(self.repo, "loop", "status.py"), "--json"],
+                [sys.executable, "-I", os.path.join(self.repo, "loopster", "status.py"), "--json"],
                 cwd=self.repo, capture_output=True, text=True, timeout=60, check=True,
             ).stdout
             status = json.loads(out)
@@ -753,8 +965,8 @@ class Data:
             if prefix is None:
                 prefix = (status.get("build") or {}).get("prefix") or status.get("program") or ""
             rows, all_rows, vrows, all_vrows, seen = [], [], [], [], set()
-            loop = os.path.join(self.repo, "loop")
-            # A finished program's metrics move to loop/archive/<dir>/metrics.jsonl: read both.
+            loop = os.path.join(self.repo, "loopster")
+            # A finished program's metrics move to loopster/archive/<dir>/metrics.jsonl: read both.
             files = [os.path.join(loop, "metrics.jsonl")] + sorted(glob.glob(os.path.join(loop, "archive", "*", "metrics.jsonl")))
             for path in files:
                 try:
@@ -816,7 +1028,7 @@ def footer(lines, now, read_at, err, width, keys):
 
 def loopster_version():
     """Version of the Loopster code running this file: VERSION or KIT_VERSION beside it (<kit home>, a
-    platform's loop/), else the source tree's VERSION one folder up. None when no file says."""
+    platform's loopster/), else the source tree's VERSION one folder up. None when no file says."""
     here = os.path.dirname(os.path.abspath(__file__))
     for path in (os.path.join(here, "VERSION"), os.path.join(here, "KIT_VERSION"),
                  os.path.join(os.path.dirname(here), "VERSION")):
@@ -838,22 +1050,33 @@ LOGO = ("   /===\\     _    ___   ___  ___  ___ _____ ___ ___",
         " |   |   |  | |_| (_) | (_) |  _/\\__ \\ | | | _||   /",
         "  \\  v  /   |____\\___/ \\___/|_|  |___/ |_| |___|_|_\\",
         "   \\===/")
-HELP_KEYS = (("p", "switch between the dashboard and the full list of pending steps"),
-             ("e", "show the problems (when there are any)"),
-             ("j k  ↑ ↓", "scroll a line (pending steps, problems)"),
-             ("space b  PgDn PgUp", "scroll a page"),
-             ("g", "back to the top"),
-             ("?", "show or hide this help"),
-             ("q  Ctrl-C", "quit"))
+# The `?` view (OWNER-UX § 6b): one help record per key, `what` (the one-line hint) and `effect`.
+HELP_KEYS = (
+    dict(keys="p", what="switch between the dashboard and the full list of pending steps",
+         effect="the list shows every pending step with its model, effort, expected time and tokens; p again goes back"),
+    dict(keys="e", what="show the problems (when there are any)",
+         effect="the same list as `loopster problems`, with the command that clears each one; e again goes back"),
+    dict(keys="j k  ↑ ↓", what="scroll a line (pending steps, problems)",
+         effect="moves the list one line down (j, ↓) or up (k, ↑); the main screen does not scroll"),
+    dict(keys="space b  PgDn PgUp", what="scroll a page",
+         effect="moves the list one screen down (space, PgDn) or up (b, PgUp)"),
+    dict(keys="g", what="back to the top", effect="the list starts again at its first line"),
+    dict(keys="?", what="show or hide this help", effect="? again goes back to the screen you came from"),
+    dict(keys="q  Ctrl-C", what="quit", effect="the screen closes and the terminal is as before; Loopster keeps running"))
 
 
-def help_lines():
-    """The `?` help view: the text logo, version and author credit, and the keys."""
+def help_lines(width=None):
+    """The `?` help view: the text logo, version and author credit, every key with its one-line hint, colours."""
+    def fit(s):
+        return s if width is None or len(s) <= width else s[:max(10, width) - 1] + "…"
     out = [paint(l, HEAD) for l in LOGO]
     out.append("")
-    out.append("Loopster" + (" v%s" % LOOPSTER_VERSION if LOOPSTER_VERSION else "") + " · by " + AUTHOR)
-    out.append(dim("Live monitor of a repository's autonomous loop. Keys:"))
-    out.extend("  %-20s %s" % kv for kv in HELP_KEYS)
+    out.append(fit("Loopster" + (" v%s" % LOOPSTER_VERSION if LOOPSTER_VERSION else "") + " · by " + AUTHOR))
+    out.append(dim(fit("Live monitor of a repository's Loopster. Keys:")))
+    out.extend(fit("  %-20s %s" % (r["keys"], r["what"])) for r in HELP_KEYS)
+    out.append("")
+    out.append(dim(fit("Colours: --theme dark|light|auto (now %s), --color auto|always|never; NO_COLOR=1 turns them off."
+                       % THEME)))
     return out
 
 
@@ -864,12 +1087,12 @@ def render(data, now, width, height=None, view="main", skip=0):
     """
     st, rows, err, read_at = data.snapshot()
     lines = []
-    hdr = "%s  ·  %s LOOP MONITOR" % (LOGO_LINE, data.name)
+    hdr = "%s  ·  %s DASHBOARD" % (LOGO_LINE, data.name)
     ver = dim("  v%s" % LOOPSTER_VERSION) if LOOPSTER_VERSION else ""  # next to the title
     lines.append(paint(hdr, HEAD) + ver + "   " + dim(at(now, seconds=True)))
     if st is None:
         lines.append("")
-        lines.append(err and paint("Cannot read the loop: " + err, BAD) or dim("Reading the loop…"))
+        lines.append(err and paint("Cannot read Loopster: " + err, BAD) or dim("Reading Loopster…"))
         return lines
     pline = problems_line(st, width)
     if pline:
@@ -910,12 +1133,12 @@ def render(data, now, width, height=None, view="main", skip=0):
 
     lab = lambda s: dim("  %-36s" % s)
     if view == "help":
-        lines.extend(help_lines())
+        lines.extend(help_lines(width))
         return footer(lines, now, read_at, err, width, "? back")
     if view == "problems":
         text = (data.problems_text or "No problems.").rstrip("\n").split("\n")
         room = len(text) if height is None else max(4, height - 1 - len(lines) - 2 - 2)
-        lines.append(paint("PROBLEMS  (loop-kit problems)", HEAD))
+        lines.append(paint("PROBLEMS  (loopster problems)", HEAD))
         if skip:
             lines.append(dim("  … %d lines above (k or ↑ scrolls up, g to the top)" % skip))
         lines.extend(text[skip:skip + room])
@@ -927,7 +1150,9 @@ def render(data, now, width, height=None, view="main", skip=0):
         lines.append(lab("   Program") + paint(title_of(st.get("program") or "?", data.build_prefix), C["program"])
                      + (dim("   running ") + paint(cur.get("id", "?"), C["step"]) if cur else ""))
         room = None if height is None else max(4, height - 1 - len(lines) - 4 - 2)
-        lines.extend(pending_lines(data.pending, width, room, lab, skip, "j, ↓ or space scrolls down"))
+        lines.extend(pending_lines(data.pending, width, room, lab, skip, "j, ↓ or space scrolls down",
+                                   tree=st.get("tree"), now=now, current=st.get("current"),
+                                   badges=st.get("show_provider_badges")))
         return footer(lines, now, read_at, err, width, "p back · j/k ↑/↓ space/b scroll")
     room = max(20, width - 40)
 
@@ -960,12 +1185,13 @@ def render(data, now, width, height=None, view="main", skip=0):
     # Step.
     lines.append(paint("STEP", HEAD))
     if cur:
-        name = "%s · %s" % (cur.get("id", "?"), cur.get("name") or cur.get("title") or "")
+        cpb = pbadge(st, cur)
+        name = "%s%s · %s" % (cur.get("id", "?"), cpb, cur.get("name") or cur.get("title") or "")
         rung = rung_text(cur.get("rung"), is_fallback(cur))
         earlier = sum(work_secs(r) for r in prog_rows if r.get("step") == cur.get("id"))
         step_secs = earlier + (now - (cur.get("started") or now))
         est = cur.get("est_secs") or 0
-        lines.append(lab("5  Step") + paint(name[:room], C["step"]))
+        lines.append(lab("5  Step") + step_line(name[:max(10, room - 8)], running_key(cur, st), now, cpb))
         marks = verify_marks(r for r in prog_rows if r.get("step") == cur.get("id"))
         skip_ahead = ""
         if "skip_ahead" in cur:   # § 14.7: an attempt picked past blocked steps
@@ -975,6 +1201,11 @@ def render(data, now, width, height=None, view="main", skip=0):
         over = est and step_secs > est
         lines.append(lab("6  Step time") + paint(clock(step_secs), C["step_clock"]) + (dim("   over expected") if over else ""))
         lines.append(lab("7  Step expected time") + paint(span(est), C["step_exp"]) + "  " + bar(step_secs / est if est else 0, 20, C["step_exp"]))
+        tv = tree_view(st, now)
+        if tv and (tv["par"].get(cur.get("id")) or cur.get("id") in tv["kids"]):   # OWNER-UX §§ 6h, 6i: live parents
+            for pid in [p for p in tv["nesting"].path(cur.get("id"), tv["par"]) if p in tv["kids"]][::-1]:
+                lines.append(lab("   Parent" if pid != cur.get("id") else "   Sub-steps") + paint(pid, C["step"])
+                             + dim(parent_text(tv, pid)))
         lines.extend(running_lines(st, now, lab, room))
     else:
         nxt = rem_list[0] if rem_list else None
@@ -989,6 +1220,7 @@ def render(data, now, width, height=None, view="main", skip=0):
                 last.get("outcome") or "?"))[:room]))
         lines.append(lab("6  Step time") + dim("–"))
         lines.append(lab("7  Step expected time") + (paint(span(nxt.get("est_secs") or 0), C["step_exp"]) if nxt else dim("–")))
+    lines.extend(finished_lines(st, now, lab, room))
     lines.append("")
 
     # Whole build.
@@ -1015,10 +1247,11 @@ def render(data, now, width, height=None, view="main", skip=0):
     lines.append(lab("") + dim("steps written so far: %d / %d  (%.1f%%); expand steps add more" % (bsd, bst, 100.0 * bsd / bst)))
     lines.append("")
     lines.extend(token_lines(st, rows, data.all_metrics, data.plan, now, lab,
-                             data.verify_metrics, data.all_verify_metrics))
+                             data.verify_metrics, data.all_verify_metrics, room=room))
     # Pending steps fill the rows left; the frame stays one row short of the screen so it never scrolls.
     room = None if height is None else max(4, height - 1 - len(lines) - 4 - 2)
-    lines.extend(pending_lines(data.pending, width, room, lab))
+    lines.extend(pending_lines(data.pending, width, room, lab, tree=st.get("tree"), now=now, current=st.get("current"),
+                               badges=st.get("show_provider_badges")))
     return footer(lines, now, read_at, err, width, "p lists every pending step"
                   + (" · e problems" if data.problems_text else "") + " · ? help")
 
@@ -1027,27 +1260,39 @@ def main():
     global TZ_SPEC
     here = os.path.dirname(os.path.abspath(__file__))
     if os.name == "nt" and not sys.stdout.isatty() and hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # a pipe (--once): UTF-8, as loop_os.utf8_stdio
-    ap = argparse.ArgumentParser(description="Loopster: live monitor of a repository's autonomous loop. Press ? in "
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # a pipe (--once): UTF-8, as os_compat.utf8_stdio
+    ap = argparse.ArgumentParser(description="Loopster: live monitor of a repository's Loopster. Press ? in "
                                  "the live screen for the keys. By %s." % AUTHOR)
     ap.add_argument("--version", action="version",
                     version="Loopster %s · by %s" % (LOOPSTER_VERSION or "(version unknown)", AUTHOR))
-    ap.add_argument("--repo", default=None, help="repository with loop/ (default: this loop/'s repository, else the current git repository)")
-    ap.add_argument("--prefix", default=None, help="build prefix (default: the one loop/status.py reports)")
-    ap.add_argument("--data-every", type=float, default=5.0, help="seconds between reads of loop/status.py")
+    ap.add_argument("--repo", default=None, help="repository with loopster/ (default: this loopster/'s repository, else the current git repository)")
+    ap.add_argument("--prefix", default=None, help="build prefix (default: the one loopster/status.py reports)")
+    ap.add_argument("--data-every", type=float, default=5.0, help="seconds between reads of loopster/status.py")
     ap.add_argument("--once", action="store_true", help="print one frame and exit")
     ap.add_argument("--pending", action="store_true", help="start in (with --once: print) the pending-steps view")
-    ap.add_argument("--tz", default=None, help="zone of shown times: local, a zone name, +3, +05:30 or hours (default: the machine's LOOP_TZ, else the system zone)")
+    ap.add_argument("--color", "--colour", dest="color", choices=("auto", "always", "never"), default="auto",
+                    help="colour: auto (only on a terminal; NO_COLOR turns it off, FORCE_COLOR on), always or never")
+    ap.add_argument("--theme", choices=("auto", "dark", "light"), default="auto",
+                    help="screen colours: dark or auto (today's colours), light (darker colours for white backgrounds)")
+    ap.add_argument("--tz", default=None, help="zone of shown times: local, a zone name, +3, +05:30 or hours (default: the machine's LOOPSTER_TZ, else the system zone)")
     a = ap.parse_args()
     if a.repo is None:
-        if os.path.basename(here) == "loop" and os.path.isfile(os.path.join(here, "status.py")):
+        if os.path.basename(here) == "loopster" and os.path.isfile(os.path.join(here, "status.py")):
             a.repo = os.path.dirname(here)
         else:
             top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
             a.repo = top.stdout.strip() if top.returncode == 0 else os.getcwd()
     TZ_SPEC = a.tz
-    if not os.path.isfile(os.path.join(a.repo, "loop", "status.py")):
-        sys.exit("No loop/status.py under %s (use --repo)." % a.repo)
+    global USE_COLOR, STEP_PAINT
+    set_theme(a.theme)
+    tc = termcolor()
+    if tc is not None:
+        STEP_PAINT = tc.painter(sys.stdout, a.color, a.theme)
+        USE_COLOR = STEP_PAINT.on
+    elif a.color != "auto":
+        USE_COLOR = a.color == "always"
+    if not os.path.isfile(os.path.join(a.repo, "loopster", "status.py")):
+        sys.exit("No loopster/status.py under %s (use --repo)." % a.repo)
 
     data = Data(a.repo, a.prefix)
     data.refresh()

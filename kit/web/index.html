@@ -4,7 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Loopster — loop dashboard</title>
+<title>Loopster — dashboard</title>
+<script src="/aliases.js"></script>
+<script src="/tokencheck.js"></script>
 <script src="/tips.js"></script>
 <script src="/view.js"></script>
 <link rel="stylesheet" href="/app.css">
@@ -52,13 +54,13 @@
       <li class="lp-pitem" data-item="monitor"><span id="mon-slot" class="mon-slot"></span></li>
       <li class="lp-pitem" data-item="lock"><span id="lock" class="lock" data-tipkey="lock"></span></li>
       <li class="lp-pitem" data-item="settings"><button id="settings-open" data-tipkey="settings-open" class="chip settings-open" type="button" aria-haspopup="dialog" aria-controls="settings-dlg" aria-expanded="false" title="Settings: display, time zone, logo, notifications, warnings, this project, this machine and access">⚙ Settings</button></li>
-      <li class="lp-pitem" data-item="controls"><button id="ctl-open" data-tipkey="ctl-open" class="chip ctl-open" type="button" aria-controls="ctl-drawer" aria-expanded="false" title="Controls: actions on this loop now (stop, pause, resume, queue, requests)">🎛 Controls<span id="ctl-badge" class="badge ctl-badge" hidden></span></button></li>
+      <li class="lp-pitem" data-item="controls"><button id="ctl-open" data-tipkey="ctl-open" class="chip ctl-open" type="button" aria-controls="ctl-drawer" aria-expanded="false" title="Controls: actions on Loopster in this project now (stop, pause, resume, queue, requests)">🎛 Controls<span id="ctl-badge" class="badge ctl-badge" hidden></span></button></li>
       <li class="lp-pitem" data-item="live" hidden><button id="live-open" data-tipkey="live-open" class="chip live-open" type="button" aria-haspopup="dialog" aria-controls="live-screen" aria-expanded="false" title="Live screen: the running step's session as in a terminal, watch only">⏵ Live</button></li>
       <li class="lp-pitem lp-alerts" data-item="alerts"><button id="alert-mute" data-tipkey="alert-mute" class="chip alert-mute" type="button" aria-pressed="false" aria-label="Mute alert sounds and pop-ups">🔔</button>
         <button id="alert-sound" class="chip alert-sound" type="button" hidden>🔈 Click to enable sound</button></li>
       <li class="lp-pitem" data-item="docs"><button id="docs-open" data-tipkey="docs-open" class="chip docs-open" type="button" aria-haspopup="dialog" aria-controls="docs-view" aria-expanded="false" title="Docs: the Loopster documentation, read inside this page">📖 Docs</button></li>
       <li class="lp-pitem" data-item="sessions"><a id="sessions-link" class="chip" href="/sessions" title="Goes to the page of Claude accounts, their plan usage and their sessions">👥 Accounts and sessions</a></li>
-      <li class="lp-pitem" data-item="hosts"><a id="hub-link" class="chip" href="/hub" hidden title="Goes to the page of other machines' loops, read over SSH">🖧 Hosts</a></li>
+      <li class="lp-pitem" data-item="hosts"><a id="hub-link" class="chip" href="/hub" hidden title="Goes to the page of other machines' projects, read over SSH">🖧 Hosts</a></li>
     </ul>
   </div>
 </nav>
@@ -104,11 +106,11 @@
       <section id="settings-p-time" class="settings-panel" hidden>
         <div class="settings-item settings-tz"><label class="field"><span class="field-label">Time zone</span>
           <select id="tz" data-tipkey="tz" aria-label="Display time zone" title="Chooses the time zone every time on this page is shown in"></select></label>
-          <p class="view-hint muted">Every time on this page is shown in this zone. The first time, it is the machine's display zone (<code>LOOP_TZ</code>).</p></div>
+          <p class="view-hint muted">Every time on this page is shown in this zone. The first time, it is the machine's display zone (<code>LOOPSTER_TZ</code>).</p></div>
       </section>
     </div>
   </div>
 </dialog>
-<footer class="foot muted">Viewing needs no token. A change needs the write token that <code>loop web</code> prints.</footer>
+<footer class="foot muted">Viewing needs no token. A change needs the write token that <code>loopster web</code> prints.</footer>
 </body>
 </html>

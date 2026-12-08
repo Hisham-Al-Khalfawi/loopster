@@ -63,7 +63,7 @@ class Assess(unittest.TestCase):
 class Daily(unittest.TestCase):
     def setUp(self):
         self.t = tempfile.TemporaryDirectory()
-        self.loop = Path(self.t.name) / "loop"
+        self.loop = Path(self.t.name) / "loopster"
         (self.loop / ".state").mkdir(parents=True)
 
     def tearDown(self):

@@ -85,7 +85,7 @@ class Triggers(Base):
         h = outs[2]["hookSpecificOutput"]
         self.assertEqual(h["hookEventName"], "PostToolUseFailure")
         self.assertTrue(h["additionalContext"].startswith(
-            "LOOP GUARD: you are repeating yourself: the command `pytest -q tests` failed the same way (3 times)."))
+            "REPEAT GUARD: you are repeating yourself: the command `pytest -q tests` failed the same way (3 times)."))
         st = self.st()
         self.assertEqual((st["trigger"], st["what"], st["nudges"], st["looping"]), ("repeat", "pytest", 1, False))
 
@@ -200,18 +200,18 @@ class NudgesAndStop(Base):
 
     def test_stop_note_then_end_at_once_when_it_fires_again(self):
         outs = self.feed([bash("pytest", NOT_FOUND)] * 5, stop=True)
-        self.assertIn("LOOP GUARD:", outs[2]["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("REPEAT GUARD:", outs[2]["hookSpecificOutput"]["additionalContext"])
         c = outs[3]["hookSpecificOutput"]["additionalContext"]
-        self.assertTrue(c.startswith("LOOP GUARD STOP: you are still repeating yourself: the command `pytest`"), c)
-        for part in ("`- Why: loop guard: repeat`", "`chore(loop): handoff S9x`", "`STEP_INCOMPLETE S9x`", "after 8 more"):
+        self.assertTrue(c.startswith("REPEAT GUARD STOP: you are still repeating yourself: the command `pytest`"), c)
+        for part in ("`- Why: repeat guard: repeat`", "`chore(loopster): handoff S9x`", "`STEP_INCOMPLETE S9x`", "after 8 more"):
             self.assertIn(part, c)
-        self.assertEqual(outs[4], {"continue": False, "stopReason": "loop guard: repeat"})
+        self.assertEqual(outs[4], {"continue": False, "stopReason": "repeat guard: repeat"})
         st = self.st()
         self.assertEqual(st["stop"], "ended")
         self.assertEqual(guard.summary(st)["guard_stop"], "ended")
 
     def test_stop_ends_at_the_eighth_call_after_the_note(self):
-        seq = [bash("pytest", NOT_FOUND)] * 4 + [read("loop/PROGRESS.md")] * 8
+        seq = [bash("pytest", NOT_FOUND)] * 4 + [read("loopster/PROGRESS.md")] * 8
         outs = self.feed(seq, stop=True)
         self.assertEqual(self.st()["stop"], "ended")
         self.assertEqual([o is not None for o in outs[4:]], [False] * 7 + [True])
@@ -231,7 +231,7 @@ class NudgesAndStop(Base):
 
 class Robustness(Base):
     def run_cli(self, stdin, env=None):
-        e = dict(os.environ, LOOP_GUARD_STATE=self.state, LOOP_STEP_ID="S9x")
+        e = dict(os.environ, LOOPSTER_GUARD_STATE=self.state, LOOPSTER_STEP_ID="S9x")
         e.update(env or {})
         return subprocess.run([sys.executable, "-B", GUARD, "hook"], input=stdin, capture_output=True, text=True,
                               env=e, timeout=30)
@@ -243,11 +243,11 @@ class Robustness(Base):
 
     def test_unwritable_state_exits_0_silently(self):
         r = self.run_cli(json.dumps(bash("pytest", NOT_FOUND)),
-                         env={"LOOP_GUARD_STATE": os.path.join(self.dir, "no", "such", "dir", "g.json")})
+                         env={"LOOPSTER_GUARD_STATE": os.path.join(self.dir, "no", "such", "dir", "g.json")})
         self.assertEqual((r.returncode, r.stdout), (0, ""))
 
     def test_no_state_variable_does_nothing(self):
-        e = {k: v for k, v in os.environ.items() if k != "LOOP_GUARD_STATE"}
+        e = {k: v for k, v in os.environ.items() if k != "LOOPSTER_GUARD_STATE"}
         r = subprocess.run([sys.executable, "-B", GUARD, "hook"], input=json.dumps(bash("x", "e")), capture_output=True,
                            text=True, env=e, timeout=30)
         self.assertEqual((r.returncode, r.stdout), (0, ""))
@@ -255,9 +255,9 @@ class Robustness(Base):
 
     def test_cli_settings_from_the_environment(self):
         inp = json.dumps(dict(bash("pytest", NOT_FOUND), cwd=self.dir))
-        outs = [self.run_cli(inp, {"LOOP_GUARD_REPEATS": "2", "LOOP_GUARD_NUDGES": "1"}).stdout for _ in range(2)]
+        outs = [self.run_cli(inp, {"LOOPSTER_GUARD_REPEATS": "2", "LOOPSTER_GUARD_NUDGES": "1"}).stdout for _ in range(2)]
         self.assertEqual(outs[0], "")
-        self.assertIn("LOOP GUARD: you are repeating yourself", json.loads(outs[1])["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("REPEAT GUARD: you are repeating yourself", json.loads(outs[1])["hookSpecificOutput"]["additionalContext"])
 
     def test_state_holds_no_text(self):
         seq = [bash(SECRET_CMD, "Exit code 22\ncurl: (22) MARKER-zq81 The requested URL returned error: 403")] * 4 + \
@@ -322,11 +322,11 @@ class RunnerSide(Base):
         self.feed([bash("pytest -q", NOT_FOUND)] * 4)
         st = self.st()
         self.assertEqual(guard.log_line(st, "S9x", "looping"),
-                         "loop guard: S9x looping (repeat: pytest, 4 times; 1 redirect)")
-        self.assertEqual(guard.log_line(st, "S9x", "ended"), "loop guard: S9x ending the attempt (repeat)")
+                         "repeat guard: S9x repeating (repeat: pytest, 4 times; 1 redirect)")
+        self.assertEqual(guard.log_line(st, "S9x", "ended"), "repeat guard: S9x ending the attempt (repeat)")
         r = subprocess.run([sys.executable, "-B", GUARD, "line", "looping", "--state", self.state, "--step", "S9x"],
                            capture_output=True, text=True)
-        self.assertEqual(r.stdout.strip(), "loop guard: S9x looping (repeat: pytest, 4 times; 1 redirect)")
+        self.assertEqual(r.stdout.strip(), "repeat guard: S9x repeating (repeat: pytest, 4 times; 1 redirect)")
 
     def test_prompt_line_only_after_a_looping_attempt(self):
         m = os.path.join(self.dir, "metrics.jsonl")
@@ -336,11 +336,11 @@ class RunnerSide(Base):
             f.write("".join(json.dumps(r) + "\n" for r in rows))
         self.feed([bash("pytest -q", NOT_FOUND)] * 4)
         line = guard.prompt_line(self.state, m, "p", "S9x")
-        self.assertEqual(line, "The previous attempt of this step was looping (loop guard: repeat on pytest): do not "
+        self.assertEqual(line, "The previous attempt of this step was repeating (repeat guard: repeat on pytest): do not "
                                "repeat it; read its PROGRESS entry and take a different approach.")
         self.assertEqual(guard.prompt_line(self.state, m, "p", "S9y"), "")
         self.assertEqual(guard.prompt_line(self.state, m, "other", "S9x"), "")
-        self.assertIn("(loop guard: repeat)", guard.prompt_line("", m, "p", "S9x"))
+        self.assertIn("(repeat guard: repeat)", guard.prompt_line("", m, "p", "S9x"))
         with open(m, "a", encoding="utf-8") as f:
             f.write(json.dumps({"program": "p", "step": "S9x", "attempt": 2}) + "\n")
         self.assertEqual(guard.prompt_line(self.state, m, "p", "S9x"), "")
@@ -361,11 +361,11 @@ class LeanSettings(Base):
             return json.load(f)
 
     def test_both_hooks(self):
-        d = self.lean('"/l/turn_budget.sh"', '"/l/loop_guard.sh"')
+        d = self.lean('"/l/turn_budget.sh"', '"/l/guard.sh"')
         self.assertEqual(d["hooks"]["PostToolUse"], [{"matcher": "*", "hooks": [
-            {"type": "command", "command": '"/l/turn_budget.sh"'}, {"type": "command", "command": '"/l/loop_guard.sh"'}]}])
+            {"type": "command", "command": '"/l/turn_budget.sh"'}, {"type": "command", "command": '"/l/guard.sh"'}]}])
         self.assertEqual(d["hooks"]["PostToolUseFailure"], [{"matcher": "*", "hooks": [
-            {"type": "command", "command": '"/l/loop_guard.sh"'}]}])
+            {"type": "command", "command": '"/l/guard.sh"'}]}])
 
     def test_guard_alone_with_powershell_shell(self):
         d = self.lean("", "& 'pwsh' -File 'g.ps1'", shell="powershell")
@@ -377,7 +377,7 @@ class LeanSettings(Base):
         d = self.lean('"/l/turn_budget.sh"', None)
         self.assertEqual(list(d["hooks"]), ["PostToolUse"])
         self.assertEqual(self.lean("", None, hooks="0").get("disableAllHooks"), True)
-        self.assertNotIn("disableAllHooks", self.lean("", '"/l/loop_guard.sh"', hooks="0"))
+        self.assertNotIn("disableAllHooks", self.lean("", '"/l/guard.sh"', hooks="0"))
 
 
 if __name__ == "__main__":

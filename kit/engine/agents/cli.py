@@ -1,16 +1,16 @@
 """Script entry of the agent adapters for the runners (FEATURES § 6.2, § 0.2 contract).
 
-  python3 -B loop/engine/agents/cli.py launch --agent <a> --model <m> --effort <e> --prompt-file <f>
+  python3 -B loopster/engine/agents/cli.py launch --agent <a> --model <m> --effort <e> --prompt-file <f>
           --workdir <d> --out <o> [--resume <id>] [--sandbox <mode>] [--bin=<cmd>]… [--wrap=<w>]… [--arg=<x>]…
           [--env K=V]… [--no-skip] [--no-structured] [--no-model-selection] [--prompt-on argv|stdin]
           [--settings-dir <d>] [--notes-file <f>] --json|--nul
       JSON = {argv, env, stdin, cwd, effort, notes}: effort = the level that really runs (null = none applied),
       notes = the adapter's `effort: …` log lines (§ 21.2). --notes-file writes the notes, one per line (an empty
       file when none), for the bash runner, whose --nul output keeps its field layout.
-  python3 -B loop/engine/agents/cli.py parse --agent <a> --raw <out> --txt <txt> --info <info> [--rc <n>] [--json]
-  python3 -B loop/engine/agents/cli.py limit --agent <a> --txt <txt> [--rc <n>] --json
-  python3 -B loop/engine/agents/cli.py check --agent <a> --json
-  python3 -B loop/engine/agents/cli.py rung <rung> --json          -> {agent, model, effort}
+  python3 -B loopster/engine/agents/cli.py parse --agent <a> --raw <out> --txt <txt> --info <info> [--rc <n>] [--json]
+  python3 -B loopster/engine/agents/cli.py limit --agent <a> --txt <txt> [--rc <n>] --json
+  python3 -B loopster/engine/agents/cli.py check --agent <a> --json
+  python3 -B loopster/engine/agents/cli.py rung <rung> --json          -> {agent, model, effort}
 
 Values that start with `-` need the `--opt=value` form (argparse).
 Exit codes: 0 ok, 1 check failed (check: agent not ready), 2 usage error (unknown agent, bad rung), 4 internal."""
@@ -128,7 +128,7 @@ def run(argv, out=None):
         return common.OK
     if a.cmd == "parse":
         if adapter.kind == "claude":
-            import loop_metrics as lm           # the 3.x extract, byte for byte, plus the two agent keys
+            import metrics as lm           # the 3.x extract, byte for byte, plus the two agent keys
             lm.cmd_extract(a.raw, a.txt, a.info)
             with open(a.info, "a", encoding="utf-8", newline="\n") as f:
                 f.write("agent=%s\ncost_source=reported\n" % adapter.name)

@@ -1,17 +1,17 @@
 """Program briefs (FEATURES § 15; S029): the compiled per-program view of the rules, the CLAUDE.md files, the spec
 and the file maps a worker reads instead of reading everything (§ 15.2).
 
-    python3 -B loop/engine/brief.py skeleton <steps-file> [--out <file>] [--slug <slug>] [--repo <dir>]
-    python3 -B loop/engine/brief.py check    [<brief>] [--steps <file>] [--repo <dir>] [--json]
-    python3 -B loop/engine/brief.py stale    [--brief <file>] [--step <id>] [--write <path>] [--repo <dir>] [--json]
-    python3 -B loop/engine/brief.py topic    <step id> [--brief <file>] [--repo <dir>]
-    python3 -B loop/engine/brief.py stamp    [<brief>] [--steps <file>] [--repo <dir>]
-    python3 -B loop/engine/brief.py snapshot [<brief>] [--repo <dir>]
-    python3 -B loop/engine/brief.py gain     [--loop-dir loop] [--repo <dir>] [--json]
+    python3 -B loopster/engine/brief.py skeleton <steps-file> [--out <file>] [--slug <slug>] [--repo <dir>]
+    python3 -B loopster/engine/brief.py check    [<brief>] [--steps <file>] [--repo <dir>] [--json]
+    python3 -B loopster/engine/brief.py stale    [--brief <file>] [--step <id>] [--write <path>] [--repo <dir>] [--json]
+    python3 -B loopster/engine/brief.py topic    <step id> [--brief <file>] [--repo <dir>]
+    python3 -B loopster/engine/brief.py stamp    [<brief>] [--steps <file>] [--repo <dir>]
+    python3 -B loopster/engine/brief.py snapshot [<brief>] [--repo <dir>]
+    python3 -B loopster/engine/brief.py gain     [--loop-dir loop] [--repo <dir>] [--json]
 
 `--repo` defaults to the current folder; source paths are relative to it, `~/.claude/…` means $CLAUDE_CONFIG_DIR
-(else <home>/.claude). `--brief` defaults to the `Brief:` line of <repo>/loop/TASKS.md. Of the user's CLAUDE.md only
-the `loop-kit` block is ever read. `snapshot` writes loop/.state/brief-snap/<slug>/<key>.txt for every source whose
+(else <home>/.claude). `--brief` defaults to the `Brief:` line of <repo>/loopster/TASKS.md. Of the user's CLAUDE.md only
+the `loop-kit` block is ever read. `snapshot` writes loopster/.state/brief-snap/<slug>/<key>.txt for every source whose
 text still matches its fingerprint (new_program calls it after installing a brief, § 15.3).
 
 Exit codes (§ 0.2): 0 ok / fresh, 1 check failed / stale, 2 usage error, 3 refused (brief missing or not
@@ -40,6 +40,7 @@ NA_RE = re.compile(r'^- `([a-z0-9-]+)` § "([^"]*)"(?: "(.*?)")?: (.*)$')
 FILE_LINE_RE = re.compile(r"^- `([^`]+)`(.*)$")
 SKILL_PTR_RE = re.compile(r"^- `([^`]+)` §")
 BRIEF_LINE_RE = re.compile(r"^Brief: `([^`]+)`")
+QUEUED_BY_RE = re.compile(r"^Queued-by:")  # stamped by new_program (FEATURES § 20.4), not part of the plan
 HEADING_RE = re.compile(r"^(#{1,6}) +(.*?)\s*#*\s*$")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 ITEM_RE = re.compile(r"^(?:[-*+]|[0-9]+[.)])(?: +|$)")
@@ -54,7 +55,7 @@ USER_PART = "block loop-kit"
 TOKEN_BUDGET = 3500
 KNOWLEDGE_TOPIC_BUDGET = 6000
 PER_SOURCE_LINES, ALL_LINES = 60, 200
-NO_TOPIC = "No topic section for {}: do the Context loading reads of loop/TASKS.md."
+NO_TOPIC = "No topic section for {}: do the Context loading reads of loopster/TASKS.md."
 
 
 # ---------------------------------------------------------------------------------------------- texts and parts
@@ -90,7 +91,8 @@ def _headings(lines):
 
 
 def _header(lines):
-    """The TASKS header: the lines above the first `## ` heading that holds a step line."""
+    """The TASKS header: the lines above the first `## ` heading that holds a step line, without the lines the
+    installer stamps (program slug, `Brief:`, `Queued-by:`)."""
     heads = [(i, t) for i, lvl, t in _headings(lines) if lvl == 2]
     end = len(lines)
     for n, (i, _t) in enumerate(heads):
@@ -98,7 +100,8 @@ def _header(lines):
         if any(common.STEP_LINE_RE.match(x) for x in lines[i:stop]):
             end = i
             break
-    return [x for x in lines[:end] if not common.PROGRAM_RE.match(x) and not BRIEF_LINE_RE.match(x)]
+    return [x for x in lines[:end]
+            if not common.PROGRAM_RE.match(x) and not BRIEF_LINE_RE.match(x) and not QUEUED_BY_RE.match(x)]
 
 
 def parse_part(part):
@@ -124,13 +127,17 @@ def part_text(text, part):
     if kind == "header":
         return normalise("\n".join(_header(lines)))
     if kind == "block":
-        begin, end = f"<!-- {arg}:begin -->", f"<!-- {arg}:end -->"
-        try:
-            i = [x.strip() for x in lines].index(begin)
-            j = [x.strip() for x in lines[i + 1:]].index(end) + i + 1
-        except ValueError:
-            return None
-        return normalise("\n".join(lines[i + 1:j]))
+        # the machine block was renamed in 4.9: a brief naming either name reads whichever is there
+        names = [arg] + [o for o in ("loopster", "loop-kit") if arg in ("loopster", "loop-kit") and o != arg]  # names: old
+        for name in names:
+            begin, end = f"<!-- {name}:begin -->", f"<!-- {name}:end -->"
+            try:
+                i = [x.strip() for x in lines].index(begin)
+                j = [x.strip() for x in lines[i + 1:]].index(end) + i + 1
+            except ValueError:
+                continue
+            return normalise("\n".join(lines[i + 1:j]))
+        return None
     heads = _headings(lines)
     for n, (i, lvl, _t) in enumerate(heads):
         if lines[i] == arg:
@@ -158,7 +165,7 @@ class Ctx:
 
     @property
     def tasks(self):
-        return self.repo / "loop" / "TASKS.md"
+        return self.repo / "loopster" / "TASKS.md"
 
 
 def read_part(ctx, path, part, override=None):
@@ -282,9 +289,9 @@ def knowledge_pointer_problems(repo, text):
     ptrs = knowledge.pointers(text)
     if not ptrs:
         return [], []
-    k = knowledge.load(repo) if (Path(repo) / "loop" / "knowledge").is_dir() else None
+    k = knowledge.load(repo) if (Path(repo) / "loopster" / "knowledge").is_dir() else None
     if k is None:
-        return [f"knowledge pointer: {ptrs[0][0]}#{ptrs[0][1]} but this project has no loop/knowledge/ files"], []
+        return [f"knowledge pointer: {ptrs[0][0]}#{ptrs[0][1]} but this project has no loopster/knowledge/ files"], []
     errs, warns = [], []
     for f, a in ptrs:
         got = k.expand(a, f)
@@ -300,7 +307,7 @@ def knowledge_pointer_problems(repo, text):
 
 def secret_findings(text):
     """[(line number, kind)] of secret-looking values in TEXT (§ 15.4, shared with § 16). The value itself is never
-    returned, so a report cannot print it. A key-like value needs a digit (names such as LOOP_WEB_TOKEN pass)."""
+    returned, so a report cannot print it. A key-like value needs a digit (names such as LOOPSTER_WEB_TOKEN pass)."""
     out = []
     for n, ln in enumerate(text.split("\n"), 1):
         for kind, rx in SECRET_PATTERNS:
@@ -440,14 +447,14 @@ def _unique_key(key, used):
 
 def _required(ctx, steps_text):
     """[(key, path, part)] of the required sources that exist on this machine."""
-    out = [("rules", "loop/RULES.md", "whole"), ("tasks-header", "loop/TASKS.md", "header")]
+    out = [("rules", "loopster/RULES.md", "whole"), ("tasks-header", "loopster/TASKS.md", "header")]
     for rel in ("CLAUDE.md", ".claude/CLAUDE.md"):
         if ctx.path(rel).is_file():
             out.append(("claude-repo", rel, "whole"))
             break
     if read_part(ctx, USER_CLAUDE, USER_PART) is not None:
         out.append(("claude-user", USER_CLAUDE, USER_PART))
-    out.append(("prompt", "loop/PROMPT.md", "whole"))
+    out.append(("prompt", "loopster/PROMPT.md", "whole"))
     return out
 
 
@@ -666,7 +673,7 @@ def check(ctx, text, steps_text=None):
     errs, warns = knowledge_pointer_problems(ctx.repo, b.text)
     r.errors += errs
     r.warnings += warns
-    if pointers_present(b.text) and (ctx.repo / "loop" / "knowledge").is_dir():
+    if pointers_present(b.text) and (ctx.repo / "loopster" / "knowledge").is_dir():
         import knowledge
         k = knowledge.load(ctx.repo)
         for t in b.topics:
@@ -702,7 +709,7 @@ def check(ctx, text, steps_text=None):
 # ---------------------------------------------------------------------------------------------- stale, snapshots
 
 def snap_dir(ctx, slug):
-    return ctx.repo / "loop" / ".state" / "brief-snap" / slug
+    return ctx.repo / "loopster" / ".state" / "brief-snap" / slug
 
 
 def _current(ctx, s, tasks_text=None):
@@ -737,7 +744,7 @@ def _old_text(ctx, b, s):
 
 def stale(ctx, b, step=None, tasks_text=False, knowledge=False):
     """§ 15.3: {"state", "topic", "stale": [...], "report"} (report "" when fresh). TASKS_TEXT: the program's
-    steps file text (a queued or archived program); default: loop/TASKS.md. KNOWLEDGE (§ 16.4): also check the
+    steps file text (a queued or archived program); default: loopster/TASKS.md. KNOWLEDGE (§ 16.4): also check the
     knowledge entries the shared part and the step's topic section point to (all topics without a step); the
     result then has a "knowledge" list and the report a second block."""
     res = _brief_stale(ctx, b, step, tasks_text)
@@ -840,7 +847,7 @@ def topic_text(ctx, b, step):
     if knowledge.in_use(ctx.repo):
         parts.append(knowledge.inline_block(ctx.repo, [b.shared] + ([t.text] if t else [])).rstrip("\n"))
     try:
-        rep = (ctx.repo / "loop" / ".state" / "brief-stale").read_text(encoding="utf-8").strip()
+        rep = (ctx.repo / "loopster" / ".state" / "brief-stale").read_text(encoding="utf-8").strip()
     except OSError:
         rep = ""
     if rep:
@@ -872,7 +879,7 @@ def brief_rel(tasks_text):
 def program_state(repo, enabled=True, tasks_path=None):
     """§ 15.5 status object of the program whose TASKS header has a `Brief:` line, None without one:
     {"state": "on|off|stale", "file", "stale": [source keys], "reason": why off or None}. Same states as the
-    runner's brief_prepare: LOOP_BRIEF=0 and a missing or unreadable brief are `off`."""
+    runner's brief_prepare: LOOPSTER_BRIEF=0 and a missing or unreadable brief are `off`."""
     ctx = Ctx(repo)
     try:
         text = Path(tasks_path or ctx.tasks).read_text(encoding="utf-8", errors="replace")
@@ -883,7 +890,7 @@ def program_state(repo, enabled=True, tasks_path=None):
         return None
     out = {"state": "off", "file": rel, "stale": [], "reason": None}
     if not enabled:
-        out["reason"] = "LOOP_BRIEF=0"
+        out["reason"] = "LOOPSTER_BRIEF=0"
         return out
     try:
         b = parse(ctx.path(rel).read_text(encoding="utf-8", errors="replace"))
@@ -900,7 +907,7 @@ def program_state(repo, enabled=True, tasks_path=None):
 
 
 def state_line(st):
-    """`brief: on`, `brief: off (LOOP_BRIEF=0)`, `brief: stale (rules, spec-15)`; "" for None."""
+    """`brief: on`, `brief: off (LOOPSTER_BRIEF=0)`, `brief: stale (rules, spec-15)`; "" for None."""
     if not st:
         return ""
     if st["state"] == "stale":
@@ -912,7 +919,7 @@ def state_line(st):
 
 def program_brief(repo, tasks_path, origin):
     """(brief path, path shown) of a program's brief, or None: the active program's `Brief:` line, a queued
-    program's loop/queue/briefs/<slug>.md, an archived program's <archive dir>/brief.md (§ 15.1)."""
+    program's loopster/queue/briefs/<slug>.md, an archived program's <archive dir>/brief.md (§ 15.1)."""
     repo = Path(repo)
     try:
         text = Path(tasks_path).read_text(encoding="utf-8", errors="replace")
@@ -925,7 +932,7 @@ def program_brief(repo, tasks_path, origin):
                     None)
         if not slug:
             return None
-        p = repo / "loop" / "queue" / "briefs" / f"{slug}.md"
+        p = repo / "loopster" / "queue" / "briefs" / f"{slug}.md"
     else:
         rel = brief_rel(text)
         if not rel:
@@ -986,7 +993,7 @@ def _num(v):
 
 
 def gain_rows(loop_dir):
-    """First attempts that ended `done`, from loop/metrics.jsonl and loop/archive/*/metrics.jsonl."""
+    """First attempts that ended `done`, from loopster/metrics.jsonl and loopster/archive/*/metrics.jsonl."""
     import glob
     import json
     files = [os.path.join(loop_dir, "metrics.jsonl")] + sorted(glob.glob(os.path.join(loop_dir, "archive", "*",
@@ -1095,7 +1102,7 @@ def _brief_path(ctx, given):
         m = BRIEF_LINE_RE.match(ln)
         if m:
             return ctx.repo / m.group(1)
-    raise _Refused("this program has no brief (no Brief: line in loop/TASKS.md)")
+    raise _Refused("this program has no brief (no Brief: line in loopster/TASKS.md)")
 
 
 def _load(ctx, given):
@@ -1107,10 +1114,10 @@ def _load(ctx, given):
 
 
 def _queued_steps(ctx, brief_path):
-    """The text of the queued program file a brief in loop/queue/briefs/<slug>.md is built for (its first line
+    """The text of the queued program file a brief in loopster/queue/briefs/<slug>.md is built for (its first line
     `<!-- program: <slug> -->`), or None for any other brief (S039: check, stamp and stale default to it)."""
     bp = Path(brief_path)
-    qdir = ctx.repo / "loop" / "queue"
+    qdir = ctx.repo / "loopster" / "queue"
     try:
         if bp.resolve().parent != (qdir / "briefs").resolve():
             return None
@@ -1188,7 +1195,7 @@ def cmd_stamp(a, ctx):
 
 
 def cmd_gain(a, ctx):
-    loop_dir = a.loop_dir or str(ctx.repo / "loop")
+    loop_dir = a.loop_dir or str(ctx.repo / "loopster")
     g = gain(loop_dir)
     common.emit(g, a.json, gain_text(g))
     return common.OK
@@ -1215,7 +1222,7 @@ def main(argv=None):
     st.add_argument("--brief")
     st.add_argument("--step")
     st.add_argument("--write")
-    st.add_argument("--no-knowledge", action="store_true", help="leave the knowledge files out (LOOP_KNOWLEDGE=0)")
+    st.add_argument("--no-knowledge", action="store_true", help="leave the knowledge files out (LOOPSTER_KNOWLEDGE=0)")
     t = sub.add_parser("topic", help="what a worker reads: shared part, its topic section, the stale report")
     t.add_argument("step")
     t.add_argument("--brief")

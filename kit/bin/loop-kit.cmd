@@ -1,4 +1,4 @@
 @echo off
-rem Loopster command for cmd.exe: runs loop-kit.ps1 beside it in PowerShell 7 (pwsh).
-pwsh -NoProfile -ExecutionPolicy Bypass -File "%~dp0loop-kit.ps1" %*
+rem names: old-file - the old command name, an alias of loopster until Loopster 5.0: runs loopster.ps1 beside it.
+pwsh -NoProfile -ExecutionPolicy Bypass -File "%~dp0loopster.ps1" --alias loop-kit.cmd %*
 exit /b %ERRORLEVEL%

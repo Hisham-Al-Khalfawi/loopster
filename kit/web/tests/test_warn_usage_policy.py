@@ -1,6 +1,6 @@
 """4.5 S009t: the plan-usage warning level is ONE machine value, the machine policy key `warn_usage_pct`
-(<kit home>/policy.json, default 90, whole number 50–99, audited), not the per-project LOOP_WARN_USAGE_PCT of
-S009j. A LOOP_WARN_USAGE_PCT set before (the loop's controls overlay, its models.conf, the machine config.env) is
+(<kit home>/policy.json, default 90, whole number 50–99, audited), not the per-project LOOPSTER_WARN_USAGE_PCT of
+S009j. A LOOPSTER_WARN_USAGE_PCT set before (the loop's controls overlay, its models.conf, the machine config.env) is
 read once as the policy value, only while the policy has none, with a line in the policy log."""
 import json
 import os
@@ -19,10 +19,10 @@ import controls as C  # noqa: E402
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="warnpct-"))
-        self.loop = self.tmp / "repo" / "loop"
+        self.loop = self.tmp / "repo" / "loopster"
         (self.loop / ".state").mkdir(parents=True)
-        self.env = {"LOOP_POLICY": str(self.tmp / "kit" / "policy.json"), "LOOP_WEB_STATE": str(self.tmp / "state"),
-                    "LOOP_CONFIG": str(self.tmp / "config.env"), "LOOP_KIT_HOME": str(self.tmp / "kit")}
+        self.env = {"LOOPSTER_POLICY": str(self.tmp / "kit" / "policy.json"), "LOOPSTER_WEB_STATE": str(self.tmp / "state"),
+                    "LOOPSTER_CONFIG": str(self.tmp / "config.env"), "LOOPSTER_HOME": str(self.tmp / "kit")}
         p = mock.patch.dict(os.environ, self.env)
         p.start()
         self.addCleanup(p.stop)
@@ -76,22 +76,22 @@ class Validation(Base):
         self.assertNotIn("warn_usage_pct", self.policy())
 
     def test_retired_setting(self):
-        self.assertNotIn("LOOP_WARN_USAGE_PCT", C.CATALOGUE)
+        self.assertNotIn("LOOPSTER_WARN_USAGE_PCT", C.CATALOGUE)
         # an old overlay value is no error: the key moved to the machine policy
         C.overlay_path(self.loop).write_text(json.dumps({"version": C.OVERLAY_VERSION, "updated": 1,
-                                                         "values": {"LOOP_WARN_USAGE_PCT": "70"},
+                                                         "values": {"LOOPSTER_WARN_USAGE_PCT": "70"},
                                                          "overrides": {}}))
         _, errors = C.effective(self.loop, environ={}, with_errors=True)
-        self.assertEqual([e for e in errors if "LOOP_WARN_USAGE_PCT" in e], [])
+        self.assertEqual([e for e in errors if "LOOPSTER_WARN_USAGE_PCT" in e], [])
 
 
 class Migration(Base):
     def overlay(self, v):
         C.overlay_path(self.loop).write_text(json.dumps({"version": C.OVERLAY_VERSION, "updated": 1,
-                                                         "values": {"LOOP_WARN_USAGE_PCT": v}, "overrides": {}}))
+                                                         "values": {"LOOPSTER_WARN_USAGE_PCT": v}, "overrides": {}}))
 
     def test_from_models_conf_once(self):
-        (self.loop / "models.conf").write_text('LOOP_WARN_USAGE_PCT=75\n')
+        (self.loop / "models.conf").write_text('LOOPSTER_WARN_USAGE_PCT=75\n')
         line = C.migrate_warn_usage(self.loop)
         self.assertIn("75", line)
         self.assertEqual(self.policy()["warn_usage_pct"], 75)
@@ -100,7 +100,7 @@ class Migration(Base):
         self.assertIn("models.conf", e["result"])
         # once: unset afterwards stays unset, a changed old value is not read again
         C.policy_set({"warn_usage_pct": None})
-        (self.loop / "models.conf").write_text('LOOP_WARN_USAGE_PCT=60\n')
+        (self.loop / "models.conf").write_text('LOOPSTER_WARN_USAGE_PCT=60\n')
         self.assertIsNone(C.migrate_warn_usage(self.loop))
         self.assertNotIn("warn_usage_pct", self.policy())
 
@@ -111,14 +111,14 @@ class Migration(Base):
         self.assertEqual(self.policy()["warn_usage_pct"], 88)
 
     def test_overlay_before_models_conf_and_machine_config(self):
-        (self.loop / "models.conf").write_text('LOOP_WARN_USAGE_PCT=75\n')
-        Path(self.env["LOOP_CONFIG"]).write_text("LOOP_WARN_USAGE_PCT=65\n")
+        (self.loop / "models.conf").write_text('LOOPSTER_WARN_USAGE_PCT=75\n')
+        Path(self.env["LOOPSTER_CONFIG"]).write_text("LOOPSTER_WARN_USAGE_PCT=65\n")
         self.overlay("70")
         self.assertIn("70", C.migrate_warn_usage(self.loop))
         self.assertEqual(self.policy()["warn_usage_pct"], 70)
 
     def test_machine_config_without_loop(self):
-        Path(self.env["LOOP_CONFIG"]).write_text("LOOP_WARN_USAGE_PCT=65\n")
+        Path(self.env["LOOPSTER_CONFIG"]).write_text("LOOPSTER_WARN_USAGE_PCT=65\n")
         self.assertIn("65", C.migrate_warn_usage(None))
         self.assertEqual(self.policy()["warn_usage_pct"], 65)
 
@@ -129,13 +129,13 @@ class Migration(Base):
 
     def test_nothing_set_nothing_written(self):
         self.assertIsNone(C.migrate_warn_usage(self.loop))
-        self.assertFalse(Path(self.env["LOOP_POLICY"]).exists())
-        (self.loop / "models.conf").write_text('LOOP_WARN_USAGE_PCT=abc\n')
+        self.assertFalse(Path(self.env["LOOPSTER_POLICY"]).exists())
+        (self.loop / "models.conf").write_text('LOOPSTER_WARN_USAGE_PCT=abc\n')
         self.assertIsNone(C.migrate_warn_usage(self.loop))
         self.assertNotIn("warn_usage_pct", self.policy())
 
     def test_runner_lines_migrate_and_stay_parseable(self):
-        (self.loop / "models.conf").write_text('LOOP_WARN_USAGE_PCT=72\n')
+        (self.loop / "models.conf").write_text('LOOPSTER_WARN_USAGE_PCT=72\n')
         r = subprocess.run([sys.executable, "-B", os.path.join(KIT, "controls.py"), "--loop-dir", str(self.loop),
                             "policy", "runner", "--platform", "repo-abc123"], capture_output=True, text=True,
                            env=dict(os.environ, **self.env), timeout=60)

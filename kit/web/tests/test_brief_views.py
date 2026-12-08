@@ -1,4 +1,4 @@
-"""Brief views (FEATURES § 15.5; S032): LOOP_BRIEF in the controls catalogue; status.py's `brief` object and line
+"""Brief views (FEATURES § 15.5; S032): LOOPSTER_BRIEF in the controls catalogue; status.py's `brief` object and line
 (on, off, stale; none without a brief, so the 4.1 output stays byte for byte); the terminal dashboard's program
 line; the tree's `brief` flag; GET /api/brief (with, without, queued, unsupported, masked); `brief.py gain`.
 Fixture platforms in temporary directories, a free port (test_controls_api)."""
@@ -30,10 +30,10 @@ TASKS = """<!-- program: demo -->
 # Loop tasks — demo
 
 Spec / plan: none.
-Brief: `loop/briefs/demo.md`
+Brief: `loopster/briefs/demo.md`
 
 ## Context loading
-- `cat loop/RULES.md`.
+- `cat loopster/RULES.md`.
 
 ## T1 — first
 
@@ -50,17 +50,17 @@ SECRET = "sk-ant-api03-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6"
 def brief_text(slug="demo", rules=RULES, extra=""):
     sha = brief.fingerprint(rules)
     return (f"{brief.MARKER}\n# Brief: {slug}\n\nBuilt: 2026-12-06 10:00 UTC · kit 4.2.0\n\n## Sources\n\n"
-            f"- `rules` · `loop/RULES.md` · whole · sha256:{sha}\n\n## Shared\n\n### Owner decisions\n\n- none\n"
+            f"- `rules` · `loopster/RULES.md` · whole · sha256:{sha}\n\n## Shared\n\n### Owner decisions\n\n- none\n"
             f"{extra}\n## Topic T1 — first\n\n### Files\n\n- `kit/x.py` the x\n\n"
             "## Topic T2 — second\n\n### Files\n\n- `<img src=x onerror=alert(1)>`\n\n"
             "## Not applicable\n\n- `rules` § \"Rules\" \"Never push\": the runner disables push\n")
 
 
 def make_repo(root, with_brief=True, tasks=TASKS):
-    loop = root / "loop"
+    loop = root / "loopster"
     (loop / "briefs").mkdir(parents=True)
     (loop / "RULES.md").write_text(RULES, encoding="utf-8")
-    (loop / "TASKS.md").write_text(tasks if with_brief else tasks.replace("Brief: `loop/briefs/demo.md`\n", ""),
+    (loop / "TASKS.md").write_text(tasks if with_brief else tasks.replace("Brief: `loopster/briefs/demo.md`\n", ""),
                                    encoding="utf-8")
     if with_brief:
         (loop / "briefs" / "demo.md").write_text(brief_text(), encoding="utf-8")
@@ -69,19 +69,19 @@ def make_repo(root, with_brief=True, tasks=TASKS):
 
 class CatalogueTest(unittest.TestCase):
     def test_loop_brief_key(self):
-        k = controls.CATALOGUE["LOOP_BRIEF"]
+        k = controls.CATALOGUE["LOOPSTER_BRIEF"]
         self.assertEqual((k["group"], k["type"], k["default"], k["since"], k["applies"]),
                          ("Worker", "bool", "1", "4.2", "next"))
-        controls.validate_value("LOOP_BRIEF", "0")
+        controls.validate_value("LOOPSTER_BRIEF", "0")
 
     def test_loop_knowledge_key(self):
         """FEATURES § 16.5 (S037): Worker, bool, default 1, since 4.2, applies next, read by worker_launch_prep."""
-        k = controls.CATALOGUE["LOOP_KNOWLEDGE"]
+        k = controls.CATALOGUE["LOOPSTER_KNOWLEDGE"]
         self.assertEqual((k["group"], k["type"], k["default"], k["since"], k["applies"], k["read_by"]),
                          ("Worker", "bool", "1", "4.2", "next", "worker_launch_prep"))
-        controls.validate_value("LOOP_KNOWLEDGE", "0")
+        controls.validate_value("LOOPSTER_KNOWLEDGE", "0")
         with self.assertRaises(Exception):
-            controls.validate_value("LOOP_KNOWLEDGE", "2")
+            controls.validate_value("LOOPSTER_KNOWLEDGE", "2")
 
 
 class StatusBriefTest(unittest.TestCase):
@@ -91,7 +91,7 @@ class StatusBriefTest(unittest.TestCase):
         self.env = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.tmp / "claude")})
         self.env.start()
         self.addCleanup(self.env.stop)
-        os.environ.pop("LOOP_BRIEF", None)
+        os.environ.pop("LOOPSTER_BRIEF", None)
 
     def test_no_brief_no_line(self):
         loop = make_repo(self.tmp, with_brief=False)
@@ -101,26 +101,26 @@ class StatusBriefTest(unittest.TestCase):
     def test_on_stale_off(self):
         loop = make_repo(self.tmp)
         st = S.brief_of(str(loop))
-        self.assertEqual((st["state"], st["file"], st["stale"]), ("on", "loop/briefs/demo.md", []))
+        self.assertEqual((st["state"], st["file"], st["stale"]), ("on", "loopster/briefs/demo.md", []))
         self.assertEqual(S.brief_lines({"brief": st}), ["brief: on", ""])
         (loop / "RULES.md").write_text(RULES + "- A new rule.\n", encoding="utf-8")
         st = S.brief_of(str(loop))
         self.assertEqual((st["state"], st["stale"]), ("stale", ["rules"]))
         self.assertEqual(brief.state_line(st), "brief: stale (rules)")
-        (loop / "models.conf").write_text('LOOP_BRIEF="0"\n', encoding="utf-8")
+        (loop / "models.conf").write_text('LOOPSTER_BRIEF="0"\n', encoding="utf-8")
         st = S.brief_of(str(loop))
-        self.assertEqual(brief.state_line(st), "brief: off (LOOP_BRIEF=0)")
+        self.assertEqual(brief.state_line(st), "brief: off (LOOPSTER_BRIEF=0)")
         # the owner overlay wins over models.conf (the runner's order)
-        self.assertEqual(S.brief_of(str(loop), {"overlay": {"LOOP_BRIEF": "1"}})["state"], "stale")
+        self.assertEqual(S.brief_of(str(loop), {"overlay": {"LOOPSTER_BRIEF": "1"}})["state"], "stale")
 
     def test_missing_brief_file_is_off(self):
         loop = make_repo(self.tmp)
         (loop / "briefs" / "demo.md").unlink()
-        self.assertEqual(brief.state_line(S.brief_of(str(loop))), "brief: off (missing loop/briefs/demo.md)")
+        self.assertEqual(brief.state_line(S.brief_of(str(loop))), "brief: off (missing loopster/briefs/demo.md)")
 
     def test_render_steps_line(self):
         d = {"program": "demo", "generated": 0, "runner_active": False, "archived": False, "wait": None,
-             "brief": {"state": "on", "file": "loop/briefs/demo.md", "stale": [], "reason": None},
+             "brief": {"state": "on", "file": "loopster/briefs/demo.md", "stale": [], "reason": None},
              "steps_done": 1, "steps_total": 3, "progress_steps": 1 / 3, "current": None, "running": [],
              "remaining_list": [], "deferred_ids": [], "controls": {}, "build": {}}
         with mock.patch.object(S, "run_state", lambda d: "stopped"):
@@ -147,7 +147,7 @@ class StatusBriefTest(unittest.TestCase):
         self.assertTrue(program_line().rstrip().endswith("brief on"))
         (loop / "RULES.md").write_text(RULES + "- New.\n", encoding="utf-8")
         self.assertTrue(program_line().rstrip().endswith("brief stale"))
-        (loop / "TASKS.md").write_text(TASKS.replace("Brief: `loop/briefs/demo.md`\n", ""), encoding="utf-8")
+        (loop / "TASKS.md").write_text(TASKS.replace("Brief: `loopster/briefs/demo.md`\n", ""), encoding="utf-8")
         self.assertNotIn("brief", program_line())
 
 
@@ -210,7 +210,7 @@ class BriefRouteTest(base.ControlsApiBase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        loop = cls.new / "loop"
+        loop = cls.new / "loopster"
         (loop / "RULES.md").write_text(RULES, encoding="utf-8")
         (loop / "TASKS.md").write_text(TASKS, encoding="utf-8")
         (loop / "briefs").mkdir(exist_ok=True)
@@ -223,15 +223,15 @@ class BriefRouteTest(base.ControlsApiBase):
         (loop / "queue" / "020-plain.md").write_text(
             "<!-- program: plain -->\n# Loop tasks — plain\n\n## T1 — one\n\n"
             "- [ ] **S001** {rung:sonnet-high est:5m tok:1M} one. Verify: true\n", encoding="utf-8")
-        old = cls.old / "loop" / "engine" / "brief.py"
+        old = cls.old / "loopster" / "engine" / "brief.py"
         if old.exists():
             os.remove(old)
 
     def test_active_brief(self):
         st, d = self.request("GET", "/api/brief?p=" + self.pid_new)
         self.assertEqual(st, 200, d)
-        self.assertEqual((d["version"], d["slug"], d["file"], d["state"]), (1, "demo", "loop/briefs/demo.md", "on"))
-        self.assertEqual(d["sources"], [{"key": "rules", "path": "loop/RULES.md", "part": "whole", "state": "fresh"}])
+        self.assertEqual((d["version"], d["slug"], d["file"], d["state"]), (1, "demo", "loopster/briefs/demo.md", "on"))
+        self.assertEqual(d["sources"], [{"key": "rules", "path": "loopster/RULES.md", "part": "whole", "state": "fresh"}])
         self.assertEqual([t["id"] for t in d["topics"]], ["T1", "T2"])
         self.assertEqual(d["current_topic"], "T1")
         self.assertTrue(d["not_applicable"][0].startswith("- `rules`"))
@@ -240,7 +240,7 @@ class BriefRouteTest(base.ControlsApiBase):
         self.assertIn("<img src=x onerror=alert(1)>", d["topics"][1]["text"])   # text, the page never renders HTML
 
     def test_stale_source_marked(self):
-        rules = self.new / "loop" / "RULES.md"
+        rules = self.new / "loopster" / "RULES.md"
         rules.write_text(RULES + "- Changed.\n", encoding="utf-8")
         try:
             st, d = self.request("GET", "/api/brief?p=" + self.pid_new)
@@ -256,7 +256,7 @@ class BriefRouteTest(base.ControlsApiBase):
         self.assertTrue(keys["other"].get("brief"))
         self.assertNotIn("brief", keys["plain"])
         st, d = self.request("GET", "/api/brief?p=%s&program=%s" % (self.pid_new, keys["other"]["key"]))
-        self.assertEqual((st, d["slug"], d["file"]), (200, "other", "loop/queue/briefs/other.md"))
+        self.assertEqual((st, d["slug"], d["file"]), (200, "other", "loopster/queue/briefs/other.md"))
         st, _ = self.request("GET", "/api/brief?p=%s&program=%s" % (self.pid_new, keys["plain"]["key"]))
         self.assertEqual(st, 404)
         self.assertEqual(self.request("GET", "/api/brief?p=%s&program=bad/key" % self.pid_new)[0], 400)

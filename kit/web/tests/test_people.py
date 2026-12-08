@@ -65,7 +65,7 @@ class Reader(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="people."))
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.loop = self.tmp / "plat" / "loop"
+        self.loop = self.tmp / "plat" / "loopster"
         self.state = self.tmp / "state"
         write(self.loop / "TASKS.md", "<!-- program: new -->\nQueued-by: alice\n# Tasks\n- [ ] **S001** x\n")
         write(self.loop / "queue" / "20261207-later.md", "<!-- program: later -->\nQueued-by: web:t3:laptop\n# T\n")
@@ -85,7 +85,7 @@ class Reader(unittest.TestCase):
              "cost_usd": 0.07, "ended": 3050, "actor": "alice"},
         ))
         write(self.loop / ".state" / "controls.log", jl(
-            {"actor": "alice", "kind": "set", "key": "LOOP_TESTS", "t": 2500},
+            {"actor": "alice", "kind": "set", "key": "LOOPSTER_TESTS", "t": 2500},
             {"actor": "web:t3:laptop", "kind": "action", "key": "pause", "t": 2600},
             {"actor": "web:t3:laptop", "kind": "request", "key": "note", "t": 900},
         ) + "not json\n")
@@ -178,7 +178,7 @@ class Reader(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "POSIX only: kit/install.sh fixture (Windows: kit/win/tests)")
 class NewProgram(unittest.TestCase):
-    """loop/new_program.sh writes Queued-by after the program line; an existing line is kept."""
+    """loopster/new_program.sh writes Queued-by after the program line; an existing line is kept."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="people."))
@@ -186,7 +186,7 @@ class NewProgram(unittest.TestCase):
         self.repo = self.tmp / "plat"
         self.repo.mkdir()
         self.env = dict(os.environ, HOME=str(self.tmp / "home"), GIT_CONFIG_NOSYSTEM="1")
-        self.env.pop("LOOP_CONTROLS_ACTOR", None)
+        self.env.pop("LOOPSTER_CONTROLS_ACTOR", None)
         for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "selftest@example.invalid"],
                     ["git", "config", "user.name", "selftest"]):
             subprocess.run(cmd, cwd=self.repo, check=True, env=self.env)
@@ -198,23 +198,23 @@ class NewProgram(unittest.TestCase):
 
     def new_program(self, slug, text, **env):
         self.steps.write_text(text, encoding="utf-8")
-        r = subprocess.run([str(self.repo / "loop" / "new_program.sh"), slug, str(self.steps), "--no-start"],
+        r = subprocess.run([str(self.repo / "loopster" / "new_program.sh"), slug, str(self.steps), "--no-start"],
                            env=dict(self.env, **env), capture_output=True, text=True, cwd=self.repo)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_os_user_then_web_actor_then_kept(self):
-        steps = ("# Loop tasks — demo\n\nProgram: demo.\n\n## Context loading\n\n- `cat loop/RULES.md`.\n\n"
+        steps = ("# Loop tasks — demo\n\nProgram: demo.\n\n## Context loading\n\n- `cat loopster/RULES.md`.\n\n"
                  "## T1 — first\n\nContext: nothing.\n\n"
                  "- [ ] **S001** {rung:sonnet-high est:5m tok:1M} one. Verify: `true`\n")
         self.new_program("demo", steps)
-        lines = (self.repo / "loop" / "TASKS.md").read_text(encoding="utf-8").splitlines()
+        lines = (self.repo / "loopster" / "TASKS.md").read_text(encoding="utf-8").splitlines()
         user = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
         self.assertEqual(lines[:2], ["<!-- program: demo -->", "Queued-by: " + user])
-        self.new_program("two", steps, LOOP_CONTROLS_ACTOR="web:t3:laptop")
-        q = sorted((self.repo / "loop" / "queue").glob("*-two.md"))[0]
+        self.new_program("two", steps, LOOPSTER_CONTROLS_ACTOR="web:t3:laptop")
+        q = sorted((self.repo / "loopster" / "queue").glob("*-two.md"))[0]
         self.assertEqual(people.queued_by(q), "web:t3:laptop")
-        self.new_program("three", "Queued-by: web:admin:a1b2c3\n" + steps, LOOP_CONTROLS_ACTOR="bad actor")
-        q = sorted((self.repo / "loop" / "queue").glob("*-three.md"))[0]
+        self.new_program("three", "Queued-by: web:admin:a1b2c3\n" + steps, LOOPSTER_CONTROLS_ACTOR="bad actor")
+        q = sorted((self.repo / "loopster" / "queue").glob("*-three.md"))[0]
         text = q.read_text(encoding="utf-8")
         self.assertEqual(text.count("Queued-by:"), 1)
         self.assertEqual(people.queued_by(q), "web:admin:a1b2c3")

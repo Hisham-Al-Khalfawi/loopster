@@ -44,11 +44,11 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.repo = Path(tempfile.mkdtemp(prefix="problems."))
         self.addCleanup(shutil.rmtree, self.repo, True)
-        self.loop = self.repo / "loop"
+        self.loop = self.repo / "loopster"
         (self.loop / ".state").mkdir(parents=True)
         self.write("TASKS.md", tasks())
         self.log_lines = [f"[{ts()} UTC] active program: {PROG}"]
-        self.env = {"LOOP_TZ": "UTC"}
+        self.env = {"LOOPSTER_TZ": "UTC"}
 
     def write(self, rel, text):
         p = self.loop / rel
@@ -59,7 +59,7 @@ class Base(unittest.TestCase):
         self.log_lines.append(f"[{ts(offset)} UTC] {text}")
 
     def build(self, **kw):
-        self.write("loop.log", "\n".join(self.log_lines) + "\n")
+        self.write("loopster.log", "\n".join(self.log_lines) + "\n")
         return pr.build(str(self.loop), now=NOW, env=kw.get("env", self.env))
 
     def kinds(self, data):
@@ -78,7 +78,7 @@ class Base(unittest.TestCase):
 def block_row(step, **kw):
     r = {"step": step, "since": T0_EPOCH + 600, "clock_started": T0_EPOCH, "waited": 300, "kind": "probe",
          "scope": "step", "fault": "pg", "reason": "probe `pg_isready -h localhost` exited 2",
-         "probe": "pg_isready -h localhost", "parked": {"ref": f"loop/parked/{step}", "sha": "abc", "base": "def",
+         "probe": "pg_isready -h localhost", "parked": {"ref": f"loopster/parked/{step}", "sha": "abc", "base": "def",
                                                        "files": ["kit/a.py", "kit/b.py"]},
          "last_check": 0, "next_check": T0_EPOCH + 900, "checks": 2, "check_result": "probe exited 2",
          "held_up": [], "by": "runner"}
@@ -139,7 +139,7 @@ class Blocked(Base):
         self.assertEqual(p["held_up"], ["S003"])
         self.assertEqual(p["actions"], ["retry-now", "resolve", "defer", "note"])
         det = p["detail"]
-        self.assertEqual(det["parked"], {"ref": "loop/parked/S002", "files": ["kit/a.py", "kit/b.py"]})
+        self.assertEqual(det["parked"], {"ref": "loopster/parked/S002", "files": ["kit/a.py", "kit/b.py"]})
         self.assertEqual(det["owner_line"], "fix probe, then retry now")
         self.assertEqual((det["checks"], det["attempts"], det["block_kind"]), (2, 1, "probe"))
         self.assertEqual(d["counts"]["red"], 1)
@@ -173,7 +173,7 @@ class Blocked(Base):
                                      probe="command -v bwrap", waited=0)])
         p = self.one(self.build(), "blocked:S002")
         self.assertEqual(p["action"], "install bubblewrap")
-        self.assertEqual(p["command"], "loop-kit controls request retry-now --step S002")
+        self.assertEqual(p["command"], "loopster controls request retry-now --step S002")
         self.assertIn("action", pr.public({"problems": [p]})[0])
         # the sign-in expires within 3 days: a red problem without a step, from the runner's daily check
         self.write(".state/signin.json", json.dumps({"checked": NOW - 3600, "status": "expiring",
@@ -192,7 +192,7 @@ class Blocked(Base):
     def test_needs_block(self):
         # OWNER-UX § 6d.2 (4.7 S006): unmet `needs:` found before any session; its probe is the needs check
         self.blocked_json([block_row("S002", kind="needs", reason="needs:bwrap: bwrap not found on PATH",
-                                     probe="python3 -B loop/engine/needs.py check --tasks loop/TASKS.md --step S002", waited=0)])
+                                     probe="python3 -B loopster/engine/needs.py check --tasks loopster/TASKS.md --step S002", waited=0)])
         d = self.build()
         p = self.one(d, "blocked:S002")
         self.assertEqual(p["reason_source"], "needs")
@@ -229,7 +229,7 @@ class Waits(Base):
         self.assertEqual(p["actions"], ["retry-now"])
 
     def test_connection_from_log_and_back(self):
-        self.log(30, "connection: down (dns: api.anthropic.com: no address); the loop waits, no step is blocked")
+        self.log(30, "connection: down (dns: api.anthropic.com: no address); Loopster waits, no step is blocked")
         p = self.one(self.build(), "connection:-")
         self.assertEqual((p["since"], p["reason"], p["reason_source"]), (T0_EPOCH + 30, "dns: api.anthropic.com: no address", "log"))
         self.log(90, "connection: back")
@@ -260,14 +260,14 @@ class Waits(Base):
 
     def test_env_fault_variants(self):
         self.env_wait()
-        p = self.one(self.build(env={"LOOP_BLOCK_AFTER": "0"}), "env_fault:S002")
+        p = self.one(self.build(env={"LOOPSTER_BLOCK_AFTER": "0"}), "env_fault:S002")
         self.assertEqual((p["now"], p["reason"], p["reason_source"]),
                          ("waits (skip-ahead is off)", "environment fault (probe failed)", "wait"))
         self.write("PROGRESS.md", "### S002 — ENV_FAULT — x\n- Fault: network gone\n- Fault scope: machine\n")
         p = self.one(self.build(), "env_fault:S002")
         self.assertEqual(p["now"], "waits (the whole machine: fault scope machine)")
         self.write("PROGRESS.md", "### S002 — ENV_FAULT — x\n- Fault: db\n")
-        self.log(150, "same fault: S002 — probe as blocked S004; the loop waits (not the step's fault)")
+        self.log(150, "same fault: S002 — probe as blocked S004; Loopster waits (not the step's fault)")
         p = self.one(self.build(), "env_fault:S002")
         self.assertEqual(p["now"], "waits; the same fault already blocks S004")
 
@@ -341,11 +341,11 @@ class LogKinds(Base):
 
     def test_merge_and_unpark_conflict(self):
         self.log(10, "merge conflict: S004 — kit/a.py, kit/b.py; re-queued to run alone · worker=w1")
-        self.log(11, "unpark conflict: S005 — kit/c.py; branch loop/parked/S005 kept; starting clean")
+        self.log(11, "unpark conflict: S005 — kit/c.py; branch loopster/parked/S005 kept; starting clean")
         d = self.build()
         a, b = self.one(d, "merge_conflict:S004"), self.one(d, "merge_conflict:S005")
         self.assertEqual((a["reason"], a["now"]), ("kit/a.py, kit/b.py", "runs it again alone on the main tree"))
-        self.assertEqual(b["now"], "ran it from a clean tree; its parked work is kept on loop/parked/S005")
+        self.assertEqual(b["now"], "ran it from a clean tree; its parked work is kept on loopster/parked/S005")
 
     def test_escalation_info_and_done_ends_all(self):
         self.log(10, "step S004 not finished on sonnet-high; next attempt escalates to opus-high.")
@@ -385,7 +385,7 @@ class OrderAndText(Base):
 
     def test_mask_without_sessions(self):
         saved = sys.modules.get("sessions")
-        sys.modules["sessions"] = None                  # an installed loop/engine has no sessions.py
+        sys.modules["sessions"] = None                  # an installed loopster/engine has no sessions.py
         try:
             t = pr._mask("pw hunter2-secret key sk-abcdefghijk", {"DB_PASSWORD": "hunter2-secret"})
         finally:
@@ -414,7 +414,7 @@ class OrderAndText(Base):
                         sys.modules["sessions"] = saved
             for secret in (admin, scoped, "pa55word", admin[:20]):
                 self.assertNotIn(secret, t, (with_sessions, t))
-        kept = "loop/queue/20261206104336-loop-kit-4-3-look.md missing; test_platform_rows_carry_problem_counts"
+        kept = "loopster/queue/20261206104336-loop-kit-4-3-look.md missing; test_platform_rows_carry_problem_counts"
         self.assertEqual(pr.one_line(kept, {}), kept)                     # paths, slugs and test names stay
 
     def test_render_text(self):
@@ -422,8 +422,8 @@ class OrderAndText(Base):
         out = pr.render(self.build(), "UTC", NOW)
         self.assertIn("!! Blocked · S002 — second step\n", out)
         self.assertIn("held up: S003", out)
-        self.assertIn("retry-now: loop-kit controls request retry-now --step S002", out)
-        self.assertIn("parked: loop/parked/S002 (2 files: kit/a.py, kit/b.py)", out)
+        self.assertIn("retry-now: loopster controls request retry-now --step S002", out)
+        self.assertIn("parked: loopster/parked/S002 (2 files: kit/a.py, kit/b.py)", out)
         self.assertEqual(pr.render({"problems": []}), "No problems.\n")
 
 
@@ -436,7 +436,7 @@ class Cli(Base):
 
     def test_json_and_text(self):
         self.blocked_json([block_row("S002")])
-        self.write("loop.log", "\n".join(self.log_lines) + "\n")
+        self.write("loopster.log", "\n".join(self.log_lines) + "\n")
         rc, out, _ = self.run_cli("--repo", str(self.repo), "--json")
         self.assertEqual(rc, 0)
         self.assertEqual([p["id"] for p in json.loads(out)["problems"]], ["blocked:S002"])
@@ -451,7 +451,7 @@ class Cli(Base):
 
     def test_reads_only(self):
         self.blocked_json([block_row("S002")], program="other")
-        self.write("loop.log", "\n".join(self.log_lines) + "\n")
+        self.write("loopster.log", "\n".join(self.log_lines) + "\n")
         before = sorted(str(p.relative_to(self.repo)) for p in self.repo.rglob("*"))
         self.run_cli("--repo", str(self.repo), "--json")
         self.assertEqual(sorted(str(p.relative_to(self.repo)) for p in self.repo.rglob("*")), before)
@@ -465,7 +465,7 @@ class Speed(Base):
         self.blocked_json([block_row("S070")])
         for i in range(2000):
             self.log(i, f"--- iteration {i} [loop-kit-demo]: step S0{70 + i % 80:02d} (90 unchecked) ---")
-        self.write("loop.log", "\n".join(self.log_lines) + "\n")
+        self.write("loopster.log", "\n".join(self.log_lines) + "\n")
         pr.build(str(self.loop), now=NOW, env=self.env)
         t = time.perf_counter()
         pr.build(str(self.loop), now=NOW, env=self.env)
@@ -502,11 +502,11 @@ class Looping(Base):
         self.assertEqual((p["label"], p["severity"], p["actions"], p["reason_source"]),
                          ("Looping", "amber", ["note", "defer"], "guard"))
         self.assertEqual(p["reason"], "repeat: pytest, 4 times after 1 redirect")
-        self.assertEqual(p["now"], "the worker goes on (LOOP_GUARD_STOP is off)")
+        self.assertEqual(p["now"], "the worker goes on (LOOPSTER_GUARD_STOP is off)")
         self.assertEqual(p["since"], T0_EPOCH + 20)
         self.assertEqual(p["held_up"], [])
         self.assertEqual(pr.step_labels(d)["S002"], ["looping"])
-        p = self.one(self.build(env={"LOOP_TZ": "UTC", "LOOP_GUARD_STOP": "on"}), "looping:S002")
+        p = self.one(self.build(env={"LOOPSTER_TZ": "UTC", "LOOPSTER_GUARD_STOP": "on"}), "looping:S002")
         self.assertEqual(p["now"], "ends the attempt; the next attempt runs one rung stronger")
 
     def test_live_not_looping_or_other_step_or_stale_file(self):

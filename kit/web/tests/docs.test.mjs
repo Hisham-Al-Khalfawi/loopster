@@ -10,8 +10,8 @@ const require = createRequire(import.meta.url);
 const D = require("../docs.js");
 
 test("headings get GitHub-style anchors, repeated ones a -1 suffix", () => {
-  const b = D.parse("# Web dashboard\n\n## Start it\n\n## Start it\n\n### `LOOP_SANDBOX` (4.0)\n");
-  assert.deepEqual(b.map((x) => [x.t, x.level, x.id]), [["h", 1, "web-dashboard"], ["h", 2, "start-it"], ["h", 2, "start-it-1"], ["h", 3, "loop_sandbox-40"]]);
+  const b = D.parse("# Web dashboard\n\n## Start it\n\n## Start it\n\n### `LOOPSTER_SANDBOX` (4.0)\n");
+  assert.deepEqual(b.map((x) => [x.t, x.level, x.id]), [["h", 1, "web-dashboard"], ["h", 2, "start-it"], ["h", 2, "start-it-1"], ["h", 3, "loopster_sandbox-40"]]);
   assert.equal(D.slug("Diagnose steps, deferral and the owner queue"), "diagnose-steps-deferral-and-the-owner-queue");
   assert.equal(D.slug("**Bold** and [link](x.md)"), "bold-and-link");
 });

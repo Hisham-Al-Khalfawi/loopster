@@ -1,15 +1,15 @@
 """Scheduled full test step (OWNER-UX § 6n.1 item 5, 4.7 S008b).
 
-    python3 -B loop/engine/fulltest.py insert <steps-file> [--mode off|program|build] [--rung <rung>]
-                                              [--queue-dir loop/queue]
+    python3 -B loopster/engine/fulltest.py insert <steps-file> [--mode off|program|build] [--rung <rung>]
+                                              [--queue-dir loopster/queue]
 
-LOOP_TESTS_FINAL (`off` default, `program`, `build`) and LOOP_TESTS_FINAL_RUNG (default opus-high): new_program
+LOOPSTER_TESTS_FINAL (`off` default, `program`, `build`) and LOOPSTER_TESTS_FINAL_RUNG (default opus-high): new_program
 (bash and PowerShell, at install and at queue time) calls this on the stamped program file. It inserts one "Full
 test" step `S<n>ft` (n = the number of the last step before it) directly before the program's docs or release topic
 (the first `## ` heading after a step that names docs, documentation or release), else after the last step. The step
 runs every suite in full ({tests:full}), reruns a failing section alone once, fixes small failures, otherwise inserts
 fix steps after itself and then a rerun step. It has no `after:` list: like a review step it waits for every earlier
-step. This pairs with LOOP_TESTS=changed: changed tests per step, a full test at the end.
+step. This pairs with LOOPSTER_TESTS=changed: changed tests per step, a full test at the end.
 
 `program` inserts it into every program; `build` only into a program handed over while no other program waits in
 the queue (--queue-dir has no `*.md`): with several programs queued at once, the later ones get none. A program
@@ -29,7 +29,7 @@ HAS_FT_RE = re.compile(r"^- \[[ x~]\] \*\*S\d+ft\*\*", re.M)
 TOPIC_RE = re.compile(r"\b(?:docs?|documentation|release[sd]?)\b", re.I)
 STEP_TEXT = (
     "- [ ] **{id}** {{rung:{rung} est:20m tok:5M tests:full}} Full test: run every test suite of the project in "
-    "full (the commands in `loop/RULES.md`; long runs detached), whatever the step-by-step tests level was. Rerun a "
+    "full. Use the commands in `loopster/RULES.md` (long runs detached), whatever the step-by-step tests level was. Rerun a "
     "failing section alone once before you count it. Fix failures that take under 5 minutes (test first); for "
     "bigger ones insert fix steps directly after this step ({id}a, {id}b, …), then one step that reruns this full "
     "test. May insert follow-up steps. The PROGRESS entry lists every suite run, what failed and what was fixed or "
@@ -107,10 +107,10 @@ def main(argv=None):
         ap.print_usage(sys.stderr)
         return 2
     if a.mode == "off":
-        print("fulltest: LOOP_TESTS_FINAL=off, nothing inserted")
+        print("fulltest: LOOPSTER_TESTS_FINAL=off, nothing inserted")
         return 0
     if a.mode == "build" and a.queue_dir and queue_busy(a.queue_dir):
-        print("fulltest: LOOP_TESTS_FINAL=build and other programs wait in the queue, nothing inserted")
+        print("fulltest: LOOPSTER_TESTS_FINAL=build and other programs wait in the queue, nothing inserted")
         return 0
     try:
         with open(a.file, encoding="utf-8", newline="") as f:

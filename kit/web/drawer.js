@@ -20,7 +20,7 @@
     if (typeof viewport === "number" && isFinite(viewport)) n = Math.max(W_MIN, Math.min(n, viewport - KEEP));
     return n;
   }
-  // localStorage "loopweb.drawer" value → {open, w}; junk, missing or wrong types → closed 460.
+  // localStorage "loopster.drawer" value → {open, w}; junk, missing or wrong types → closed 460.
   function parseState(raw) {
     var o = null;
     try { o = JSON.parse(raw); } catch (e) { o = null; }
@@ -70,17 +70,17 @@
   }
   // Settings forms (CONTROLS § 10.3): the catalogue keys one form shows, in catalogue order. MAX_ITERATIONS
   // stays out (a runner start option). The Worker form also holds the worker sandbox (FEATURES § 1, kit 4.0):
-  // the Safety group's LOOP_SANDBOX* keys, which apply at attempt start like the worker keys.
+  // the Safety group's LOOPSTER_SANDBOX* keys, which apply at attempt start like the worker keys.
   // The pseudo group "Vendors" (FEATURES § 21.3–21.5, 4.8 S024: ⚙ Settings › Tiers and vendors) holds the
   // Throughput keys about vendors; its permission is the keys' own group's (settings.throughput).
-  var VENDOR_KEYS = ["LOOP_VENDOR_POLICY", "LOOP_RUNG_TRIAL_VENDORS", "LOOP_LIMIT_FALLBACK", "LOOP_LIMIT_FALLBACK_MAX_RUNG"];
+  var VENDOR_KEYS = ["LOOPSTER_VENDOR_POLICY", "LOOPSTER_RUNG_TRIAL_VENDORS", "LOOPSTER_LIMIT_FALLBACK", "LOOPSTER_LIMIT_FALLBACK_MAX_RUNG"];
   function formKeys(catalogue, group) {
     var cat = Array.isArray(catalogue) ? catalogue : [];
     return cat.filter(function (k) {
       if (!k || typeof k.key !== "string" || !k.key || k.key === "MAX_ITERATIONS") return false;
       if (group === "Vendors") return VENDOR_KEYS.indexOf(k.key) >= 0;
       if (k.group === group) return true;
-      return group === "Worker" && k.group === "Safety" && k.key.indexOf("LOOP_SANDBOX") === 0;
+      return group === "Worker" && k.group === "Safety" && k.key.indexOf("LOOPSTER_SANDBOX") === 0;
     });
   }
 
@@ -283,13 +283,13 @@
     }).join("\u0002");
   }
   function cutText(s, n) { s = String(s == null ? "" : s); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
-  // OWNER-UX § 6n (4.7 S008): the amber note when LOOP_TESTS or LOOP_TESTS_AT_REVIEW is fast or off (as status.py
+  // OWNER-UX § 6n (4.7 S008): the amber note when LOOPSTER_TESTS or LOOPSTER_TESTS_AT_REVIEW is fast or off (as status.py
   // tests_reduced); VALS = the controls snapshot's values ({key: {value}} or {key: value}). null otherwise.
   function testsReduced(vals) {
     function v(k, d) { var x = vals && vals[k]; x = x && typeof x === "object" ? x.value : x; return String(x || d).trim().toLowerCase(); }
-    var lv = v("LOOP_TESTS", "smart"), ar = v("LOOP_TESTS_AT_REVIEW", "full"), red = { fast: 1, off: 1 };
-    if (red[lv]) return "tests reduced: " + lv + " (LOOP_TESTS; review and release steps: " + ar + ")";
-    if (red[ar]) return "tests reduced: " + ar + " at review and release steps (LOOP_TESTS_AT_REVIEW)";
+    var lv = v("LOOPSTER_TESTS", "smart"), ar = v("LOOPSTER_TESTS_AT_REVIEW", "full"), red = { fast: 1, off: 1 };
+    if (red[lv]) return "tests reduced: " + lv + " (LOOPSTER_TESTS; review and release steps: " + ar + ")";
+    if (red[ar]) return "tests reduced: " + ar + " at review and release steps (LOOPSTER_TESTS_AT_REVIEW)";
     return null;
   }
   // OWNER-UX § 6n.1 (4.7 S008c): the tests level per step. The server resolves it (engine/testlevel.py through
@@ -303,14 +303,14 @@
     return { text: "tests " + level, amber: testsAmber(level),
       title: "Tests level " + level + " (" + testsSource(from) + "); the project default for this step is " + (dflt || "smart") };
   }
-  // A source string (override:<target>, tag, LOOP_TESTS_AT_REVIEW, LOOP_TESTS) in words.
+  // A source string (override:<target>, tag, LOOPSTER_TESTS_AT_REVIEW, LOOPSTER_TESTS) in words.
   function testsSource(from) {
     var f = String(from || ""), t = f.indexOf("override:") === 0 ? f.slice(9) : null;
     if (t !== null) return STEP_ID_RE.test(t) ? "override of step " + t : TOPIC_ID_RE.test(t) ? "override of topic " + t
       : "override of the whole phase " + t;
     if (f === "tag") return "the step's {tests:…} tag";
-    if (f === "LOOP_TESTS_AT_REVIEW") return "LOOP_TESTS_AT_REVIEW, the setting for review and release steps";
-    if (f === "LOOP_TESTS") return "LOOP_TESTS, the project setting";
+    if (f === "LOOPSTER_TESTS_AT_REVIEW") return "LOOPSTER_TESTS_AT_REVIEW, the setting for review and release steps";
+    if (f === "LOOPSTER_TESTS") return "LOOPSTER_TESTS, the project setting";
     return f || "unknown";
   }
   // The overrides of the controls snapshot (tests_overrides {program: {target: level}}) as sorted [slug, target, level].
@@ -361,7 +361,7 @@
     blocked: ["blocked", "pb-red", 0], stuck: ["stuck", "pb-red", 0], env_fault: ["env fault", "pb-red", 0],
     diagnosing: ["diagnosing", "pb-amber", 2], killed: ["killed", "pb-amber", 2], merge_conflict: ["conflict", "pb-amber", 2],
     deferred: ["deferred", "pb-grey", 3], escalation: ["escalated", "pb-info", 4], gate: ["questions", "pb-amber", 1],
-    looping: ["looping", "pb-amber", 2] }; // FEATURES § 18.3 (4.7 S018): the loop guard
+    looping: ["looping", "pb-amber", 2] }; // FEATURES § 18.3 (4.7 S018): the repeat guard
   // {step id: {badges: [at most 2, most severe first], tip: every label}} for the steps list.
   // opts.skipAhead = {running id: [blocked ids]} (the running step picked past blocked ones).
   function stepBadges(items, opts) {
@@ -384,7 +384,7 @@
       else if (nd) put(p.step, "needs", "pb-red", 0, "a prerequisite is missing: " + (p.detail.needs || p.reason || ""));
       else if (b) put(p.step, b[0], b[1], b[2], (p.reason || "") + gt);
       if (p.kind === "blocked" && p.detail && p.detail.parked) {
-        put(p.step, "parked", "pb-red-outline", 1, "work parked on " + (p.detail.parked.ref || "loop/parked/" + p.step));
+        put(p.step, "parked", "pb-red-outline", 1, "work parked on " + (p.detail.parked.ref || "loopster/parked/" + p.step));
       }
       if (p.kind === "gate" && p.step) { // OWNER-UX § 6.5: the steps an open stage gate holds
         list_(p.held_up).forEach(function (h) { put(h, "held", "pb-amber", 2, "waits for the answers at stage gate " + p.step + gt); });
@@ -480,7 +480,7 @@
     var l = list_(ids).map(String), n = max || 8;
     return { shown: l.slice(0, n), more: Math.max(0, l.length - n) };
   }
-  var PB_SRC = { progress: "from PROGRESS.md", log: "from loop.log", tasks: "from TASKS.md", wait: "from the runner's wait",
+  var PB_SRC = { progress: "from PROGRESS.md", log: "from loopster.log", tasks: "from TASKS.md", wait: "from the runner's wait",
     owner: "from the owner", "blocked.json": "from blocked.json" };
   function problemSource(p) {
     if (!p || !p.reason_source) return "";
@@ -494,14 +494,15 @@
   // forms = the catalogue groups whose form a place shows; gated = the panels an old-kit project shows there
   // closed and disabled (CONTROLS § 1.7).
   var GATED = [["form-Time", "Time settings"], ["form-Models", "Models settings"], ["form-Budget", "Budget settings"],
-    ["form-Retries", "Retries settings"], ["form-Worker", "Worker settings"], ["overrides", "Overrides (rung and tests)"],
+    ["form-Retries", "Retries settings"], ["form-Worker", "Worker settings"], ["form-Runner", "Runner settings"],
+    ["overrides", "Overrides (rung and tests)"],
     ["tasks", "Tasks and queue"], ["requests", "Requests"], ["presets", "Presets"], ["history", "History"]];
   var LAYOUT = {
     drawer: { panels: ["runner", "questions", "schedule", "tasks", "requests", "overrides"], forms: [] },
     notifications: { panels: ["alerts", "notify", "form-Notifications"], forms: ["Notifications"] },
     warnings: { panels: ["warn-level", "form-Warnings"], forms: ["Warnings"] },
-    project: { panels: ["form-Time", "form-Models", "form-Budget", "form-Retries", "form-Worker", "presets", "history", "all"],
-      forms: ["Time", "Models", "Budget", "Retries", "Worker"] },
+    project: { panels: ["form-Time", "form-Models", "form-Budget", "form-Retries", "form-Worker", "form-Runner", "presets",
+      "history", "all"], forms: ["Time", "Models", "Budget", "Retries", "Worker", "Runner"] }, // Runner: the Live screen and gates
     tiers: { panels: ["tiers", "form-Vendors"], forms: ["Vendors"] },
     machine: { panels: ["policy"], forms: [] },
     access: { panels: ["access-lock", "token", "tokens"], forms: [] } };
@@ -535,7 +536,7 @@
     });
   }
   // tierRequest: the edit box's text -> the POST /api/control body, or {error} (the server and controls.py check
-  // the agents, the efforts and LOOP_LADDER; this catches the shape before a round trip).
+  // the agents, the efforts and LOOPSTER_LADDER; this catches the shape before a round trip).
   var CAND_RE = /^(?:[a-z][a-z0-9_-]{0,31}:[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}|[a-z][a-z0-9.-]{0,63})$/;
   function tierRequest(tier, text) {
     if (!/^t[1-6]$/.test(String(tier || ""))) return { error: "unknown tier" };

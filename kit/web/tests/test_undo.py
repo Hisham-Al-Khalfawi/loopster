@@ -53,17 +53,17 @@ class UndoFixture(Fixture):
         self.write("src/new.py", "new = 1\n")
         self.progress("\n### S001 — INCOMPLETE — x\n- half\n")
         self.s1 = [self.commit("feat: half [S001]", ["src/a.py", "src/new.py"])]
-        self.s1.append(self.commit("chore(loop): handoff S001", ["loop/PROGRESS.md"]))
+        self.s1.append(self.commit("chore(loopster): handoff S001", ["loopster/PROGRESS.md"]))
         self.write("src/a.py", A(2))
         self.tick("S001")
         self.progress("\n### S001 — DONE — x\n- did\n")
-        self.s1.append(self.commit("feat: rest [S001]", ["src/a.py", "loop/TASKS.md", "loop/PROGRESS.md"]))
+        self.s1.append(self.commit("feat: rest [S001]", ["src/a.py", "loopster/TASKS.md", "loopster/PROGRESS.md"]))
 
     def do_s002(self, path="src/b.py", text="b = 1\n"):
         self.write(path, text)
         self.tick("S002")
         self.progress("\n### S002 — DONE — x\n- did\n")
-        return self.commit("feat: two [S002]", [path, "loop/TASKS.md", "loop/PROGRESS.md"])
+        return self.commit("feat: two [S002]", [path, "loopster/TASKS.md", "loopster/PROGRESS.md"])
 
     def state(self):
         wts = git(self.repo, "worktree", "list", "--porcelain")
@@ -97,7 +97,7 @@ class UndoApplyTests(UndoFixture):
         self.assertEqual(plan["files"], ["src/a.py", "src/new.py"])
         req, res = self.undo("S001", reason="wrong approach")
         self.assertEqual(res["applied"], 1, res)
-        self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "chore(loop): owner undo S001 via cli")
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "chore(loopster): owner undo S001 via cli")
         self.assertEqual(git(self.repo, "status", "--short"), "")
         self.assertEqual((self.repo / "src" / "a.py").read_text(encoding="utf-8"), A(0))
         self.assertFalse((self.repo / "src" / "new.py").exists())
@@ -112,12 +112,12 @@ class UndoApplyTests(UndoFixture):
         self.assertEqual(attempts.read_text(encoding="utf-8"), "demo S002 1\n")
         self.assertFalse((self.loop / ".state" / "resume-note").exists())
         self.assertNotIn("undo-wt", git(self.repo, "worktree", "list"))
-        self.assertIn("undo: S001 reverted 3 commits", (self.loop / "loop.log").read_text(encoding="utf-8"))
+        self.assertIn("undo: S001 reverted 3 commits", (self.loop / "loopster.log").read_text(encoding="utf-8"))
         rec = [json.loads(x) for x in (self.loop / "metrics.jsonl").read_text(encoding="utf-8").splitlines()][-1]
         self.assertEqual((rec["kind"], rec["step"], rec["commits"], rec["source"]), ("undo", "S001", 3, "cli"))
         # only code and the three loop files changed in the undo commit
         changed = sorted(git(self.repo, "diff", "--name-only", "HEAD~1", "HEAD").split())
-        self.assertEqual(changed, ["loop/PROGRESS.md", "loop/TASKS.md", "src/a.py", "src/new.py"])
+        self.assertEqual(changed, ["loopster/PROGRESS.md", "loopster/TASKS.md", "src/a.py", "src/new.py"])
 
     def test_plan_matches_apply(self):
         self.do_s001()
@@ -135,7 +135,7 @@ class UndoApplyTests(UndoFixture):
         self.undo("S001")
         self.write("src/a.py", A(9))
         self.tick("S001")
-        new = self.commit("feat: again [S001]", ["src/a.py", "loop/TASKS.md"])
+        new = self.commit("feat: again [S001]", ["src/a.py", "loopster/TASKS.md"])
         plan = controls.undo_plan(self.loop, "S001")
         self.assertEqual([c["sha"] for c in plan["commits"]], [new[:12]])
         _, res = self.undo("S001")
@@ -203,7 +203,7 @@ class UndoRefusalTests(UndoFixture):
 
     def test_4_loop_files_only(self):
         self.tick("S001")
-        self.commit("chore: tick [S001]", ["loop/TASKS.md"])
+        self.commit("chore: tick [S001]", ["loopster/TASKS.md"])
         self.assert_refused("S001", "changed code")
 
     def test_5_merge_commit(self):
@@ -213,7 +213,7 @@ class UndoRefusalTests(UndoFixture):
         git(self.repo, "checkout", "-q", "-")
         git(self.repo, "merge", "-q", "--no-ff", "--no-commit", "side")
         self.tick("S001")
-        git(self.repo, "add", "loop/TASKS.md")
+        git(self.repo, "add", "loopster/TASKS.md")
         git(self.repo, "commit", "-qm", "merge side [S001]")
         self.assert_refused("S001", "merge commit")
 
@@ -235,12 +235,12 @@ class UndoRefusalTests(UndoFixture):
         self.tasks.write_text(t, encoding="utf-8")
         self.write("src/a.py", A(1))
         self.tick("S001")
-        self.commit("feat: one [S001]", ["src/a.py", "loop/TASKS.md"])
+        self.commit("feat: one [S001]", ["src/a.py", "loopster/TASKS.md"])
         plan = controls.undo_plan(self.loop, "S001")
         self.assertEqual(plan["inserted"], ["S001a"])
         self.assertEqual(plan["refusals"], [])
         self.tick("S001a")
-        self.commit("chore: tick", ["loop/TASKS.md"])
+        self.commit("chore: tick", ["loopster/TASKS.md"])
         self.assert_refused("S001", "S001a")
         _, res = self.undo("S001", force=True)
         self.assertEqual(res["applied"], 1, res)
@@ -250,10 +250,10 @@ class UndoRefusalTests(UndoFixture):
         """A commit of an earlier program with the same id is outside the range."""
         self.write("src/b.py", "b = old\n")
         self.commit("feat: old program [S001]", ["src/b.py"])
-        git(self.repo, "commit", "-q", "--allow-empty", "-m", "chore(loop): start program demo")
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "chore(loopster): start program demo")
         self.write("src/a.py", A(1))
         self.tick("S001")
-        new = self.commit("feat: one [S001]", ["src/a.py", "loop/TASKS.md"])
+        new = self.commit("feat: one [S001]", ["src/a.py", "loopster/TASKS.md"])
         self.assertEqual([c["sha"] for c in controls.undo_plan(self.loop, "S001")["commits"]], [new[:12]])
 
 

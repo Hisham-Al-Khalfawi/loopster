@@ -19,10 +19,10 @@ class UndoWebTest(T.ControlsApiBase):
         (repo / "code.txt").write_text("step one\n", encoding="utf-8")
         git(repo, "add", "code.txt")
         git(repo, "commit", "-qm", "feat(demo): step one [S001]")
-        tasks = repo / "loop" / "TASKS.md"
+        tasks = repo / "loopster" / "TASKS.md"
         tasks.write_text(tasks.read_text(encoding="utf-8").replace("- [ ] **S001**", "- [x] **S001**", 1), encoding="utf-8")
-        git(repo, "add", "loop/TASKS.md")
-        git(repo, "commit", "-qm", "chore(loop): tick S001 [S001]")
+        git(repo, "add", "loopster/TASKS.md")
+        git(repo, "commit", "-qm", "chore(loopster): tick S001 [S001]")
 
     def plan(self, pid, step):
         return self.request("GET", "/api/undo-plan?p=%s&step=%s" % (pid, step))
@@ -32,7 +32,7 @@ class UndoWebTest(T.ControlsApiBase):
         self.assertEqual(code, 200, r)
         self.assertEqual(r["step"], "S001")
         self.assertEqual([c["subject"] for c in r["commits"]],
-                         ["chore(loop): tick S001 [S001]", "feat(demo): step one [S001]"])
+                         ["chore(loopster): tick S001 [S001]", "feat(demo): step one [S001]"])
         self.assertEqual(r["files"], ["code.txt"])
         self.assertEqual(r["refusals"], [])
         code, r = self.plan(self.pid_new, "S002")
@@ -56,17 +56,17 @@ class UndoWebTest(T.ControlsApiBase):
         code, r = self.action(self.pid_new, "undo-step", {"step": "S002"}, confirm="S002")
         self.assertEqual(code, 409, r)
         self.assertIn("S002", r["error"])
-        self.assertIn("- [x] **S001**", (self.new / "loop" / "TASKS.md").read_text(encoding="utf-8"))
+        self.assertIn("- [x] **S001**", (self.new / "loopster" / "TASKS.md").read_text(encoding="utf-8"))
 
     def test_4_post_applies_undo(self):
         code, r = self.action(self.pid_new, "undo-step", {"step": "S001", "reason": "wrong approach"},
                               confirm="S001")
         self.assertEqual(code, 200, r)
         self.assertEqual(r["result"], "applied")
-        self.assertIn("- [ ] **S001**", (self.new / "loop" / "TASKS.md").read_text(encoding="utf-8"))
+        self.assertIn("- [ ] **S001**", (self.new / "loopster" / "TASKS.md").read_text(encoding="utf-8"))
         self.assertFalse((self.new / "code.txt").exists())
-        self.assertEqual(git(self.new, "log", "-1", "--format=%s"), "chore(loop): owner undo S001 via web")
-        self.assertIn("### S001 — UNDONE", (self.new / "loop" / "PROGRESS.md").read_text(encoding="utf-8"))
+        self.assertEqual(git(self.new, "log", "-1", "--format=%s"), "chore(loopster): owner undo S001 via web")
+        self.assertIn("### S001 — UNDONE", (self.new / "loopster" / "PROGRESS.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

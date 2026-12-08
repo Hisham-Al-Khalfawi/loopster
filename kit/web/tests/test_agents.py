@@ -1,5 +1,5 @@
 """Agent adapters kit/engine/agents/ (FEATURES § 6.2, § 6.4, § 6.9, S008): the rung syntax, agents.conf, the
-Claude adapter's argv against the 3.x run_worker argv (golden), parse = loop_metrics extract, the usage-limit
+Claude adapter's argv against the 3.x run_worker argv (golden), parse = metrics extract, the usage-limit
 rules moved into common.py, and the cli.py contract."""
 import json
 import os
@@ -18,7 +18,7 @@ import common  # noqa: E402
 import agents  # noqa: E402
 from agents import base, claude  # noqa: E402
 import controls  # noqa: E402
-import loop_metrics as lm  # noqa: E402
+import metrics as lm  # noqa: E402
 
 CLI = KIT / "engine" / "agents" / "cli.py"
 CONF = """# machine agents
@@ -82,17 +82,17 @@ class RungSyntax(unittest.TestCase):
 
     def test_conf_from_kit_home_only(self):
         with tempfile.TemporaryDirectory() as d:
-            old = os.environ.get("LOOP_KIT_HOME")
-            os.environ["LOOP_KIT_HOME"] = d
+            old = os.environ.get("LOOPSTER_HOME")
+            os.environ["LOOPSTER_HOME"] = d
             try:
                 self.assertEqual(agents.load_conf(), {})
                 Path(d, "agents.conf").write_text(CONF)
                 self.assertEqual(agents.parse_rung("local:m"), ("local", "m", ""))
             finally:
                 if old is None:
-                    os.environ.pop("LOOP_KIT_HOME")
+                    os.environ.pop("LOOPSTER_HOME")
                 else:
-                    os.environ["LOOP_KIT_HOME"] = old
+                    os.environ["LOOPSTER_HOME"] = old
 
     def test_controls_ladder_accepts_prefixed_rungs(self):
         self.assertTrue(controls.RUNG_RE.match("opus-high"))
@@ -112,7 +112,7 @@ class RungSyntax(unittest.TestCase):
 
 
 class ClaudeLaunch(unittest.TestCase):
-    """Golden: the 3.x run_worker argv (run_loop.sh; the selftest checks the same strings on the live runner,
+    """Golden: the 3.x run_worker argv (runner.sh; the selftest checks the same strings on the live runner,
     sections lean, sandbox, escalation)."""
 
     def setUp(self):
@@ -157,16 +157,16 @@ class ClaudeLaunch(unittest.TestCase):
         self.assertEqual(self.tail(la), "<--dangerously-skip-permissions><--model><sonnet><--effort><high>")
 
     def test_lean_settings(self):
-        st = "/r/loop/.state/worker-settings.json"
+        st = "/r/loopster/.state/worker-settings.json"
         la = self.a.launch(self.req(extra_args=["--setting-sources", "", "--settings", st, "--strict-mcp-config",
-                                                "--mcp-config", "/r/loop/.state/worker-mcp.json"],
-                                    env={"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "LOOP_TURN_BUDGET": "50"}))
-        self.assertEqual(la.argv[:5], ["env", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "LOOP_TURN_BUDGET=50", "claude",
+                                                "--mcp-config", "/r/loopster/.state/worker-mcp.json"],
+                                    env={"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "LOOPSTER_TURN_BUDGET": "50"}))
+        self.assertEqual(la.argv[:5], ["env", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "LOOPSTER_TURN_BUDGET=50", "claude",
                                        "-p"])
         self.assertEqual(self.tail(la),
                          "<--dangerously-skip-permissions><--output-format><stream-json><--verbose><--model><sonnet>"
                          f"<--effort><high><--setting-sources><><--settings><{st}><--strict-mcp-config>"
-                         "<--mcp-config></r/loop/.state/worker-mcp.json>")
+                         "<--mcp-config></r/loopster/.state/worker-mcp.json>")
 
     def test_sandbox_wrap_and_drop(self):
         la = self.a.launch(self.req(wrap=["srt", "--settings", "/s.json", "--"], bin=["/usr/bin/claude"],
@@ -187,7 +187,7 @@ class ClaudeLaunch(unittest.TestCase):
 
     def test_runner_sources_still_build_this_argv(self):
         """If a runner changes its Claude argv, this adapter (and its golden strings) must follow."""
-        sh = (KIT / "run_loop.sh").read_text()
+        sh = (KIT / "runner.sh").read_text()
         body = sh[sh.index("\nrun_worker() {"):]
         body = body[:body.index("\n}\n")]
         order = [body.index(s) for s in ('args+=(--resume "$resume")', "args+=(--output-format stream-json --verbose)",
@@ -197,7 +197,7 @@ class ClaudeLaunch(unittest.TestCase):
         self.assertIn('"${cmd[@]}" -p "$prompt" ${WORKER_SKIP[@]+"${WORKER_SKIP[@]}"} ${args[@]+"${args[@]}"}', body)
         self.assertIn('[ -n "$SANDBOX_BIN" ] && cmd=("$SANDBOX_BIN")\n  [ "${#WORKER_ENV[@]}" -gt 0 ] && cmd=(env '
                       '"${WORKER_ENV[@]}" "${cmd[@]}")\n  cmd=(${WORKER_WRAP[@]+"${WORKER_WRAP[@]}"} "${cmd[@]}")', body)
-        ps = (KIT / "win" / "run_loop.ps1").read_text()
+        ps = (KIT / "win" / "runner.ps1").read_text()
         body = ps[ps.index("function run_worker {"):]
         order = [body.index(s) for s in ("$a.Add('--resume')", "$a.Add('--output-format')", "$a.Add('--model')",
                                           "$a.Add('--effort')", "foreach ($x in $script:WORKER_ARGS) { $a.Add($x) }",
@@ -284,8 +284,8 @@ class Limits(unittest.TestCase):
         self.assertEqual(a.limit("usage limit reached\n"), (True, None))
 
     def test_bash_twin_agrees(self):
-        """common.limit_reset_seconds agrees with run_loop.sh's GNU-date parser on the formats Claude prints."""
-        sh = (KIT / "run_loop.sh").read_text()
+        """common.limit_reset_seconds agrees with runner.sh's GNU-date parser on the formats Claude prints."""
+        sh = (KIT / "runner.sh").read_text()
         fn = re.search(r"\nlimit_reset_seconds\(\) \{.*?\n\}\n", sh, re.S).group(0)
         for msg in ("You've hit your limit · resets 3pm (UTC)", "limit · resets 11:30pm (UTC)",
                     "usage limit · resets 5am (Asia/Riyadh)"):
@@ -324,7 +324,7 @@ class Cli(unittest.TestCase):
 
     def test_errors_and_rung(self):
         with tempfile.TemporaryDirectory() as home:
-            env = {"LOOP_KIT_HOME": home}
+            env = {"LOOPSTER_HOME": home}
             self.assertEqual(self.run_cli("launch", "--agent", "nobody", "--prompt-file", "x", "--json",
                                           env=env)[0], 2)
             self.assertEqual(self.run_cli("launch", "--json", env=env)[0], 2)

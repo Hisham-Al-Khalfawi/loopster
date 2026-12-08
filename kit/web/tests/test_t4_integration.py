@@ -1,9 +1,9 @@
 """T4 integration test (S054, FEATURES § 13): admin and scoped tokens working together on fixture platforms and
-the hub, once with the tokens made by the bash CLI (`kit/bin/loop-kit token …`) and POSIX remotes, once with the
-PowerShell CLI (`kit/bin/loop-kit.ps1 token …`) and Windows remotes (`os = windows`, the Windows control command).
+the hub, once with the tokens made by the bash CLI (`kit/bin/loopster token …`) and POSIX remotes, once with the
+PowerShell CLI (`kit/bin/loopster.ps1 token …`) and Windows remotes (`os = windows`, the Windows control command).
 
 Two local fixture platforms (alpha, beta) under one server (a free port), two remote fixture platforms reached
-through a fake `ssh` that runs the REAL `loop_web.py --remote-action` with its own `LOOP_POLICY`: host `ha`
+through a fake `ssh` that runs the REAL `server.py --remote-action` with its own `LOOPSTER_POLICY`: host `ha`
 (remote cap `full`) and host `hb` (remote cap `actions`). The tokens live in a temp `<kit home>/tokens.json` that
 the CLI writes and the server reads. The flow:
 
@@ -40,7 +40,7 @@ KIT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(KIT / "web"))
 sys.path.insert(0, str(KIT / "engine"))
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 import hub  # noqa: E402
 import scheduled  # noqa: E402
 import test_controls_api as base  # noqa: E402
@@ -66,9 +66,9 @@ class Flow(unittest.TestCase):
         claude.write_text(FAKE_CLAUDE, encoding="utf-8")
         claude.chmod(0o755)
         self.state = self.tmp / "web-state"
-        env = {"LOOP_KIT_HOME": str(self.kit_home), "LOOP_WEB_ROOTS": str(self.tmp / "roots"),
-               "LOOP_WEB_STATE": str(self.state), "LOOP_POLICY": str(self.tmp / "no-policy.json"),
-               "LOOP_CONFIG": "", "LOOP_CLAUDE_BIN": str(claude), "LOOP_WEB_PORT": "8799",
+        env = {"LOOPSTER_HOME": str(self.kit_home), "LOOPSTER_WEB_ROOTS": str(self.tmp / "roots"),
+               "LOOPSTER_WEB_STATE": str(self.state), "LOOPSTER_POLICY": str(self.tmp / "no-policy.json"),
+               "LOOPSTER_CONFIG": "", "LOOPSTER_CLAUDE_BIN": str(claude), "LOOPSTER_WEB_PORT": "8799",
                "HOME": str(self.tmp / "home"), "GIT_CONFIG_NOSYSTEM": "1"}
         p = mock.patch.dict(os.environ, env)
         p.start()
@@ -99,7 +99,7 @@ class Flow(unittest.TestCase):
         (d / "conf.json").write_text(json.dumps(conf), encoding="utf-8")
         self.sshlog = d / "argv.log"
         os.environ.update(FAKE_SSH_LOG=str(self.sshlog), FAKE_SSH_CONF=str(d / "conf.json"),
-                          FAKE_LOOP_WEB=str(KIT / "web" / "loop_web.py"))
+                          FAKE_LOOP_WEB=str(KIT / "web" / "server.py"))
         osline = "os = windows\n" if ps else ""
         self.hosts = self.kit_home / "hosts.conf"    # the CLI checks --host names against this file
         self.hosts.write_text("[ha]\nssh = ha\ncontrol = full\n%s[hb]\nssh = hb\ncontrol = full\n%s"
@@ -108,7 +108,7 @@ class Flow(unittest.TestCase):
         return [sys.executable, "-B", str(script)]
 
     def server(self, ssh):
-        httpd = loop_web.make_server(0, roots=[str(self.alpha), str(self.beta)], token=TOKEN, hosts=str(self.hosts),
+        httpd = web_server.make_server(0, roots=[str(self.alpha), str(self.beta)], token=TOKEN, hosts=str(self.hosts),
                                      ssh=ssh, tokens_path=str(self.kit_home / "tokens.json"))
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
@@ -117,8 +117,8 @@ class Flow(unittest.TestCase):
 
     # ---- the token CLI ----
     def cli(self, ps, *args):
-        argv = (["pwsh", "-NoProfile", "-File", str(KIT / "bin" / "loop-kit.ps1")] if ps
-                else ["bash", str(KIT / "bin" / "loop-kit")]) + ["token", *args]
+        argv = (["pwsh", "-NoProfile", "-File", str(KIT / "bin" / "loopster.ps1")] if ps
+                else ["bash", str(KIT / "bin" / "loopster")]) + ["token", *args]
         r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
         return r.returncode, r.stdout, r.stderr
 
@@ -165,15 +165,15 @@ class Flow(unittest.TestCase):
         return [json.loads(x) for x in lines if "--remote-action" in x]
 
     def hold(self, root):
-        p = root / "loop" / ".state" / "owner_hold"
+        p = root / "loopster" / ".state" / "owner_hold"
         return p.read_text(encoding="utf-8") if p.exists() else None
 
     def audit(self, root):
-        p = root / "loop" / ".state" / "controls.log"
+        p = root / "loopster" / ".state" / "controls.log"
         return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
 
     def tasks(self, root):
-        return (root / "loop" / "TASKS.md").read_text(encoding="utf-8")
+        return (root / "loopster" / "TASKS.md").read_text(encoding="utf-8")
 
     def denied(self, got, perm):
         code, r = got
@@ -329,7 +329,7 @@ class Flow(unittest.TestCase):
         self.assertTrue(calls)
         self.assertTrue(all(argv[-1] == cmd for argv in calls), calls[-1])
         logs = [self.state / "tokens.log", self.state / "hub-actions.log", self.sshlog]
-        logs += [r / "loop" / ".state" / "controls.log" for r in (self.alpha, self.beta, self.ralpha, self.rbeta)]
+        logs += [r / "loopster" / ".state" / "controls.log" for r in (self.alpha, self.beta, self.ralpha, self.rbeta)]
         for p in [x for x in self.state.rglob("*") if x.is_file()] + logs:
             text = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
             for s in self.secrets + [TOKEN]:

@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Loopster — overview</title>
+<script src="/aliases.js"></script>
+<script src="/tokencheck.js"></script>
 <script src="/tips.js"></script>
 <script src="/view.js"></script>
 <link rel="stylesheet" href="/app.css">
@@ -39,7 +41,7 @@
       <li class="lp-pitem" data-item="lock"><span id="hub-lock" class="lock" aria-label="Write token"></span></li>
       <li class="lp-pitem" data-item="settings"><button id="settings-open" data-tipkey="settings-open" class="chip settings-open" type="button" aria-haspopup="dialog" aria-controls="settings-dlg" aria-expanded="false" title="Settings: display, time zone, logo, notifications, warnings, this project, this machine and access">⚙ Settings</button></li>
       <li class="lp-pitem" data-item="sessions"><a id="sessions-link" class="chip" href="/sessions" title="Goes to the page of Claude accounts, their plan usage and their sessions">👥 Accounts and sessions</a></li>
-      <li class="lp-pitem" data-item="dashboard"><a class="chip" href="/" title="Goes back to this machine's dashboard of loops">⌂ Dashboard</a></li>
+      <li class="lp-pitem" data-item="dashboard"><a class="chip" href="/" title="Goes back to this machine's dashboard of projects">⌂ Dashboard</a></li>
     </ul>
   </div>
 </nav>
@@ -91,7 +93,7 @@
     </section>
     <section id="hub-warnings" class="panel" aria-labelledby="hub-warnings-title">
       <h3 id="hub-warnings-title" class="det-sub">Warnings <span id="hub-warnings-count" class="lp-badge" hidden></span></h3>
-      <p class="muted small">Things to keep an eye on or act on before they stop a loop, for every project of this machine. Problems (on each project's dashboard) lists what stops or blocks a loop now.</p>
+      <p class="muted small">Things to keep an eye on or act on before they stop Loopster, for every project of this machine. Problems (on each project's dashboard) lists what stops or blocks Loopster now.</p>
       <div id="hub-warnings-list"></div>
     </section>
   </section>

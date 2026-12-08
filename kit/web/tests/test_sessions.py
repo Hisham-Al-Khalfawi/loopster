@@ -24,7 +24,7 @@ UUID2 = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 SAMPLE = [
     {"cwd": "@ROOT@/sub", "kind": "interactive", "startedAt": 1796500000000, "pid": 4242, "status": "busy",
      "sessionId": UUID, "name": "fix tests", "extra": "dropped"},
-    {"cwd": "@ROOT@/loop/.worktrees/w2", "kind": "interactive", "startedAt": 1796500001000, "pid": 4343,
+    {"cwd": "@ROOT@/loopster/.worktrees/w2", "kind": "interactive", "startedAt": 1796500001000, "pid": 4343,
      "status": "waiting", "waitingFor": "permission prompt"},
     {"cwd": "/elsewhere", "kind": "background", "startedAt": 1796500002000, "id": "bg_1", "state": "blocked",
      "sessionId": UUID2},
@@ -70,9 +70,9 @@ class Base(unittest.TestCase):
         for d in ("work", "broken", "slow", "garbage", "noview", "many"):
             (self.home / (".claude-" + d)).mkdir()
         self.root = os.path.realpath(str(self.tmp / "proj"))
-        os.makedirs(os.path.join(self.root, "loop", ".worktrees", "w2"))
+        os.makedirs(os.path.join(self.root, "loopster", ".worktrees", "w2"))
         os.makedirs(os.path.join(self.root, "sub"))
-        Path(self.root, "loop", "run_loop.sh").write_text("#!/bin/sh\n")
+        Path(self.root, "loopster", "runner.sh").write_text("#!/bin/sh\n")
         bindir = self.tmp / "bin"
         bindir.mkdir()
         fake = bindir / "claude"
@@ -82,9 +82,9 @@ class Base(unittest.TestCase):
         sample = json.loads(json.dumps(SAMPLE).replace("@ROOT@", self.root))
         self.conf = self.kit / "accounts.conf"
         self.env = {"HOME": str(self.home), "PATH": str(bindir) + os.pathsep + os.environ.get("PATH", ""),
-                    "LOOP_KIT_HOME": str(self.kit), "LOOP_CONFIG": str(self.tmp / "none.env"), "LOOP_TZ": "+03:00",
+                    "LOOPSTER_HOME": str(self.kit), "LOOPSTER_CONFIG": str(self.tmp / "none.env"), "LOOPSTER_TZ": "+03:00",
                     "FAKE_LOG": str(self.log), "FAKE_SAMPLE": json.dumps(sample), "FAKE_DONE": json.dumps(DONE),
-                    "LOOP_WEB_ROOTS": str(self.tmp / "noroots")}
+                    "LOOPSTER_WEB_ROOTS": str(self.tmp / "noroots")}
 
     def write_conf(self, *labels):
         text = "[default]\nconfig_dir = ~/.claude\n"
@@ -210,7 +210,7 @@ class CollectTest(Base):
 class PlatformTest(Base):
     def test_cwd_to_platform_and_worker(self):
         inner = os.path.join(self.root, "sub")
-        Path(inner, "loop").mkdir()
+        Path(inner, "loopster").mkdir()
         s = self.acc(self.collect(), "default")["sessions"]
         pid = sessions.platform_id(self.root)
         self.assertEqual((s[0]["platform"], s[0]["root"]), (pid, self.root))
@@ -223,12 +223,12 @@ class PlatformTest(Base):
         self.assertEqual(sessions.map_platform(self.root + "-other", [self.root])["platform"], None)
 
     def test_discovery_scans_web_roots(self):
-        self.env["LOOP_WEB_ROOTS"] = str(self.tmp)
+        self.env["LOOPSTER_WEB_ROOTS"] = str(self.tmp)
         self.assertIn(self.root, sessions.platform_roots(self.env))
 
 
 class WorkerAndActionsTest(Base):
-    def current(self, text, rel="loop/.state/current"):
+    def current(self, text, rel="loopster/.state/current"):
         p = Path(self.root, rel)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text)
@@ -252,7 +252,7 @@ class WorkerAndActionsTest(Base):
         self.assertNotIn("role", s[0])
 
     def test_parallel_worker_file(self):
-        self.current("step=S020\nstarted=1796500001\nworker_pid=4343\n", "loop/.state/workers/w2")
+        self.current("step=S020\nstarted=1796500001\nworker_pid=4343\n", "loopster/.state/workers/w2")
         s = self.acc(self.collect(), "default")["sessions"]
         self.assertEqual((s[1]["role"], s[1]["step"]), ("loop-worker", "S020"))
 

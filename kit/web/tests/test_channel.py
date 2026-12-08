@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, str(KIT / "engine"))
 sys.path.insert(0, str(KIT))
 
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 import channels  # noqa: E402
 import chat  # noqa: E402
 import controls  # noqa: E402
@@ -42,13 +42,13 @@ class Base(unittest.TestCase):
         self.kit = self.tmp / "home" / ".claude" / "loop-kit"
         self.kit.mkdir(parents=True)
         self.root = os.path.realpath(str(self.tmp / "projects" / "proj"))
-        Path(self.root, "loop", ".state").mkdir(parents=True)
-        Path(self.root, "loop", "run_loop.sh").write_text("#!/bin/sh\n")
-        Path(self.root, "loop", "TASKS.md").write_text(TASKS)
-        self.env = {"HOME": str(self.tmp / "home"), "LOOP_KIT_HOME": str(self.kit),
-                    "LOOP_CONFIG": str(self.tmp / "none.env"), "LOOP_POLICY": str(self.kit / "policy.json"),
-                    "LOOP_WEB_STATE": str(self.kit / "web" / "state"), "LOOP_WEB_ROOTS": str(self.tmp / "projects"),
-                    "LOOP_CONTROLS_ACTOR": "tester"}
+        Path(self.root, "loopster", ".state").mkdir(parents=True)
+        Path(self.root, "loopster", "runner.sh").write_text("#!/bin/sh\n")
+        Path(self.root, "loopster", "TASKS.md").write_text(TASKS)
+        self.env = {"HOME": str(self.tmp / "home"), "LOOPSTER_HOME": str(self.kit),
+                    "LOOPSTER_CONFIG": str(self.tmp / "none.env"), "LOOPSTER_POLICY": str(self.kit / "policy.json"),
+                    "LOOPSTER_WEB_STATE": str(self.kit / "web" / "state"), "LOOPSTER_WEB_ROOTS": str(self.tmp / "projects"),
+                    "LOOPSTER_CONTROLS_ACTOR": "tester"}
         p = mock.patch.dict(os.environ, self.env)
         p.start()
         self.addCleanup(p.stop)
@@ -219,7 +219,7 @@ class ServerHarness:
 class RoutesTest(Base):
     def setUp(self):
         super().setUp()
-        self.httpd = loop_web.make_server(0, roots=[self.root], token=TOKEN)
+        self.httpd = web_server.make_server(0, roots=[self.root], token=TOKEN)
         self.port = self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.httpd.server_close)
@@ -282,7 +282,7 @@ class RoutesTest(Base):
     def server_env(self):
         env = dict(os.environ)
         env.update(self.env)
-        env["LOOP_WEB_PORT"] = str(self.port)
+        env["LOOPSTER_WEB_PORT"] = str(self.port)
         return env
 
     def test_server_off_registers_nothing(self):

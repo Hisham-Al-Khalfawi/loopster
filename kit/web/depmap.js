@@ -796,11 +796,11 @@
     return d;
   }
   function memory(pid) { // the last scope and the lanes a user expanded or collapsed, per browser and project
-    try { var v = JSON.parse(root.localStorage.getItem("loopweb.depmap." + str(pid)) || "{}"); return v && typeof v === "object" ? v : {}; }
+    try { var v = JSON.parse(root.localStorage.getItem("loopster.depmap." + str(pid)) || "{}"); return v && typeof v === "object" ? v : {}; }
     catch (e) { return {}; }
   }
   function remember(d) {
-    try { root.localStorage.setItem("loopweb.depmap." + str(d.o.pid), JSON.stringify({ scope: d.scope, lanes: d.lanes || null })); }
+    try { root.localStorage.setItem("loopster.depmap." + str(d.o.pid), JSON.stringify({ scope: d.scope, lanes: d.lanes || null })); }
     catch (e) { /* private mode: nothing remembered */ }
   }
   function scopeBar() {

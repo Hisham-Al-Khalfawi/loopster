@@ -45,11 +45,11 @@ class Base(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="sched-test-"))
         self.home = self.tmp / "kit-home"
         self.home.mkdir()
-        self.env = mock.patch.dict(os.environ, {"LOOP_KIT_HOME": str(self.home), "LOOP_TZ": "+3",
-                                                "LOOP_WEB_ROOTS": str(self.tmp / "projects"),
-                                                "LOOP_CONTROLS_ACTOR": "tester"})
+        self.env = mock.patch.dict(os.environ, {"LOOPSTER_HOME": str(self.home), "LOOPSTER_TZ": "+3",
+                                                "LOOPSTER_WEB_ROOTS": str(self.tmp / "projects"),
+                                                "LOOPSTER_CONTROLS_ACTOR": "tester"})
         self.env.start()
-        os.environ.pop("LOOP_CONTROLS_SRC", None)
+        os.environ.pop("LOOPSTER_CONTROLS_SRC", None)
         self.live = mock.patch.object(scheduled, "_live_roots", lambda: [])   # no tmux / crontab of this machine
         self.live.start()
         self.a = self.platform("alpha", "prog-a")
@@ -66,9 +66,9 @@ class Base(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def platform(self, name, slug):
-        loop = self.tmp / "projects" / name / "loop"
+        loop = self.tmp / "projects" / name / "loopster"
         (loop / ".state").mkdir(parents=True)
-        (loop / "run_loop.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (loop / "runner.sh").write_text("#!/bin/sh\n", encoding="utf-8")
         (loop / "TASKS.md").write_text(TASKS.format(slug=slug), encoding="utf-8")
         return loop
 
@@ -106,10 +106,10 @@ class TimeForms(Base):
         self.assertEqual(scheduled.parse_time("14:00", NOW, tz="+3"), utc(2026, 12, 6, 11, 0))
         self.assertEqual(scheduled.parse_time("12:00", NOW, tz="+3"), utc(2026, 12, 7, 9, 0))   # past today: tomorrow
         self.assertEqual(scheduled.parse_time("14:00", NOW, tz="+05:30"), utc(2026, 12, 7, 8, 30))
-        self.assertEqual(scheduled.parse_time("14:00", NOW), utc(2026, 12, 6, 11, 0))         # LOOP_TZ=+3
+        self.assertEqual(scheduled.parse_time("14:00", NOW), utc(2026, 12, 6, 11, 0))         # LOOPSTER_TZ=+3
 
     def test_hhmm_in_zone_across_dst(self):
-        if scheduled.loop_config._zone("Europe/Berlin") is None:
+        if scheduled.config._zone("Europe/Berlin") is None:
             self.skipTest("no zoneinfo data")
         now = utc(2026, 3, 28, 12, 0)                       # Saturday, CET (+1); DST starts Sunday 02:00
         self.assertEqual(scheduled.parse_time("10:00", now, tz="Europe/Berlin"), utc(2026, 3, 29, 8, 0))
@@ -224,6 +224,17 @@ class AddRules(Base):
         rules = self.rules(a)
         self.assertEqual(len(rules), 51)
         self.assertEqual(sum(r["state"] == "pending" for r in rules), 1)
+
+
+class LiveRoots(unittest.TestCase):
+    @unittest.skipIf(scheduled.os_compat.IS_WINDOWS, "tmux")
+    def test_runner_sessions_old_and_new_names(self):
+        """4.9 runners run as `loopster-<name>-<hash>`; a 4.x runner `loop-<name>-<hash>` still counts until 5.0."""
+        out = "loopster-acme-abcdef\t/r/new\nloop-shop-123456\t/r/old\nloop-sched\t/r/sched\nwork\t/r/x\n"  # names: old
+        fake = lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=out, stderr="")  # noqa: E731
+        with mock.patch.object(scheduled.subprocess, "run", fake), \
+                mock.patch.object(scheduled, "scheduler_dir", lambda: Path("/nonexistent-sched")):
+            self.assertEqual(scheduled._live_roots(), ["/r/new", "/r/old"])
 
 
 class Due(unittest.TestCase):
@@ -491,7 +502,7 @@ class ProblemKinds(Base):
         v = scheduled.add(self.a, "resolve", ["+1h"], step="S003", reason="fixed the disk", now=NOW)
         t = scheduled.add(self.a, "retry-now", ["+2h"], step="S003", now=NOW)
         self.assertEqual(scheduled.fire(self.a, now=NOW + 1800), [])
-        os.environ["LOOP_CONTROLS_ACTOR"] = "someone-else"
+        os.environ["LOOPSTER_CONTROLS_ACTOR"] = "someone-else"
         out = scheduled.fire(self.a, now=NOW + 3600)
         self.assertEqual([o["line"] for o in out],
                          [f"schedule fired: skip S002 at 2026-12-06 14:00 GMT+3 ({s['id']})",
@@ -510,8 +521,8 @@ class ProblemKinds(Base):
         self.assertEqual({e["actor"] for e in audit}, {"tester"})
 
     def test_web_source_and_refusal_at_fire_time(self):
-        os.environ["LOOP_CONTROLS_SRC"] = "web"
-        os.environ["LOOP_CONTROLS_ACTOR"] = "web-abc123"
+        os.environ["LOOPSTER_CONTROLS_SRC"] = "web"
+        os.environ["LOOPSTER_CONTROLS_ACTOR"] = "web-abc123"
         v = scheduled.add(self.a, "resolve", ["+1h"], step="S002", now=NOW)
         r = scheduled.add(self.a, "retry-now", ["+1h"], now=NOW)
         out = scheduled.fire(self.a, now=NOW + 3600)

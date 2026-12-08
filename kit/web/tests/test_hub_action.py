@@ -1,4 +1,4 @@
-"""Hub remote control transport (FEATURES § 12.7, S036): levels and verbs, the control key, `loop_web.py
+"""Hub remote control transport (FEATURES § 12.7, S036): levels and verbs, the control key, `server.py
 --remote-action` (one JSON request on stdin, its own cap, the same checks and code as the local POST routes,
 audit) and `POST /api/hub/action` (token, Origin, effective level, one action at a time per host, audit), driven
 through a fake `ssh` that runs the real `--remote-action` on a fixture platform. Injection attempts included."""
@@ -18,16 +18,16 @@ sys.path.insert(0, HERE)
 import test_controls_api as base  # noqa: E402
 from test_model import write  # noqa: E402
 
-loop_web = base.loop_web
+web_server = base.web_server
 KIT = str(base.KIT)
 sys.path.insert(0, os.path.join(KIT, "engine"))
 import hub  # noqa: E402
 
-LOOP_WEB = os.path.join(KIT, "web", "loop_web.py")
+LOOPSTER_WEB = os.path.join(KIT, "web", "server.py")
 INJECT = ["1; id", "$(id)", "x\nid", "-oProxyCommand=id", "`id`", "S001;id", "-o"]
 
 # a fake ssh: the dump answers with the cap from its config; the control command runs the REAL
-# `loop_web.py --remote-action` on the fixture root with the request on stdin (argv logged, stdin never in it)
+# `server.py --remote-action` on the fixture root with the request on stdin (argv logged, stdin never in it)
 FAKE_SSH = r'''
 import json, os, subprocess, sys
 argv = sys.argv[1:]
@@ -36,7 +36,7 @@ with open(os.environ["FAKE_SSH_LOG"], "a", encoding="utf-8") as f:
 dest, cmd = argv[-2], argv[-1]
 conf = json.load(open(os.environ["FAKE_SSH_CONF"], encoding="utf-8")).get(dest, {})
 if cmd.endswith("--remote-action"):
-    env = dict(os.environ, LOOP_POLICY=conf["policy"], SSH_ORIGINAL_COMMAND=cmd,
+    env = dict(os.environ, LOOPSTER_POLICY=conf["policy"], SSH_ORIGINAL_COMMAND=cmd,
                SSH_CONNECTION="192.0.2.7 50000 192.0.2.8 22")
     done = subprocess.run([sys.executable, "-B", os.environ["FAKE_LOOP_WEB"], "--remote-action", "--root",
                            conf["root"]], stdin=sys.stdin, env=env)
@@ -115,7 +115,7 @@ class RemoteBase(base.ControlsApiBase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.policy = os.environ["LOOP_POLICY"]
+        cls.policy = os.environ["LOOPSTER_POLICY"]
 
     def set_cap(self, cap):
         if cap is None:
@@ -134,13 +134,13 @@ class RemoteBase(base.ControlsApiBase):
         env = dict(os.environ, SSH_CONNECTION="192.0.2.7 50000 192.0.2.8 22")
         if cmd is not None:
             env["SSH_ORIGINAL_COMMAND"] = cmd
-        done = subprocess.run([sys.executable, "-B", LOOP_WEB, "--remote-action", "--root", str(self.new)],
+        done = subprocess.run([sys.executable, "-B", LOOPSTER_WEB, "--remote-action", "--root", str(self.new)],
                               input=raw, env=env, capture_output=True, timeout=120)
         self.assertLessEqual(len(done.stdout), 400 * 1024)
         return done.returncode, json.loads(done.stdout.decode())
 
     def remote_log(self):
-        p = os.path.join(os.environ["LOOP_WEB_STATE"], "remote-actions.log")
+        p = os.path.join(os.environ["LOOPSTER_WEB_STATE"], "remote-actions.log")
         with open(p, encoding="utf-8") as f:
             return [json.loads(x) for x in f]
 
@@ -201,7 +201,7 @@ class RemoteActionTest(RemoteBase):
         a = self.remote({"verb": "append-step",
                          "args": {"text": "{rung:sonnet-high est:5m tok:1M} from the hub. Verify: true"}})[1]
         self.assertTrue(a["ok"], a)
-        self.assertIn("from the hub", (self.new / "loop" / "TASKS.md").read_text(encoding="utf-8"))
+        self.assertIn("from the hub", (self.new / "loopster" / "TASKS.md").read_text(encoding="utf-8"))
         self.assertEqual(self.audit()[-1]["src"], "hub")
         a = self.remote({"verb": "control", "args": {"op": "set", "key": "NOT_A_KEY", "value": "1"}})[1]
         self.assertEqual(a["status"], 400, a)
@@ -221,7 +221,7 @@ class RemoteActionTest(RemoteBase):
             self.assertEqual((a["ok"], a["status"]), (False, 400), (req, a))
         a = self.remote({"verb": "release", "platform": "nope-000000"})[1]
         self.assertEqual(a["status"], 404, a)
-        a = self.remote({"verb": "release"}, cmd="python3 -B x/loop_web.py --dump")[1]
+        a = self.remote({"verb": "release"}, cmd="python3 -B x/server.py --dump")[1]
         self.assertEqual(a["status"], 400, a)  # a forced command other than --remote-action
 
     def test_injection_attempts_refused_before_any_child(self):
@@ -259,12 +259,12 @@ class HubActionTest(RemoteBase):
         write(cls.conf, json.dumps({n: {"policy": cls.policies[n], "root": str(cls.new), "pid": cls.pid_new,
                                         "cap": {"hfull": "full", "hact": "actions", "hoff": "full"}.get(n)}
                                     for n in cls.policies}))
-        os.environ.update(FAKE_SSH_LOG=cls.log, FAKE_SSH_CONF=cls.conf, FAKE_LOOP_WEB=LOOP_WEB)
+        os.environ.update(FAKE_SSH_LOG=cls.log, FAKE_SSH_CONF=cls.conf, FAKE_LOOP_WEB=LOOPSTER_WEB)
         hosts = os.path.join(cls.d, "hosts.conf")
         write(hosts, "[hfull]\nssh = hfull\ncontrol = full\n[hact]\nssh = hact\ncontrol = full\n"
                      "[hoff]\nssh = hoff\n[hold]\nssh = hold\ncontrol = full\n")
         os.chmod(hosts, 0o600)
-        cls.hubd = loop_web.make_server(0, roots=[str(cls.new)], token=base.TOKEN, hosts=hosts,
+        cls.hubd = web_server.make_server(0, roots=[str(cls.new)], token=base.TOKEN, hosts=hosts,
                                         ssh=[sys.executable, "-B", cls.script])
         threading.Thread(target=cls.hubd.serve_forever, daemon=True).start()
 
@@ -301,7 +301,7 @@ class HubActionTest(RemoteBase):
             return []
 
     def hub_log(self):
-        with open(os.path.join(os.environ["LOOP_WEB_STATE"], "hub-actions.log"), encoding="utf-8") as f:
+        with open(os.path.join(os.environ["LOOPSTER_WEB_STATE"], "hub-actions.log"), encoding="utf-8") as f:
             return [json.loads(x) for x in f]
 
     def test_token_and_origin(self):
@@ -330,7 +330,7 @@ class HubActionTest(RemoteBase):
         self.assertEqual(self.act("hact", "release")[0], 200)
         code, r = self.act("hfull", "append-step", {"text": "{rung:sonnet-high est:5m tok:1M} hub two. Verify: true"})
         self.assertEqual(code, 200, r)
-        self.assertIn("hub two", (self.new / "loop" / "TASKS.md").read_text(encoding="utf-8"))
+        self.assertIn("hub two", (self.new / "loopster" / "TASKS.md").read_text(encoding="utf-8"))
         code, r = self.act("hfull", "control", {"op": "set", "key": "PAUSE_SECONDS", "value": "50"})
         self.assertEqual(code, 200, r)
         code, r = self.act("hfull", "control", {"op": "set", "key": "NOT_A_KEY", "value": "1"})
@@ -401,7 +401,7 @@ class ControlKeyTest(unittest.TestCase):
         os.chmod(keygen, 0o755)
         key = os.path.join(d, "keys", "ctl")
         done = subprocess.run([sys.executable, "-B", os.path.join(KIT, "engine", "hub.py"), "key", "--control",
-                               "--key", key], env=dict(os.environ, LOOP_HUB_SSH_KEYGEN=keygen),
+                               "--key", key], env=dict(os.environ, LOOPSTER_HUB_SSH_KEYGEN=keygen),
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('command="python3 -B ~/.claude/loop-kit/web/loop_web.py --remote-action",restrict '

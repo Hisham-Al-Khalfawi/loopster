@@ -1,5 +1,5 @@
 """Tests level of a step kit/engine/testlevel.py (OWNER-UX § 6n, 4.7 S008): the `{tests:…}` tag, review and
-release detection, the resolver (tag > LOOP_TESTS_AT_REVIEW for review/release steps > LOOP_TESTS), the prompt
+release detection, the resolver (tag > LOOPSTER_TESTS_AT_REVIEW for review/release steps > LOOPSTER_TESTS), the prompt
 line, the CLI, the catalogue keys, the plan checker and the status table's "tests reduced" row."""
 import io
 import json
@@ -64,16 +64,16 @@ class Tag(unittest.TestCase):
 class Resolve(unittest.TestCase):
     def test_defaults(self):
         s = steps()
-        self.assertEqual(testlevel.resolve(s["S001"]), ("smart", "LOOP_TESTS"))
-        self.assertEqual(testlevel.resolve(s["S003"]), ("full", "LOOP_TESTS_AT_REVIEW"))
-        self.assertEqual(testlevel.resolve(s["S006"]), ("full", "LOOP_TESTS_AT_REVIEW"))
+        self.assertEqual(testlevel.resolve(s["S001"]), ("smart", "LOOPSTER_TESTS"))
+        self.assertEqual(testlevel.resolve(s["S003"]), ("full", "LOOPSTER_TESTS_AT_REVIEW"))
+        self.assertEqual(testlevel.resolve(s["S006"]), ("full", "LOOPSTER_TESTS_AT_REVIEW"))
 
     def test_setting_and_review(self):
         s = steps()
-        self.assertEqual(testlevel.resolve(s["S001"], "off", "full"), ("off", "LOOP_TESTS"))
-        self.assertEqual(testlevel.resolve(s["S003"], "off", "full"), ("full", "LOOP_TESTS_AT_REVIEW"))
-        self.assertEqual(testlevel.resolve(s["S003"], "off", "off"), ("off", "LOOP_TESTS_AT_REVIEW"))
-        self.assertEqual(testlevel.resolve(s["S001"], "fast", "off"), ("fast", "LOOP_TESTS"))
+        self.assertEqual(testlevel.resolve(s["S001"], "off", "full"), ("off", "LOOPSTER_TESTS"))
+        self.assertEqual(testlevel.resolve(s["S003"], "off", "full"), ("full", "LOOPSTER_TESTS_AT_REVIEW"))
+        self.assertEqual(testlevel.resolve(s["S003"], "off", "off"), ("off", "LOOPSTER_TESTS_AT_REVIEW"))
+        self.assertEqual(testlevel.resolve(s["S001"], "fast", "off"), ("fast", "LOOPSTER_TESTS"))
 
     def test_tag_wins(self):
         s = steps()
@@ -82,14 +82,14 @@ class Resolve(unittest.TestCase):
 
     def test_bad_values_fall_back(self):
         s = steps()
-        self.assertEqual(testlevel.resolve(s["S001"], "bogus", "nope"), ("smart", "LOOP_TESTS"))
-        self.assertEqual(testlevel.resolve(s["S003"], "bogus", "nope"), ("full", "LOOP_TESTS_AT_REVIEW"))
+        self.assertEqual(testlevel.resolve(s["S001"], "bogus", "nope"), ("smart", "LOOPSTER_TESTS"))
+        self.assertEqual(testlevel.resolve(s["S003"], "bogus", "nope"), ("full", "LOOPSTER_TESTS_AT_REVIEW"))
         bad = common.parse_tasks("- [ ] **S001** {rung:opus-high tests:most} Do. Verify: `true`\n")[0]
-        self.assertEqual(testlevel.resolve(bad, "fast"), ("fast", "LOOP_TESTS"))
+        self.assertEqual(testlevel.resolve(bad, "fast"), ("fast", "LOOPSTER_TESTS"))
 
     def test_prompt_line(self):
-        self.assertEqual(testlevel.prompt_line("smart", "LOOP_TESTS"),
-                         'Tests for this step: smart (set by LOOP_TESTS). loop/PROMPT.md § "Tests level" says '
+        self.assertEqual(testlevel.prompt_line("smart", "LOOPSTER_TESTS"),
+                         'Tests for this step: smart (set by LOOPSTER_TESTS). loopster/PROMPT.md § "Tests level" says '
                          'what each level runs.')
         self.assertTrue(testlevel.reduced("fast") and testlevel.reduced("off"))
         self.assertFalse(testlevel.reduced("smart") or testlevel.reduced("full"))
@@ -112,15 +112,15 @@ class Cli(unittest.TestCase):
 
     def test_level(self):
         self.assertEqual(self.run_cli("level", "--tasks", self.f, "--step", "S001", "--setting", "fast"),
-                         (0, "fast LOOP_TESTS\n"))
+                         (0, "fast LOOPSTER_TESTS\n"))
         self.assertEqual(self.run_cli("level", "--tasks", self.f, "--step", "S003", "--setting", "fast"),
-                         (0, "full LOOP_TESTS_AT_REVIEW\n"))
+                         (0, "full LOOPSTER_TESTS_AT_REVIEW\n"))
         rc, out = self.run_cli("level", "--tasks", self.f, "--step", "S002", "--json")
         self.assertEqual((rc, json.loads(out)), (0, {"step": "S002", "level": "off", "from": "tag", "kind": None}))
 
     def test_unknown_step_uses_the_setting(self):
         self.assertEqual(self.run_cli("level", "--tasks", self.f, "--step", "S999", "--setting", "off"),
-                         (0, "off LOOP_TESTS\n"))
+                         (0, "off LOOPSTER_TESTS\n"))
 
     def test_prompt(self):
         rc, out = self.run_cli("prompt", "--tasks", self.f, "--step", "S002")
@@ -129,7 +129,7 @@ class Cli(unittest.TestCase):
 
 
 class Overrides(unittest.TestCase):
-    """S008a (OWNER-UX § 6n.1): override (step > topic > program) > tag > LOOP_TESTS_AT_REVIEW > LOOP_TESTS."""
+    """S008a (OWNER-UX § 6n.1): override (step > topic > program) > tag > LOOPSTER_TESTS_AT_REVIEW > LOOPSTER_TESTS."""
 
     def r(self, sid, ov, setting="smart", at_review="full"):
         return testlevel.resolve(steps()[sid], setting, at_review, overrides=ov, program="demo")
@@ -137,14 +137,14 @@ class Overrides(unittest.TestCase):
     def test_changed_is_a_level(self):
         self.assertIn("changed", testlevel.LEVELS)
         self.assertFalse(testlevel.reduced("changed"))
-        self.assertEqual(testlevel.resolve(steps()["S001"], "changed"), ("changed", "LOOP_TESTS"))
+        self.assertEqual(testlevel.resolve(steps()["S001"], "changed"), ("changed", "LOOPSTER_TESTS"))
 
     def test_every_source(self):
         self.assertEqual(self.r("S001", {"S001": "off"}), ("off", "override:S001"))
         self.assertEqual(self.r("S001", {"T1": "fast"}), ("fast", "override:T1"))
         self.assertEqual(self.r("S001", {"demo": "changed"}), ("changed", "override:demo"))
-        self.assertEqual(self.r("S001", {}), ("smart", "LOOP_TESTS"))
-        self.assertEqual(self.r("S001", None), ("smart", "LOOP_TESTS"))
+        self.assertEqual(self.r("S001", {}), ("smart", "LOOPSTER_TESTS"))
+        self.assertEqual(self.r("S001", None), ("smart", "LOOPSTER_TESTS"))
 
     def test_step_beats_topic_beats_program(self):
         ov = {"S001": "off", "T1": "fast", "demo": "full"}
@@ -156,11 +156,11 @@ class Overrides(unittest.TestCase):
         self.assertEqual(self.r("S002", {"S002": "full"}), ("full", "override:S002"))      # tagged off
         self.assertEqual(self.r("S004", {"T1": "changed"}), ("changed", "override:T1"))    # tagged fast, review
         self.assertEqual(self.r("S003", {"demo": "off"}), ("off", "override:demo"))        # review step
-        self.assertEqual(self.r("S006", {"T1": "off"}), ("full", "LOOP_TESTS_AT_REVIEW"))  # other topic
+        self.assertEqual(self.r("S006", {"T1": "off"}), ("full", "LOOPSTER_TESTS_AT_REVIEW"))  # other topic
 
     def test_nested_step_ids(self):
         # an override names one step exactly: S001's does not reach the inserted S001a, which follows its topic
-        self.assertEqual(self.r("S001a", {"S001": "off"}), ("smart", "LOOP_TESTS"))
+        self.assertEqual(self.r("S001a", {"S001": "off"}), ("smart", "LOOPSTER_TESTS"))
         self.assertEqual(self.r("S001a", {"S001": "off", "T1": "fast"}), ("fast", "override:T1"))
         self.assertEqual(self.r("S001a", {"S001a": "full"}), ("full", "override:S001a"))
 
@@ -176,7 +176,7 @@ class Overrides(unittest.TestCase):
 
     def test_other_program_never_matches(self):
         self.assertEqual(testlevel.resolve(steps()["S001"], overrides={"demo": "off"}, program="other"),
-                         ("smart", "LOOP_TESTS"))
+                         ("smart", "LOOPSTER_TESTS"))
 
     def test_load_overrides(self):
         d = tempfile.mkdtemp()
@@ -245,7 +245,7 @@ class OverrideCli(unittest.TestCase):
         self.assertEqual(self.ctl("override", "clear", "--all", "--tests")[0], 0)
         ov, _ = controls.read_overlay(self.loop)
         self.assertEqual((ov["overrides"], ov["tests_overrides"]), ({"demo": {"S001": "opus-high"}}, {}))
-        self.assertEqual(self.level("S001"), "smart LOOP_TESTS")
+        self.assertEqual(self.level("S001"), "smart LOOPSTER_TESTS")
 
     def test_refusals(self):
         def refused(*a):
@@ -271,7 +271,7 @@ class OverrideCli(unittest.TestCase):
 
 class Catalogue(unittest.TestCase):
     def test_keys(self):
-        for key, dflt in (("LOOP_TESTS", "smart"), ("LOOP_TESTS_AT_REVIEW", "full")):
+        for key, dflt in (("LOOPSTER_TESTS", "smart"), ("LOOPSTER_TESTS_AT_REVIEW", "full")):
             k = controls.CATALOGUE[key]
             self.assertEqual((k["group"], k["type"], k["default"]), ("Worker", "enum", dflt))
             self.assertEqual(tuple(k["choices"]), testlevel.LEVELS)
@@ -292,12 +292,12 @@ class PlanChecker(unittest.TestCase):
 
 class StatusRow(unittest.TestCase):
     def test_reduced_row(self):
-        self.assertEqual(status.tests_reduced({"LOOP_TESTS": "fast"}),
-                         "tests reduced: fast (LOOP_TESTS; review and release steps: full)")
-        self.assertEqual(status.tests_reduced({"LOOP_TESTS": "smart", "LOOP_TESTS_AT_REVIEW": "off"}),
-                         "tests reduced: off at review and release steps (LOOP_TESTS_AT_REVIEW)")
+        self.assertEqual(status.tests_reduced({"LOOPSTER_TESTS": "fast"}),
+                         "tests reduced: fast (LOOPSTER_TESTS; review and release steps: full)")
+        self.assertEqual(status.tests_reduced({"LOOPSTER_TESTS": "smart", "LOOPSTER_TESTS_AT_REVIEW": "off"}),
+                         "tests reduced: off at review and release steps (LOOPSTER_TESTS_AT_REVIEW)")
         self.assertIsNone(status.tests_reduced({}))
-        self.assertIsNone(status.tests_reduced({"LOOP_TESTS": "full"}))
+        self.assertIsNone(status.tests_reduced({"LOOPSTER_TESTS": "full"}))
 
 
 if __name__ == "__main__":

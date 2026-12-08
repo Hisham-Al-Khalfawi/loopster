@@ -1,12 +1,18 @@
 """Shared helpers of the 4.0 engine modules (FEATURES § 0.1, § 0.2): the one TASKS.md parser, JSON output,
 exit codes and the platform flag.
 
-Python 3 standard library only. Installed flat as loop/engine/common.py; the modules beside it import it as
+Python 3 standard library only. Installed flat as loopster/engine/common.py; the modules beside it import it as
 `common` (their own folder is first on sys.path when they run as scripts)."""
 import json
 import os
 import re
 import sys
+
+try:  # RENAME.md § 5: old LOOP_* environment variables keep working until 5.0 (copied to LOOPSTER_*, with a notice)
+    import aliases as _aliases  # engine/aliases.py: this folder is on sys.path for every engine importer
+    _aliases.env_compat()
+except Exception:  # noqa: BLE001  (a broken alias table never stops the kit)
+    pass
 
 # Exit codes, the same in every engine module (FEATURES § 0.2).
 OK, FAILED, USAGE, REFUSED, INTERNAL = 0, 1, 2, 3, 4
@@ -152,7 +158,7 @@ def first_open(steps):
 # ---------------------------------------------------------------------------------------------- output
 
 def utf8_stdio(streams=None):
-    """Windows: stdout/stderr that are pipes write UTF-8 (errors replaced), as loop_os.utf8_stdio: a cp1252
+    """Windows: stdout/stderr that are pipes write UTF-8 (errors replaced), as os_compat.utf8_stdio: a cp1252
     pipe cannot encode the `→` and `—` of reasons, so the JSON was lost. POSIX and consoles: no-op."""
     if os.name != "nt":
         return
@@ -219,7 +225,7 @@ def emit(obj, as_json, text=None, out=None):
 # ---- rungs of any agent (FEATURES § 6.4) --------------------------------------------------------------
 # A rung is `[<agent>:]<model>[-<effort>]`. No prefix = `claude:` (every 3.x rung keeps its meaning). The agent
 # is the part before the first `:`; the effort is the part after the last `-` when it is one of the agent's
-# efforts, otherwise the rung has no effort. controls.py RUNG_RE and loop_metrics.parse_tag accept the same.
+# efforts, otherwise the rung has no effort. controls.py RUNG_RE and metrics.parse_tag accept the same.
 RUNG_CHARS_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,100}\Z")
 AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -254,7 +260,7 @@ def join_rung(agent, model, effort=""):
     return base if agent in ("", "claude") else f"{agent}:{base}"
 
 
-# ---- usage limits (3.x run_loop.sh usage_limit_hit / limit_reset_seconds, moved here for every agent) --------
+# ---- usage limits (3.x runner.sh usage_limit_hit / limit_reset_seconds, moved here for every agent) --------
 USAGE_LIMIT_RE = re.compile(r"(hit|reached|exceeded) your .*limit|usage limit|rate limit", re.I)
 RESET_RE = re.compile(r"resets? (at )?[^·\n]*", re.I)
 RELATIVE_RE = re.compile(r"(?i)\b(?:try again|retry|resets?)\s+in\s+((?:[0-9]+(?:\.[0-9]+)?\s*"
@@ -322,7 +328,7 @@ def _clock_target(when, tz, now):
 
 def limit_reset_seconds(text, now=None):
     """Seconds until the reset the last 5 lines name ('resets 3pm (Europe/Berlin)', 'resets at 10:30am'),
-    + 60 s, at most 6 h; None when no reset time can be read. Twin of the 3.x run_loop.sh function."""
+    + 60 s, at most 6 h; None when no reset time can be read. Twin of the 3.x runner.sh function."""
     import time
     now = int(time.time() if now is None else now)
     found = []
@@ -356,7 +362,7 @@ def relative_reset_seconds(text):
 
 # ------------------------------------------------------------------------------- program editor drafts
 # FEATURES § 9.2: one draft model, one renderer and one parser, shared by controls.py (`draft save`,
-# `queue-edit`), loop_web.py (`/api/draft/*`) and the page, so all three agree on the steps-file text.
+# `queue-edit`), server.py (`/api/draft/*`) and the page, so all three agree on the steps-file text.
 DRAFT_ID_RE = re.compile(r"^d-[0-9a-f]{12}\Z")
 DRAFT_BASE_RE = re.compile(r"^(new|running|queued:[A-Za-z0-9_][A-Za-z0-9_.-]{0,199})\Z")
 DRAFT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
@@ -427,7 +433,7 @@ def draft_render(draft):
     if header:
         out += header.split("\n")
     elif draft.get("title"):
-        out += [f"# Loop tasks — {draft['title']}", ""]
+        out += [f"# Loopster tasks — {draft['title']}", ""]
     for sec in draft.get("sections") or []:
         if out and out[-1].strip() and sec.get("blank_before", True):
             out.append("")
@@ -490,7 +496,7 @@ def draft_parse(text):
         i += 1
     head = lines[:i]
     title = next((h[2:].strip() for h in head if h.startswith("# ")), "")
-    title = re.sub(r"^Loop tasks\s*[—-]\s*", "", title)
+    title = re.sub(r"^(?:Loopster|Loop) tasks\s*[—-]\s*", "", title)  # names: old (4.x headers)
     sections = []
     while i < len(lines):
         sec = {"title": lines[i][3:], "context": "", "steps": [], "blank_before": not (i and lines[i - 1].strip())}

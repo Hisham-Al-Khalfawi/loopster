@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Limit fallback guards (FEATURES § 6.5): may the next step run on LOOP_LIMIT_FALLBACK while Claude waits?
+"""Limit fallback guards (FEATURES § 6.5): may the next step run on LOOPSTER_LIMIT_FALLBACK while Claude waits?
 
   fallback.py eligible --loop-dir <loop> --step <id> --fallback <rung> --planned <rung> --ladder "<rungs>"
                        [--max-rung sonnet-high] [--pin-re <ERE>] [--sandbox off] [--repo <dir>] [--json]
       -> {"eligible": bool, "guard": 0-5, "reason": "…", "agent": "<fallback agent>"}; exit 0 eligible, 1 not,
          2 usage error. Guards: 1 cheap (planned at or below the max rung in ladder order), 2 not pinned (tag
          word `pin`, a diagnose step <id>dx, the pin regex on the step text), 3 checkable (its Verify: clause
-         holds at least one command check), 4 one try (loop/.state/fallback-skip/<id> absent), 5 agent ready
-         (not Claude, `check()` passes, loop/.state/agents/<name>.limit not in force, the sandbox mode can run
+         holds at least one command check), 4 one try (loopster/.state/fallback-skip/<id> absent), 5 agent ready
+         (not Claude, `check()` passes, loopster/.state/agents/<name>.limit not in force, the sandbox mode can run
          it: only `off` in 4.1, every other mode fails closed).
   fallback.py checkable --loop-dir <loop> --step <id> [--repo <dir>] [--json]
       -> {"checkable": bool, "reason": "…"}; exit 0 when the step's Verify: clause holds a command check (guard 3
          alone), 1 not, 2 usage error. The usage-limit chain of § 21.4 runs a step on another vendor only then.
   fallback.py price --info <file> --rung <rung> [--prices "<agent>:<model>=<in>/<out>[/<cached>] …"]
       -> appends cost_usd, cost_source=priced and price_date to an info file whose cost_source is `priced` or
-         `none` when engine/prices.py knows the price (LOOP_AGENT_PRICES > prices.conf > built-in; else no change).
+         `none` when engine/prices.py knows the price (LOOPSTER_AGENT_PRICES > prices.conf > built-in; else no change).
 
-Both runners call it; the module is not called while LOOP_LIMIT_FALLBACK is empty (§ 11.2 rule 5).
+Both runners call it; the module is not called while LOOPSTER_LIMIT_FALLBACK is empty (§ 11.2 rule 5).
 """
 import argparse
 import json
@@ -50,9 +50,9 @@ def _pinned(step, pin_re):
     text = text.split(" Verify:", 1)[0]
     try:
         if re.search(pin_re, text, re.I):
-            return "matches LOOP_RUNG_TRIAL_PIN_RE"
+            return "matches LOOPSTER_RUNG_TRIAL_PIN_RE"
     except re.error:
-        return "LOOP_RUNG_TRIAL_PIN_RE is not a valid regex"
+        return "LOOPSTER_RUNG_TRIAL_PIN_RE is not a valid regex"
     return ""
 
 
@@ -102,7 +102,7 @@ def eligible(loop_dir, step_id, fallback, planned, ladder, max_rung="sonnet-high
     try:
         agent = agents.parse_rung(fallback, conf)[0]
     except agents.AgentError as e:
-        return dict(out, guard=5, reason=f"LOOP_LIMIT_FALLBACK: {e}")
+        return dict(out, guard=5, reason=f"LOOPSTER_LIMIT_FALLBACK: {e}")
     out["agent"] = agent
     try:
         with open(os.path.join(loop_dir, "TASKS.md"), encoding="utf-8") as f:
@@ -113,7 +113,7 @@ def eligible(loop_dir, step_id, fallback, planned, ladder, max_rung="sonnet-high
         return dict(out, reason=f"step {step_id} not found")
     order = ladder.split()
     if planned not in order or max_rung not in order or order.index(planned) > order.index(max_rung):
-        return dict(out, guard=1, reason=f"planned rung {planned} is above LOOP_LIMIT_FALLBACK_MAX_RUNG {max_rung}")
+        return dict(out, guard=1, reason=f"planned rung {planned} is above LOOPSTER_LIMIT_FALLBACK_MAX_RUNG {max_rung}")
     why = _pinned(step, pin_re)
     if why:
         return dict(out, guard=2, reason=why)
@@ -124,7 +124,7 @@ def eligible(loop_dir, step_id, fallback, planned, ladder, max_rung="sonnet-high
     if agent == "claude":
         return dict(out, guard=5, reason="the fallback rung is a Claude rung")
     if sandbox not in SANDBOX_OK:
-        return dict(out, guard=5, reason=f"LOOP_SANDBOX={sandbox} cannot run {agent} yet (fail closed)")
+        return dict(out, guard=5, reason=f"LOOPSTER_SANDBOX={sandbox} cannot run {agent} yet (fail closed)")
     until = _limit_until(loop_dir, agent)
     if until > now:
         return dict(out, guard=5, reason=f"{agent} is in its own limit wait until {until}")
@@ -141,13 +141,13 @@ def eligible(loop_dir, step_id, fallback, planned, ladder, max_rung="sonnet-high
 def price(info_path, rung, agent_prices, conf=None, tbl=None):
     """Record the cost of an attempt of another agent (FEATURES § 20.2): an info file whose cost_source is `priced`
     or `none` gets cost_usd, price_date and cost_source=priced appended when engine/prices.py knows a price for the
-    attempt's provider and model (LOOP_AGENT_PRICES AGENT_PRICES > prices.conf > built-in); returns the cost or None."""
+    attempt's provider and model (LOOPSTER_AGENT_PRICES AGENT_PRICES > prices.conf > built-in); returns the cost or None."""
     with open(info_path, encoding="utf-8") as f:
         kv = dict(line.rstrip("\n").split("=", 1) for line in f if "=" in line)
     if kv.get("cost_source") not in ("priced", "none"):
         return None
     prices_text = agent_prices or ""
-    prices.parse_prices(prices_text)  # a bad LOOP_AGENT_PRICES is a usage error, as before
+    prices.parse_prices(prices_text)  # a bad LOOPSTER_AGENT_PRICES is a usage error, as before
     if conf is None:
         try:
             conf = agents.load_conf()

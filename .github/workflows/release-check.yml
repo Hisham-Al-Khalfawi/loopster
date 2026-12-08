@@ -61,13 +61,13 @@ jobs:
 
       - name: Check the install (docs/install.md)
         run: |
-          $v = & "$HOME\.claude\loop-kit\bin\loop-kit.ps1" version
+          $v = & "$HOME\.claude\loopster\bin\loopster.ps1" version
           $v
           if ($v -notmatch [regex]::Escape($env:TAG.TrimStart('v'))) { throw "version mismatch: $v" }
-          $skills = Get-ChildItem "$HOME\.claude\skills" -Name | Select-String loop-
+          $skills = Get-ChildItem "$HOME\.claude\skills" -Name | Select-String loopster-
           $skills
-          if (@($skills).Count -lt 2) { throw 'skills loop-program / loop-status missing' }
-          $n = (Select-String -Path "$HOME\.claude\CLAUDE.md" -Pattern 'loop-kit:begin').Count
+          if (@($skills).Count -lt 2) { throw 'skills loopster-program / loopster-status missing' }
+          $n = (Select-String -Path "$HOME\.claude\CLAUDE.md" -Pattern 'loopster:begin').Count
           if ($n -ne 1) { throw "CLAUDE.md block count $n" }
 
       - name: Demo (web page loads)
@@ -75,7 +75,7 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'demo'
           $log = Join-Path $env:RUNNER_TEMP 'demo.log'
           $p = Start-Process pwsh -PassThru -NoNewWindow -RedirectStandardOutput $log -RedirectStandardError "$log.err" `
-                 -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$HOME\.claude\loop-kit\bin\loop-kit.ps1", 'demo', '--port', '8799', '--out', $out
+                 -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$HOME\.claude\loopster\bin\loopster.ps1", 'demo', '--port', '8799', '--out', $out
           $code = 0; $body = ''
           for ($i = 0; $i -lt 60 -and $code -ne 200; $i++) {
             Start-Sleep -Milliseconds 500
@@ -93,7 +93,7 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'demo'
           Push-Location (Join-Path $out 'acme-shop')
           # Capture first: `| Select-Object -First` stops a native command early and spoils its exit code.
-          $t = python loop\status.py
+          $t = python loopster\status.py
           $rc = $LASTEXITCODE
           $t | Select-Object -First 25
           if ($rc -ne 0) { throw "status.py exit $rc" }
@@ -101,7 +101,7 @@ jobs:
           $app = Join-Path $env:RUNNER_TEMP 'my-app'
           New-Item -ItemType Directory $app | Out-Null
           git -C $app init -q; git -C $app commit -q --allow-empty -m init
-          & "$HOME\.claude\loop-kit\install.ps1" $app | Select-Object -Last 3
+          & "$HOME\.claude\loopster\install.ps1" $app | Select-Object -Last 3
           Set-Location $app
           # The phase from README's "Use it without Claude Code", queued without starting the runner.
           $readme = Get-Content -Raw (Join-Path $env:LOOPSTER_SRC 'README.md')
@@ -109,21 +109,21 @@ jobs:
           if (-not $m.Success) { throw 'README phase example not found' }
           $steps = Join-Path $env:RUNNER_TEMP 'steps.md'
           Set-Content -Path $steps -Value $m.Groups[1].Value -NoNewline
-          & .\loop\new_program.ps1 -Check $steps
+          & .\loopster\new_program.ps1 -Check $steps
           if ($LASTEXITCODE -ne 0) { throw "new_program.ps1 -Check exit $LASTEXITCODE" }
-          & .\loop\new_program.ps1 csv-export $steps -NoStart
+          & .\loopster\new_program.ps1 csv-export $steps -NoStart
           if ($LASTEXITCODE -ne 0) { throw "new_program.ps1 exit $LASTEXITCODE" }
-          $t = & .\loop\start.ps1 -Table
+          $t = & .\loopster\start.ps1 -Table
           $rc = $LASTEXITCODE
           $t | Select-Object -First 15
           if ($rc -ne 0) { throw "start.ps1 -Table exit $rc" }
 
       - name: Uninstall
         run: |
-          pwsh -NoProfile -ExecutionPolicy Bypass -File "$HOME\.claude\loop-kit\uninstall.ps1" -Yes | Select-Object -Last 8
+          pwsh -NoProfile -ExecutionPolicy Bypass -File "$HOME\.claude\loopster\uninstall.ps1" -Yes | Select-Object -Last 8
           if ($LASTEXITCODE -ne 0) { throw "uninstall.ps1 exit $LASTEXITCODE" }
-          if (Test-Path "$HOME\.claude\loop-kit") { throw 'kit home left behind' }
-          if (Get-ChildItem "$HOME\.claude\skills" -Name -ErrorAction SilentlyContinue | Select-String loop-) { throw 'skills left behind' }
-          if ((Test-Path "$HOME\.claude\CLAUDE.md") -and (Select-String -Path "$HOME\.claude\CLAUDE.md" -Pattern 'loop-kit:begin' -Quiet)) { throw 'CLAUDE.md block left behind' }
-          if (-not (Test-Path (Join-Path $env:RUNNER_TEMP 'my-app\loop'))) { throw "the project's loop/ should be kept" }
+          if (Test-Path "$HOME\.claude\loopster") { throw 'kit home left behind' }
+          if (Get-ChildItem "$HOME\.claude\skills" -Name -ErrorAction SilentlyContinue | Select-String 'loopster-|loop-') { throw 'skills left behind' }  # names: old (the redirect skills)
+          if ((Test-Path "$HOME\.claude\CLAUDE.md") -and (Select-String -Path "$HOME\.claude\CLAUDE.md" -Pattern 'loopster:begin' -Quiet)) { throw 'CLAUDE.md block left behind' }
+          if (-not (Test-Path (Join-Path $env:RUNNER_TEMP 'my-app\loopster'))) { throw "the project's loopster/ should be kept" }
           'uninstall OK'

@@ -14,13 +14,13 @@
   // The switch's ⓘ record (the § 6c.2 D effect, default on, the alerts caution).
   var TIP = {
     id: "monitor", title: "Monitor",
-    lines: ["Monitor: whether this dashboard reads this project's loop. It is on by default.",
+    lines: ["Monitor: whether this dashboard reads this project. It is on by default.",
       "Off: this dashboard stops reading the project. It stays listed, greyed, with no live status, logs or charts, and it leaves the logo and the totals across projects.",
-      "Loopster keeps running the project's loop and recording its progress; its own notifications still go out.",
+      "Loopster keeps running the project and recording its progress; its own notifications still go out.",
       "Caution: browser alerts for this project stop while monitoring is off.",
       "Turn it on again to see everything recorded meanwhile."]
   };
-  var OFF_TEXT = "Loopster keeps running this project's loop and recording its progress. " +
+  var OFF_TEXT = "Loopster keeps running this project and recording its progress. " +
     "This dashboard does not read it until you turn monitoring on.";
 
   function rowOf(rows, pid) {

@@ -21,7 +21,7 @@ KIT = WEB.parent
 sys.path.insert(0, str(WEB))
 sys.path.insert(0, str(KIT / "engine"))
 sys.path.insert(0, str(KIT))
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 
 TOKEN = "s" * 43  # the four session reads are token-only (FEATURES § 13.6, sessions.view)
 import hub  # noqa: E402
@@ -51,9 +51,9 @@ class Base(unittest.TestCase):
         (self.home / ".claude-work").mkdir()
         (self.home / ".claude-broken").mkdir()
         self.root = os.path.realpath(str(self.tmp / "proj"))
-        os.makedirs(os.path.join(self.root, "loop"))
-        Path(self.root, "loop", "run_loop.sh").write_text("#!/bin/sh\n")
-        Path(self.root, "loop", "TASKS.md").write_text("# t\n\n## A\n\n- [ ] **S001** {rung:opus-high est:5m} x\n")
+        os.makedirs(os.path.join(self.root, "loopster"))
+        Path(self.root, "loopster", "runner.sh").write_text("#!/bin/sh\n")
+        Path(self.root, "loopster", "TASKS.md").write_text("# t\n\n## A\n\n- [ ] **S001** {rung:opus-high est:5m} x\n")
         bindir = self.tmp / "bin"
         bindir.mkdir()
         fake = bindir / "claude"
@@ -65,13 +65,13 @@ class Base(unittest.TestCase):
                   {"cwd": "/elsewhere", "kind": "background", "startedAt": 1796500002000, "id": "bg_1",
                    "state": "blocked", "sessionId": "7c9e6679-7425-40de-944b-e07fc1f90ae7"}]
         env = {"HOME": str(self.home), "PATH": str(bindir) + os.pathsep + os.environ.get("PATH", ""),
-               "LOOP_KIT_HOME": str(self.kit), "LOOP_CONFIG": str(self.tmp / "none.env"), "LOOP_TZ": "+03:00",
-               "FAKE_LOG": str(self.log), "FAKE_SAMPLE": json.dumps(sample), "LOOP_WEB_ROOTS": str(self.tmp / "none"),
-               "LOOP_WEB_STATE": str(self.tmp / "state"), "LOOP_PLAN_USAGE": str(self.tmp / "none-usage.json")}
+               "LOOPSTER_HOME": str(self.kit), "LOOPSTER_CONFIG": str(self.tmp / "none.env"), "LOOPSTER_TZ": "+03:00",
+               "FAKE_LOG": str(self.log), "FAKE_SAMPLE": json.dumps(sample), "LOOPSTER_WEB_ROOTS": str(self.tmp / "none"),
+               "LOOPSTER_WEB_STATE": str(self.tmp / "state"), "LOOPSTER_PLAN_USAGE": str(self.tmp / "none-usage.json")}
         p = mock.patch.dict(os.environ, env)
         p.start()
         self.addCleanup(p.stop)
-        for k in ("CLAUDE_CONFIG_DIR", "LOOP_CLAUDE_BIN"):
+        for k in ("CLAUDE_CONFIG_DIR", "LOOPSTER_CLAUDE_BIN"):
             os.environ.pop(k, None)
 
     def write_conf(self):
@@ -90,7 +90,7 @@ class Base(unittest.TestCase):
         return [json.loads(x) for x in self.log.read_text().splitlines()] if self.log.exists() else []
 
     def serve(self):
-        httpd = loop_web.make_server(0, roots=[self.root], token=TOKEN)
+        httpd = web_server.make_server(0, roots=[self.root], token=TOKEN)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
@@ -149,7 +149,7 @@ class SessionsRouteTest(Base):
         self.assertEqual(sorted(by), ["broken", "default", "work"])
         self.assertIn("exit 3", by["broken"]["error"])
         s = by["default"]["sessions"][0]
-        self.assertEqual(s["platform"], loop_web.platform_id(self.root))
+        self.assertEqual(s["platform"], web_server.platform_id(self.root))
         self.assertEqual(s["waiting_for"], "permission prompt")
         self.assertEqual(s["actions"], [])
         self.assertIsNone(s["last_event"])
@@ -180,7 +180,7 @@ class SessionsRouteTest(Base):
 class DumpTest(Base):
     def dump(self):
         out = __import__("io").StringIO()
-        self.assertEqual(loop_web.dump([], roots=[self.root], out=out), 0)
+        self.assertEqual(web_server.dump([], roots=[self.root], out=out), 0)
         return json.loads(out.getvalue())
 
     def test_dump_without_accounts_conf_runs_no_claude(self):
@@ -199,7 +199,7 @@ class DumpTest(Base):
         for bad in ('"pid"', '"root"', '"config_dir"', '"last_event"', '"events"'):
             self.assertNotIn(bad, text)
         dflt = next(g for g in d["sessions"] if g["label"] == "default")
-        self.assertEqual(dflt["sessions"][0]["platform"], loop_web.platform_id(self.root))
+        self.assertEqual(dflt["sessions"][0]["platform"], web_server.platform_id(self.root))
         # the hub keeps the keys through its allowlist
         checked = hub.check_dump(d)
         self.assertEqual(checked["accounts"], d["accounts"])
@@ -249,8 +249,8 @@ class PageTest(unittest.TestCase):
         return (WEB / name).read_text(encoding="utf-8")
 
     def test_static_routes(self):
-        self.assertEqual(loop_web.STATIC["/sessions"][0], "sessions.html")
-        self.assertEqual(loop_web.STATIC["/sessions.js"][0], "sessions.js")
+        self.assertEqual(web_server.STATIC["/sessions"][0], "sessions.html")
+        self.assertEqual(web_server.STATIC["/sessions.js"][0], "sessions.js")
 
     def test_page_text_only_and_no_writes(self):
         html, js = self.read("sessions.html"), self.read("sessions.js")

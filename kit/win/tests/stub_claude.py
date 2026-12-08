@@ -18,9 +18,9 @@ entry repeats. Keys of an attempt (all optional):
   session_id     default "sess-stub-<pid>"
   text           result text before the marker (default "did it")
   marker         printed as the last result line; "{step}" = first unchecked
-                 step id in loop/TASKS.md (e.g. "STEP_DONE {step}")
+                 step id in loopster/TASKS.md (e.g. "STEP_DONE {step}")
   tick           true: tick that step, append a DONE entry to
-                 loop/PROGRESS.md and commit both (cwd = repository root)
+                 loopster/PROGRESS.md and commit both (cwd = repository root)
   mark           with tick: the box written instead of "x" (e.g. "~", S035b)
   also_tick      with tick: list of other step ids ticked [x] in the same commit
   is_error       result is_error flag (default false)
@@ -30,14 +30,14 @@ entry repeats. Keys of an attempt (all optional):
   child_sleep    start a child process sleeping this many seconds and write
                  its pid to "<scenario>.child" (process-tree kill tests)
   exit           exit code (default 0)
-  save_note      true: append loop/.state/resume-note (or "none") and a line
+  save_note      true: append loopster/.state/resume-note (or "none") and a line
                  "===" to "<scenario>.notes" (resume-note tests)
   write          {path: text}: write these files (repository-relative)
-  turn_budget    text written to loop/.state/turn-budget (the hook's state)
+  turn_budget    text written to loopster/.state/turn-budget (the hook's state)
   progress       status (WAITING, CONTINUE, ENV_FAULT, INCOMPLETE ...): append
-                 "### <step> \u2014 <status> \u2014 <date>" to loop/PROGRESS.md
+                 "### <step> \u2014 <status> \u2014 <date>" to loopster/PROGRESS.md
   probe          with progress: a "- Probe: `<probe>`" line in the entry
-  commit         true: commit loop/PROGRESS.md only (a handoff; no tick)
+  commit         true: commit loopster/PROGRESS.md only (a handoff; no tick)
 
 `claude --version` (sandbox.py check) prints STUB_CLAUDE_VERSION (default 2.1.400).
 `claude plugin list --json` (lean workers) prints STUB_CLAUDE_PLUGINS (default
@@ -64,7 +64,7 @@ def first_unchecked(tasks):
 
 
 def tick(step, mark="x", also=()):
-    tasks = os.path.join("loop", "TASKS.md")
+    tasks = os.path.join("loopster", "TASKS.md")
     with open(tasks, encoding="utf-8", newline="") as f:
         text = f.read()
     text = text.replace("- [ ] **%s**" % step, "- [%s] **%s**" % (mark, step), 1)
@@ -72,9 +72,9 @@ def tick(step, mark="x", also=()):
         text = text.replace("- [ ] **%s**" % other, "- [x] **%s**" % other, 1)
     with open(tasks, "w", encoding="utf-8", newline="") as f:
         f.write(text)
-    with open(os.path.join("loop", "PROGRESS.md"), "a", encoding="utf-8", newline="") as f:
+    with open(os.path.join("loopster", "PROGRESS.md"), "a", encoding="utf-8", newline="") as f:
         f.write("\n## %s · stub · DONE\n- Did: stub tick\n" % step)
-    subprocess.run(["git", "add", tasks, os.path.join("loop", "PROGRESS.md")], check=True,
+    subprocess.run(["git", "add", tasks, os.path.join("loopster", "PROGRESS.md")], check=True,
                    stdout=subprocess.DEVNULL)
     subprocess.run(["git", "commit", "-q", "-m", "chore(stub): tick [%s]" % step], check=True,
                    stdout=subprocess.DEVNULL)
@@ -87,7 +87,7 @@ def emit(obj):
 
 def _scenario_beside_repo():
     """A runner that start.ps1 creates through CIM on Windows does not inherit the test's environment (only
-    loop/.state/start-env, which carries loop settings, not STUB_*): then use the scen.json that
+    loopster/.state/start-env, which carries loop settings, not STUB_*): then use the scen.json that
     Set-StubScenario writes beside the fixture repository (the worker runs in the repository root)."""
     cand = os.path.join(os.path.dirname(os.path.abspath(os.getcwd())), "scen.json")
     return cand if os.path.isfile(cand) else ""
@@ -137,7 +137,7 @@ def main():
             sys.stderr.write("stub_claude: stdin mismatch (%d bytes, expected %d)\n" % (len(data), len(want)))
             return 97
 
-    step = first_unchecked(os.path.join("loop", "TASKS.md"))
+    step = first_unchecked(os.path.join("loopster", "TASKS.md"))
     sid = a.get("session_id") or "sess-stub-%d" % os.getpid()
     usage = {"input_tokens": 10, "output_tokens": 20,
              "cache_creation_input_tokens": 30, "cache_read_input_tokens": 40}
@@ -154,7 +154,7 @@ def main():
     if a.get("sleep"):
         time.sleep(float(a["sleep"]))
     if a.get("save_note") and scen_path:
-        note = os.path.join("loop", ".state", "resume-note")
+        note = os.path.join("loopster", ".state", "resume-note")
         body = open(note, encoding="utf-8").read() if os.path.exists(note) else "none\n"
         with open(scen_path + ".notes", "a", encoding="utf-8", newline="") as f:
             f.write(body + "===\n")
@@ -165,16 +165,16 @@ def main():
         with open(path, "w", encoding="utf-8", newline="") as f:
             f.write(body)
     if a.get("turn_budget") is not None:
-        with open(os.path.join("loop", ".state", "turn-budget"), "w", encoding="utf-8", newline="") as f:
+        with open(os.path.join("loopster", ".state", "turn-budget"), "w", encoding="utf-8", newline="") as f:
             f.write(a["turn_budget"])
     if a.get("progress") and step:
         entry = "\n### %s \u2014 %s \u2014 2026-12-01 00:00 UTC\n- Did: stub\n" % (step, a["progress"])
         if a.get("probe"):
             entry += "- Probe: `%s`\n" % a["probe"]
-        with open(os.path.join("loop", "PROGRESS.md"), "a", encoding="utf-8", newline="") as f:
+        with open(os.path.join("loopster", "PROGRESS.md"), "a", encoding="utf-8", newline="") as f:
             f.write(entry)
     if a.get("commit"):
-        paths = [os.path.join("loop", "PROGRESS.md")]
+        paths = [os.path.join("loopster", "PROGRESS.md")]
         subprocess.run(["git", "add", "--"] + paths, check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["git", "commit", "-q", "-m", "chore(stub): handoff [%s]" % step], check=True,
                        stdout=subprocess.DEVNULL)

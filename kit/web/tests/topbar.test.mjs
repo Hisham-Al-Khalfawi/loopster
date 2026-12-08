@@ -1,12 +1,12 @@
 // OWNER-UX § 6k.3 1–2 (4.5 S009p): the top bar is fixed, one line, --topbar-h tall; the left panel, its backdrop,
 // the Controls drawer, its backdrop and the page body start under it; no script changes the bar's size or place.
-// LOOP_TOPBAR_CSS=<file> runs the CSS checks against another copy of app.css (to see them fail on an old one).
+// LOOPSTER_TOPBAR_CSS=<file> runs the CSS checks against another copy of app.css (to see them fail on an old one).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const here = (f) => new URL("../" + f, import.meta.url);
-const css = readFileSync(process.env.LOOP_TOPBAR_CSS || here("app.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+const css = readFileSync(process.env.LOOPSTER_TOPBAR_CSS || here("app.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 
 // Every rule whose selector list contains `sel` exactly (outside @media too), as declaration text.
 function rules(sel) {

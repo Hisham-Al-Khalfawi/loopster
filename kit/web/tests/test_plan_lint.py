@@ -14,6 +14,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 KIT = HERE.parent.parent
 REPO = KIT.parent
+OWN_DIR = REPO / "loopster"
+if not OWN_DIR.is_dir():
+    OWN_DIR = REPO / "loop"  # names: old (this checkout before the 4.9 move)
 sys.path.insert(0, str(KIT))
 sys.path.insert(0, str(KIT / "engine"))
 import plan_lint  # noqa: E402
@@ -181,6 +184,44 @@ class Rules(unittest.TestCase):
         self.assertNotIn("W1", [w["id"] for w in self.lint(text, records=kinded)["warnings"]])
 
 
+class PlainTitles(unittest.TestCase):
+    """W14 (4.10): an open step's first sentence is its title on the dashboard; keep it plain."""
+
+    def w14(self, *steps):
+        return [x for x in plan_lint.lint(prog(*steps))["warnings"] if x["id"] == "W14"]
+
+    def test_plain_title_passes(self):
+        self.assertEqual(self.w14(step("S001", text="Show the shop's opening hours on the home page. Files: `web/home.js`.")), [])
+
+    def test_technical_titles_warn(self):
+        for text in ("Add `LOOPSTER_LIVE` to the catalogue. Details.",
+                     "Follow § 3.1 of the spec. Details.",
+                     "Finish what S004 started. Details.",
+                     "Edit kit/engine/plan_lint.py for the new rule. Details.",
+                     "Update status.py output. Details.",
+                     "Show " + "a very long and winding title " * 3 + "on the page. Details."):
+            with self.subTest(text=text):
+                w = self.w14(step("S001", text=text))
+                self.assertEqual([(x["id"], x["step"]) for x in w], [("W14", "S001")])
+
+    def test_only_first_sentence_counts(self):
+        self.assertEqual(self.w14(step("S001", text="Show opening hours. Then edit `web/home.js` after S004 (§ 2).")), [])
+
+    def test_and_or_is_not_a_path(self):
+        self.assertEqual(self.w14(step("S001", text="Let users add and/or remove items. Details.")), [])
+
+    def test_done_and_gate_steps_not_checked(self):
+        self.assertEqual(self.w14(step("S001", text="Fix `x` from S000. Details.", mark="x")), [])
+        gate = "- [ ] **S002** {gate} Stage gate for T3 — `Storage` S001.\n  - Q1: Which? | options: A (recommended) / B | affects: S003\n"
+        self.assertEqual(self.w14(step("S001"), gate, step("S003", tag="{rung:opus-medium est:7m tok:2M after:S001}")), [])
+
+    def test_templates_have_plain_titles(self):
+        for f in sorted((KIT / "templates").glob("*.md")):
+            with self.subTest(template=f.name):
+                w = [x for x in plan_lint.lint(f.read_text(encoding="utf-8"), allow_untagged=True)["warnings"] if x["id"] == "W14"]
+                self.assertEqual(w, [])
+
+
 class Cli(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -300,7 +341,7 @@ class StageGates(unittest.TestCase):
 
 class ArchivedPrograms(unittest.TestCase):
     def test_archives_have_no_errors(self):
-        files = sorted((REPO / "loop" / "archive").glob("*/TASKS.md"))
+        files = sorted((OWN_DIR / "archive").glob("*/TASKS.md"))
         if not files:
             self.skipTest("no archived programs")
         for f in files:
@@ -315,7 +356,7 @@ class Callers(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp)
-        self.loop = os.path.join(self.tmp, "loop")
+        self.loop = os.path.join(self.tmp, "loopster")
         os.makedirs(os.path.join(self.loop, "engine"))
         for f in ("new_program.sh", "lib.sh"):
             shutil.copy(KIT / f, self.loop)
@@ -431,7 +472,7 @@ class Tiers(unittest.TestCase):
         e = [x for x in r["errors"] if x["id"] == "E10"]
         self.assertTrue(e)
         self.assertIn("haiku-high", e[0]["msg"])
-        self.assertIn("LOOP_LADDER", e[0]["msg"])
+        self.assertIn("LOOPSTER_LADDER", e[0]["msg"])
 
     def test_e5_max_in_tier(self):
         for t in ("t5-max", "t4-ultra"):
@@ -466,7 +507,7 @@ class Tiers(unittest.TestCase):
         e = [x for x in r["errors"] if x["id"] == "E12"]
         self.assertEqual(len(e), 1)
         self.assertIn("local-only but no local candidate at t4 or above", e[0]["msg"])
-        self.assertIn("loop-kit tiers set t4", e[0]["msg"])
+        self.assertIn("loopster tiers set t4", e[0]["msg"])
         self.assertEqual(self.lint("{tier:t2 local-only est:7m tok:2M}", tmap=self.mixed)["errors"], [])
         self.assertIn(("E12", "S001"), self.codes(self.lint("{rung:opus-medium local-only est:7m tok:2M}")))
 

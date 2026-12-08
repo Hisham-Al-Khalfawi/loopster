@@ -3,13 +3,13 @@ __pycache__/
 node_modules/
 dist/
 .DS_Store
-# --- autonomous loop runtime files ---
-/loop/*.log
-/loop/*.pid
-/loop/.lock
-/loop/.lock.d/
-/loop/.pushguard
-/loop/queue/
-/loop/metrics.jsonl
-/loop/.state/
-/loop/__pycache__/
+# --- Loopster runtime files ---
+/loopster/*.log
+/loopster/*.pid
+/loopster/.lock
+/loopster/.lock.d/
+/loopster/.pushguard
+/loopster/queue/
+/loopster/metrics.jsonl
+/loopster/.state/
+/loopster/__pycache__/

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Lean worker settings writer, shared by run_loop.sh and run_loop.ps1 (docs/lean-workers.md § Launch recipe).
+"""Lean worker settings writer, shared by runner.sh and runner.ps1 (docs/lean-workers.md § Launch recipe).
 
-usage: lean_settings.py <settings out> <repo root> <hook command or ''> <LOOP_WORKER_CLAUDEAI> <LOOP_WORKER_HOOKS>
-                        <LOOP_WORKER_PLUGINS_DROP> <plugin list file or ''> <MCP config out> <LOOP_WORKER_MCP> [<hook shell>]
+usage: lean_settings.py <settings out> <repo root> <hook command or ''> <LOOPSTER_WORKER_CLAUDEAI> <LOOPSTER_WORKER_HOOKS>
+                        <LOOPSTER_WORKER_PLUGINS_DROP> <plugin list file or ''> <MCP config out> <LOOPSTER_WORKER_MCP> [<hook shell>]
                         [<guard hook command or ''>]
 
-Writes the lean worker's settings file and, with LOOP_WORKER_CLAUDEAI=0, the strict MCP config holding only
-the LOOP_WORKER_MCP servers; prints one message per line for the runner's lean_log_once. <hook shell>
-(run_loop.ps1: powershell) adds "shell" to the kit's hook entries; empty or absent = no "shell" key. The hooks are a
-list: the turn-budget hook (<hook command>, on PostToolUse) and the loop guard (<guard hook command>, kit 4.7,
+Writes the lean worker's settings file and, with LOOPSTER_WORKER_CLAUDEAI=0, the strict MCP config holding only
+the LOOPSTER_WORKER_MCP servers; prints one message per line for the runner's lean_log_once. <hook shell>
+(runner.ps1: powershell) adds "shell" to the kit's hook entries; empty or absent = no "shell" key. The hooks are a
+list: the turn-budget hook (<hook command>, on PostToolUse) and the repeat guard (<guard hook command>, kit 4.7,
 FEATURES § 18.2: on PostToolUse and PostToolUseFailure); an empty or absent one is not registered.
 """
 import json, os, sys

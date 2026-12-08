@@ -35,7 +35,8 @@ class IndexTests(unittest.TestCase):
 
     def test_every_named_template_and_file_listed(self):
         self.assertEqual([t["name"] for t in self.idx], NAMES)
-        files = sorted(p.name for p in TDIR.glob("*.md"))
+        # adopt-*.md: the runner's own programs (FEATURES § 22.2), not offered by `loopster new`
+        files = sorted(p.name for p in TDIR.glob("*.md") if not p.name.startswith("adopt-"))
         self.assertEqual(sorted(t["file"] for t in self.idx), files)
 
     def test_index_lists_every_placeholder_used(self):
@@ -111,7 +112,7 @@ class NewTests(unittest.TestCase):
     def test_fill_to_stdout_and_file(self):
         rc, out, _ = run("new", "--template", "feature", "--set", "GOAL=Add CSV export.", "--set", "TEST_CMD=pytest -q")
         self.assertEqual(rc, 0)
-        self.assertIn("# Loop tasks — Add CSV export", out)
+        self.assertIn("# Loopster tasks — Add CSV export", out)
         self.assertIn("`pytest -q`", out)
         self.assertIn("docs/plan.md", out)              # default
         with tempfile.TemporaryDirectory() as d:
@@ -132,11 +133,11 @@ class NewTests(unittest.TestCase):
             (Path(d) / "index.json").write_text(json.dumps({"templates": [
                 {"name": "bad", "file": "bad.md", "placeholders": [{"name": "GOAL", "description": "g"}]}]}))
             (Path(d) / "bad.md").write_text("## Context loading\n\n## T1\n\n- [ ] **S001** {{GOAL}} no tag. Verify: `x`.\n")
-            os.environ["LOOP_TEMPLATES_DIR"] = d
+            os.environ["LOOPSTER_TEMPLATES_DIR"] = d
             try:
                 rc, out, err = run("new", "--template", "bad", "--set", "GOAL=g")
             finally:
-                del os.environ["LOOP_TEMPLATES_DIR"]
+                del os.environ["LOOPSTER_TEMPLATES_DIR"]
             self.assertEqual(rc, 65)
             self.assertIn("E4", err)
             self.assertEqual(out, "")
@@ -145,7 +146,7 @@ class NewTests(unittest.TestCase):
     def test_queue_calls_new_program(self):
         with tempfile.TemporaryDirectory() as d:
             subprocess.run(["git", "init", "-q", d], check=True)
-            loop = Path(d) / "loop"
+            loop = Path(d) / "loopster"
             loop.mkdir()
             rec = Path(d) / "argv.txt"
             (loop / "new_program.sh").write_text(

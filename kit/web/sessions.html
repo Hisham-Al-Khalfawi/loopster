@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Loopster — accounts and sessions</title>
+<script src="/aliases.js"></script>
+<script src="/tokencheck.js"></script>
 <script src="/tips.js"></script>
 <script src="/view.js"></script>
 <link rel="stylesheet" href="/app.css">
@@ -27,14 +29,14 @@
     <ul class="lp-plist">
       <li class="lp-pitem lp-conn" data-item="conn"><span class="conn"><span id="conn-dot" class="dot dot-amber" aria-hidden="true"></span><span class="lp-pwords"><span id="conn-text">connecting</span> <span id="updated" class="muted">not updated yet</span></span></span></li>
       <li class="lp-pitem" data-item="settings"><button id="settings-open" data-tipkey="settings-open" class="chip settings-open" type="button" aria-haspopup="dialog" aria-controls="settings-dlg" aria-expanded="false" title="Settings: display, time zone, logo, notifications, warnings, this project, this machine and access">⚙ Settings</button></li>
-      <li class="lp-pitem" data-item="hosts"><a id="hub-link" class="chip" href="/hub" hidden title="Goes to the page of other machines' loops, read over SSH">🖧 Hosts</a></li>
-      <li class="lp-pitem" data-item="dashboard"><a class="chip" href="/" title="Goes back to this machine's dashboard of loops">⌂ Dashboard</a></li>
+      <li class="lp-pitem" data-item="hosts"><a id="hub-link" class="chip" href="/hub" hidden title="Goes to the page of other machines' projects, read over SSH">🖧 Hosts</a></li>
+      <li class="lp-pitem" data-item="dashboard"><a class="chip" href="/" title="Goes back to this machine's dashboard of projects">⌂ Dashboard</a></li>
     </ul>
   </div>
 </nav>
 <main>
   <h2 class="page-title">Accounts and sessions</h2>
-  <p class="hub-ro" role="note">Interactive Claude Code sessions and loop workers are view-only: this page never sends them anything, stops or attaches them.</p>
+  <p class="hub-ro" role="note">Interactive Claude Code sessions and Loopster workers are view-only: this page never sends them anything, stops or attaches them.</p>
   <p id="notice" class="notice" hidden></p>
   <p class="sess-opts"><label class="field"><input id="sess-all" type="checkbox"> <span class="field-label">Show finished background sessions</span></label></p>
   <section id="acc-cards" class="cards acc-cards" aria-label="Accounts"></section>

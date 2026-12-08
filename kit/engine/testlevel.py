@@ -1,26 +1,26 @@
 """Tests level of a step (OWNER-UX § 6n and § 6n.1, 4.7 S008/S008a): which tests a worker runs for one step.
 
-    python3 -B loop/engine/testlevel.py level  --tasks loop/TASKS.md --step <id> [--setting <lvl>] [--at-review <lvl>]
+    python3 -B loopster/engine/testlevel.py level  --tasks loopster/TASKS.md --step <id> [--setting <lvl>] [--at-review <lvl>]
                                                [--loop <loop dir>] [--program <slug>] [--json]
-    python3 -B loop/engine/testlevel.py prompt --tasks loop/TASKS.md --step <id> [same options]
+    python3 -B loopster/engine/testlevel.py prompt --tasks loopster/TASKS.md --step <id> [same options]
 
 `level` prints `<level> <source>`; `prompt` prints the one line both runners append to the worker's prompt (they
-also put the level in the worker's environment as LOOP_TESTS_LEVEL). Levels (`kit/PROMPT.md` § "Tests level" says
+also put the level in the worker's environment as LOOPSTER_TESTS_LEVEL). Levels (`kit/PROMPT.md` § "Tests level" says
 what each runs): full, smart (default), changed, fast, off. The effective level, first match wins:
 
 1. an owner override (`controls.py override set --program <slug> --target <id> --tests <level>`, stored in
-   loop/.state/controls.json under "tests_overrides" → {program: {target: level}}): the step's own id, else its
+   loopster/.state/controls.json under "tests_overrides" → {program: {target: level}}): the step's own id, else its
    topic (the `## Tn —` heading above it), else the program slug (source `override:<target>`). An override names
    one step exactly: S012's does not reach an inserted S012a, which follows its topic;
 2. the step's `{tests:<level>}` tag (source `tag`);
-3. a review or release step: LOOP_TESTS_AT_REVIEW (default full; source `LOOP_TESTS_AT_REVIEW`);
-4. LOOP_TESTS (default smart; source `LOOP_TESTS`).
+3. a review or release step: LOOPSTER_TESTS_AT_REVIEW (default full; source `LOOPSTER_TESTS_AT_REVIEW`);
+4. LOOPSTER_TESTS (default smart; source `LOOPSTER_TESTS`).
 
 A review step says "may insert follow-up steps" or has "review" among the first words of its text; a release
 step sits under a `## ` heading that names release, or has "release" among the first words of its text.
---setting / --at-review default to the environment's LOOP_TESTS / LOOP_TESTS_AT_REVIEW; --loop defaults to the
+--setting / --at-review default to the environment's LOOPSTER_TESTS / LOOPSTER_TESTS_AT_REVIEW; --loop defaults to the
 directory of --tasks, --program to the slug in its `<!-- program: … -->` line. A broken overlay means no overrides. An unknown value falls back
-to the default; an unknown step uses LOOP_TESTS. Exit 0, or 2 for usage. Python 3 standard library only."""
+to the default; an unknown step uses LOOPSTER_TESTS. Exit 0, or 2 for usage. Python 3 standard library only."""
 import argparse
 import json
 import os
@@ -72,7 +72,7 @@ def topic_of(step):
 
 
 def load_overrides(loop_dir, program):
-    """{target: level} of PROGRAM from LOOP_DIR/.state/controls.json ("tests_overrides"); {} when missing/broken."""
+    """{target: level} of PROGRAM from LOOPSTER_DIR/.state/controls.json ("tests_overrides"); {} when missing/broken."""
     try:
         with open(os.path.join(loop_dir, OVERLAY), encoding="utf-8") as f:
             data = json.load(f)
@@ -83,7 +83,7 @@ def load_overrides(loop_dir, program):
 
 
 def resolve(step, setting=None, at_review=None, overrides=None, program=None):
-    """(level, source) of STEP (a common.Step or None) under the LOOP_TESTS / LOOP_TESTS_AT_REVIEW values and
+    """(level, source) of STEP (a common.Step or None) under the LOOPSTER_TESTS / LOOPSTER_TESTS_AT_REVIEW values and
     OVERRIDES ({target: level} of PROGRAM, the active program; load_overrides)."""
     ov = overrides if isinstance(overrides, dict) else {}
     if step is not None and ov:
@@ -95,8 +95,8 @@ def resolve(step, setting=None, at_review=None, overrides=None, program=None):
     if tagged and tagged.strip().lower() in LEVELS:
         return tagged.strip().lower(), "tag"
     if step is not None and kind(step):
-        return _valid(at_review, DEFAULT_AT_REVIEW), "LOOP_TESTS_AT_REVIEW"
-    return _valid(setting, DEFAULT), "LOOP_TESTS"
+        return _valid(at_review, DEFAULT_AT_REVIEW), "LOOPSTER_TESTS_AT_REVIEW"
+    return _valid(setting, DEFAULT), "LOOPSTER_TESTS"
 
 
 def reduced(level):
@@ -105,7 +105,7 @@ def reduced(level):
 
 def prompt_line(level, source):
     return (f"Tests for this step: {level} (set by {source}). "
-            'loop/PROMPT.md § "Tests level" says what each level runs.')
+            'loopster/PROMPT.md § "Tests level" says what each level runs.')
 
 
 def main(argv=None):
@@ -116,15 +116,15 @@ def main(argv=None):
     ap.add_argument("--step", required=True)
     ap.add_argument("--setting", default=None)
     ap.add_argument("--at-review", default=None)
-    ap.add_argument("--loop", default=None, help="the loop directory (default: the directory of --tasks)")
+    ap.add_argument("--loop", default=None, help="the Loopster directory (default: the directory of --tasks)")
     ap.add_argument("--program", default=None, help="the active program (default: the slug in --tasks)")
     ap.add_argument("--json", action="store_true")
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:
         return common.USAGE if e.code else common.OK
-    setting = a.setting if a.setting is not None else os.environ.get("LOOP_TESTS")
-    at_review = a.at_review if a.at_review is not None else os.environ.get("LOOP_TESTS_AT_REVIEW")
+    setting = a.setting if a.setting is not None else os.environ.get("LOOPSTER_TESTS")
+    at_review = a.at_review if a.at_review is not None else os.environ.get("LOOPSTER_TESTS_AT_REVIEW")
     text = ""
     try:
         with open(a.tasks, encoding="utf-8", errors="replace") as f:

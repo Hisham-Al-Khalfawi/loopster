@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Loopster command for bash (Linux, macOS). Installed by setup into <kit home>/bin/ and linked into LOOPSTER_BIN_DIR
+# (default ~/.local/bin); works from the source tree (kit/bin/) too. Every subcommand is a thin wrapper over an
+# existing kit script; the table is in engine/cli.py. `loopster --help` lists them.
+set -u
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do                       # follow the PATH link back to <kit home>/bin/
+  d="$(cd "$(dirname "$src")" && pwd -P)"; src="$(readlink "$src")"; case "$src" in /*) ;; *) src="$d/$src" ;; esac
+done
+here="$(cd "$(dirname "$src")" && pwd -P)"
+kit="$(dirname "$here")"
+py="${LOOPSTER_PYTHON:-${LOOP_PYTHON:-python3}}"  # names: old (until 5.0)
+command -v "$py" >/dev/null 2>&1 || py=python
+command -v "$py" >/dev/null 2>&1 || { echo "loopster: Python 3 not found (install it, or set LOOPSTER_PYTHON)" >&2; exit 1; }
+exec "$py" -B "$kit/engine/cli.py" --kit "$kit" --shell bash "$@"

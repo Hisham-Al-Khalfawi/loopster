@@ -79,7 +79,7 @@ def write(path, text):
 class TreeModelTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="loop-web-model-")
-        lp = self.loop = os.path.join(self.tmp, "loop")
+        lp = self.loop = os.path.join(self.tmp, "loopster")
         arch = os.path.join(lp, "archive", "20261101-1000-x-alpha")
         write(os.path.join(arch, "TASKS.md"), ALPHA)
         write(os.path.join(arch, "metrics.jsonl"), "\n".join(json.dumps(r) for r in [
@@ -204,7 +204,7 @@ class StepTimesTest(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="loop-web-times-")
-        lp = self.loop = os.path.join(self.tmp, "loop")
+        lp = self.loop = os.path.join(self.tmp, "loopster")
         arch = os.path.join(lp, "archive", "20261101-1000-x-alpha")
         write(os.path.join(arch, "TASKS.md"), ALPHA)
         write(os.path.join(arch, "metrics.jsonl"), "\n".join(json.dumps(r) for r in [
@@ -219,7 +219,7 @@ class StepTimesTest(unittest.TestCase):
             rec("x-beta", "S002", "handoff", 100, 70, "opus-medium", started=2200),    # before the unblock
             rec("x-beta", "S002", "handoff", 100, 70, "opus-medium", started=2900),
         ]) + "\n")
-        write(os.path.join(lp, "loop.log"), "".join([
+        write(os.path.join(lp, "loopster.log"), "".join([
             _log_at(50, "active program: x-alpha"),
             _log_at(900, "step done: S001 [x-alpha] — 1/2 (50%), 400s; next: S002"),
             _log_at(1990, "started program x-beta"),
@@ -252,7 +252,7 @@ class StepTimesTest(unittest.TestCase):
         self.assertIsNone(b["S004"]["started"])
 
     def test_wire_rows_carry_started_and_finished(self):
-        import loop_web
-        self.assertIn("started", loop_web.STEP_FIELDS)
-        self.assertIn("finished", loop_web.STEP_FIELDS)
-        self.assertEqual(loop_web.STEP_FIELDS[-1], "rw_pending")
+        import server as web_server
+        self.assertIn("started", web_server.STEP_FIELDS)
+        self.assertIn("finished", web_server.STEP_FIELDS)
+        self.assertEqual(web_server.STEP_FIELDS[-1], "rw_pending")

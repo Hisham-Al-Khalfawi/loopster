@@ -2,20 +2,20 @@
 # Run a command fully detached from the current session, so it survives the worker session being
 # killed at its time limit (GNU timeout kills the worker's whole process group).
 #
-#   loop/detach.sh <name> <command> [args...]
+#   loopster/detach.sh <name> <command> [args...]
 #
-# Output goes to loop/<name>.log, the pid to loop/<name>.pid. Runs in the current directory.
-# Wait for it with: loop/waitpid.sh <name> [max seconds]
+# Output goes to loopster/<name>.log, the pid to loopster/<name>.pid. Runs in the current directory.
+# Wait for it with: loopster/waitpid.sh <name> [max seconds]
 set -u
-LOOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOOPSTER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Git Bash / MSYS on Windows: MSYS pids are not Windows pids and MSYS setsid does not leave the worker's
 # Job Object, so hand over to the PowerShell version (kit 4.0, WINDOWS.md 3.3).
 case "$(uname -s 2>/dev/null)" in
-  MINGW*|MSYS*) if [ -f "$LOOP_DIR/detach.ps1" ] && command -v pwsh >/dev/null 2>&1; then exec pwsh -NoProfile -NonInteractive -File "$LOOP_DIR/detach.ps1" "$@"; fi ;;
+  MINGW*|MSYS*) if [ -f "$LOOPSTER_DIR/detach.ps1" ] && command -v pwsh >/dev/null 2>&1; then exec pwsh -NoProfile -NonInteractive -File "$LOOPSTER_DIR/detach.ps1" "$@"; fi ;;
 esac
-[ $# -ge 2 ] || { echo "usage: loop/detach.sh <name> <command> [args...]" >&2; exit 64; }
+[ $# -ge 2 ] || { echo "usage: loopster/detach.sh <name> <command> [args...]" >&2; exit 64; }
 name="$1"; shift
-log="$LOOP_DIR/$name.log"; pidf="$LOOP_DIR/$name.pid"
+log="$LOOPSTER_DIR/$name.log"; pidf="$LOOPSTER_DIR/$name.pid"
 
 # The job writes its OWN pid (after any fork setsid/perl does), so the pid file never names a parent
 # that exits at once. `setsid nohup cmd & echo $!` is wrong for exactly that reason.

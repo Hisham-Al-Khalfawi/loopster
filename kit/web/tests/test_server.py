@@ -1,7 +1,7 @@
 """HTTP server tests (S007): routes, method and Host guards, static whitelist, ETag 304, security headers.
 
-Starts loop_web's server on a free port of 127.0.0.1 against a fixture platform (a temp git repository with a
-loop/ folder built from test_model's fixture programs)."""
+Starts the web server (server.py) on a free port of 127.0.0.1 against a fixture platform (a temp git repository with a
+loopster/ folder built from test_model's fixture programs)."""
 import gzip
 import http.client
 import json
@@ -19,7 +19,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 from test_model import ALPHA, BETA, GAMMA, rec, write  # noqa: E402
 
 
@@ -33,8 +33,8 @@ class ServerTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="loop-web-server-")
         root = cls.root = os.path.join(cls.tmp, "plat")
-        lp = os.path.join(root, "loop")
-        write(os.path.join(lp, "run_loop.sh"), "#!/bin/bash\n")
+        lp = os.path.join(root, "loopster")
+        write(os.path.join(lp, "runner.sh"), "#!/bin/bash\n")
         write(os.path.join(lp, "archive", "20261101-1000-x-alpha", "TASKS.md"), ALPHA)
         write(os.path.join(lp, "TASKS.md"), BETA.replace(
             "Beta one. Verify: ok.\n", "Beta one. Verify: ok.\n  - Note from S000: mind the gap.\n"))
@@ -42,22 +42,22 @@ class ServerTest(unittest.TestCase):
         write(os.path.join(lp, "PROGRESS.md"), "# Loop progress log\n\n---\n\n"
               "### S001 — DONE — 2026-11-02 10:00 UTC\n- Did: beta one.\n- Commit: this commit\n")
         write(os.path.join(lp, "queue", "20261102110000-x-gamma.md"), GAMMA)
-        write(os.path.join(lp, "loop.log"), "[2026-11-02 09:00:00 UTC] --- iteration 1 [x-beta]: step S001\n"
+        write(os.path.join(lp, "loopster.log"), "[2026-11-02 09:00:00 UTC] --- iteration 1 [x-beta]: step S001\n"
               "[2026-11-02 10:00:00 UTC] step done: S001 [x-beta]\n")
         write(os.path.join(lp, "OWNER_QUEUE.md"), "# Owner queue\n\n- 2026-11-02 \u00b7 pick a colour\n")
         write(os.path.join(root, ".env"), "SECRET=do-not-serve\n")
         git(root, "init", "-q")
-        git(root, "add", "loop")
-        git(root, "commit", "-q", "-m", "chore(loop): start program x-beta")
+        git(root, "add", "loopster")
+        git(root, "commit", "-q", "-m", "chore(loopster): start program x-beta")
         write(os.path.join(lp, "work.txt"), "x\n")
-        git(root, "add", "loop/work.txt")
+        git(root, "add", "loopster/work.txt")
         git(root, "commit", "-q", "-m", "feat: beta one [S001]")
         cls.listing = cls.files(root)
-        cls.httpd = loop_web.make_server(0, roots=[root])
+        cls.httpd = web_server.make_server(0, roots=[root])
         cls.port = cls.httpd.server_address[1]
         cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
         cls.thread.start()
-        cls.pid = loop_web.platform_id(os.path.realpath(root))
+        cls.pid = web_server.platform_id(os.path.realpath(root))
 
     @classmethod
     def tearDownClass(cls):
@@ -116,7 +116,7 @@ class ServerTest(unittest.TestCase):
     def test_brand_images_served_unzipped_and_every_page_shows_the_lockup(self):
         """4.3 S004 (OWNER-UX § 6c): every brand image is a real PNG under the CSP, never gzipped (already
         compressed); each page has the three-layer lockup, the author credit, the favicon and brand.js."""
-        for name in loop_web.BRAND_IMAGES:
+        for name in web_server.BRAND_IMAGES:
             r, body = self.req("GET", "/brand/%s.png" % name, headers={"Accept-Encoding": "gzip"})
             self.assertEqual(r.status, 200, name)
             self.assertEqual(r.getheader("Content-Type"), "image/png", name)
@@ -168,35 +168,35 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(r.status, 200)
 
     def test_paths_outside_whitelist_get_404(self):
-        for path in ("/../", "/../.env", "/%2e%2e/.env", "/.env", "/index.html", "/loop_web.py", "//etc/passwd",
+        for path in ("/../", "/../.env", "/%2e%2e/.env", "/.env", "/index.html", "/server.py", "//etc/passwd",
                      "/app.js/", "/api/", "/api/nope", "/events/../app.js"):
             r, body = self.req("GET", path)
             self.assertEqual(r.status, 404, path)
             self.assertNotIn(b"do-not-serve", body)
 
     def test_config_gives_the_display_zone(self):
-        with mock.patch.dict(os.environ, {"LOOP_TZ": "+05:30"}):
+        with mock.patch.dict(os.environ, {"LOOPSTER_TZ": "+05:30"}):
             cfg = self.get_json("/api/config")
         self.assertEqual(cfg["display_tz"], {"mode": "fixed", "offset_min": 330, "label": "GMT+5:30"})
 
     def test_config_gives_the_plan_usage(self):
         """OWNER-UX § 6c.2 A (4.4 S020): pages without a snapshot take the account-wide plan usage from /api/config."""
         rec = {"updated": 1, "five_hour": {"used_percentage": 91, "resets_at": 2}}
-        with mock.patch.object(loop_web.D, "read_plan_usage", return_value=rec):
+        with mock.patch.object(web_server.D, "read_plan_usage", return_value=rec):
             self.assertEqual(self.get_json("/api/config")["plan"], rec)
-        with mock.patch.object(loop_web.D, "read_plan_usage", return_value=None):
+        with mock.patch.object(web_server.D, "read_plan_usage", return_value=None):
             self.assertIsNone(self.get_json("/api/config")["plan"])
 
     def test_config_and_snapshot_give_the_usage_view(self):
         """OWNER-UX § 1 (4.5 S001): /api/config and the snapshot carry the Usage rows built from every window."""
         rec = {"updated": 1000, "rate_limits": {"five_hour": {"used_percentage": 37, "resets_at": 9999999999},
                                                 "seven_day": {"used_percentage": 22, "resets_at": 9999999999}}}
-        with mock.patch.object(loop_web.D, "read_plan_usage", return_value=rec):
+        with mock.patch.object(web_server.D, "read_plan_usage", return_value=rec):
             u = self.get_json("/api/config")["usage"]
             self.assertTrue(u["available"])
             self.assertEqual([r["key"] for r in u["rows"]], ["five_hour", "seven_day"])
             self.assertEqual(self.get_json("/api/snapshot?p=" + self.pid)["usage"]["rows"][1]["used_percentage"], 22)
-        with mock.patch.object(loop_web.D, "read_plan_usage", return_value=None):
+        with mock.patch.object(web_server.D, "read_plan_usage", return_value=None):
             self.assertFalse(self.get_json("/api/config")["usage"]["available"])
 
     def test_config_says_read_only(self):
@@ -219,7 +219,7 @@ class ServerTest(unittest.TestCase):
 
     def test_platforms_logo_facts(self):
         """OWNER-UX § 6c (4.3 S005): the logo state reads the stop flag, a live owner hold and the wait kind."""
-        st = os.path.join(self.root, "loop", ".state")
+        st = os.path.join(self.root, "loopster", ".state")
         stop, hold, wait = (os.path.join(self.root, ".git", "loop-stop"), os.path.join(st, "owner_hold"), os.path.join(st, "wait"))
         after = os.path.join(st, "owner_stop_after_program")
         try:
@@ -245,7 +245,7 @@ class ServerTest(unittest.TestCase):
 
     def test_platforms_stop_pending(self):
         """4.5 S009z: a pending kit upgrade (`.state/owner_upgrade` at=step|program) is a stop the runner will make."""
-        up = os.path.join(self.root, "loop", ".state", "owner_upgrade")
+        up = os.path.join(self.root, "loopster", ".state", "owner_upgrade")
         try:
             self.assertIsNone(self.get_json("/api/platforms")[0]["stop_pending"])
             for at in ("step", "program"):
@@ -268,7 +268,7 @@ class ServerTest(unittest.TestCase):
 
     def test_every_collect_key_reaches_snapshot_or_tree(self):  # S013
         import status as S
-        st = S.collect(os.path.join(self.root, "loop"), runner_active=False)
+        st = S.collect(os.path.join(self.root, "loopster"), runner_active=False)
         snap = self.get_json("/api/snapshot?p=" + self.pid)
         tree = self.get_json("/api/tree?p=" + self.pid)
         missing = [k for k in st if k not in snap and k not in tree["status"]]
@@ -322,7 +322,7 @@ class ServerTest(unittest.TestCase):
     def test_log(self):
         d = self.get_json("/api/log?p=%s&n=5000" % self.pid)
         self.assertEqual([e["type"] for e in d["events"]], ["iteration_start", "step_done"])
-        self.assertEqual(d["offset"], os.path.getsize(os.path.join(self.root, "loop", "loop.log")))
+        self.assertEqual(d["offset"], os.path.getsize(os.path.join(self.root, "loopster", "loopster.log")))
         d = self.get_json("/api/log?p=%s&n=1" % self.pid)
         self.assertEqual([e["type"] for e in d["events"]], ["step_done"])
 
@@ -366,9 +366,9 @@ class BindTest(unittest.TestCase):
         # http.server's server_bind calls socket.getfqdn: a reverse DNS lookup that stalled the
         # server's start for over 30 s on macOS CI runners
         with mock.patch("socket.getfqdn", side_effect=AssertionError("getfqdn called")):
-            httpd = loop_web.make_server(0, roots=[])
+            httpd = web_server.make_server(0, roots=[])
         try:
-            self.assertEqual(httpd.server_name, loop_web.HOST)
+            self.assertEqual(httpd.server_name, web_server.HOST)
             self.assertGreater(httpd.server_port, 0)
         finally:
             httpd.server_close()

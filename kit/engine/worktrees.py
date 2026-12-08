@@ -1,9 +1,9 @@
 """Git worktrees of parallel steps and their handoff files (FEATURES § 5.3, § 5.4; S002).
 
-Lifecycle: a parallel step runs in `loop/.worktrees/<id>` on branch `loop/<id>`, made from the main HEAD when the
+Lifecycle: a parallel step runs in `loopster/.worktrees/<id>` on branch `loopster/<id>`, made from the main HEAD when the
 step is dispatched, and removed (worktree and branch) after merge-back. Crash recovery at runner start prunes git's
 worktree list, leaves every worktree whose handoff says DONE for merge-back, and removes the rest; a branch with
-commits ahead of HEAD is kept as `loop/stale/<id>-<epoch>`. The folder is ignored through `/loop/.worktrees/`:
+commits ahead of HEAD is kept as `loopster/stale/<id>-<epoch>`. The folder is ignored through `/loopster/.worktrees/`:
 the installers add that line to `.gitignore`, and `create` adds it to git's `info/exclude` when nothing ignores it
 yet, so the main tree never shows the folder and no tracked file changes.
 
@@ -11,31 +11,31 @@ Blocked steps (kit 4.2, FEATURES § 14.3): a `par`/`after:` step that is blocked
 its worktree and branch: `recover --keep <ids>` leaves them, and `create --reuse` dispatches the step into its kept
 worktree again (the old handoff file is removed first, so it is never read twice).
 
-Handoff: in parallel mode a worker never writes `loop/TASKS.md` or `loop/PROGRESS.md`. It writes
-`<worktree>/loop/.state/handoff/<id>.md` (status, marker, then `--- progress`, `--- notes`, `--- owner-queue`,
+Handoff: in parallel mode a worker never writes `loopster/TASKS.md` or `loopster/PROGRESS.md`. It writes
+`<worktree>/loopster/.state/handoff/<id>.md` (status, marker, then `--- progress`, `--- notes`, `--- owner-queue`,
 `--- probe` sections). `record` is how the runner applies one (the single-writer rule of § 0.2 holds: only the
 runner calls it, under the loop lock): tick the step (DONE), append the PROGRESS entry, add `Note from <id>` lines
 under the named steps, append owner-queue lines not already there. The runner commits the files it names.
 
-    python3 -B loop/engine/worktrees.py create  --repo . --step S041 [--base <sha>] [--reuse] [--json]
-    python3 -B loop/engine/worktrees.py remove  --repo . --step S041 [--keep-branch] [--json]
-    python3 -B loop/engine/worktrees.py list    --repo . [--json]
-    python3 -B loop/engine/worktrees.py prune   --repo . [--json]
-    python3 -B loop/engine/worktrees.py recover --repo . [--live S040,S041] [--keep S039] [--json]
-    python3 -B loop/engine/worktrees.py handoff --worktree loop/.worktrees/S041 --step S041 [--json]
-    python3 -B loop/engine/worktrees.py record  --repo . --worktree loop/.worktrees/S041 --step S041
-                                               [--queue loop/OWNER_QUEUE.md] [--json]
-    python3 -B loop/engine/worktrees.py rebase   --repo . --step S041 [--json]
-    python3 -B loop/engine/worktrees.py ff       --repo . --step S041 [--json]
-    python3 -B loop/engine/worktrees.py conflict --repo . --step S041 --files "a.txt b.txt" [--json]
-    python3 -B loop/engine/worktrees.py discard  --repo . --step S041 [--json]
+    python3 -B loopster/engine/worktrees.py create  --repo . --step S041 [--base <sha>] [--reuse] [--json]
+    python3 -B loopster/engine/worktrees.py remove  --repo . --step S041 [--keep-branch] [--json]
+    python3 -B loopster/engine/worktrees.py list    --repo . [--json]
+    python3 -B loopster/engine/worktrees.py prune   --repo . [--json]
+    python3 -B loopster/engine/worktrees.py recover --repo . [--live S040,S041] [--keep S039] [--json]
+    python3 -B loopster/engine/worktrees.py handoff --worktree loopster/.worktrees/S041 --step S041 [--json]
+    python3 -B loopster/engine/worktrees.py record  --repo . --worktree loopster/.worktrees/S041 --step S041
+                                               [--queue loopster/OWNER_QUEUE.md] [--json]
+    python3 -B loopster/engine/worktrees.py rebase   --repo . --step S041 [--json]
+    python3 -B loopster/engine/worktrees.py ff       --repo . --step S041 [--json]
+    python3 -B loopster/engine/worktrees.py conflict --repo . --step S041 --files "a.txt b.txt" [--json]
+    python3 -B loopster/engine/worktrees.py discard  --repo . --step S041 [--json]
 
 Merge-back (§ 5.5, S004), run by the runner one step at a time while it holds the loop lock: `rebase` refuses a
-branch that changed loop/TASKS.md or loop/PROGRESS.md, else rebases the worktree onto the main HEAD and aborts on a
+branch that changed loopster/TASKS.md or loopster/PROGRESS.md, else rebases the worktree onto the main HEAD and aborts on a
 conflict (exit 1 either way, `reason` loop-files | conflict, `files`); the runner verifies in the rebased worktree,
 then `ff` fast-forwards the main tree. `conflict` re-queues the step: worktree removed, branch kept as
-`loop/conflict/<id>`, serial mark `loop/.state/serial/<id>`, `Note from runner` under the step (the runner commits
-the files it names). `discard` removes a worktree whose branch is not merged (kept as `loop/stale/<id>-<epoch>`).
+`loopster/conflict/<id>`, serial mark `loopster/.state/serial/<id>`, `Note from runner` under the step (the runner commits
+the files it names). `discard` removes a worktree whose branch is not merged (kept as `loopster/stale/<id>-<epoch>`).
 
 Exit codes as every engine module (common.py): 0 ok, 1 handoff missing or invalid / not rebased / not fast-forwarded, 2 usage error, 3 refused
 (worktree or branch already there, step not open), 4 internal error (a git command failed)."""
@@ -51,11 +51,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common  # noqa: E402
 
 ID_RE = re.compile(r"^S[0-9a-z]+\Z")
-WORKTREES = os.path.join("loop", ".worktrees")
-IGNORE_LINE = "/loop/.worktrees/"
-BRANCH_PREFIX = "loop/"
+WORKTREES = os.path.join("loopster", ".worktrees")
+IGNORE_LINE = "/loopster/.worktrees/"
+BRANCH_PREFIX = "loopster/"
 STATUSES = ("DONE", "INCOMPLETE", "CONTINUE", "WAITING", "FAILED", "ENV_FAULT", "STUCK")
-MARKERS = ("STEP_DONE", "STEP_INCOMPLETE", "STEP_CONTINUE", "ALL_TASKS_COMPLETE", "LOOP_ENV_FAULT", "LOOP_STUCK")
+MARKERS = ("STEP_DONE", "STEP_INCOMPLETE", "STEP_CONTINUE", "ALL_TASKS_COMPLETE", "LOOPSTER_ENV_FAULT", "LOOPSTER_STUCK",
+           "LOOP_ENV_FAULT", "LOOP_STUCK")  # names: old (marker aliases until 5.0)
 SECTIONS = ("progress", "notes", "owner-queue", "probe")
 NOTE_LINE_RE = re.compile(r"^(S[0-9a-z]+):\s*(\S.*)$")
 
@@ -101,7 +102,7 @@ def branch(sid):
 
 
 def handoff_path(worktree, sid):
-    return os.path.join(worktree, "loop", ".state", "handoff", _check_id(sid) + ".md")
+    return os.path.join(worktree, "loopster", ".state", "handoff", _check_id(sid) + ".md")
 
 
 def _branch_exists(repo, name):
@@ -113,7 +114,7 @@ def _same(a, b):
 
 
 def ensure_ignored(repo):
-    """Make git ignore loop/.worktrees/: nothing to do when .gitignore (installers) or info/exclude has it."""
+    """Make git ignore loopster/.worktrees/: nothing to do when .gitignore (installers) or info/exclude has it."""
     if _git(repo, "check-ignore", "-q", WORKTREES.replace(os.sep, "/") + "/", check=False).returncode == 0:
         return False
     common_dir = _git(repo, "rev-parse", "--git-common-dir").stdout.strip()
@@ -133,7 +134,7 @@ def ensure_ignored(repo):
 
 
 def create(repo, sid, base=None, reuse=False):
-    """`git worktree add -b loop/<id> loop/.worktrees/<id> <base or HEAD>`. REUSE (a blocked step returns, § 14.3):
+    """`git worktree add -b loopster/<id> loopster/.worktrees/<id> <base or HEAD>`. REUSE (a blocked step returns, § 14.3):
     an existing worktree of the step on its branch is returned as it is ("reused": true), its old handoff removed."""
     wt, br = path(repo, sid), branch(sid)
     if reuse and os.path.isdir(wt):
@@ -157,7 +158,7 @@ def create(repo, sid, base=None, reuse=False):
 
 
 def list_worktrees(repo):
-    """The registered worktrees under loop/.worktrees/, by step id."""
+    """The registered worktrees under loopster/.worktrees/, by step id."""
     out = _git(repo, "worktree", "list", "--porcelain").stdout
     root = os.path.join(os.path.abspath(repo), WORKTREES)
     got = []
@@ -180,7 +181,7 @@ def prune(repo):
 
 
 def ahead(repo, sid, base="HEAD"):
-    """Commits on loop/<id> that BASE lacks (0 when the branch is gone)."""
+    """Commits on loopster/<id> that BASE lacks (0 when the branch is gone)."""
     br = branch(sid)
     if not _branch_exists(repo, br):
         return 0
@@ -188,7 +189,7 @@ def ahead(repo, sid, base="HEAD"):
 
 
 def remove(repo, sid, keep_branch=False):
-    """Remove the worktree (even with changes in it) and, unless KEEP_BRANCH, the branch loop/<id>."""
+    """Remove the worktree (even with changes in it) and, unless KEEP_BRANCH, the branch loopster/<id>."""
     wt, br = path(repo, sid), branch(sid)
     registered = any(w["step"] == sid for w in list_worktrees(repo))
     if registered:
@@ -210,9 +211,9 @@ def _loop_branches(repo):
 
 
 def recover(repo, live=(), now=None, keep=()):
-    """Crash recovery at runner start (§ 5.3). Every loop/.worktrees/<id> or loop/<id> branch with no live worker:
+    """Crash recovery at runner start (§ 5.3). Every loopster/.worktrees/<id> or loopster/<id> branch with no live worker:
     DONE handoff -> left for merge-back (action merge); otherwise removed, its branch kept as
-    loop/stale/<id>-<epoch> when it holds commits ahead of HEAD (action stale), else deleted (action removed).
+    loopster/stale/<id>-<epoch> when it holds commits ahead of HEAD (action stale), else deleted (action removed).
     KEEP (§ 14.3): ids of blocked steps (or steps whose block clock runs); their worktree and branch stay (kept)."""
     prune(repo)
     root = os.path.join(os.path.abspath(repo), WORKTREES)
@@ -238,7 +239,7 @@ def recover(repo, live=(), now=None, keep=()):
 
 
 def discard(repo, sid, now=None):
-    """Remove the worktree; its branch is kept as loop/stale/<id>-<epoch> when it holds commits ahead of HEAD
+    """Remove the worktree; its branch is kept as loopster/stale/<id>-<epoch> when it holds commits ahead of HEAD
     (action stale), else deleted (action removed). Also for a DONE branch that is not merged (verify failed)."""
     n = ahead(repo, sid)
     remove(repo, sid, keep_branch=True)
@@ -254,17 +255,17 @@ def discard(repo, sid, now=None):
 
 # ---------------------------------------------------------------------------------------------- merge-back
 
-LOOP_FILES = ("loop/TASKS.md", "loop/PROGRESS.md")
+LOOPSTER_FILES = ("loopster/TASKS.md", "loopster/PROGRESS.md")
 
 
 def rebase(repo, sid):
-    """§ 5.5 steps 1-2, in the worktree: refuse a branch that changed loop/TASKS.md or loop/PROGRESS.md (reason
+    """§ 5.5 steps 1-2, in the worktree: refuse a branch that changed loopster/TASKS.md or loopster/PROGRESS.md (reason
     loop-files), else rebase it onto the main HEAD; a conflict aborts the rebase (reason conflict, the unmerged
     files). Returns {step, ok, files, reason}. The caller (the runner) holds the loop lock: one merge at a time."""
     wt, ref = path(repo, sid), "refs/heads/" + branch(sid)
     head = _git(repo, "rev-parse", "HEAD").stdout.strip()
     base = _git(repo, "merge-base", head, ref).stdout.strip()
-    touched = [f for f in _git(repo, "diff", "--name-only", base, ref, "--", *LOOP_FILES).stdout.split("\n") if f]
+    touched = [f for f in _git(repo, "diff", "--name-only", base, ref, "--", *LOOPSTER_FILES).stdout.split("\n") if f]
     if touched:
         return {"step": sid, "ok": False, "files": touched, "reason": "loop-files"}
     r = _git(wt, "rebase", "-q", head, check=False)
@@ -278,7 +279,7 @@ def rebase(repo, sid):
 
 
 def fast_forward(repo, sid):
-    """§ 5.5 step 5: `git merge --ff-only loop/<id>` in the main tree. Returns {step, ok, sha, reason}."""
+    """§ 5.5 step 5: `git merge --ff-only loopster/<id>` in the main tree. Returns {step, ok, sha, reason}."""
     r = _git(repo, "merge", "-q", "--ff-only", branch(sid), check=False)
     reason = "" if r.returncode == 0 else ((r.stderr or r.stdout).strip().splitlines() or ["refused"])[-1][:200]
     return {"step": sid, "ok": r.returncode == 0, "sha": _git(repo, "rev-parse", "HEAD").stdout.strip(),
@@ -300,28 +301,28 @@ def add_note(tasks, sid, line):
 
 
 def conflict(repo, sid, files):
-    """§ 5.5 step 4 after an aborted rebase: remove the worktree, keep the branch as loop/conflict/<id> (replacing an
-    older one), mark the step serial (loop/.state/serial/<id>, a barrier from now on) and add the runner's note
-    under it in loop/TASKS.md. Returns {step, branch, serial, note, files (changed, for the runner's commit)}."""
+    """§ 5.5 step 4 after an aborted rebase: remove the worktree, keep the branch as loopster/conflict/<id> (replacing an
+    older one), mark the step serial (loopster/.state/serial/<id>, a barrier from now on) and add the runner's note
+    under it in loopster/TASKS.md. Returns {step, branch, serial, note, files (changed, for the runner's commit)}."""
     repo = os.path.abspath(repo)
     remove(repo, sid, keep_branch=True)
     kept = None
     if _branch_exists(repo, branch(sid)):
         kept = f"{BRANCH_PREFIX}conflict/{sid}"
         _git(repo, "branch", "-M", branch(sid), kept)
-    serial = os.path.join(repo, "loop", ".state", "serial", sid)
+    serial = os.path.join(repo, "loopster", ".state", "serial", sid)
     os.makedirs(os.path.dirname(serial), exist_ok=True)
     open(serial, "a", encoding="utf-8").close()
     where = f" (earlier work on branch {kept})" if kept else ""
     note = (f"  - Note from runner: merge conflict with {' '.join(files) or 'unknown files'}; re-run alone on the "
             f"main tree{where}")
-    tp = os.path.join(repo, "loop", "TASKS.md")
+    tp = os.path.join(repo, "loopster", "TASKS.md")
     old = _read(tp)
     new = add_note(old, sid, note)
     changed = []
     if new != old.replace("\r\n", "\n"):
         _write(tp, new)
-        changed.append("loop/TASKS.md")
+        changed.append("loopster/TASKS.md")
     return {"step": sid, "branch": kept, "serial": serial, "note": note.strip(), "files": changed}
 
 
@@ -444,8 +445,8 @@ def record(repo, worktree, sid, queue_file=None):
     """Apply the worktree's handoff to the main tree's loop files; returns {step, status, files (changed)}."""
     h = read_handoff(worktree, sid)
     repo = os.path.abspath(repo)
-    rel = {"tasks": os.path.join("loop", "TASKS.md"), "progress": os.path.join("loop", "PROGRESS.md"),
-           "queue": queue_file or os.path.join("loop", "OWNER_QUEUE.md")}
+    rel = {"tasks": os.path.join("loopster", "TASKS.md"), "progress": os.path.join("loopster", "PROGRESS.md"),
+           "queue": queue_file or os.path.join("loopster", "OWNER_QUEUE.md")}
     full = {k: (v if os.path.isabs(v) else os.path.join(repo, v)) for k, v in rel.items()}
     old = {k: _read(p) for k, p in full.items()}
     new = dict(zip(("tasks", "progress", "queue"), apply_handoff(old["tasks"], old["progress"], old["queue"], h)))
@@ -548,7 +549,7 @@ def main(argv=None):
     sub.choices["recover"].add_argument("--now", type=int, default=None, help=argparse.SUPPRESS)
     sub.choices["discard"].add_argument("--now", type=int, default=None, help=argparse.SUPPRESS)
     sub.choices["conflict"].add_argument("--files", default="", help="the conflicting files, space-separated")
-    sub.choices["record"].add_argument("--queue", default=None, help="owner-queue file (default loop/OWNER_QUEUE.md)")
+    sub.choices["record"].add_argument("--queue", default=None, help="owner-queue file (default loopster/OWNER_QUEUE.md)")
     try:
         a = p.parse_args(argv)
         code, obj, text = _run(a)

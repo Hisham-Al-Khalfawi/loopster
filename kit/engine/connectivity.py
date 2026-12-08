@@ -11,11 +11,11 @@ most 15 s in total. Down = any check fails (the first failure ends the run).
 pattern as the runners' ENV_FAULT_RE). `scope` reads the `- Fault scope: machine|step` line of a step's last
 ENV_FAULT entry (PROGRESS.md or a parallel handoff file); missing = step, another value = step plus one log line.
 
-    python3 -B loop/engine/connectivity.py check    [--json] [--repo DIR] [--api-url URL] [--host H:P ...]
+    python3 -B loopster/engine/connectivity.py check    [--json] [--repo DIR] [--api-url URL] [--host H:P ...]
                                                     [--no-remote] [--cache FILE] [--max-age 60]
-    python3 -B loop/engine/connectivity.py classify --text-file FILE
-    python3 -B loop/engine/connectivity.py scope    --progress FILE --step ID
-    python3 -B loop/engine/connectivity.py kind     --progress FILE --step ID   `owner <what>` | `transient` (4.7)
+    python3 -B loopster/engine/connectivity.py classify --text-file FILE
+    python3 -B loopster/engine/connectivity.py scope    --progress FILE --step ID
+    python3 -B loopster/engine/connectivity.py kind     --progress FILE --step ID   `owner <what>` | `transient` (4.7)
 
 `check` exits 0 whether the connection is up or down (stdout says which). Exit codes as every engine module
 (common.py): 0 ok, 2 usage error, 4 internal error. Tests inject a fake resolver and connector."""
@@ -40,7 +40,7 @@ CONNECT_TIMEOUT = 5.0
 BUDGET = 15.0
 ERROR_MAX = 160
 
-# Same text as ENV_FAULT_RE in kit/lib.sh and kit/win/run_loop.ps1 (test_connectivity compares them).
+# Same text as ENV_FAULT_RE in kit/lib.sh and kit/win/runner.ps1 (test_connectivity compares them).
 CLI_ERROR_PATTERN = ("API Error|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|fetch failed|socket hang up|"
                      "[Oo]verloaded|(HTTP|status|API Error:?) ?5[0-9][0-9]")
 CLI_ERROR_RE = re.compile(CLI_ERROR_PATTERN)
@@ -322,7 +322,7 @@ def fault_kind(text, step):
         return "transient", "", f'fault kind: unknown value "{value}" for {step}; using transient'
     if value == "transient" or fault_scope(text, step)[0] == "machine":
         return "transient", "", ""
-    what = " ".join((what or action or f"see the ENV_FAULT entry of {step} in loop/PROGRESS.md").split())
+    what = " ".join((what or action or f"see the ENV_FAULT entry of {step} in loopster/PROGRESS.md").split())
     return "owner", what[:180], ""
 
 
@@ -396,7 +396,7 @@ def main(argv=None):
     c.add_argument("--api-url", default="", help="API base URL of the rung's agent (default: ANTHROPIC_BASE_URL)")
     c.add_argument("--host", action="append", default=[], help="another HOST:PORT to check")
     c.add_argument("--no-remote", action="store_true", help="skip the git remote host")
-    c.add_argument("--cache", default="", help="result cache file (e.g. loop/.state/connection.json)")
+    c.add_argument("--cache", default="", help="result cache file (e.g. loopster/.state/connection.json)")
     c.add_argument("--max-age", type=float, default=60.0)
     k = sub.add_parser("classify", help="'connection' when the worker output ended on a CLI network error")
     k.add_argument("--text-file", required=True)

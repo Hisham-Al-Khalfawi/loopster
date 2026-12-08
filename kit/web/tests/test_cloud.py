@@ -25,7 +25,7 @@ sys.path.insert(0, str(WEB))
 sys.path.insert(0, str(KIT / "engine"))
 sys.path.insert(0, str(KIT))
 import cloud  # noqa: E402
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 
 SID = "session_01AbCdEfGh"
 TOKEN = "t" * 43
@@ -63,9 +63,9 @@ class Base(unittest.TestCase):
         self.kit.mkdir(parents=True)
         (self.home / ".claude-work").mkdir()
         self.root = os.path.realpath(str(self.tmp / "proj"))
-        os.makedirs(os.path.join(self.root, "loop", ".state"))
-        Path(self.root, "loop", "run_loop.sh").write_text("#!/bin/sh\n")
-        Path(self.root, "loop", "TASKS.md").write_text("# t\n\n## A\n\n- [ ] **S001** {rung:opus-high est:5m} x\n")
+        os.makedirs(os.path.join(self.root, "loopster", ".state"))
+        Path(self.root, "loopster", "runner.sh").write_text("#!/bin/sh\n")
+        Path(self.root, "loopster", "TASKS.md").write_text("# t\n\n## A\n\n- [ ] **S001** {rung:opus-high est:5m} x\n")
         bindir = self.tmp / "bin"
         bindir.mkdir()
         fake = bindir / "claude"
@@ -73,13 +73,13 @@ class Base(unittest.TestCase):
         fake.chmod(0o755)
         self.log = self.tmp / "fake.log"
         env = {"HOME": str(self.home), "PATH": str(bindir) + os.pathsep + os.environ.get("PATH", ""),
-               "LOOP_KIT_HOME": str(self.kit), "LOOP_CONFIG": str(self.tmp / "none.env"),
-               "FAKE_LOG": str(self.log), "LOOP_WEB_ROOTS": str(self.tmp / "none"),
-               "LOOP_WEB_STATE": str(self.tmp / "state"), "FAKE_MODE": ""}
+               "LOOPSTER_HOME": str(self.kit), "LOOPSTER_CONFIG": str(self.tmp / "none.env"),
+               "FAKE_LOG": str(self.log), "LOOPSTER_WEB_ROOTS": str(self.tmp / "none"),
+               "LOOPSTER_WEB_STATE": str(self.tmp / "state"), "FAKE_MODE": ""}
         p = mock.patch.dict(os.environ, env)
         p.start()
         self.addCleanup(p.stop)
-        for k in ("CLAUDE_CONFIG_DIR", "LOOP_CLAUDE_BIN"):
+        for k in ("CLAUDE_CONFIG_DIR", "LOOPSTER_CLAUDE_BIN"):
             os.environ.pop(k, None)
 
     def accounts(self):
@@ -178,7 +178,7 @@ class CreateTest(Base):
         r = cloud.create("x" * 100, root=self.root)
         self.assertFalse(r["ok"])
         self.assertEqual(r["tail"], ["line2", "line3", "line4", "line5", "line6"])
-        self.assertIn("loop-kit cloud add", r["error"])
+        self.assertIn("loopster cloud add", r["error"])
         self.assertFalse((self.kit / "cloud-sessions.json").exists())
 
     def test_task_checks(self):
@@ -263,7 +263,7 @@ class CliTest(Base):
     def test_cli_flow(self):
         rc, out, _ = self.run_cli("add", "https://claude.ai/code/" + SID, "--title", "T", "--project", self.root)
         self.assertEqual(rc, 0, out)
-        self.assertEqual(self.reg()["sessions"][0]["platform"], loop_web.platform_id(self.root))
+        self.assertEqual(self.reg()["sessions"][0]["platform"], web_server.platform_id(self.root))
         rc, out, _ = self.run_cli("list", "--json")
         self.assertEqual(json.loads(out)[0]["id"], SID)
         rc, out, _ = self.run_cli("list")
@@ -279,18 +279,18 @@ class CliTest(Base):
 
     def test_cli_new_states_the_upload(self):
         cwd = os.getcwd()
-        os.chdir(os.path.join(self.root, "loop"))
+        os.chdir(os.path.join(self.root, "loopster"))
         self.addCleanup(os.chdir, cwd)
         rc, out, _ = self.run_cli("new", "Do the thing")
         self.assertEqual(rc, 0, out)
         self.assertIn("uploads a copy of the local repository", out)
         self.assertEqual(os.path.realpath(self.calls()[0]["cwd"]), self.root)
-        self.assertEqual(self.reg()["sessions"][0]["platform"], loop_web.platform_id(self.root))
+        self.assertEqual(self.reg()["sessions"][0]["platform"], web_server.platform_id(self.root))
 
 
 class WebTest(Base):
     def serve(self):
-        httpd = loop_web.make_server(0, roots=[self.root], token=TOKEN,
+        httpd = web_server.make_server(0, roots=[self.root], token=TOKEN,
                                      token_path=str(self.tmp / "token"))
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
@@ -319,7 +319,7 @@ class WebTest(Base):
         self.assertIn("uploads a copy of the local repository", d["statement"])
         self.assertEqual(self.req("POST", "/api/cloud", {"action": "add", "ref": SID}, token=None)[0], 401)
         st, d = self.req("POST", "/api/cloud", {"action": "add", "ref": "https://claude.ai/code/" + SID,
-                                                "title": "T", "project": loop_web.platform_id(self.root)})
+                                                "title": "T", "project": web_server.platform_id(self.root)})
         self.assertEqual(st, 200, d)
         st, d = self.req("GET", "/api/cloud")
         self.assertEqual(d["sessions"][0]["link"], "https://claude.ai/code/" + SID)
@@ -328,7 +328,7 @@ class WebTest(Base):
         self.assertTrue(d["ok"])
         self.assertEqual(self.calls()[-1]["stdin"], "hi there")
         self.assertEqual(self.req("POST", "/api/cloud", {"action": "send", "id": SID, "message": "again"})[0], 429)
-        log = Path(self.root, "loop", ".state", "controls.log").read_text()
+        log = Path(self.root, "loopster", ".state", "controls.log").read_text()
         self.assertIn('"cloud"', log)
         self.assertNotIn("hi there", log)
         st, d = self.req("POST", "/api/cloud", {"action": "remove", "id": SID})
@@ -340,11 +340,11 @@ class WebTest(Base):
         self.assertEqual(self.req("POST", "/api/cloud", {"action": "bogus"})[0], 400)
         self.assertEqual(self.req("POST", "/api/cloud", {"action": "add", "ref": "https://evil.example/x"})[0], 400)
         self.assertEqual(self.req("POST", "/api/cloud", {"action": "new", "task": "x",
-                                                         "project": loop_web.platform_id(self.root)})[0], 400)
+                                                         "project": web_server.platform_id(self.root)})[0], 400)
         self.assertEqual(self.req("POST", "/api/cloud", {"action": "new", "task": "x", "confirm": True,
                                                          "project": "nope-000000"})[0], 404)
         st, d = self.req("POST", "/api/cloud", {"action": "new", "task": "Do it", "confirm": True,
-                                                "project": loop_web.platform_id(self.root)})
+                                                "project": web_server.platform_id(self.root)})
         self.assertEqual(st, 200, d)
         self.assertEqual(d["id"], "session_01NewNewNew")
         self.assertEqual(os.path.realpath(self.calls()[-1]["cwd"]), self.root)

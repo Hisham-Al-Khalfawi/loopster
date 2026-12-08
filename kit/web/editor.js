@@ -1,5 +1,5 @@
 /* Loopster web dashboard: program editor (4.1 S021, FEATURES § 9): write, reorder and re-tag the steps of a new or
-   queued phase, with the plan checker and the estimate updating as you type, then hand it to the loop.
+   queued phase, with the plan checker and the estimate updating as you type, then hand it to Loopster.
    The running phase is shown read-only with "Add note" and "Append step" only (§ 9.1).
    Plain script, no library, no build step, textContent only (CSP unchanged). Browser: window.LoopEditor.
    Node tests: module.exports (pure helpers only). Tests: tests/editor.test.mjs. */
@@ -11,7 +11,7 @@
   "use strict";
   var ID_RE = /^S([0-9]+)([a-z0-9]*)$/, SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
   var TAG_FIELDS = { rung: 1, est: 1, tok: 1, tests: 1, par: 1, after: 1 };
-  // OWNER-UX § 6n.1 (4.7 S008c): the step's {tests:…} level ("" = none: the platform's LOOP_TESTS decides)
+  // OWNER-UX § 6n.1 (4.7 S008c): the step's {tests:…} level ("" = none: the platform's LOOPSTER_TESTS decides)
   var TESTS_LEVELS = ["full", "smart", "changed", "fast", "off"];
 
   // ---------- pure helpers (tested under node --test) ----------
@@ -21,7 +21,7 @@
   }
   function blankDraft() {
     return { id: "", rev: 0, title: "", slug: "", base: "new", base_sha256: "", header: "",
-      sections: [{ title: "Context loading", context: "- `cat loop/RULES.md` (project rules).", blank_before: true, steps: [] }, // new_program needs it
+      sections: [{ title: "Context loading", context: "- `cat loopster/RULES.md` (project rules).", blank_before: true, steps: [] }, // new_program needs it
         { title: "T1 — First topic", context: "", blank_before: true, steps: [newStep("S001")] }] };
   }
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
@@ -62,7 +62,7 @@
     var out = [];
     if (d.slug) out.push("<!-- program: " + d.slug + " -->");
     if (d.header) out = out.concat(d.header.split("\n"));
-    else if (d.title) out.push("# Loop tasks — " + d.title, "");
+    else if (d.title) out.push("# Loopster tasks — " + d.title, "");
     (d.sections || []).forEach(function (sec) {
       if (out.length && out[out.length - 1].trim() && sec.blank_before !== false) out.push("");
       out.push(("## " + (sec.title || "")).replace(/\s+$/, ""));
@@ -337,7 +337,7 @@
       side.appendChild(tb);
     }
     var sb = doc.getElementById("ed-submit");
-    if (sb) { var why = submitWhy(); sb.disabled = !!why; sb.title = why || "Hand the phase to the loop"; }
+    if (sb) { var why = submitWhy(); sb.disabled = !!why; sb.title = why || "Hand the phase to Loopster"; }
     var pv = doc.getElementById("ed-preview"); if (pv) pv.textContent = E.text || render(E.d);
   }
   function submitWhy() {
@@ -626,7 +626,7 @@
           if (errs) { E.lint = { errors: errs, warnings: [] }; paintChecks(); }
           setMsg("✗ Submit refused: " + errOf(r), false); return;
         }
-        E.dirty = false; setMsg("✓ Handed to the loop" + (running() ? " (" + ((r.data.results || []).length) + " request(s))" : ""), true);
+        E.dirty = false; setMsg("✓ Handed to Loopster" + (running() ? " (" + ((r.data.results || []).length) + " request(s))" : ""), true);
         if (E.ctx.onChange) E.ctx.onChange();
         if (running()) loadBase("running");
       });

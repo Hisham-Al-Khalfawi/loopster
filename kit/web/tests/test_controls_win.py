@@ -1,6 +1,6 @@
-"""controls.py without bash on Windows (WINDOWS § 5.5), through the injected platform flag loop_os.IS_WINDOWS:
+"""controls.py without bash on Windows (WINDOWS § 5.5), through the injected platform flag os_compat.IS_WINDOWS:
 models.conf through the subset parser, new_program.ps1 through pwsh, ERE through Git's grep.exe or Python re,
-the autostart fact through Task Scheduler (LOOP_SCHTASKS_FAKE), the user name through getpass. POSIX unchanged."""
+the autostart fact through Task Scheduler (LOOPSTER_SCHTASKS_FAKE), the user name through getpass. POSIX unchanged."""
 import io
 import json
 import os
@@ -15,7 +15,7 @@ from unittest import mock
 KIT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(KIT))
 import controls  # noqa: E402
-import loop_os  # noqa: E402
+import os_compat  # noqa: E402
 
 REAL_RUN = subprocess.run
 
@@ -25,14 +25,14 @@ class WinCase(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="loopctlwin."))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.root = self.tmp / "acme-shop"
-        self.loop = self.root / "loop"
+        self.loop = self.root / "loopster"
         (self.loop / ".state").mkdir(parents=True)
         REAL_RUN(["git", "init", "-q", str(self.root)], check=True)
         self.root_s = REAL_RUN(["git", "-C", str(self.root), "rev-parse", "--show-toplevel"], capture_output=True,
                                text=True, check=True).stdout.strip()
         self.calls = []
-        for p in [mock.patch.dict(os.environ, {"LOOP_CONFIG": ""}),
-                  mock.patch.object(loop_os, "IS_WINDOWS", True),
+        for p in [mock.patch.dict(os.environ, {"LOOPSTER_CONFIG": ""}),
+                  mock.patch.object(os_compat, "IS_WINDOWS", True),
                   mock.patch.object(controls.subprocess, "run", self.run_guard),
                   mock.patch.object(controls, "_ERE_WARNED", False)]:
             p.start()
@@ -67,20 +67,20 @@ class ModelsConfTests(WinCase):
         self.assertIn("models.conf:1:", err.getvalue())
 
     def test_owner_queue_path(self):
-        (self.loop / "models.conf").write_text('LOOP_OWNER_QUEUE="docs/Q.md"\n', encoding="utf-8")
+        (self.loop / "models.conf").write_text('LOOPSTER_OWNER_QUEUE="docs/Q.md"\n', encoding="utf-8")
         self.assertEqual(controls._owner_queue_rel(self.loop), "docs/Q.md")
         (self.loop / "models.conf").write_text('# none\n', encoding="utf-8")
-        with mock.patch.dict(os.environ, {"LOOP_OWNER_QUEUE": "loop/OQ.md"}):
-            self.assertEqual(controls._owner_queue_rel(self.loop), "loop/OQ.md")
-        self.assertEqual(controls._owner_queue_rel(self.loop), "loop/OWNER_QUEUE.md")
-        (self.loop / "models.conf").write_text('LOOP_OWNER_QUEUE="../x.md"\n', encoding="utf-8")
+        with mock.patch.dict(os.environ, {"LOOPSTER_OWNER_QUEUE": "loopster/OQ.md"}):
+            self.assertEqual(controls._owner_queue_rel(self.loop), "loopster/OQ.md")
+        self.assertEqual(controls._owner_queue_rel(self.loop), "loopster/OWNER_QUEUE.md")
+        (self.loop / "models.conf").write_text('LOOPSTER_OWNER_QUEUE="../x.md"\n', encoding="utf-8")
         with self.assertRaises(controls.ControlError):
             controls._owner_queue_rel(self.loop)
 
     @unittest.skipIf(os.name == "nt", "needs a POSIX bash (bash on Windows runners may be WSL's)")
     def test_posix_still_sources_with_bash(self):
         (self.loop / "models.conf").write_text('STALL_LIMIT=$((2+3))\n', encoding="utf-8")
-        with mock.patch.object(loop_os, "IS_WINDOWS", False), \
+        with mock.patch.object(os_compat, "IS_WINDOWS", False), \
                 mock.patch.object(controls.subprocess, "run", REAL_RUN):
             self.assertEqual(controls.effective(self.loop, environ={})["STALL_LIMIT"], ("5", "models.conf"))
 
@@ -147,7 +147,7 @@ class EreTests(WinCase):
         self.assertFalse(any("grep" in str(c[0]) for c in self.calls))
 
     def test_posix_uses_grep(self):
-        with mock.patch.object(loop_os, "IS_WINDOWS", False):
+        with mock.patch.object(os_compat, "IS_WINDOWS", False):
             controls._check_ere("a|b")
         self.assertEqual(self.calls[-1][:2], ["grep", "-E"])
 
@@ -156,16 +156,24 @@ class AutostartAndUserTests(WinCase):
     def test_autostart_from_fake_task(self):
         fake = self.tmp / "tasks"
         fake.mkdir()
-        with mock.patch.dict(os.environ, {"LOOP_SCHTASKS_FAKE": str(fake), "LOOP_CRONTAB_BIN": "/nonexistent"}):
+        with mock.patch.dict(os.environ, {"LOOPSTER_SCHTASKS_FAKE": str(fake), "LOOPSTER_CRONTAB_BIN": "/nonexistent"}):
             self.assertFalse(controls.full_view(self.loop)["state"]["autostart"])
-            (fake / (loop_os.runner_name(self.root_s) + ".json")).write_text(
+            (fake / (os_compat.runner_name(self.root_s) + ".json")).write_text(
                 json.dumps({"Description": self.root_s}), encoding="utf-8")
             self.assertTrue(controls.full_view(self.loop)["state"]["autostart"])
         self.assertFalse(any("crontab" in str(c[0]) for c in self.calls))
 
+    def test_autostart_from_crontab_tags(self):
+        """POSIX: the 4.9 tag `# loopster <hash> <root>` counts, and the 4.x tag `# loop-kit …` still does."""
+        for tag, want in (("loopster", True), ("loop-kit", True), ("other", False)):  # names: old
+            line = "@reboot run # %s abcdef %s\n" % (tag, self.root_s)
+            fake = lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=line, stderr="")  # noqa: E731
+            with mock.patch.object(os_compat, "IS_WINDOWS", False), mock.patch.object(controls.subprocess, "run", fake):
+                self.assertIs(controls._autostart_enabled(self.loop), want, tag)
+
     def test_user_name_through_getpass(self):
-        with mock.patch.dict(os.environ, {"LOOP_CONTROLS_ACTOR": ""}), \
-                mock.patch.object(loop_os.getpass, "getuser", lambda: "winuser"):
+        with mock.patch.dict(os.environ, {"LOOPSTER_CONTROLS_ACTOR": ""}), \
+                mock.patch.object(os_compat.getpass, "getuser", lambda: "winuser"):
             self.assertEqual(controls._actor(), "winuser")
 
 

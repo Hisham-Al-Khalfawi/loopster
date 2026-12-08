@@ -1,14 +1,14 @@
 #Requires -Version 7.2
-# Loop worker turn budget (kit 4.0): the counterpart of loop/turn_budget.sh. A PostToolUse hook,
+# Loop worker turn budget (kit 4.0): the counterpart of loopster/turn_budget.sh. A PostToolUse hook,
 # registered only in loop workers by the runner's worker settings file. Counts the session's turns = distinct
-# assistant message ids in the transcript; at LOOP_TURN_BUDGET it tells the worker ONCE to hand off (STEP_CONTINUE).
+# assistant message ids in the transcript; at LOOPSTER_TURN_BUDGET it tells the worker ONCE to hand off (STEP_CONTINUE).
 #
-# Env (set by loop/run_loop.ps1): LOOP_TURN_BUDGET (0 = off), LOOP_TURN_STATE (state file, lines turns=<n> and
-# told=1), LOOP_STEP_ID. Never breaks a worker: any problem -> exit 0, silent. ASCII only.
+# Env (set by loopster/runner.ps1): LOOPSTER_TURN_BUDGET (0 = off), LOOPSTER_TURN_STATE (state file, lines turns=<n> and
+# told=1), LOOPSTER_STEP_ID. Never breaks a worker: any problem -> exit 0, silent. ASCII only.
 $ErrorActionPreference = 'Stop'
 try {
-    $budget = "$env:LOOP_TURN_BUDGET"; $state = "$env:LOOP_TURN_STATE"
-    $step = if ($env:LOOP_STEP_ID) { $env:LOOP_STEP_ID } else { 'the step' }
+    $budget = "$env:LOOPSTER_TURN_BUDGET"; $state = "$env:LOOPSTER_TURN_STATE"
+    $step = if ($env:LOOPSTER_STEP_ID) { $env:LOOPSTER_STEP_ID } else { 'the step' }
     if ($budget -cnotmatch '^[0-9]+$') { exit 0 }
     $budget = [long]$budget
     if ($budget -le 0 -or -not $state) { exit 0 }
@@ -34,7 +34,7 @@ try {
     if ($told -or $turns -lt $budget) { exit 0 }
     [System.IO.File]::AppendAllText($state, "told=1`n")
 
-    $msg = "LOOP TURN BUDGET: this session has used $turns turns (budget $budget). Do not start any new work. Finish only the action in progress. If the step is now complete and verified, tick it, record it and commit as usual (STEP_DONE). Otherwise hand off at once: append a CONTINUE entry to loop/PROGRESS.md (status CONTINUE; what is done, what is left, the modified files, the next command to run), commit only loop/PROGRESS.md with the message ``chore(loop): continue $step``, leave the code changes in the working tree, print ``STEP_CONTINUE $step`` on its own line and exit. A fresh session on the same model continues from your entry; a CONTINUE is not a failure."
+    $msg = "LOOP TURN BUDGET: this session has used $turns turns (budget $budget). Do not start any new work. Finish only the action in progress. If the step is now complete and verified, tick it, record it and commit as usual (STEP_DONE). Otherwise hand off at once: append a CONTINUE entry to loopster/PROGRESS.md (status CONTINUE; what is done, what is left, the modified files, the next command to run), commit only loopster/PROGRESS.md with the message ``chore(loopster): continue $step``, leave the code changes in the working tree, print ``STEP_CONTINUE $step`` on its own line and exit. A fresh session on the same model continues from your entry; a CONTINUE is not a failure."
     $out = @{ hookSpecificOutput = [ordered]@{ hookEventName = 'PostToolUse'; additionalContext = $msg } } | ConvertTo-Json -Compress -Depth 3
     [Console]::Out.Write("$out`n")
 } catch { exit 0 }

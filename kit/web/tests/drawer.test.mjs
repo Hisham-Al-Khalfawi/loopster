@@ -95,15 +95,15 @@ test("badgeCount tolerates missing or junk fields", () => {
   assert.equal(D.badgeCount({ pending: [{}], failed: [{ finished: now - 10 }] }, NaN), 1);
 });
 
-test("formKeys: a group's keys in catalogue order; Worker also holds the LOOP_SANDBOX* Safety keys (S027)", () => {
+test("formKeys: a group's keys in catalogue order; Worker also holds the LOOPSTER_SANDBOX* Safety keys (S027)", () => {
   const cat = [
-    { key: "LOOP_WORKER_LEAN", group: "Worker" }, { key: "MAX_ITERATIONS", group: "Worker" },
-    { key: "LOOP_SANDBOX", group: "Safety" }, { key: "SOFT_LIMIT", group: "Time" },
-    { key: "LOOP_SANDBOX_NET", group: "Safety" }, { key: "LOOP_VERIFY", group: "Safety" }, null, { group: "Worker" },
+    { key: "LOOPSTER_WORKER_LEAN", group: "Worker" }, { key: "MAX_ITERATIONS", group: "Worker" },
+    { key: "LOOPSTER_SANDBOX", group: "Safety" }, { key: "SOFT_LIMIT", group: "Time" },
+    { key: "LOOPSTER_SANDBOX_NET", group: "Safety" }, { key: "LOOPSTER_VERIFY", group: "Safety" }, null, { group: "Worker" },
   ];
-  assert.deepEqual(D.formKeys(cat, "Worker").map((k) => k.key), ["LOOP_WORKER_LEAN", "LOOP_SANDBOX", "LOOP_SANDBOX_NET"]);
+  assert.deepEqual(D.formKeys(cat, "Worker").map((k) => k.key), ["LOOPSTER_WORKER_LEAN", "LOOPSTER_SANDBOX", "LOOPSTER_SANDBOX_NET"]);
   assert.deepEqual(D.formKeys(cat, "Time").map((k) => k.key), ["SOFT_LIMIT"]);
-  assert.deepEqual(D.formKeys(cat, "Safety").map((k) => k.key), ["LOOP_SANDBOX", "LOOP_SANDBOX_NET", "LOOP_VERIFY"]);
+  assert.deepEqual(D.formKeys(cat, "Safety").map((k) => k.key), ["LOOPSTER_SANDBOX", "LOOPSTER_SANDBOX_NET", "LOOPSTER_VERIFY"]);
   assert.deepEqual(D.formKeys(undefined, "Worker"), []);
 });
 
@@ -111,8 +111,8 @@ test("formKeys: a group's keys in catalogue order; Worker also holds the LOOP_SA
 const PLAN = {
   step: "S012", program: "demo", start: "abc",
   commits: [
-    { sha: "1111111aaaa", subject: "chore(loop): handoff S012", files: [], loop_files: ["loop/PROGRESS.md"] },
-    { sha: "2222222bbbb", subject: "feat(x): thing [S012]", files: ["src/a.py", "src/b.py"], loop_files: ["loop/TASKS.md"] },
+    { sha: "1111111aaaa", subject: "chore(loopster): handoff S012", files: [], loop_files: ["loopster/PROGRESS.md"] },
+    { sha: "2222222bbbb", subject: "feat(x): thing [S012]", files: ["src/a.py", "src/b.py"], loop_files: ["loopster/TASKS.md"] },
   ],
   files: ["src/a.py", "src/b.py"], inserted: [], later: [], refusals: [], warnings: [],
 };
@@ -122,7 +122,7 @@ test("undoView lists commits newest first with short shas, files and a summary",
   assert.equal(v.step, "S012");
   assert.deepEqual(v.commits.map((c) => c.sha), ["1111111", "2222222"]);
   assert.deepEqual(v.commits[1].files, ["src/a.py", "src/b.py"]);
-  assert.deepEqual(v.commits[0].loopFiles, ["loop/PROGRESS.md"]);
+  assert.deepEqual(v.commits[0].loopFiles, ["loopster/PROGRESS.md"]);
   assert.equal(v.blocked, false);
   assert.equal(v.needsForce, false);
   assert.match(v.summary, /^2 commits reverted, newest first; 2 code files restored/);
@@ -282,7 +282,7 @@ test("scheduled retry-now, resolve and skip: request, refusals, summary, rows an
 const PB = [
   { id: "blocked:S010", kind: "blocked", label: "Blocked", severity: "red", step: "S010", title: "Bash runner, return and waiting: re-check blocked steps after every finished step",
     since: 1000, reason: "probe exited 2", now: "runs the steps that do not depend on it (now: S012)", held_up: ["S011", "S014"],
-    actions: ["retry-now", "resolve", "defer", "note"], detail: { parked: { ref: "loop/parked/S010", files: ["a", "b"] } } },
+    actions: ["retry-now", "resolve", "defer", "note"], detail: { parked: { ref: "loopster/parked/S010", files: ["a", "b"] } } },
   { id: "deferred:S005", kind: "deferred", label: "Deferred", severity: "amber", step: "S005", title: "Five", since: 2000, reason: "no db",
     now: "goes on without it", held_up: ["S014"], actions: ["undefer", "note"] },
   { id: "escalation:S012", kind: "escalation", label: "Escalated", severity: "info", step: "S012", title: "Twelve", since: 3000, reason: "x", now: "y", held_up: [], actions: ["note"] },
@@ -321,12 +321,12 @@ test("bannerView: severity, one line per problem (60-char title), at most 3 then
 
 test("bannerView: owner action and sign-in lines carry the action and the command to run (OWNER-UX § 6d.3)", () => {
   const oa = { id: "blocked:S007", kind: "blocked", label: "Blocked", severity: "red", step: "S007", title: "Seven",
-    action: "install bubblewrap", command: "loop-kit controls request retry-now --step S007" };
+    action: "install bubblewrap", command: "loopster controls request retry-now --step S007" };
   const si = { id: "signin:-", kind: "signin", label: "Sign-in expiring", severity: "red", step: null,
     action: "Claude Code sign-in expires 2026-12-09 10:00 UTC (in 2 days); renew it before then", command: "claude setup-token" };
   const v = D.bannerView([oa, si], {});
   assert.equal(v.lines[0].text, "Owner action · S007 Seven · install bubblewrap");
-  assert.equal(v.lines[0].command, "loop-kit controls request retry-now --step S007");
+  assert.equal(v.lines[0].command, "loopster controls request retry-now --step S007");
   assert.equal(v.lines[1].text, "Sign-in expiring · Claude Code sign-in expires 2026-12-09 10:00 UTC (in 2 days); renew it before then");
   assert.equal(v.lines[1].command, "claude setup-token");
   assert.equal(D.bannerView(PB, {}).lines[0].command, null);
@@ -366,7 +366,7 @@ test("problemActions maps known verbs to button labels and permissions; heldList
 
 test("problemSource names where a reason came from; problemsSig changes with since, reason and next check", () => {
   assert.equal(D.problemSource({ reason_source: "progress" }), "from PROGRESS.md");
-  assert.equal(D.problemSource({ reason_source: "log" }), "from loop.log");
+  assert.equal(D.problemSource({ reason_source: "log" }), "from loopster.log");
   assert.equal(D.problemSource({ reason_source: "blocked.json", detail: { block_kind: "probe" } }), "from the probe");
   assert.equal(D.problemSource({ reason_source: "owner" }), "from the owner");
   assert.equal(D.problemSource({}), "");
@@ -384,8 +384,8 @@ test("layout: drawer panels are actions only, settings go to their tab", () => {
   assert.deepEqual(D.layout("notifications").panels, ["alerts", "notify", "form-Notifications"]);
   assert.deepEqual(D.layout("notifications").forms, ["Notifications"]);
   for (const p of ["alerts", "notify", "form-Notifications"]) assert.equal(D.panelPlace(p), "notifications", p);
-  assert.deepEqual(D.layout("project").forms, ["Time", "Models", "Budget", "Retries", "Worker"]);
-  assert.deepEqual(D.layout("project").panels, ["form-Time", "form-Models", "form-Budget", "form-Retries", "form-Worker", "presets", "history", "all"]);
+  assert.deepEqual(D.layout("project").forms, ["Time", "Models", "Budget", "Retries", "Worker", "Runner"]);
+  assert.deepEqual(D.layout("project").panels, ["form-Time", "form-Models", "form-Budget", "form-Retries", "form-Worker", "form-Runner", "presets", "history", "all"]);
   assert.deepEqual(D.layout("warnings").forms, ["Warnings"]);
   assert.deepEqual(D.layout("warnings").panels, ["warn-level", "form-Warnings"]);
   assert.deepEqual(D.layout("machine").panels, ["policy"]);
@@ -403,7 +403,7 @@ test("layout: drawer panels are actions only, settings go to their tab", () => {
 test("layout: an old kit's gated panels split between the drawer (actions) and This project (settings)", () => {
   const ids = (w) => D.gatedPanels(w).map((g) => g[0]);
   assert.deepEqual(ids("drawer"), ["overrides", "tasks", "requests"]);
-  assert.deepEqual(ids("project"), ["form-Time", "form-Models", "form-Budget", "form-Retries", "form-Worker", "presets", "history"]);
+  assert.deepEqual(ids("project"), ["form-Time", "form-Models", "form-Budget", "form-Retries", "form-Worker", "form-Runner", "presets", "history"]);
   assert.deepEqual(ids("machine"), []);
   for (const g of D.gatedPanels("project")) assert.ok(typeof g[1] === "string" && g[1].length > 0, g[0]);
 });
@@ -447,7 +447,7 @@ test("stepBadges: a gate gets 'questions', the steps it holds 'held'; problemAct
 
 test("stepBadges: a step set aside for an owner action shows 'owner action' with the action (4.7 S005)", () => {
   const b = D.stepBadges([{ id: "blocked:S030", kind: "blocked", severity: "red", step: "S030", reason: "owner:install bubblewrap",
-    held_up: ["S031"], detail: { block_kind: "owner_action", owner_action: "install bubblewrap", parked: { ref: "loop/parked/S030" } } }]);
+    held_up: ["S031"], detail: { block_kind: "owner_action", owner_action: "install bubblewrap", parked: { ref: "loopster/parked/S030" } } }]);
   assert.equal(b.S030.badges[0].text, "owner action");
   assert.equal(b.S030.badges[0].tip, "waits for the owner: install bubblewrap");
   assert.equal(b.S030.badges[1].text, "parked");
@@ -457,15 +457,15 @@ test("stepBadges: a step set aside for an owner action shows 'owner action' with
 // OWNER-UX § 6n (4.7 S008): the amber "tests reduced" note of the Settings form and the drawer.
 test("testsReduced names a fast or off level, null otherwise", () => {
   assert.equal(D.testsReduced({}), null);
-  assert.equal(D.testsReduced({ LOOP_TESTS: { value: "smart" }, LOOP_TESTS_AT_REVIEW: { value: "full" } }), null);
-  assert.equal(D.testsReduced({ LOOP_TESTS: { value: "full" } }), null);
-  assert.equal(D.testsReduced({ LOOP_TESTS: { value: "fast" } }),
-    "tests reduced: fast (LOOP_TESTS; review and release steps: full)");
-  assert.equal(D.testsReduced({ LOOP_TESTS: { value: "off" }, LOOP_TESTS_AT_REVIEW: { value: "off" } }),
-    "tests reduced: off (LOOP_TESTS; review and release steps: off)");
-  assert.equal(D.testsReduced({ LOOP_TESTS: { value: "smart" }, LOOP_TESTS_AT_REVIEW: { value: "off" } }),
-    "tests reduced: off at review and release steps (LOOP_TESTS_AT_REVIEW)");
-  assert.equal(D.testsReduced({ LOOP_TESTS: "fast" }), "tests reduced: fast (LOOP_TESTS; review and release steps: full)");
+  assert.equal(D.testsReduced({ LOOPSTER_TESTS: { value: "smart" }, LOOPSTER_TESTS_AT_REVIEW: { value: "full" } }), null);
+  assert.equal(D.testsReduced({ LOOPSTER_TESTS: { value: "full" } }), null);
+  assert.equal(D.testsReduced({ LOOPSTER_TESTS: { value: "fast" } }),
+    "tests reduced: fast (LOOPSTER_TESTS; review and release steps: full)");
+  assert.equal(D.testsReduced({ LOOPSTER_TESTS: { value: "off" }, LOOPSTER_TESTS_AT_REVIEW: { value: "off" } }),
+    "tests reduced: off (LOOPSTER_TESTS; review and release steps: off)");
+  assert.equal(D.testsReduced({ LOOPSTER_TESTS: { value: "smart" }, LOOPSTER_TESTS_AT_REVIEW: { value: "off" } }),
+    "tests reduced: off at review and release steps (LOOPSTER_TESTS_AT_REVIEW)");
+  assert.equal(D.testsReduced({ LOOPSTER_TESTS: "fast" }), "tests reduced: fast (LOOPSTER_TESTS; review and release steps: full)");
 });
 
 test("stepBadges: a looping step (FEATURES § 18.3, 4.7 S018)", () => {
@@ -481,9 +481,9 @@ test("layout: the Tiers and vendors tab holds the tier map and the vendor keys",
   assert.deepEqual(D.layout("tiers").forms, ["Vendors"]);
   assert.equal(D.panelPlace("tiers"), "tiers");
   assert.equal(D.panelPlace("form-Vendors"), "tiers");
-  const cat = [{ key: "LOOP_PARALLEL", group: "Throughput" }, { key: "LOOP_VENDOR_POLICY", group: "Throughput" },
-    { key: "LOOP_RUNG_TRIAL_VENDORS", group: "Throughput" }, { key: "SOFT_LIMIT", group: "Time" }];
-  assert.deepEqual(D.formKeys(cat, "Vendors").map((k) => k.key), ["LOOP_VENDOR_POLICY", "LOOP_RUNG_TRIAL_VENDORS"]);
+  const cat = [{ key: "LOOPSTER_PARALLEL", group: "Throughput" }, { key: "LOOPSTER_VENDOR_POLICY", group: "Throughput" },
+    { key: "LOOPSTER_RUNG_TRIAL_VENDORS", group: "Throughput" }, { key: "SOFT_LIMIT", group: "Time" }];
+  assert.deepEqual(D.formKeys(cat, "Vendors").map((k) => k.key), ["LOOPSTER_VENDOR_POLICY", "LOOPSTER_RUNG_TRIAL_VENDORS"]);
 });
 
 test("tierRows: candidates in order with their state, source and the edit text", () => {

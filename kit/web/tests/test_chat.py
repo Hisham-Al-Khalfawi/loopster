@@ -1,6 +1,6 @@
 """Chat engine (4.1 S038, FEATURES § 12.8): `kit/engine/chat.py` targets (loop step note, background session,
 cloud session; the channel only while its policy key is on), limits, the rate, one `claude` child at a time,
-argv lists only, the per-platform log `loop/.state/chat.jsonl` and `loop-kit chat send|targets|log`. A fake
+argv lists only, the per-platform log `loopster/.state/chat.jsonl` and `loop-kit chat send|targets|log`. A fake
 `claude` on PATH records argv, stdin, cwd and CLAUDE_CONFIG_DIR; no real session is contacted."""
 import io
 import json
@@ -57,12 +57,12 @@ class Base(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="chat-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.home = self.tmp / "home"
-        self.kit = self.home / ".claude" / "loop-kit"
+        self.kit = self.home / ".claude" / "loopster"
         self.kit.mkdir(parents=True)
         self.root = os.path.realpath(str(self.tmp / "projects" / "proj"))
-        self.loop = Path(self.root, "loop")
+        self.loop = Path(self.root, "loopster")
         (self.loop / ".state").mkdir(parents=True)
-        (self.loop / "run_loop.sh").write_text("#!/bin/sh\n")
+        (self.loop / "runner.sh").write_text("#!/bin/sh\n")
         (self.loop / "TASKS.md").write_text(TASKS)
         for f in KIT.glob("*.py"):                      # the platform's own controls.py applies the note
             shutil.copy(f, self.loop / f.name)
@@ -71,11 +71,11 @@ class Base(unittest.TestCase):
         subprocess.run(git[:3] + ["init", "-q"], check=True)
         subprocess.run(git[:3] + ["config", "user.name", "t"], check=True)
         subprocess.run(git[:3] + ["config", "user.email", "t@example.invalid"], check=True)
-        subprocess.run(git + ["add", "loop"], check=True)
+        subprocess.run(git + ["add", "loopster"], check=True)
         subprocess.run(git + ["commit", "-q", "-m", "init"], check=True)
         self.other = os.path.realpath(str(self.tmp / "projects" / "other"))
-        os.makedirs(os.path.join(self.other, "loop", ".state"))
-        Path(self.other, "loop", "run_loop.sh").write_text("#!/bin/sh\n")
+        os.makedirs(os.path.join(self.other, "loopster", ".state"))
+        Path(self.other, "loopster", "runner.sh").write_text("#!/bin/sh\n")
         bindir = self.tmp / "bin"
         bindir.mkdir()
         fake = bindir / "claude"
@@ -83,10 +83,10 @@ class Base(unittest.TestCase):
         fake.chmod(0o755)
         self.fake_log = self.tmp / "fake.log"
         env = {"HOME": str(self.home), "PATH": str(bindir) + os.pathsep + os.environ.get("PATH", ""),
-               "LOOP_KIT_HOME": str(self.kit), "LOOP_CONFIG": str(self.tmp / "none.env"),
-               "LOOP_POLICY": str(self.kit / "policy.json"), "FAKE_LOG": str(self.fake_log),
-               "LOOP_WEB_ROOTS": str(self.tmp / "projects"), "FAKE_MODE": "", "FAKE_COPY": COPY,
-               "LOOP_CONTROLS_ACTOR": "tester", "LOOP_CLAUDE_BIN": str(fake)}
+               "LOOPSTER_HOME": str(self.kit), "LOOPSTER_CONFIG": str(self.tmp / "none.env"),
+               "LOOPSTER_POLICY": str(self.kit / "policy.json"), "FAKE_LOG": str(self.fake_log),
+               "LOOPSTER_WEB_ROOTS": str(self.tmp / "projects"), "FAKE_MODE": "", "FAKE_COPY": COPY,
+               "LOOPSTER_CONTROLS_ACTOR": "tester", "LOOPSTER_CLAUDE_BIN": str(fake)}
         p = mock.patch.dict(os.environ, env)
         p.start()
         self.addCleanup(p.stop)
@@ -338,7 +338,7 @@ class CliTest(Base):
         self.assertIn("chat:", err)
 
     def test_loop_kit_wrapper(self):
-        p = subprocess.run([str(KIT / "bin" / "loop-kit"), "chat", "log", "--project", self.root, "--json"],
+        p = subprocess.run([str(KIT / "bin" / "loopster"), "chat", "log", "--project", self.root, "--json"],
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(json.loads(p.stdout), [])

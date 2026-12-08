@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Loopster preview channel (FEATURES § 12.9): a stdio MCP server that Claude Code starts as a subprocess, so the
-chat box of `loop web` can reach an interactive terminal session. OFF by default (machine policy key `channel`).
+chat box of `loopster web` can reach an interactive terminal session. OFF by default (machine policy key `channel`).
 
-Setup (printed by `loop-kit chat channel`, never applied by the kit):
+Setup (printed by `loopster chat channel`, never applied by the kit):
   claude mcp add --scope user loopster -- python3 -B <kit home>/engine/channel/server.py
   claude --dangerously-load-development-channels server:loopster
 
@@ -12,8 +12,8 @@ experimental["claude/channel"], a `reply` tool, fixed instructions), notificatio
 tools/list and tools/call, and sends notifications/claude/channel {content, meta: {msg_id, sender, project}}.
 
 With the key on, initialize registers the session (engine/channels.py: <web state>/channels/<id>.json with a
-per-session secret); the server then long-polls GET /api/channel/poll on 127.0.0.1:<LOOP_WEB_PORT> with the
-header X-Loopster-Channel: <id>:<secret> (back-off up to 60 s while loop web is not running) and emits only
+per-session secret); the server then long-polls GET /api/channel/poll on 127.0.0.1:<LOOPSTER_WEB_PORT> with the
+header X-Loopster-Channel: <id>:<secret> (back-off up to 60 s while loopster web is not running) and emits only
 what its own poll returned. The `reply` tool posts to POST /api/channel/reply with the same header. The
 registration is removed when stdin closes. The server listens on no port.
 """
@@ -25,7 +25,7 @@ import threading
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent.parent))  # kit folder: loop_os, loop_config, controls
+sys.path.insert(0, str(HERE.parent.parent))  # kit folder: os_compat, config, controls
 sys.path.insert(0, str(HERE.parent))         # engine folder: channels
 import channels  # noqa: E402
 
@@ -57,8 +57,8 @@ def kit_version():
 
 def web_port():
     try:
-        import loop_config  # noqa: E402
-        return int(loop_config.get("LOOP_WEB_PORT", warn=False) or 8765)
+        import config  # noqa: E402
+        return int(config.get("LOOPSTER_WEB_PORT", warn=False) or 8765)
     except (ImportError, ValueError, TypeError):
         return 8765
 
@@ -132,7 +132,7 @@ class Channel:
                 "serverInfo": {"name": NAME, "version": kit_version()},
                 "instructions": INSTRUCTIONS_ON if on and self.cid else INSTRUCTIONS_OFF}
 
-    # ---- loop web ----------------------------------------------------------------------------------------
+    # ---- loopster web -------------------------------------------------------------------------------------
     def header(self):
         return {channels.HEADER: "%s:%s" % (self.cid, self.secret), "Host": "127.0.0.1:%d" % self.port}
 
@@ -174,7 +174,7 @@ class Channel:
                 for m in data.get("messages") or []:
                     self.emit(m)
                 continue
-            self.stop.wait(backoff)          # loop web not running, the key turned off, or a refusal
+            self.stop.wait(backoff)          # loopster web not running, the key turned off, or a refusal
             backoff = min(backoff * 2, BACKOFF_MAX)
 
     def emit(self, m):
@@ -197,7 +197,7 @@ class Channel:
         try:
             code, data = self.http("POST", "/api/channel/reply", {"msg_id": msg_id, "text": text})
         except (OSError, http.client.HTTPException):
-            return False, "loop web is not running on this machine"
+            return False, "loopster web is not running on this machine"
         if code == 200:
             return True, "sent to the Loopster chat log"
         return False, str(data.get("error") or "refused (%d)" % code)[:200]

@@ -33,8 +33,8 @@ class Fixture(tp.Base):
     def blocked_fixture(self):
         self.blocked_json([tp.block_row("S002", since=tp.NOW - 25 * 60, next_check=tp.NOW + 300)])
         self.write(".state/current", f"program={tp.PROG}\nstep=S004\nskip_ahead=1\nblocked=S002\n")
-        self.write("models.conf", 'LOOP_TZ="UTC"\n')
-        self.write("loop.log", "\n".join(self.log_lines) + "\n")
+        self.write("models.conf", 'LOOPSTER_TZ="UTC"\n')
+        self.write("loopster.log", "\n".join(self.log_lines) + "\n")
 
     def status(self, *args):
         return run([str(KIT / "status.py"), "--loop", str(self.loop)] + list(args))
@@ -47,10 +47,10 @@ class Section(Fixture):
         lines = pr.section_lines(d, "UTC", tp.NOW)
         self.assertEqual(lines[0], "Problems (1)")
         self.assertEqual(lines[1], " !! S002 blocked 25 min · probe `pg_isready -h localhost` exited 2")
-        self.assertIn("the loop runs the steps that do not depend on it (now: S004)", lines[2])
+        self.assertIn("Loopster runs the steps that do not depend on it (now: S004)", lines[2])
         self.assertIn("held up: S003", lines[2])
         self.assertIn("next check", lines[2])
-        self.assertEqual(lines[3], "    owner: loop-kit controls request retry-now --step S002 | resolve --step S002"
+        self.assertEqual(lines[3], "    owner: loopster controls request retry-now --step S002 | resolve --step S002"
                                    " | defer --step S002")
         coloured = pr.section_lines(d, "UTC", tp.NOW, colour=True)
         self.assertTrue(coloured[1].startswith("\033[31m"))
@@ -68,7 +68,7 @@ class Section(Fixture):
                            "actions": ["undefer", "note"]} for i in range(1, 8)]}
         lines = pr.section_lines(d, "", 0)
         self.assertEqual(lines[0], "Problems (7)")
-        self.assertEqual(lines[-1], " … and 2 more: loop-kit problems")
+        self.assertEqual(lines[-1], " … and 2 more: loopster problems")
 
     def test_labels_and_headline(self):
         self.blocked_fixture()
@@ -105,10 +105,10 @@ class Status(Fixture):
         self.assertNotIn(d["next_steps"][0]["id"], ("S002", "S003"))
 
     def test_no_problem_no_section(self):
-        self.write("loop.log", "\n".join(self.log_lines) + "\n")
+        self.write("loopster.log", "\n".join(self.log_lines) + "\n")
         rc, out, _ = self.status("--steps")
         self.assertNotIn("Problems", out)
-        self.assertNotIn("[", out.split("**Remaining:**")[1])
+        self.assertNotIn("[", out.split("**Remaining:**")[1].replace(" [todo]\n", "\n"))  # no labels; § 6l state marks only
         rc, out, _ = self.status("--json")
         self.assertEqual(json.loads(out)["problems"], [])
         rc, out, _ = self.status()
@@ -117,7 +117,7 @@ class Status(Fixture):
 
 
     def test_blocked_time(self):
-        self.write("loop.log", "\n".join(self.log_lines) + "\n")
+        self.write("loopster.log", "\n".join(self.log_lines) + "\n")
         self.write("metrics.jsonl", json.dumps({"program": tp.PROG, "step": "S001", "outcome": "done",
                                                 "rung": "sonnet-high", "started": tp.NOW - 4000, "ended": tp.NOW - 2740,
                                                 "secs": 1260, "returned": True, "blocked_secs": 1500}) + "\n")
@@ -157,14 +157,14 @@ class DepsView(Fixture):
         self.assertEqual({s["id"]: s["display_state"] for s in d["steps"]}["S002"], "parked")
 
     def test_unknown_step_and_program(self):
-        self.write("loop.log", "\n".join(self.log_lines) + "\n")
+        self.write("loopster.log", "\n".join(self.log_lines) + "\n")
         rc, _, err = run([str(KIT / "engine" / "deps.py"), "view", "--loop-dir", str(self.loop), "--step", "S099"])
         self.assertEqual(rc, 2, err)
         rc, _, err = run([str(KIT / "engine" / "deps.py"), "view", "--loop-dir", str(self.loop), "--program", "nope"])
         self.assertEqual(rc, 2, err)
 
     def test_queued_and_archived(self):
-        self.write("loop.log", "\n".join(self.log_lines) + "\n")
+        self.write("loopster.log", "\n".join(self.log_lines) + "\n")
         self.write("queue/01-next-one.md", tp.tasks().replace(tp.PROG, "next-one"))
         self.write("archive/2026-12-01-old-one/TASKS.md", tp.tasks().replace(tp.PROG, "old-one"))
         g, states, _, facts = deps.view_model(str(self.loop), "next-one")
@@ -178,7 +178,7 @@ class LoopKit(Fixture):
     def test_problems_and_deps_subcommands(self):
         self.blocked_fixture()
         (self.loop / "engine").symlink_to(KIT / "engine")
-        lk = str(KIT / "engine" / "loopkit.py")
+        lk = str(KIT / "engine" / "cli.py")
         rc, out, err = run([lk, "--kit", str(KIT), "problems", "--repo", str(self.repo)])
         self.assertEqual(rc, 0, err)
         self.assertIn("Blocked · S002", out)
@@ -189,11 +189,11 @@ class LoopKit(Fixture):
         self.assertTrue(out.startswith("S002  parked — second step"), out)
 
     def test_older_kit_message(self):
-        self.write("loop.log", "\n")
-        lk = str(KIT / "engine" / "loopkit.py")
+        self.write("loopster.log", "\n")
+        lk = str(KIT / "engine" / "cli.py")
         rc, _, err = run([lk, "--kit", str(KIT), "problems", "--repo", str(self.repo)])
         self.assertEqual(rc, 1)
-        self.assertIn("this loop has no problems view (kit older than 4.2)", err)
+        self.assertIn("this project's Loopster has no problems view (kit older than 4.2)", err)
         rc, _, err = run([lk, "--kit", str(KIT), "deps", "--repo", str(self.repo)])
         self.assertIn("kit older than 4.2", err)
 
@@ -201,11 +201,11 @@ class LoopKit(Fixture):
 class Dashboard(Fixture):
     def test_once_shows_problems_line_and_labels(self):
         self.blocked_fixture()
-        for name in ("status.py", "loop_metrics.py", "loop_os.py", "lib.sh", "engine"):
+        for name in ("status.py", "metrics.py", "os_compat.py", "lib.sh", "engine"):
             if (KIT / name).exists():
                 (self.loop / name).symlink_to(KIT / name)
         r = subprocess.run(PY + [str(KIT / "dashboard.py"), "--repo", str(self.repo), "--once"],
-                           capture_output=True, text=True, timeout=60, env=dict(os.environ, LOOP_TZ="UTC"))
+                           capture_output=True, text=True, timeout=60, env=dict(os.environ, LOOPSTER_TZ="UTC"))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Problems: 1 — S002 blocked", r.stdout)
         self.assertIn("[blocked, parked]", r.stdout)

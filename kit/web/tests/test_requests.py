@@ -1,7 +1,7 @@
 """Tests for the request queue of kit/controls.py (S005): request files, apply, locks, task actions.
 
 Every test builds a fixture platform in a temporary directory (a git repo with the kit installed by
-kit/install.sh and a small program installed by its loop/new_program.sh). No real platform is touched.
+kit/install.sh and a small program installed by its loopster/new_program.sh). No real platform is touched.
 """
 import json
 import os
@@ -28,7 +28,7 @@ STEPS = """# Loop tasks — demo
 
 ## Context loading
 
-- `cat loop/RULES.md`.
+- `cat loopster/RULES.md`.
 
 ## T1 — first
 
@@ -80,7 +80,7 @@ def installed_platform():
         subprocess.run([str(KIT / "install.sh"), str(repo)], check=True, env=env, capture_output=True)
         steps = base / "steps.md"
         steps.write_text(STEPS, encoding="utf-8")
-        subprocess.run([str(repo / "loop" / "new_program.sh"), "demo", str(steps), "--no-start"],
+        subprocess.run([str(repo / "loopster" / "new_program.sh"), "demo", str(steps), "--no-start"],
                        check=True, env=env, capture_output=True, cwd=repo)
         _TEMPLATE["repo"] = repo
     return _TEMPLATE["repo"]
@@ -95,7 +95,7 @@ class Fixture(unittest.TestCase):
         shutil.copytree(template, self.repo, symlinks=True)
         env = dict(os.environ, HOME=str(self.tmp / "home"), GIT_CONFIG_NOSYSTEM="1")
         self.env = env
-        self.loop = self.repo / "loop"
+        self.loop = self.repo / "loopster"
         self.tasks = self.loop / "TASKS.md"
         self.head0 = git(self.repo, "rev-parse", "HEAD")
         self.assertEqual(git(self.repo, "status", "--short"), "")
@@ -109,8 +109,8 @@ class Fixture(unittest.TestCase):
     def pending(self):
         return sorted(p.name for p in (self.loop / ".state" / "requests").glob("*.json"))
 
-    def assert_clean_owner_commit(self, action, paths=("loop/TASKS.md",)):
-        self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), f"chore(loop): owner {action} via cli")
+    def assert_clean_owner_commit(self, action, paths=("loopster/TASKS.md",)):
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), f"chore(loopster): owner {action} via cli")
         changed = git(self.repo, "diff", "--name-only", "HEAD~1", "HEAD").split()
         self.assertEqual(sorted(changed), sorted(paths))
         self.assertEqual(git(self.repo, "status", "--short"), "")
@@ -182,7 +182,7 @@ class ApplyTests(Fixture):
         self.request("note", context=True, text="applies to all")
         self.apply()
         lines = self.tasks.read_text(encoding="utf-8").splitlines()
-        i = lines.index("- `cat loop/RULES.md`.")
+        i = lines.index("- `cat loopster/RULES.md`.")
         self.assertRegex(lines[i + 1], r"^- Note from owner \(\d{4}-\d{2}-\d{2}\): applies to all$")
         self.assertEqual(lines[i + 2], "")
         self.assert_clean_owner_commit("note")
@@ -226,13 +226,13 @@ class ApplyTests(Fixture):
         lines = text.splitlines()
         i = next(n for n, l in enumerate(lines) if l.startswith("- [~] **S003**"))
         self.assertRegex(lines[i + 1], r"^  - Deferred \d{4}-\d{2}-\d{2}: not now$")
-        oq = (self.repo / "loop" / "OWNER_QUEUE.md").read_text(encoding="utf-8").splitlines()
+        oq = (self.repo / "loopster" / "OWNER_QUEUE.md").read_text(encoding="utf-8").splitlines()
         self.assertEqual(oq[0], "# Owner queue")
         # S023a: a barrier program — S004 depends on S003 and is deferred with it
         self.assertRegex(oq[-1], r"^- \d{4}-\d{2}-\d{2} · three\. Verify: true · demo S003 · owner: review the "
                                  r"deferred step, its diagnosis S003dx and dependents S004 · meanwhile: 0/5 steps "
                                  r"of demo completed; the runner moved on$")
-        self.assert_clean_owner_commit("defer", ("loop/TASKS.md", "loop/OWNER_QUEUE.md"))
+        self.assert_clean_owner_commit("defer", ("loopster/TASKS.md", "loopster/OWNER_QUEUE.md"))
         st = self.loop / ".state"
         (st / "attempts").write_text("demo S003 2 opus-high 0 0 0\ndemo S004 1 opus-high 0 0 0\n", encoding="utf-8")
         self.assertIn("- [~] **S004**", self.tasks.read_text(encoding="utf-8"))
@@ -251,7 +251,7 @@ class ApplyTests(Fixture):
     def test_refusals(self):
         text = self.tasks.read_text(encoding="utf-8").replace("- [ ] **S001**", "- [x] **S001**")
         self.tasks.write_text(text, encoding="utf-8")
-        git(self.repo, "commit", "-qm", "tick", "--", "loop/TASKS.md")
+        git(self.repo, "commit", "-qm", "tick", "--", "loopster/TASKS.md")
         for action, args in (("note", {"step": "S001", "text": "x"}), ("defer", {"step": "S001"}),
                              ("undefer", {"step": "S002"})):
             with self.assertRaises(controls.ControlError, msg=action):
@@ -265,7 +265,7 @@ class ApplyTests(Fixture):
         self.request("note", step="S002", text="late")
         text = self.tasks.read_text(encoding="utf-8").replace("- [ ] **S002**", "- [x] **S002**")
         self.tasks.write_text(text, encoding="utf-8")
-        git(self.repo, "commit", "-qm", "tick", "--", "loop/TASKS.md")
+        git(self.repo, "commit", "-qm", "tick", "--", "loopster/TASKS.md")
         res = self.apply()
         self.assertEqual(res["failed"], 1)
         failed = list((self.loop / ".state" / "requests" / "failed").glob("*.json"))
@@ -279,10 +279,10 @@ class ApplyTests(Fixture):
             f.write("\n")
         res = self.apply()
         self.assertEqual((res["applied"], res["pending"]), (0, 1))
-        self.assertIn("waiting: loop/TASKS.md has uncommitted changes", res["reasons"])
+        self.assertIn("waiting: loopster/TASKS.md has uncommitted changes", res["reasons"])
         self.assertEqual(len(self.pending()), 1)
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), self.head0)
-        git(self.repo, "commit", "-qm", "worker", "--", "loop/TASKS.md")
+        git(self.repo, "commit", "-qm", "worker", "--", "loopster/TASKS.md")
         self.assertEqual(self.apply()["applied"], 1)
 
     def test_busy_loop_lock_returns_at_once(self):
@@ -320,7 +320,7 @@ class ApplyTests(Fixture):
         (self.repo / "f").write_text("owner edit\n", encoding="utf-8")       # a foreign dirty file is never committed
         self.request("note", step="S004", text="x")
         self.apply()
-        self.assertEqual(git(self.repo, "diff", "--name-only", "HEAD~1", "HEAD"), "loop/TASKS.md")
+        self.assertEqual(git(self.repo, "diff", "--name-only", "HEAD~1", "HEAD"), "loopster/TASKS.md")
         self.assertEqual(git(self.repo, "status", "--short"), "M f")
         self.assertFalse((self.loop / ".state" / "runner-commit").exists())
 
@@ -329,7 +329,7 @@ QSTEPS = """# Loop tasks — {slug}
 
 ## Context loading
 
-- `cat loop/RULES.md`.
+- `cat loopster/RULES.md`.
 
 ## T1 — only
 
@@ -343,7 +343,7 @@ class DeferCascadeTests(Fixture):
 
     def set_tasks(self, text):
         self.tasks.write_text(text, encoding="utf-8")
-        git(self.repo, "commit", "-qm", "tasks", "--", "loop/TASKS.md")
+        git(self.repo, "commit", "-qm", "tasks", "--", "loopster/TASKS.md")
 
     def after_program(self):
         """S002, S003 after S001; S004 after S002; an open S002dx before S002."""
@@ -385,7 +385,7 @@ class DeferCascadeTests(Fixture):
                         "worker", "--fault", "", "--reason", "db down"], check=True, capture_output=True)
 
     def owner_queue_last(self):
-        return (self.repo / "loop" / "OWNER_QUEUE.md").read_text(encoding="utf-8").splitlines()[-1]
+        return (self.repo / "loopster" / "OWNER_QUEUE.md").read_text(encoding="utf-8").splitlines()[-1]
 
     def test_barrier_program_defers_every_later_open_step(self):
         before = step_texts(self.tasks.read_text(encoding="utf-8"))
@@ -403,7 +403,7 @@ class DeferCascadeTests(Fixture):
                          r"review the deferred step, its diagnosis S002dx and dependents S003 S004 · meanwhile: "
                          r"0/5 steps of demo completed; the runner moved on$")
         self.assertEqual(step_texts(self.tasks.read_text(encoding="utf-8")), before)
-        self.assert_clean_owner_commit("defer", ("loop/TASKS.md", "loop/OWNER_QUEUE.md"))
+        self.assert_clean_owner_commit("defer", ("loopster/TASKS.md", "loopster/OWNER_QUEUE.md"))
 
     def test_after_program_defers_only_real_dependents_and_dx(self):
         self.after_program()
@@ -438,13 +438,13 @@ class DeferCascadeTests(Fixture):
         (st / "attempts").write_text("demo S001 1 opus-high 0 0 0\ndemo S003 2 opus-high 0 0 0\n"
                                      "demo S004 1 opus-high 0 0 0\n", encoding="utf-8")
         (st / "interrupts").write_text("demo S004 1\n", encoding="utf-8")
-        git(self.repo, "branch", "loop/parked/S003")
+        git(self.repo, "branch", "loopster/parked/S003")
         self.defer("S003", reason="db gone for good")
         self.assertEqual(sorted(controls.blocked_entries(self.loop, "demo")), ["S001"])
         self.assertEqual((st / "attempts").read_text(encoding="utf-8"), "demo S001 1 opus-high 0 0 0\n")
         self.assertEqual((st / "interrupts").read_text(encoding="utf-8"), "")
         self.assertRegex(self.owner_queue_last(), r"owner: review the deferred step, its diagnosis S003dx and "
-                         r"dependents S004; its parked work is on branch loop/parked/S003 · meanwhile: ")
+                         r"dependents S004; its parked work is on branch loopster/parked/S003 · meanwhile: ")
         self.assertEqual(git(self.repo, "status", "--short"), "")
 
     def test_undefer_reopens_exactly_the_cascade(self):
@@ -534,7 +534,7 @@ class QueueTests(Fixture):
         self.assertEqual(len(self.names), 3)
 
     def first(self):
-        out = subprocess.run("ls loop/queue/*.md | sort | head -1", shell=True, cwd=self.repo,
+        out = subprocess.run("ls loopster/queue/*.md | sort | head -1", shell=True, cwd=self.repo,
                              capture_output=True, text=True).stdout.strip()
         return Path(out).name
 
@@ -613,29 +613,29 @@ class SaveDefaultsTests(Fixture):
 
     @slow
     def test_save_defaults(self):
-        controls.set_value(self.loop, "LOOP_DEFAULT_RUNG", "sonnet-high")
+        controls.set_value(self.loop, "LOOPSTER_DEFAULT_RUNG", "sonnet-high")
         controls.set_value(self.loop, "PAUSE_SECONDS", "7")
         self.request("save-defaults")
         res = self.apply()
         self.assertEqual(res["applied"], 1, res)
-        self.assert_clean_owner_commit("save-defaults", paths=("loop/models.conf",))
+        self.assert_clean_owner_commit("save-defaults", paths=("loopster/models.conf",))
         conf = self.conf()
-        self.assertIn('LOOP_DEFAULT_RUNG="sonnet-high"', conf)
-        self.assertNotIn('LOOP_DEFAULT_RUNG="opus-medium"', conf)       # replaced in place
+        self.assertIn('LOOPSTER_DEFAULT_RUNG="sonnet-high"', conf)
+        self.assertNotIn('LOOPSTER_DEFAULT_RUNG="opus-medium"', conf)       # replaced in place
         self.assertIn("# --- saved by owner ", conf)
         self.assertIn('PAUSE_SECONDS="7"', conf)
         ov = json.loads((self.loop / ".state" / "controls.json").read_text(encoding="utf-8"))
         self.assertEqual(ov["values"], {})
-        self.assertEqual(controls.effective(self.loop)["LOOP_DEFAULT_RUNG"], ("sonnet-high", "models.conf"))
+        self.assertEqual(controls.effective(self.loop)["LOOPSTER_DEFAULT_RUNG"], ("sonnet-high", "models.conf"))
 
     def test_ere_value_round_trips_through_models_conf(self):
         # S008: an ERE may hold '"' and '\\'; models.conf must keep it byte for byte (single quotes)
         pat = 'a"b|c\\\\d|e\\.f'
-        controls.set_value(self.loop, "LOOP_RUNG_TRIAL_PIN_RE", pat)
+        controls.set_value(self.loop, "LOOPSTER_RUNG_TRIAL_PIN_RE", pat)
         controls.set_value(self.loop, "PAUSE_SECONDS", "7")
         self.request("save-defaults")
         self.assertEqual(self.apply()["applied"], 1)
-        self.assertEqual(controls.effective(self.loop)["LOOP_RUNG_TRIAL_PIN_RE"], (pat, "models.conf"))
+        self.assertEqual(controls.effective(self.loop)["LOOPSTER_RUNG_TRIAL_PIN_RE"], (pat, "models.conf"))
         self.assertEqual(controls.effective(self.loop)["PAUSE_SECONDS"], ("7", "models.conf"))
 
     def test_keys_subset_and_refusals(self):
@@ -672,7 +672,7 @@ class CliTests(Fixture):
         r = self.cli("request", "note", "--step", "S003", "--text", "from the cli")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("applied", r.stdout)
-        self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "chore(loop): owner note via cli")
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "chore(loopster): owner note via cli")
         self.assertEqual(git(self.repo, "status", "--short"), "")
         r = self.cli("request", "append-step", "--no-apply",
                      stdin="{rung:opus-medium est:5m tok:1M} five. Verify: true\n")
@@ -680,10 +680,10 @@ class CliTests(Fixture):
         self.assertEqual(len(self.pending()), 1)
         r = self.cli("apply", "--json")
         self.assertEqual(json.loads(r.stdout)["applied"], 1)
-        self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "chore(loop): owner append-step via cli")
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "chore(loopster): owner append-step via cli")
         r = self.cli("request", "defer", "--step", "S001", "--source", "web")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "chore(loop): owner defer via web")
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "chore(loopster): owner defer via web")
         r = self.cli("request", "note", "--step", "S999", "--text", "x")
         self.assertEqual(r.returncode, 2)
         r = self.cli("request", "note", "--step", "S000", "--text", "y", "--no-apply")
@@ -710,21 +710,21 @@ class ProblemActionTests(Fixture):
                 self.request(action, **args)
         text = self.tasks.read_text(encoding="utf-8").replace("- [ ] **S001**", "- [x] **S001**")
         self.tasks.write_text(text, encoding="utf-8")
-        git(self.repo, "commit", "-qm", "tick", "--", "loop/TASKS.md")
+        git(self.repo, "commit", "-qm", "tick", "--", "loopster/TASKS.md")
         with self.assertRaisesRegex(controls.ControlError, "^S001 is done$"):
             self.request("skip", step="S001", reason="x")
         self.block("S002")
         with self.assertRaisesRegex(controls.ControlError, "^S002 is already blocked$"):
             self.request("skip", step="S002", reason="x")
-        controls.set_value(self.loop, "LOOP_BLOCK_AFTER", "0")
-        with self.assertRaisesRegex(controls.ControlError, r"^skip-ahead is off \(LOOP_BLOCK_AFTER=0\)$"):
+        controls.set_value(self.loop, "LOOPSTER_BLOCK_AFTER", "0")
+        with self.assertRaisesRegex(controls.ControlError, r"^skip-ahead is off \(LOOPSTER_BLOCK_AFTER=0\)$"):
             self.request("skip", step="S003", reason="x")
         log = (self.loop / ".state" / "controls.log").read_text(encoding="utf-8")
         self.assertIn("rejected: S002 is not blocked", log)
 
     def test_resolve_without_runner(self):
         self.block("S002")
-        git(self.repo, "add", "-f", "--", "loop/PROGRESS.md")
+        git(self.repo, "add", "-f", "--", "loopster/PROGRESS.md")
         self.request("resolve", step="S002", reason="db is back")
         res = self.apply()
         self.assertEqual(res["applied"], 1, res)
@@ -733,13 +733,13 @@ class ProblemActionTests(Fixture):
         prog = (self.loop / "PROGRESS.md").read_text(encoding="utf-8")
         self.assertRegex(prog, r"\n### S002 — UNBLOCKED — \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\n- Did: owner resolved: "
                                r"db is back\n- Handoff: runs next; parked files come back first\n$")
-        self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "chore(loop): unblocked S002")
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "chore(loopster): unblocked S002")
         self.assertEqual(git(self.repo, "status", "--short"), "")
 
     def test_resolve_without_reason_says_owner_resolved_once(self):
         # S023: the default reason is "owner resolved"; the entry must not read "owner resolved: owner resolved"
         self.block("S002")
-        git(self.repo, "add", "-f", "--", "loop/PROGRESS.md")
+        git(self.repo, "add", "-f", "--", "loopster/PROGRESS.md")
         self.request("resolve", step="S002")
         self.assertEqual(self.apply()["applied"], 1)
         prog = (self.loop / "PROGRESS.md").read_text(encoding="utf-8")

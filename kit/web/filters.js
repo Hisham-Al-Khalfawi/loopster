@@ -14,12 +14,12 @@
 
   // filter sets: their keys (also the deep-link item names) and the localStorage key
   var SETS = {
-    finished: { store: "loopweb.filter.finished", keys: ["phase", "topic", "rung", "outcome", "from", "to", "dmin", "dmax", "pace", "tmin", "tmax", "q", "hlate", "hretry", "hup"] },
-    logs: { store: "loopweb.filter.logs", keys: ["kind", "phase", "sid", "from", "to", "q"] },
-    step: { store: "loopweb.filter.step", keys: ["st", "att", "path"] },
-    tree: { store: "loopweb.filter.tree", keys: ["tq", "tstate", "trung", "ttopic", "tattn"] },
+    finished: { store: "loopster.filter.finished", keys: ["phase", "topic", "rung", "outcome", "from", "to", "dmin", "dmax", "pace", "tmin", "tmax", "q", "hlate", "hretry", "hup", "prov", "provany"] },
+    logs: { store: "loopster.filter.logs", keys: ["kind", "phase", "sid", "from", "to", "q"] },
+    step: { store: "loopster.filter.step", keys: ["st", "att", "path"] },
+    tree: { store: "loopster.filter.tree", keys: ["tq", "tstate", "trung", "ttopic", "tattn"] },
     // 4.5 S009l (OWNER-UX § 6k.2): the Warnings dialog, pin and hub list (warnlist.js view)
-    warnings: { store: "loopweb.filter.warnings", keys: ["wproj", "wkind", "wsev", "wseen"] }
+    warnings: { store: "loopster.filter.warnings", keys: ["wproj", "wkind", "wsev", "wseen"] }
   };
   function set(name) { return SETS[name] || { keys: [] }; }
   function empty(name) { var o = {}; set(name).keys.forEach(function (k) { o[k] = ""; }); return o; }
@@ -116,11 +116,35 @@
     if (ta !== null && o.tokens < ta) return false;
     if (tb !== null && o.tokens > tb) return false;
     if (f.q && !has(o.id + " " + (o.name || ""), f.q)) return false;
+    if (f.prov && !provMatch(o, f.prov, f.provany)) return false;
     return true;
+  }
+  // FEATURES § 23.4 (4.10 S023): the step's finishing provider is one of the chosen ids ("openai,deepseek");
+  // with provany, any attempt on one of them is enough
+  function provMatch(o, prov, any) {
+    var want = String(prov || "").split(",").map(function (v) { return v.trim(); }).filter(function (v) { return v; });
+    if (!want.length) return true;
+    if (o.provider && want.indexOf(o.provider) >= 0) return true;
+    if (!any) return false;
+    return (Array.isArray(o.providers) ? o.providers : []).some(function (a) { return a && want.indexOf(a.provider) >= 0; });
+  }
+  function provOptions(rows, names) { // [[id, short name, option class]] of the providers in the rows (finishing or any attempt)
+    var seen = {}, order = ["claude", "openai", "google", "qwen", "deepseek", "openrouter", "local"];
+    (rows || []).forEach(function (o) {
+      if (o && o.provider) seen[o.provider] = 1;
+      (o && Array.isArray(o.providers) ? o.providers : []).forEach(function (a) { if (a && a.provider) seen[a.provider] = 1; });
+    });
+    return Object.keys(seen).sort(function (a, b) {
+      var i = order.indexOf(a), j = order.indexOf(b);
+      return (i < 0 ? 99 : i) - (j < 0 ? 99 : j) || (a < b ? -1 : 1);
+    }).map(function (id) {
+      var r = names && names[id] && typeof names[id] === "object" ? names[id] : {};
+      return [id, String(r.short || id), typeof r.slot === "number" ? "prov-opt prov-s" + r.slot : "prov-opt"];
+    });
   }
 
   // ---------- Logs ----------
-  // event kinds the filter offers (OWNER-UX § 6j and its 4.3 refinement), each a set of loop.log event types
+  // event kinds the filter offers (OWNER-UX § 6j and its 4.3 refinement), each a set of loopster.log event types
   var LOG_KINDS = [
     ["step_done", "step done", ["step_done"]],
     ["attempt", "attempt start and end", ["iteration_start", "iteration_end", "continue"]],
@@ -329,7 +353,7 @@
     pgQuery: pgQuery, pgKeep: pgKeep, ovActive: ovActive, ovRangeText: ovRangeText, ovOptions: ovOptions,
     SETS: SETS, empty: empty, clean: clean, active: active, countText: countText, fromHash: fromHash,
     withHash: withHash, items: items, restore: restore, amount: amount, localStamp: localStamp, stampEpoch: stampEpoch,
-    inRange: inRange, OUTCOMES: OUTCOMES, outcome: outcome, finMatch: finMatch, LOG_KINDS: LOG_KINDS, kindTypes: kindTypes,
+    inRange: inRange, OUTCOMES: OUTCOMES, outcome: outcome, finMatch: finMatch, provMatch: provMatch, provOptions: provOptions, LOG_KINDS: LOG_KINDS, kindTypes: kindTypes,
     stepIn: stepIn, logMatch: logMatch, olderQuery: olderQuery, PROGRESS_STATUSES: PROGRESS_STATUSES,
     progAttempts: progAttempts, progMatch: progMatch, commitMatch: commitMatch, TREE_STATES: TREE_STATES,
     ATTN_STATES: ATTN_STATES, treeMatch: treeMatch };

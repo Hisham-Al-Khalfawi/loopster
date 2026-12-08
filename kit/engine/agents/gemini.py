@@ -23,7 +23,7 @@ if ENGINE not in sys.path:
 import common  # noqa: E402
 from agents import base  # noqa: E402
 
-PROMPT_ARG = "Follow the loop worker instructions given on standard input."
+PROMPT_ARG = "Follow the Loopster worker instructions given on standard input."
 LIMIT_RE = re.compile(r"(?i)quota|RESOURCE_EXHAUSTED|\b429\b|rate limit")
 EXIT_INPUT_ERROR = 42
 EXIT_TURN_LIMIT = 53

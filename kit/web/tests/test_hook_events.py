@@ -21,7 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = Path(HERE).resolve().parents[1]
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, str(KIT / "engine"))
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 import hookevents  # noqa: E402
 import sessions  # noqa: E402
 
@@ -97,12 +97,12 @@ class RouteTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="hookev."))
-        cls.env = mock.patch.dict(os.environ, {"LOOP_WEB_STATE": str(cls.tmp / "state")})
+        cls.env = mock.patch.dict(os.environ, {"LOOPSTER_WEB_STATE": str(cls.tmp / "state")})
         cls.env.start()
         d = cls.tmp / "state" / "hooks"
         d.mkdir(parents=True)
         (d / "default.secret").write_text(SECRET + "\n", encoding="utf-8")
-        cls.httpd = loop_web.make_server(0, roots=[], token=TOKEN)
+        cls.httpd = web_server.make_server(0, roots=[], token=TOKEN)
         cls.port = cls.httpd.server_address[1]
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
 
@@ -156,7 +156,7 @@ class RouteTest(unittest.TestCase):
             self.assertNotIn(b"secret", body)
 
     def test_peer_address_checked(self):
-        with mock.patch.object(loop_web, "HOOK_PEERS", frozenset({"10.9.9.9"})):
+        with mock.patch.object(web_server, "HOOK_PEERS", frozenset({"10.9.9.9"})):
             code, _ = self.post(ev("Stop"))
         self.assertEqual(code, 403)
 
@@ -184,7 +184,7 @@ class RouteTest(unittest.TestCase):
         self.assertEqual((code, data["events"]), (200, []))
 
     def test_read_only_server_refuses(self):
-        httpd = loop_web.make_server(0, roots=[], read_only=True)
+        httpd = web_server.make_server(0, roots=[], read_only=True)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         try:
             code, _ = self.post(ev("Stop"), port=httpd.server_address[1])
@@ -213,12 +213,12 @@ class InstallTest(unittest.TestCase):
         self.bin.mkdir()
         self.fake("2.1.337")
         self.envp = mock.patch.dict(os.environ, {
-            "HOME": str(self.tmp / "home"), "LOOP_KIT_HOME": str(self.kit), "LOOP_WEB_PORT": "8799",
-            "LOOP_WEB_STATE": str(self.kit / "web" / "state"), "CLAUDE_CONFIG_DIR": "",
+            "HOME": str(self.tmp / "home"), "LOOPSTER_HOME": str(self.kit), "LOOPSTER_WEB_PORT": "8799",
+            "LOOPSTER_WEB_STATE": str(self.kit / "web" / "state"), "CLAUDE_CONFIG_DIR": "",
             "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", "")})
         self.envp.start()
         os.environ.pop("CLAUDE_CONFIG_DIR", None)
-        os.environ.pop("LOOP_CLAUDE_BIN", None)  # the self-test exports its stub worker there
+        os.environ.pop("LOOPSTER_CLAUDE_BIN", None)  # the self-test exports its stub worker there
         self.settings = self.cfg / "settings.json"
         self.foreign = {"type": "command", "command": "echo hi"}
         self.settings.write_text(json.dumps({"model": "opus", "hooks": {

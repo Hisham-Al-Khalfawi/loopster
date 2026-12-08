@@ -1,5 +1,5 @@
 """Stage gates engine kit/engine/gates.py (OWNER-UX § 6, 4.7 S001): gate steps and their questions, header
-overrides, the state file under loop/.state/gates/, reaching a gate with each strategy (wait, wait-then-default,
+overrides, the state file under loopster/.state/gates/, reaching a gate with each strategy (wait, wait-then-default,
 continue), answers (number, option text, free text, pending before the gate opens, amend), defaults at timeout,
 applying answers as notes under the affected steps, the PROGRESS entry, owner-queue lines, the steps `continue`
 holds back, the dependency graph (`deps.py` kind gate, `ready --held`, `schedule.py --held`) and the CLI."""
@@ -55,7 +55,7 @@ class Fixture(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.loop = Path(self.tmp.name) / "loop"
+        self.loop = Path(self.tmp.name) / "loopster"
         self.loop.mkdir()
         self.tasks = self.loop / "TASKS.md"
         self.tasks.write_text(program(self.header), encoding="utf-8")
@@ -187,7 +187,7 @@ class WaitThenDefault(Fixture):
         self.assertEqual(saved["questions"][0]["recommended"], 0)
         q = self.queue.read_text(encoding="utf-8")
         self.assertIn("stage gate S020 (T2 — Storage): 2 questions · demo-gates S020", q)
-        self.assertIn("the loop waits; recommended answers at", q)
+        self.assertIn("Loopster waits; recommended answers at", q)
         self.assertEqual(self.reach("wait-then-default")[0], "already")
         self.assertEqual(q.count("stage gate S020"), self.queue.read_text(encoding="utf-8").count("stage gate S020"))
 
@@ -213,7 +213,7 @@ class WaitThenDefault(Fixture):
                                r"- Verified: notes written under S021, S022, S024\n- Commit: runner\n- Handoff: none\n")
         q = self.queue.read_text(encoding="utf-8")
         self.assertIn("Which database? = SQLite (default after 1h) · demo-gates S020 · owner: confirm, or change it "
-                      "with `loop-kit gate answer S020 --amend Q1=…` before S021 starts · meanwhile: built with the "
+                      "with `loopster gate answer S020 --amend Q1=…` before S021 starts · meanwhile: built with the "
                       "recommended answer", q)
         st = gates.load(str(self.state), "S020", PROG)[0]
         self.assertEqual((st["status"], st["closed_how"], st["applied"]), ("defaulted", "default", True))
@@ -238,7 +238,7 @@ class Wait(Fixture):
     def test_wait_never_defaults(self):
         how, st = self.reach("wait")
         self.assertEqual((how, st["default_at"]), ("open", None))
-        self.assertIn("the loop waits for your answers", self.queue.read_text(encoding="utf-8"))
+        self.assertIn("Loopster waits for your answers", self.queue.read_text(encoding="utf-8"))
         self.assertEqual(gates.due(self.text(), str(self.state), now=NOW + 400 * 86400), [])
         self.assertEqual(gates.held(self.text(), str(self.state)), [])     # wait holds the runner, not steps
 
@@ -469,12 +469,12 @@ class Catalogue(unittest.TestCase):
     def test_settings(self):
         sys.path.insert(0, str(KIT))
         import controls as C
-        q, s, t = (C.CATALOGUE[k] for k in ("LOOP_QUESTIONS", "LOOP_GATE_STRATEGY", "LOOP_GATE_TIMEOUT"))
+        q, s, t = (C.CATALOGUE[k] for k in ("LOOPSTER_QUESTIONS", "LOOPSTER_GATE_STRATEGY", "LOOPSTER_GATE_TIMEOUT"))
         self.assertEqual((q["type"], q["default"], tuple(q["choices"])), ("enum", "upfront", ("upfront", "gates")))
         self.assertEqual((s["default"], tuple(s["choices"])),
                          ("wait-then-default", ("wait-then-default", "wait", "continue")))
         self.assertEqual((t["type"], t["default"], t["lo"], t["hi"]), ("duration", "12h", 60, 30 * 86400))
-        for k in ("LOOP_QUESTIONS", "LOOP_GATE_STRATEGY", "LOOP_GATE_TIMEOUT"):
+        for k in ("LOOPSTER_QUESTIONS", "LOOPSTER_GATE_STRATEGY", "LOOPSTER_GATE_TIMEOUT"):
             self.assertEqual(C.CATALOGUE[k]["since"], "4.7")
             self.assertTrue(C.CATALOGUE[k]["help"]["what"])
 

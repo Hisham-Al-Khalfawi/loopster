@@ -1,13 +1,13 @@
-"""Project knowledge files (FEATURES § 16; S036): `loop/knowledge/map.md`, `facts.md` and `contracts.md`, the lasting
+"""Project knowledge files (FEATURES § 16; S036): `loopster/knowledge/map.md`, `facts.md` and `contracts.md`, the lasting
 map / facts / contracts of a project, read in slices by anchor and kept current by per-source fingerprints.
 
-    python3 -B loop/engine/knowledge.py stale    [<anchor>…] [--repo <dir>] [--json]
-    python3 -B loop/engine/knowledge.py stamp    <anchor>… | --all [--repo <dir>]
-    python3 -B loop/engine/knowledge.py section  <anchor> [--repo <dir>] [--json]
-    python3 -B loop/engine/knowledge.py check    [--repo <dir>] [--json]
-    python3 -B loop/engine/knowledge.py skeleton [--repo <dir>] [--out-dir <dir>]
+    python3 -B loopster/engine/knowledge.py stale    [<anchor>…] [--repo <dir>] [--json]
+    python3 -B loopster/engine/knowledge.py stamp    <anchor>… | --all [--repo <dir>]
+    python3 -B loopster/engine/knowledge.py section  <anchor> [--repo <dir>] [--json]
+    python3 -B loopster/engine/knowledge.py check    [--repo <dir>] [--json]
+    python3 -B loopster/engine/knowledge.py skeleton [--repo <dir>] [--out-dir <dir>]
 
-`--repo` defaults to the current folder; the files are read from <repo>/loop/knowledge/. Source paths are relative
+`--repo` defaults to the current folder; the files are read from <repo>/loopster/knowledge/. Source paths are relative
 to the repository; the § 15.1 normalising and the first 12 hex digits of SHA-256 give the fingerprints.
 
 Exit codes (§ 0.2): 0 ok / fresh, 1 check failed / stale, 2 usage error, 3 refused (no knowledge files, unknown
@@ -32,8 +32,8 @@ SOURCES_PREFIX = "Sources:"
 # § 18.1: learned pitfalls live in one area of facts.md, written only by pitfalls.py through learned_put/remove
 PITFALL_AREA = "k-pitfalls"
 PITFALL_HEADING = "## Learned pitfalls {#k-pitfalls}"
-PITFALL_LEAD = ("Learned by the loop from failed attempts (`loop-kit pitfalls list`); written and removed by the loop; "
-                "drop one with `loop-kit pitfalls drop <anchor>`.")
+PITFALL_LEAD = ("Learned by Loopster from failed attempts (`loopster pitfalls list`); written and removed by Loopster; "
+                "drop one with `loopster pitfalls drop <anchor>`.")
 PITFALL_ENTRY_MAX = 150
 LEARNED_PREFIX = "Learned:"
 LEARNED_RE = re.compile(r"^Learned: \d{4}-\d{2}-\d{2} · confirmations \d+ · evidence [a-z0-9][a-z0-9-]* S[0-9][0-9a-z]*/\d+"
@@ -44,9 +44,9 @@ POINTER_RE = re.compile(r"^\s*- knowledge: ((?:map|facts|contracts)\.md)#(k-[a-z
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)\b")
 EMAIL_OK = ("example.com", "example.org", "example.net")
 HOME_RE = re.compile(r"(?:/home/|/Users/)[A-Za-z0-9._-]+/|\b[A-Za-z]:[\\/][Uu][Ss][Ee][Rr][Ss][\\/][A-Za-z0-9._ -]+[\\/]")
-RULE_FILES = ("loop/RULES.md", "CLAUDE.md", ".claude/CLAUDE.md")
+RULE_FILES = ("loopster/RULES.md", "CLAUDE.md", ".claude/CLAUDE.md")
 ENTRY_WARN, ENTRY_MAX, AREA_WARN, FILE_WARN = 500, 1000, 3000, 15000
-INLINE_HEAD = "## Knowledge (inlined from loop/knowledge/)"
+INLINE_HEAD = "## Knowledge (inlined from loopster/knowledge/)"
 
 OUTLINE = {
     ".py": [r"^\s*(async\s+)?def \w+", r"^\s*class \w+", r"^[A-Z][A-Z0-9_]* *="],
@@ -113,7 +113,7 @@ def check_path(path):
 
 def _skipped_name(name, is_dir):
     if is_dir:
-        return name in SKIP_DIRS or (name.startswith(".") and name != ".github") or name == "loop"
+        return name in SKIP_DIRS or (name.startswith(".") and name != ".github") or name in ("loopster", "loop")  # names: old (the link)
     return name in LOCKFILES
 
 
@@ -124,7 +124,7 @@ def walk_files(root, rel_dir="", top=True):
     for cur, dirs, files in os.walk(base):
         rel_cur = os.path.relpath(cur, root).replace(os.sep, "/")
         rel_cur = "" if rel_cur == "." else rel_cur
-        dirs[:] = sorted(d for d in dirs if not (_skipped_name(d, True) and (d != "loop" or rel_cur == "")))
+        dirs[:] = sorted(d for d in dirs if not (_skipped_name(d, True) and (d not in ("loopster", "loop") or rel_cur == "")))  # names: old (the link)
         for f in files:
             if not _skipped_name(f, False):
                 out.append(f"{rel_cur}/{f}" if rel_cur else f)
@@ -305,7 +305,7 @@ def parse_file(name, text):
 
 
 def knowledge_dir(root):
-    return Path(root) / "loop" / "knowledge"
+    return Path(root) / "loopster" / "knowledge"
 
 
 def load(root):
@@ -321,8 +321,8 @@ def load(root):
 
 
 def in_use(root):
-    """§ 16.5: the files are used when loop/knowledge/map.md exists and LOOP_KNOWLEDGE is not 0."""
-    return os.environ.get("LOOP_KNOWLEDGE", "1") != "0" and (knowledge_dir(root) / "map.md").is_file()
+    """§ 16.5: the files are used when loopster/knowledge/map.md exists and LOOPSTER_KNOWLEDGE is not 0."""
+    return os.environ.get("LOOPSTER_KNOWLEDGE", "1") != "0" and (knowledge_dir(root) / "map.md").is_file()
 
 
 # ---------------------------------------------------------------------------------------------- stale, stamp
@@ -392,8 +392,8 @@ def stamp(root, k, anchors=(), all_entries=False):
     new_lines = {}
     for e in sel:
         if e.area == PITFALL_AREA:
-            raise ValueError(f"{e.file}#{e.anchor} is a learned pitfall: the loop writes it, it is never stamped "
-                             f"(drop it with loop-kit pitfalls drop {e.anchor})")
+            raise ValueError(f"{e.file}#{e.anchor} is a learned pitfall: Loopster writes it, it is never stamped "
+                             f"(drop it with loopster pitfalls drop {e.anchor})")
         if e.sources_line is None or e.sources_error or not e.sources:
             raise ValueError(f"{e.file}#{e.anchor}: no parseable Sources: line")
         srcs = []

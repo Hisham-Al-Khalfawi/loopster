@@ -50,7 +50,7 @@ def r(program, step, outcome, secs, tokens, rung, started, attempt=1):
 class AggregatesTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="loop-web-agg-")
-        lp = self.loop = os.path.join(self.tmp, "loop")
+        lp = self.loop = os.path.join(self.tmp, "loopster")
         a = os.path.join(lp, "archive", "20261101-1000-x-alpha")
         write(os.path.join(a, "TASKS.md"), ALPHA)
         write(os.path.join(a, "metrics.jsonl"), "\n".join(json.dumps(x) for x in [

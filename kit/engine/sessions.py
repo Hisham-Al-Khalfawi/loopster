@@ -9,12 +9,11 @@ background session can take a message). Transcripts are never read.
 
 API: collect(account, all_, roots) -> {"accounts": [{label, error, age, sessions[, truncated]}], "errors": [...]};
 normalise(raw, account); map_platform(cwd, roots); platform_roots(env); clear_cache().
-CLI (also `loop-kit sessions`):
+CLI (also `loopster sessions`):
   sessions.py [--account <label>] [--all] [--json]
   sessions.py hooks install|remove --account <label> [--dry-run]   (hookevents.py, FEATURES § 12.3)
 """
 import argparse
-import glob
 import hashlib
 import json
 import os
@@ -27,14 +26,14 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))         # accounts
-sys.path.insert(0, str(HERE.parent))  # kit folder: loop_config, loop_os
+sys.path.insert(0, str(HERE.parent))  # kit folder: config, os_compat
 import accounts  # noqa: E402
 
 TTL = 10                    # seconds a result is reused
 TIMEOUT = 10
 OUT_CAP = 1024 * 1024
 MAX_SESSIONS = 500
-START_SLACK = 10            # a worker's start time vs loop/.state/current started=
+START_SLACK = 10            # a worker's start time vs loopster/.state/current started=
 
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}\Z")
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z")
@@ -126,7 +125,7 @@ def run_agents(env, config_dir, all_=False, timeout=TIMEOUT):
     if not exe:
         return None, "claude not found"
     argv = [exe, "agents", "--json"] + (["--all"] if all_ else [])
-    cwd = env.get("LOOP_KIT_HOME")
+    cwd = env.get("LOOPSTER_HOME") or env.get("LOOPSTER_HOME")
     if not cwd:
         try:
             cwd = str(accounts.kit_home())
@@ -184,35 +183,31 @@ def account_sessions(acc, all_=False, env=None, accs=None, now=None, timeout=TIM
 
 # --- platforms ----------------------------------------------------------------------------------------------
 def platform_id(root):
-    """<basename>-<first 6 hex of sha1(root)>, as loop_web.py platform_id."""
+    """<basename>-<first 6 hex of sha1(root)>, as server.py platform_id."""
     return "%s-%s" % (os.path.basename(root.rstrip("/")) or "root", hashlib.sha1(root.encode()).hexdigest()[:6])
 
 
 def platform_roots(env=None):
-    """Platform roots as the web's discovery finds them: runner tmux sessions, autostart lines (loop_web.py
-    helpers, when the web folder is installed beside the engine) and a scan of ENV's LOOP_WEB_ROOTS."""
+    """Platform roots as the web's discovery finds them: runner tmux sessions, autostart lines (server.py
+    helpers, when the web folder is installed beside the engine) and a scan of ENV's LOOPSTER_WEB_ROOTS."""
     env = os.environ if env is None else env
     found = set()
     try:
         sys.path.insert(0, str(HERE.parent / "web"))
-        import loop_web  # noqa: E402
+        import server as web_server  # noqa: E402
         if os.name == "nt":
-            live = loop_web.task_roots(loop_web._run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                                                      loop_web.TASKS_PS]))
+            live = web_server.task_roots(web_server._run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                                                      web_server.TASKS_PS]))
         else:
-            live = (loop_web.tmux_roots(loop_web._run(["tmux", "list-sessions", "-F",
+            live = (web_server.tmux_roots(web_server._run(["tmux", "list-sessions", "-F",
                                                        "#{session_name}\t#{session_path}"]))
-                    + loop_web.cron_roots(loop_web._run(["crontab", "-l"])))
-        found.update(os.path.realpath(r) for r in live if loop_web.is_platform(r))
+                    + web_server.cron_roots(web_server._run(["crontab", "-l"])))
+        found.update(os.path.realpath(r) for r in live if web_server.is_platform(r))
     except Exception:
         pass
-    raw = env.get("LOOP_WEB_ROOTS") or os.path.join(accounts._home(env), "projects")
-    scripts = ("run_loop.sh", "run_loop.ps1") if os.name == "nt" else ("run_loop.sh",)
-    for base in [accounts.expand(d, env) for d in raw.split(os.pathsep) if d.strip()]:
-        for pat in ("*", os.path.join("*", "*")):
-            for script in scripts:
-                for rl in glob.glob(os.path.join(base, pat, "loop", script)):
-                    found.add(os.path.realpath(os.path.dirname(os.path.dirname(rl))))
+    raw = env.get("LOOPSTER_WEB_ROOTS") or os.path.join(accounts._home(env), "projects")
+    import aliases  # noqa: E402
+    found.update(aliases.scan_roots([accounts.expand(d, env) for d in raw.split(os.pathsep) if d.strip()]))
     return sorted(found)
 
 
@@ -230,7 +225,7 @@ def map_platform(cwd, roots):
         return {"platform": None}
     out = {"platform": platform_id(best), "root": best}
     rest = os.path.relpath(real, best).split(os.sep)
-    if len(rest) >= 3 and rest[0] == "loop" and rest[1] == ".worktrees" and WORKER_RE.match(rest[2]):
+    if len(rest) >= 3 and rest[0] in ("loopster", "loop") and rest[1] == ".worktrees" and WORKER_RE.match(rest[2]):  # names: old — a session recorded before the folder moved
         out["worker"] = rest[2]
     return out
 
@@ -270,7 +265,7 @@ def worker_step(s, where, ppid_of=None):
     root = where.get("root")
     if not root:
         return None
-    rel = ("loop/.state/workers/" + where["worker"]) if where.get("worker") else "loop/.state/current"
+    rel = ("loopster/.state/workers/" + where["worker"]) if where.get("worker") else "loopster/.state/current"
     cur = _kv(os.path.join(root, rel))
     step = cur.get("step")
     if not step:
@@ -336,8 +331,8 @@ def _when(ts):
     if ts is None:
         return "-"
     try:
-        import loop_config  # noqa: E402
-        off = loop_config.tz_offset(ts, warn=False)
+        import config  # noqa: E402
+        off = config.tz_offset(ts, warn=False)
     except Exception:
         off = -time.timezone
     return time.strftime("%m-%d %H:%M", time.gmtime(ts + off))
@@ -362,7 +357,7 @@ def table(data):
                 where += " " + s["worker"]
             state = s.get("state") or s.get("status") or "-"
             if s.get("role") == "loop-worker":
-                state += " (loop step %s)" % s["step"]
+                state += " (Loopster step %s)" % s["step"]
             rows.append((a["label"], s["kind"], state, s.get("waiting_for", "-"), where, _when(s.get("started")),
                          s.get("name", "-"), "message" if s["actions"] else "view-only"))
         if a.get("truncated"):
@@ -381,12 +376,12 @@ def main(argv=None):
     if argv[:1] == ["hooks"]:  # live events (§ 12.3): only on this explicit command
         import hookevents  # noqa: E402
         return hookevents.main(argv[1:])
-    ap = argparse.ArgumentParser(prog="loop-kit sessions", description="Claude Code sessions of every account "
-                                 "(claude agents --json). Interactive sessions and loop workers are view-only.",
-                                 epilog="loop-kit sessions hooks install|remove --account <label> [--dry-run]: "
+    ap = argparse.ArgumentParser(prog="loopster sessions", description="Claude Code sessions of every account "
+                                 "(claude agents --json). Interactive sessions and Loopster workers are view-only.",
+                                 epilog="loopster sessions hooks install|remove --account <label> [--dry-run]: "
                                  "live events through http hooks in that account's settings.json (see "
-                                 "loop-kit sessions hooks --help).")
-    ap.add_argument("--account", metavar="<label>", help="only this account (see loop-kit accounts list)")
+                                 "loopster sessions hooks --help).")
+    ap.add_argument("--account", metavar="<label>", help="only this account (see loopster accounts list)")
     ap.add_argument("--all", action="store_true", help="also completed background sessions")
     ap.add_argument("--json", action="store_true", help='{"accounts": [{"label", "error", "age", "sessions"}]}')
     args = ap.parse_args(argv)

@@ -3,7 +3,8 @@
    sessions page. One popover for the page: a click, tap or Enter on an ⓘ button opens it with the control's help
    record (Short: what + effect; "More" shows when, default, range, example and caution); Escape or a click outside
    closes it and returns focus to the button; one open at a time; it stays inside the viewport (375 px too);
-   the button carries aria-expanded, aria-controls and aria-describedby; text only (textContent, never HTML).
+   the button carries aria-expanded, aria-controls and aria-describedby; text only (textContent, never HTML). Inside a
+   dialog the popover opens in that dialog and in the top layer, else under a modal dialog.
    Records: the settings come with the catalogue (`catalogue[].help` of the controls data), the runner actions,
    requests, presets and policy keys with /api/config `action_help` (kit/controls.py ACTION_HELP, set with
    setActionHelp), the page-only controls from PAGE below (keyed by control id). A disabled control's tip says why.
@@ -21,23 +22,23 @@
   // Keys: the control's element id, "action:<runner action>" for drawer buttons without a kit record,
   // "panel:<id>" for the drawer and Settings sections, "field:<name>" for the program editor, "hub:<name>".
   var PAGE = {
-    "tz": r("Chooses the time zone every time on this page is shown in.", "At once, in this browser only; the loop keeps its own zone.",
+    "tz": r("Chooses the time zone every time on this page is shown in.", "At once, in this browser only; Loopster keeps its own zone.",
       "When you read the page from another zone than the machine's."),
-    "lock": r("Unlocks the page with the write token so its buttons can change the loop.", "At once; the token stays in this browser tab until you lock it again.",
-      "When you want to stop, pause, resume or change settings from the page.", "Anyone with the token can change every loop on this machine: do not share it."),
-    "ctl-open": r("Opens the Controls drawer: actions on this loop now (stop, pause, resume, queue, requests).", "Opens a side panel; nothing changes until you press a button in it."),
+    "lock": r("Unlocks the page with the write token so its buttons can change Loopster.", "At once; the token stays in this browser tab until you lock it again.",
+      "When you want to stop, pause, resume or change settings from the page.", "Anyone with the token can change every project on this machine: do not share it."),
+    "ctl-open": r("Opens the Controls drawer: actions on Loopster in this project now (stop, pause, resume, queue, requests).", "Opens a side panel; nothing changes until you press a button in it."),
     "settings-open": r("Opens the Settings dialog: display, time, logo, notifications, warnings, this project, this machine and access.", "Opens a dialog; each setting says where it is stored and when it applies."),
-    "pb-command": r("The command that clears this problem: run it in a terminal on the loop's machine (for an owner action, after doing what the line says).",
-      "Nothing happens until you run it; the loop then picks the step up again by itself.",
+    "pb-command": r("The command that clears this problem: run it in a terminal on Loopster's machine (for an owner action, after doing what the line says).",
+      "Nothing happens until you run it; Loopster then picks the step up again by itself.",
       "When the red banner names something only you can do: install a package, sign in, provide a file, or renew the Claude Code sign-in (`claude setup-token` makes a long-lived sign-in for unattended machines)."),
     "lp-open": r("Opens the left panel with the page links and the sections.", "Opens a side panel."),
     "alert-mute": r("Mutes or unmutes the alert sounds and pop-ups of this page.", "At once, in this browser only.", "When the sounds disturb you; the alerts still show in the list."),
-    "live-open": r("Opens the live screen of the running step: its session as in a terminal, watch only.", "Opens a dialog; nothing in the loop changes."),
+    "live-open": r("Opens the live screen of the running step: its session as in a terminal, watch only.", "Opens a dialog; nothing in Loopster changes."),
     "chips": r("Switches between the views of this page.", "At once; the choice is kept in this browser."),
     "action:stop": r("Asks the runner to stop after the step that is running now.", "The running step finishes; no new step starts until you press Resume.",
-      "When you want the loop to rest without losing the step in progress."),
-    "action:autostart": r("Turns starting this loop when the computer starts on or off.", "From the next start of the computer.",
-      "When the loop should come back by itself after a restart."),
+      "When you want Loopster to rest without losing the step in progress."),
+    "action:autostart": r("Turns starting Loopster in this project when the computer starts on or off.", "From the next start of the computer.",
+      "When Loopster should come back by itself after a restart."),
     "action:schedule-add": r("Plans an action (pause, stop, resume or start, retry, resolve or skip) for a later time.", "The action runs at the chosen time, even with this page closed.",
       "When the machine or your plan is needed at a known time."),
     "action:schedule-cancel": r("Removes a planned action before it runs.", "At once; nothing else changes."),
@@ -52,8 +53,8 @@
       "When you switch between ways of working, for example night only or economy.", "Applying a preset replaces the values it names."),
     "panel:history": r("Every setting change with who made it; Undo a change, Reset the overlay or Save as defaults.", "At once; the values return to what they were."),
     "panel:all": r("Every setting key with its value, where the value comes from and the version that added it.", "Read only: change values in the forms."),
-    "panel:policy": r("Machine rules for every project: how many loops run at once, plan guards, priority order and chat into sessions.", "From each project's next attempt.",
-      "When several projects share one plan or one computer.", "A low plan guard can hold every loop on this machine."),
+    "panel:policy": r("Machine rules for every project: how many projects run at once, plan guards, priority order and chat into sessions.", "From each project's next attempt.",
+      "When several projects share one plan or one computer.", "A low plan guard can hold every project on this machine."),
     "panel:warn-level": r("The plan usage at which the logo turns amber and the Warnings list warns.", "At the next page refresh; nothing is stopped."),
     "panel:token": r("Shows how the page is unlocked and lets you rotate the write token.", "Rotating makes the old token stop working at once.",
       "When the token may have been seen by someone else.", "Every open page must be unlocked again after a rotation."),
@@ -66,9 +67,9 @@
       "When the list is long and you look for one project or one kind."),
     "panel:warn-actions": r("The buttons of one warning: open what it is about, or mark it as seen.", "Seen hides the warning in this browser until its reason changes; Unsee lists it again.",
       "When you have read a warning and do not need it listed now."),
-    "panel:notify": r("Messages outside the page (ntfy, Telegram, e-mail, desktop, webhook): which are set up, and a test.", "Set up in a terminal with loop-kit notify setup; Send test checks one."),
-    "panel:questions": r("Questions the loop asks you, and your answers.", "A stage gate waits for the answers; the runner goes on after you answer.",
-      "When the loop says it waits for your answers."),
+    "panel:notify": r("Messages outside the page (ntfy, Telegram, e-mail, desktop, webhook): which are set up, and a test.", "Set up in a terminal with loopster notify setup; Send test checks one."),
+    "panel:questions": r("Questions Loopster asks you, and your answers.", "A stage gate waits for the answers; the runner goes on after you answer.",
+      "When Loopster says it waits for your answers."),
     "field:title": r("The phase's name as it is shown in the list and on the dashboard.", "Saved in the draft; used when you submit it."),
     "field:slug": r("The phase's short file name: lower-case letters, digits and dashes.", "Names the queue entry and the archive folder when you submit."),
     "field:section": r("The name of a topic: a group of steps about one subject.", "Saved in the draft; shown as a heading in the phase."),
@@ -85,10 +86,10 @@
     "field:rung": r("The model and effort that run this step: the cheapest that does it reliably.", "Used when the step runs; a retry runs one rung stronger.",
       "", "A stronger rung costs more tokens."),
     "field:verify": r("Commands that prove the step is done.", "The worker runs them before it ticks the step."),
-    "field:after": r("The steps that must be done before this one starts.", "The loop skips ahead only to steps that do not depend on a blocked one."),
-    "hub:host": r("Another machine whose loops this page reads over SSH.", "Read only; nothing is changed there."),
+    "field:after": r("The steps that must be done before this one starts.", "Loopster skips ahead only to steps that do not depend on a blocked one."),
+    "hub:host": r("Another machine whose projects this page reads over SSH.", "Read only; nothing is changed there."),
     "hub:refresh": r("Reads every host again now.", "At once; the page also refreshes by itself."),
-    "docs-open": r("Opens the Loopster documentation inside this page: every page, search, and the commands for your system.", "Opens a viewer over the page; nothing in the loop changes. Escape closes it.",
+    "docs-open": r("Opens the Loopster documentation inside this page: every page, search, and the commands for your system.", "Opens a viewer over the page; nothing in Loopster changes. Escape closes it.",
       "When you want to know how something works or what to do when it does not.")
   };
   // "Learn more →" (OWNER-UX § 6g): the docs page (and section) a tip points to: the record's own `doc`, else by
@@ -158,6 +159,7 @@
   function ensurePop() {
     if (pop) return pop;
     pop = mk("div", "tip-pop"); pop.id = "tip-pop"; pop.setAttribute("role", "dialog"); pop.hidden = true;
+    if (typeof pop.showPopover === "function") pop.setAttribute("popover", "manual"); // the top layer (see show)
     doc.body.appendChild(pop);
     doc.addEventListener("keydown", function (e) {
       if (e.key === "Escape" && openBtn) { e.preventDefault(); e.stopPropagation(); close(true); }
@@ -179,10 +181,18 @@
     var p = place(b, pop.offsetWidth, pop.offsetHeight, vw, vh);
     pop.style.left = p.left + "px"; pop.style.top = p.top + "px";
   }
-  function fill(label, rec) {
+  // A setting's tip title: its human name (label) first and the key small after it; key null when the title
+  // already is the key (a setting without a label) or the tip is not a setting's.
+  function titleParts(label, key) {
+    var l = String(label == null ? "" : label), k = key == null ? "" : String(key);
+    return { label: l, key: k && k !== l ? k : null };
+  }
+  function fill(label, rec, key) {
     while (pop.firstChild) pop.removeChild(pop.firstChild);
-    pop.setAttribute("aria-label", "About: " + label);
-    pop.appendChild(mk("p", "tip-title", label));
+    var tp = titleParts(label, key), title = mk("p", "tip-title", tp.label);
+    pop.setAttribute("aria-label", "About: " + tp.label + (tp.key ? " (" + tp.key + ")" : ""));
+    if (tp.key) title.appendChild(mk("span", "sub muted", tp.key));
+    pop.appendChild(title);
     if (rec.why) pop.appendChild(mk("p", "tip-why", rec.why));
     var s = shortText(rec); if (s) pop.appendChild(mk("p", "tip-short", s));
     var rows = moreRows(rec);
@@ -200,11 +210,31 @@
     var learn = LD && LD.learnLink && target ? LD.learnLink(target, function () { close(false); }) : null;
     if (learn) { var lp = mk("p", "tip-learn"); lp.appendChild(learn); pop.appendChild(lp); }
   }
+  // Where the popover lives while open (tips in the Settings dialog once showed nothing): inside the
+  // button's open <dialog> when it has one, else the body. A modal dialog sits in the browser's top layer and makes
+  // the rest of the page inert, so a popover outside it is drawn under it and cannot be clicked.
+  function hostFor(b) {
+    var d = b && b.closest ? b.closest("dialog[open]") : null;
+    return d || (doc && doc.body) || null;
+  }
+  function show(b) { // into the button's dialog, then into the top layer above it (Popover API) where the browser has it
+    var host = hostFor(b);
+    if (host && pop.parentNode !== host) host.appendChild(pop);
+    pop.hidden = false;
+    if (pop.showPopover) {
+      try { if (pop.matches(":popover-open")) pop.hidePopover(); pop.showPopover(); } catch (e) { /* drawn in its dialog */ }
+    }
+  }
+  function hide() {
+    if (!pop) return;
+    pop.hidden = true;
+    if (pop.hidePopover) { try { if (pop.matches(":popover-open")) pop.hidePopover(); } catch (e) { /* already hidden */ } }
+  }
   function close(focus) {
     if (!openBtn) return;
     var b = openBtn; openBtn = null;
     b.setAttribute("aria-expanded", "false"); b.removeAttribute("aria-describedby");
-    if (pop) pop.hidden = true;
+    hide();
     if (focus && b.isConnected) b.focus();
   }
   function open(b) {
@@ -214,13 +244,14 @@
     var rec = b._tipRec && b._tipRec();
     if (!rec) return;
     openDoc = b._tipDoc || "";
-    fill(b._tipLabel, rec);
+    fill(b._tipLabel, rec, b._tipKey);
     openBtn = b; b.setAttribute("aria-expanded", "true"); b.setAttribute("aria-describedby", pop.id);
-    pop.hidden = false; position();
+    show(b); position();
   }
   // An ⓘ button for one control. rec: a record, a string, or a function returning one (read at open time, so a
   // drawer redrawn with new data shows the current text). opts: {why, into (parent to append to; default after
-  // `target`), id}. Returns the button, or null when there is nothing to say.
+  // `target`), id, key (a setting's key: shown small after the label in the title)}. Returns the button, or null
+  // when there is nothing to say.
   function attach(target, label, rec, opts) {
     if (!doc) return null;
     opts = opts || {};
@@ -230,7 +261,7 @@
     b.type = "button"; seq += 1; if (opts.id) b.setAttribute("data-tip", opts.id);
     b.setAttribute("aria-label", "About: " + label); b.setAttribute("aria-expanded", "false");
     b.setAttribute("aria-haspopup", "dialog"); b.setAttribute("aria-controls", "tip-pop");
-    b._tipLabel = label; b._tipRec = function () { return withWhy(get(), opts.why); };
+    b._tipLabel = label; b._tipKey = opts.key || null; b._tipRec = function () { return withWhy(get(), opts.why); };
     b._tipDoc = opts.doc || docFor(opts.id || opts.docId);
     b.addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); open(b); });
     if (opts.into) opts.into.appendChild(b);
@@ -262,5 +293,6 @@
 
   return { PAGE: PAGE, FIELDS: FIELDS, normalize: normalize, shortText: shortText, moreRows: moreRows, withWhy: withWhy,
     lookup: lookup, setActionHelp: setActionHelp, docFor: docFor, place: place, attach: attach, has: has, decorate: decorate, close: close,
+    hostFor: hostFor, titleParts: titleParts,
     isOpen: function () { return !!openBtn; } };
 });

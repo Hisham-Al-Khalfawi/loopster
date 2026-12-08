@@ -67,7 +67,7 @@ test("the ⓘ record says what off does, that Loopster keeps recording, default 
   const all = M.TIP.lines.join(" ");
   assert.equal(M.TIP.id, "monitor");
   assert.match(all, /on by default/);
-  assert.match(all, /keeps running the project's loop and recording/);
+  assert.match(all, /keeps running the project and recording/);
   assert.match(all, /browser alerts for this project stop/);
   assert.match(all, /logo and the totals/);
 });
@@ -75,7 +75,7 @@ test("the ⓘ record says what off does, that Loopster keeps recording, default 
 test("the off panel: title with the name, the § 6c.2 D text and the Turn monitoring on button", () => {
   const p = M.offPanel("beta");
   assert.equal(p.title, "Monitoring is off for beta");
-  assert.equal(p.text, "Loopster keeps running this project's loop and recording its progress. This dashboard does not read it until you turn monitoring on.");
+  assert.equal(p.text, "Loopster keeps running this project and recording its progress. This dashboard does not read it until you turn monitoring on.");
   assert.equal(p.button, "Turn monitoring on");
 });
 
@@ -122,6 +122,6 @@ test("the pages load monitor.js before the scripts that use it, and the server s
   const hub = readFileSync(new URL("../overview.html", import.meta.url), "utf8");
   assert.ok(idx.indexOf('<script src="/monitor.js" defer>') >= 0 && idx.indexOf("/monitor.js") < idx.indexOf("/app.js"));
   assert.ok(hub.indexOf('<script src="/monitor.js" defer>') >= 0 && hub.indexOf("/monitor.js") < hub.indexOf("/hub.js"));
-  const srv = readFileSync(new URL("../loop_web.py", import.meta.url), "utf8");
+  const srv = readFileSync(new URL("../server.py", import.meta.url), "utf8");
   assert.match(srv, /"\/monitor\.js": \("monitor\.js"/);
 });

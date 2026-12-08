@@ -57,7 +57,7 @@ class Base(unittest.TestCase):
     def doctor(self, machine=None, os_name="linux", environ=None, py=(3, 12, 1), port_free=True, kit_server=False,
                platforms=(), free_mb=50000, crontab=""):
         m = machine or FakeMachine()
-        env = doctor.Env(os_name=os_name, environ=dict({"LOOP_KIT_HOME": str(self.kit_home),
+        env = doctor.Env(os_name=os_name, environ=dict({"LOOPSTER_HOME": str(self.kit_home),
                                                         "CLAUDE_CONFIG_DIR": str(self.home / "claude")},
                                                        **(environ or {})))
         env.which, env.run = m.which, m.run
@@ -121,7 +121,7 @@ class ToolChecks(Base):
 
     def test_windows_store_python_stub_fails(self):
         m = FakeMachine(tools=("pwsh", "bash", "git", "node", "claude"))
-        env = doctor.Env(os_name="windows", environ={"LOOP_KIT_HOME": str(self.kit_home)})
+        env = doctor.Env(os_name="windows", environ={"LOOPSTER_HOME": str(self.kit_home)})
         env.which, env.run = m.which, m.run
         env.py_exe = r"C:\Users\demo\AppData\Local\Microsoft\WindowsApps\python.exe"
         d = doctor.Doctor(env)
@@ -178,10 +178,10 @@ class ClaudeChecks(Base):
 
 class MachineFiles(Base):
     def test_port_from_config_env_busy_by_other_program_warns(self):
-        (self.kit_home / "config.env").write_text("LOOP_WEB_PORT=8799\n")
+        (self.kit_home / "config.env").write_text("LOOPSTER_WEB_PORT=8799\n")
         seen = []
         m = FakeMachine()
-        env = doctor.Env(os_name="linux", environ={"LOOP_KIT_HOME": str(self.kit_home)})
+        env = doctor.Env(os_name="linux", environ={"LOOPSTER_HOME": str(self.kit_home)})
         env.which, env.run, env.crontab = m.which, m.run, ""
         env.bind = lambda port: seen.append(port) or False
         env.kit_server = lambda port: False
@@ -189,14 +189,14 @@ class MachineFiles(Base):
         d.check_port()
         self.assertEqual(seen, [8799])
         self.assertEqual(d.results[0]["status"], "warn")
-        self.assertIn("LOOP_WEB_PORT", d.results[0]["fix"])
+        self.assertIn("LOOPSTER_WEB_PORT", d.results[0]["fix"])
 
     def test_port_held_by_kit_server_is_ok(self):
         by = self.doctor(port_free=False, kit_server=True)
         self.assertEqual(self.status(by, "web port"), "ok")
 
     def test_bad_config_line_fails(self):
-        (self.kit_home / "config.env").write_text("LOOP_WEB_PORT=8765\nthis is not a setting\n")
+        (self.kit_home / "config.env").write_text("LOOPSTER_WEB_PORT=8765\nthis is not a setting\n")
         by = self.doctor()
         self.assertEqual(self.status(by, "config.env"), "FAIL")
         self.assertIn("line 2", by["config.env"]["detail"])
@@ -215,7 +215,7 @@ class MachineFiles(Base):
         self.assertEqual(self.status(by, "secret notify.env"), "ok")
 
     def test_web_token_checked_where_the_server_keeps_it(self):
-        # S024: loop_web.py keeps its token in <kit home>/web/state/token (state_dir() default)
+        # S024: server.py keeps its token in <kit home>/web/state/token (state_dir() default)
         p = self.kit_home / "web" / "state" / "token"
         p.parent.mkdir(parents=True)
         p.write_text("x" * 40)
@@ -224,7 +224,7 @@ class MachineFiles(Base):
         self.assertEqual(self.status(by, "secret token"), "FAIL")
 
     def test_desktop_channel_without_session_bus_warns(self):
-        by = self.doctor(environ={"LOOP_NOTIFY": "on", "LOOP_NOTIFY_CHANNELS": "desktop ntfy"})
+        by = self.doctor(environ={"LOOPSTER_NOTIFY": "on", "LOOPSTER_NOTIFY_CHANNELS": "desktop ntfy"})
         self.assertEqual(self.status(by, "desktop notifications"), "warn")
         by = self.doctor()
         self.assertNotIn("desktop notifications", by)
@@ -232,20 +232,22 @@ class MachineFiles(Base):
     def test_autostart_to_missing_folder_warns(self):
         by = self.doctor(crontab="@reboot x # loop-kit abcdef /no/such/folder\n")
         self.assertEqual(self.status(by, "autostart"), "warn")
+        by = self.doctor(crontab="@reboot x # loopster abcdef /no/such/folder\n")
+        self.assertEqual(self.status(by, "autostart"), "warn")
 
 
 class Platforms(Base):
     def make_platform(self, version):
         root = self.home / "proj"
-        (root / "loop").mkdir(parents=True)
-        (root / "loop" / "KIT_VERSION").write_text(version + "\n")
+        (root / "loopster").mkdir(parents=True)
+        (root / "loopster" / "KIT_VERSION").write_text(version + "\n")
         return root
 
     def test_older_loop_warns_and_low_disk_fails(self):
         root = self.make_platform("0.1.0")
         by = self.doctor(platforms=[str(root)], free_mb=10)
         self.assertEqual(self.status(by, "platform proj"), "warn")
-        self.assertIn("loop-kit update", by["platform proj"]["fix"])
+        self.assertIn("loopster update", by["platform proj"]["fix"])
         self.assertEqual(self.status(by, "disk proj"), "FAIL")
         self.assertIn("config proj", by)
         self.assertEqual(doctor.exit_code(self.results), 1)
@@ -254,7 +256,7 @@ class Platforms(Base):
         """S023 (FEATURES § 21.6): each agent a platform's tiers.conf names gets an `agent <name>` row (the planner
         reads the installed agents from `loop-kit doctor --json`); claude keeps its own checks."""
         root = self.make_platform("4.8.0")
-        (root / "loop" / "tiers.conf").write_text("t4 = claude:opus-medium codex:gpt-6.2-sol-medium\n")
+        (root / "loopster" / "tiers.conf").write_text("t4 = claude:opus-medium codex:gpt-6.2-sol-medium\n")
         by = self.doctor(platforms=[str(root)])
         self.assertEqual(self.status(by, "agent codex"), "warn")
         self.assertNotIn("agent claude", by)
@@ -265,6 +267,73 @@ class Platforms(Base):
         self.assertEqual(self.status(by, "platforms"), "ok")
 
 
+class AdoptRow(Base):
+    """S007 (FEATURES § 22.7): one `adopt <name>` row per platform, after its `config <name>` row."""
+
+    def platform(self, adopt_py=True, conf=""):
+        root = self.home / "proj"
+        (root / "loopster" / "engine").mkdir(parents=True, exist_ok=True)
+        (root / "loopster" / "KIT_VERSION").write_text("4.10.0\n")
+        (root / "loopster" / "models.conf").write_text(conf)
+        ap = root / "loopster" / "engine" / "adopt.py"
+        if adopt_py:
+            ap.write_text("# stand-in\n")
+        elif ap.exists():
+            ap.unlink()
+        return root
+
+    def with_plan(self, plan, rc=0):
+        m = FakeMachine()
+        base = m.run
+
+        def run(argv, timeout=20, env=None):
+            if any(str(a).endswith("adopt.py") for a in argv):
+                m.calls.append(list(argv))
+                return rc, plan if isinstance(plan, str) else json.dumps(plan)
+            return base(argv, timeout, env)
+        m.run = run
+        return m
+
+    @staticmethod
+    def plan(kneed=False, kreason="present", missing=(), bneed=False, breason="no-program", program=None, n=None):
+        return {"version": 1, "adopt": "on", "program": program,
+                "knowledge": {"needed": kneed, "reason": kreason, "missing": list(missing)},
+                "brief": {"needed": bneed, "reason": breason, "open_steps": n}}
+
+    def row(self, machine, root):
+        by = self.doctor(machine=machine, platforms=[str(root)])
+        checks = [r["check"] for r in self.results]
+        self.assertEqual(checks.index("adopt proj"), checks.index("config proj") + 1)
+        return by["adopt proj"]
+
+    def test_older_kit_and_off(self):
+        r = self.row(self.with_plan(self.plan()), self.platform(adopt_py=False))
+        self.assertEqual((r["status"], r["detail"]), ("ok", "kit older than 4.10 (no adoption)"))
+        m = self.with_plan(self.plan())
+        r = self.row(m, self.platform(conf="LOOPSTER_ADOPT=off\n"))
+        self.assertEqual((r["status"], r["detail"]), ("ok", "off (LOOPSTER_ADOPT=off)"))
+        self.assertFalse(any("adopt.py" in " ".join(c) for c in m.calls))
+
+    def test_nothing_and_next_start(self):
+        r = self.row(self.with_plan(self.plan()), self.platform())
+        self.assertEqual((r["status"], r["detail"]), ("ok", "nothing to adopt"))
+        p = self.plan(kneed=True, kreason="missing", missing=["map.md", "facts.md"], bneed=True,
+                      breason="open-steps", program="big", n=12)
+        r = self.row(self.with_plan(p), self.platform())
+        self.assertEqual(r["detail"], "next program start: knowledge-files first (missing: map.md, facts.md); "
+                                      "S000b for big (12 open steps)")
+
+    def test_ran_before_and_failure_warn(self):
+        p = self.plan(kreason="ran-before", missing=["contracts.md"])
+        r = self.row(self.with_plan(p), self.platform())
+        self.assertEqual(r["status"], "warn")
+        self.assertIn("still missing after knowledge-files ran (missing: contracts.md)", r["detail"])
+        self.assertIn("adopt.py knowledge-program --out", r["fix"])
+        r = self.row(self.with_plan("adopt.py: internal error: boom", rc=4), self.platform())
+        self.assertEqual((r["status"], r["detail"]), ("warn", "adopt.py failed (adopt.py: internal error: boom)"))
+        self.assertIn("loopster update", r["fix"])
+
+
 class T3Files(Base):
     """S043a: the T3 machine files (FEATURES § 12.11), read only."""
 
@@ -273,9 +342,9 @@ class T3Files(Base):
 
     def platform(self, rules):
         root = self.home / "proj"
-        (root / "loop" / ".state").mkdir(parents=True)
-        (root / "loop" / "run_loop.sh").write_text("#!/bin/bash\n")
-        (root / "loop" / ".state" / "schedule.json").write_text(json.dumps({"version": 1, "rules": rules}))
+        (root / "loopster" / ".state").mkdir(parents=True)
+        (root / "loopster" / "runner.sh").write_text("#!/bin/bash\n")
+        (root / "loopster" / ".state" / "schedule.json").write_text(json.dumps({"version": 1, "rules": rules}))
         return root
 
     def test_missing_files_are_ok(self):
@@ -373,7 +442,7 @@ class T3Files(Base):
         (d / "pid").write_text("999999999\n")
         by = self.t3(self.doctor())
         self.assertEqual(by["t3 scheduler"]["status"], "warn")
-        self.assertIn("loop-kit scheduler stop", by["t3 scheduler"]["fix"])
+        self.assertIn("loopster scheduler stop", by["t3 scheduler"]["fix"])
         (d / "pid").write_text("%d\n" % os.getpid())
         by = self.t3(self.doctor())
         self.assertEqual(by["t3 scheduler"]["status"], "ok")
@@ -382,7 +451,7 @@ class T3Files(Base):
         root = self.platform([{"id": "r0123abcd", "kind": "start-at", "at": 4102444800, "state": "pending"}])
         by = self.t3(self.doctor(platforms=[str(root)]))
         self.assertEqual(by["t3 schedule proj"]["status"], "warn")
-        self.assertIn("loop-kit scheduler start", by["t3 schedule proj"]["fix"])
+        self.assertIn("loopster scheduler start", by["t3 schedule proj"]["fix"])
         d = self.kit_home / "scheduler"
         d.mkdir(mode=0o700)
         (d / "pid").write_text("%d\n" % os.getpid())
@@ -394,10 +463,10 @@ class T3Files(Base):
         sec.parent.mkdir(parents=True)
         sec.write_text("feedface" * 8)
         root = self.platform([])
-        (root / "loop" / ".state" / "chat.jsonl").write_text(json.dumps({"text": "private-chat-words"}) + "\n")
+        (root / "loopster" / ".state" / "chat.jsonl").write_text(json.dumps({"text": "private-chat-words"}) + "\n")
         cloud = self.kit_home / "cloud-sessions.json"
         cloud.write_text(json.dumps({"sessions": [{"url": "https://claude.ai/code/secret-session-id"}]}))
-        for p in (sec, root / "loop" / ".state" / "chat.jsonl", cloud):
+        for p in (sec, root / "loopster" / ".state" / "chat.jsonl", cloud):
             if os.name != "nt":
                 p.chmod(0o644)
         self.doctor(platforms=[str(root)])
@@ -409,7 +478,7 @@ class T3Files(Base):
 
 class Cli(Base):
     def test_json_output_and_exit_code(self):
-        env = dict(os.environ, LOOP_KIT_HOME=str(self.kit_home), LOOP_CONFIG="",
+        env = dict(os.environ, LOOPSTER_HOME=str(self.kit_home), LOOPSTER_CONFIG="",
                    CLAUDE_CONFIG_DIR=str(self.home / "claude"), PATH=str(self.home / "empty"))
         (self.home / "empty").mkdir()
         r = subprocess.run([sys.executable, "-B", str(KIT / "engine" / "doctor.py"), "--json"], cwd=self.tmp.name,

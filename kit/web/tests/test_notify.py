@@ -151,12 +151,12 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self.tmp.name) / "myplat"
-        self.loop = self.repo / "loop"
+        self.loop = self.repo / "loopster"
         (self.loop / ".state").mkdir(parents=True)
         (self.loop / "TASKS.md").write_text(TASKS, encoding="utf-8")
         self.http = FakeHTTP()
         self.t = [1_800_000_000.0]
-        self.cfg = dict(notify.DEFAULTS, LOOP_NOTIFY="on", LOOP_NOTIFY_EVENTS=ALL)
+        self.cfg = dict(notify.DEFAULTS, LOOPSTER_NOTIFY="on", LOOPSTER_NOTIFY_EVENTS=ALL)
         self.secrets = {"NOTIFY_NTFY_URL": self.http.base + "/loop-topic", "NOTIFY_NTFY_TOKEN": TOKEN}
 
     def tearDown(self):
@@ -171,7 +171,7 @@ class Base(unittest.TestCase):
 
     def files_text(self):
         out = ""
-        for p in list((self.loop / ".state" / "notify").glob("*")) + [self.loop / "loop.log"]:
+        for p in list((self.loop / ".state" / "notify").glob("*")) + [self.loop / "loopster.log"]:
             if p.is_file():
                 out += p.read_text(encoding="utf-8")
         return out
@@ -283,7 +283,7 @@ class Channels(Base):
         self.assertFalse(any(body in a for a in argv[:-2]))
         argv, env = notify.desktop_command(title, body, "windows")
         self.assertEqual(argv[:2], ["powershell.exe", "-NoProfile"])
-        self.assertEqual(env, {"LOOP_NOTIFY_TITLE": title, "LOOP_NOTIFY_BODY": body})
+        self.assertEqual(env, {"LOOPSTER_NOTIFY_TITLE": title, "LOOPSTER_NOTIFY_BODY": body})
         import base64
         script = base64.b64decode(argv[-1]).decode("utf-16-le")
         self.assertEqual(script, notify.WIN_TOAST)
@@ -302,7 +302,7 @@ class Channels(Base):
         self.secrets = {"NOTIFY_DESKTOP": "1"}
         self.notifier(run=run, plat="windows").emit("all_done", "prog-a")
         argv, env = seen[0]
-        self.assertEqual(env["LOOP_NOTIFY_BODY"], "[myplat] all done: prog-a · 1/3 steps")
+        self.assertEqual(env["LOOPSTER_NOTIFY_BODY"], "[myplat] all done: prog-a · 1/3 steps")
         self.assertFalse(any("all done" in a for a in argv))
 
     @unittest.skipIf(os.name == "nt", "POSIX fake executable")
@@ -324,17 +324,17 @@ class Channels(Base):
 
 class Policy(Base):
     def test_off_means_nothing(self):
-        n = self.notifier(settings=dict(self.cfg, LOOP_NOTIFY="off"))
+        n = self.notifier(settings=dict(self.cfg, LOOPSTER_NOTIFY="off"))
         self.assertEqual(n.emit("stuck", "p", "S002"), 0)
         self.assertFalse((self.loop / ".state" / "notify").exists())
         self.assertEqual(self.http.requests, [])
 
     def test_events_filter_and_default_set(self):
-        self.assertEqual(notify.DEFAULTS["LOOP_NOTIFY_EVENTS"].split(),
+        self.assertEqual(notify.DEFAULTS["LOOPSTER_NOTIFY_EVENTS"].split(),
                          ["program_done", "all_done", "stuck", "deferred", "owner_queue", "env_fault",
                           "runner_stopped", "blocked", "waiting_blocked", "gate_open", "gate_default",
                           "owner_action", "signin_expiring", "looping"])
-        n = self.notifier(settings=dict(notify.DEFAULTS, LOOP_NOTIFY="on"))
+        n = self.notifier(settings=dict(notify.DEFAULTS, LOOPSTER_NOTIFY="on"))
         self.assertEqual(n.emit("step_done", "p", "S001"), 0)
         self.assertEqual(n.emit("deferred", "p", "S002"), 1)
         # 4.7 S002 (OWNER-UX § 6.5): stage gate events are on by default; gate_open is urgent
@@ -365,7 +365,7 @@ class Policy(Base):
         self.assertFalse({"skip_ahead", "unblocked"} & notify.URGENT)
         self.assertEqual(notify.EVENT_NAMES["skip_ahead"], "skipped ahead")
         self.assertEqual(notify.EVENT_NAMES["waiting_blocked"], "waiting on blocked")
-        n = self.notifier(settings=dict(notify.DEFAULTS, LOOP_NOTIFY="on"))
+        n = self.notifier(settings=dict(notify.DEFAULTS, LOOPSTER_NOTIFY="on"))
         self.assertEqual(n.emit("skip_ahead", "p", "S005"), 0)
         self.assertEqual(n.emit("blocked", "p", "S003", "S003 env; held up: 2"), 1)
 
@@ -390,7 +390,7 @@ class Policy(Base):
     def test_channel_selection(self):
         self.secrets["NOTIFY_WEBHOOK_URL"] = self.http.base + "/hook"
         self.assertEqual(self.notifier().channels(), ["ntfy", "webhook"])
-        self.assertEqual(self.notifier(settings=dict(self.cfg, LOOP_NOTIFY_CHANNELS="webhook")).channels(),
+        self.assertEqual(self.notifier(settings=dict(self.cfg, LOOPSTER_NOTIFY_CHANNELS="webhook")).channels(),
                          ["webhook"])
 
     def test_dedup_same_event_same_step_10_minutes(self):
@@ -403,7 +403,7 @@ class Policy(Base):
         self.assertEqual(n.emit("stuck", "p", "S002"), 1)
 
     def test_rate_limit_then_digest(self):
-        n = self.notifier(settings=dict(self.cfg, LOOP_NOTIFY_RATE="2"))
+        n = self.notifier(settings=dict(self.cfg, LOOPSTER_NOTIFY_RATE="2"))
         sent = [n.emit("step_done", "p", s) for s in ("S010", "S011", "S012", "S013")]
         self.assertEqual(sent, [1, 1, 0, 0])
         held = (self.loop / ".state" / "notify" / "held.jsonl").read_text().splitlines()
@@ -416,7 +416,7 @@ class Policy(Base):
         self.assertFalse((self.loop / ".state" / "notify" / "held.jsonl").exists())
 
     def test_digest_gap(self):
-        n = self.notifier(settings=dict(self.cfg, LOOP_NOTIFY_RATE="1", LOOP_NOTIFY_DIGEST="2h"))
+        n = self.notifier(settings=dict(self.cfg, LOOPSTER_NOTIFY_RATE="1", LOOPSTER_NOTIFY_DIGEST="2h"))
         n.emit("stuck", "p", "S001")
         n.emit("stuck", "p", "S002")             # held (rate)
         self.t[0] += 3601
@@ -431,7 +431,7 @@ class Policy(Base):
     def test_quiet_hours_then_one_digest(self):
         # t = 1_800_000_000 → 08:00 UTC; quiet 07:30-09:00
         self.assertEqual(notify.clock(self.t[0], 0), "08:00")
-        n = self.notifier(settings=dict(self.cfg, LOOP_NOTIFY_QUIET="07:30-09:00"))
+        n = self.notifier(settings=dict(self.cfg, LOOPSTER_NOTIFY_QUIET="07:30-09:00"))
         for s in ("S001", "S002", "S003"):
             self.assertEqual(n.emit("stuck", "p", s), 0)
         self.assertEqual(self.http.requests, [])
@@ -479,7 +479,7 @@ class Failures(Base):
         self.assertIn("ntfy: dropped stuck S002 after 3 tries", nlog)
         self.assertNotIn("dropped deferred", nlog)
         self.assertEqual(len([r for r in self.http.requests if r["path"] == "/fail"]), 5)
-        loop_log = (self.loop / "loop.log").read_text().splitlines()
+        loop_log = (self.loop / "loopster.log").read_text().splitlines()
         self.assertEqual(len(loop_log), 1)                     # once per hour per channel
         self.assertTrue(loop_log[0].endswith("notify: ntfy failing (HTTP 500)"), loop_log)
 
@@ -487,7 +487,7 @@ class Failures(Base):
         self.secrets = {"NOTIFY_NTFY_URL": self.http.base + "/fail/" + TOKEN, "NOTIFY_NTFY_TOKEN": TOKEN,
                         "NOTIFY_WEBHOOK_URL": "http://127.0.0.1:1/" + HOOK_SECRET,
                         "NOTIFY_WEBHOOK_SECRET": HOOK_SECRET}
-        cfg = dict(self.cfg, LOOP_NOTIFY_DETAIL="full", LOOP_NOTIFY_RATE="1")
+        cfg = dict(self.cfg, LOOPSTER_NOTIFY_DETAIL="full", LOOPSTER_NOTIFY_RATE="1")
         n = self.notifier(settings=cfg)
         n.emit("stuck", "p", "S002", "token is %s and %s" % (TOKEN, HOOK_SECRET))
         n.emit("deferred", "p", "S003", "again " + TOKEN)
@@ -548,13 +548,13 @@ class Content(Base):
         self.assertNotIn("Wire the parser", self.http.requests[-1]["body"].decode())
 
     def test_full_mode_title_from_tasks(self):
-        self.notifier(settings=dict(self.cfg, LOOP_NOTIFY_DETAIL="full")).emit("stuck", "prog-a", "S002", "why")
+        self.notifier(settings=dict(self.cfg, LOOPSTER_NOTIFY_DETAIL="full")).emit("stuck", "prog-a", "S002", "why")
         lines = self.http.requests[-1]["body"].decode().splitlines()
         self.assertEqual(lines[1], "Wire the parser into the runner. Verify: ok.")
         self.assertEqual(lines[2], "why")
 
     def test_label_setting(self):
-        self.notifier(settings=dict(self.cfg, LOOP_NOTIFY_LABEL="Shop")).emit("all_done", "p")
+        self.notifier(settings=dict(self.cfg, LOOPSTER_NOTIFY_LABEL="Shop")).emit("all_done", "p")
         self.assertTrue(self.http.requests[-1]["body"].decode().startswith("[Shop] all done: p"))
 
 
@@ -615,21 +615,21 @@ class Secrets(unittest.TestCase):
     def test_setup_ntfy_random_topic(self):
         notify.setup("ntfy", ask=lambda p: "", ask_secret=lambda p: "", path=self.path, out=io.StringIO())
         topic = notify.read_secrets(self.path)["NOTIFY_NTFY_URL"]
-        self.assertRegex(topic, r"^loop-[a-z0-9]{16}$")
+        self.assertRegex(topic, r"^loopster-[a-z0-9]{16}$")
 
 
 class Cli(unittest.TestCase):
     def test_emit_off_by_default(self):
         with tempfile.TemporaryDirectory() as d:
-            loop = Path(d) / "loop"
+            loop = Path(d) / "loopster"
             loop.mkdir()
             (loop / "TASKS.md").write_text(TASKS, encoding="utf-8")
-            env = {k: v for k, v in os.environ.items() if not k.startswith("LOOP_NOTIFY")}
+            env = {k: v for k, v in os.environ.items() if not k.startswith("LOOPSTER_NOTIFY")}
             old = dict(os.environ)
             os.environ.clear()
             os.environ.update(env)
-            os.environ["LOOP_KIT_HOME"] = str(Path(d) / "kh")
-            os.environ["LOOP_CONFIG"] = ""
+            os.environ["LOOPSTER_HOME"] = str(Path(d) / "kh")
+            os.environ["LOOPSTER_CONFIG"] = ""
             try:
                 self.assertEqual(notify.main(["--loop", str(loop), "emit", "--event", "stuck", "--program", "p"]), 0)
             finally:

@@ -270,7 +270,7 @@
   }
 
   // ---------- graphs (S011, FEATURES § 19.1 item 5) ----------
-  // /api/overview `series`: buckets (epochs: hours up to 2 days, else days in LOOP_TZ), by.<breakdown> = {label:
+  // /api/overview `series`: buckets (epochs: hours up to 2 days, else days in LOOPSTER_TZ), by.<breakdown> = {label:
   // {tokens, cost, steps}: one value per bucket} (at most 8 labels + "Other"), pace = {project: [ratio|null]},
   // plan = {account: [{t, five_hour, seven_day}]}.
   var OTHER = "Other", DAY = 86400;
@@ -394,7 +394,7 @@
   var doc = win.document;
   var O = { data: null, timer: null, busy: false, warnPct: null, seq: 0, sort: {}, optKey: {}, graphs: [], graphKey: null,
             tz: -new Date().getTimezoneOffset(), breakdown: "provider" };
-  var LS_BREAKDOWN = "loopweb.ovbreakdown";
+  var LS_BREAKDOWN = "loopster.ovbreakdown";
   try { O.breakdown = breakdownOf(win.localStorage.getItem(LS_BREAKDOWN)); } catch (e) { /* not remembered */ }
   function $(id) { return doc.getElementById(id); }
   function el(tag, cls, text) {
@@ -571,7 +571,7 @@
     O.graphKey = key;
     dropGraphs(); clear(root);
     var ser = d.series && typeof d.series === "object" ? d.series : {}, unit = d.range && d.range.bucket === "hour" ? "hour" : "day";
-    var zone = d.zone && typeof d.zone === "object" && num(d.zone.offset_min) ? d.zone.offset_min : O.tz; // LOOP_TZ
+    var zone = d.zone && typeof d.zone === "object" && num(d.zone.offset_min) ? d.zone.offset_min : O.tz; // LOOPSTER_TZ
     var tz = bucketZone(ser, unit, zone), clock = clockOf(), slots = slotMap(ser, by);
     var f = LF && LF.ovFilters ? LF.ovFilters(win.location.search) : {}, byName = BREAKDOWNS.filter(function (b) { return b[0] === by; })[0][1].toLowerCase();
     var proj = f.project && f.project !== "all" ? (sortCards(d.projects).filter(function (c) { return str(c.id) === f.project; })[0] || {}).name || f.project : "";
@@ -676,7 +676,7 @@
       root.appendChild(a);
     });
     if (O.data && list.length < 2) {
-      root.appendChild(el("p", "muted small", "No remote servers: add a server to hosts.conf, then run loop-kit hub test."));
+      root.appendChild(el("p", "muted small", "No remote servers: add a server to hosts.conf, then run loopster hub test."));
     }
   }
   function renderAccounts(d) {
@@ -712,7 +712,7 @@
       if (O.data) render();
     }).catch(function () {});
     doc.addEventListener("visibilitychange", function () { if (doc.visibilityState === "visible") load(); });
-    win.addEventListener("loopweb:view", function () { if (O.data) render(); }); // clock and colours
+    win.addEventListener("loopster:view", function () { if (O.data) render(); }); // clock and colours
     wireFilters();
     render();
     load();

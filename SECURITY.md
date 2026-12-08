@@ -19,8 +19,8 @@ Only the newest release receives security fixes.
 Loopster runs Claude Code workers unattended on your machine, so the interesting problems are the ones that cross a boundary the documentation promises:
 
 - the web dashboard accepting a change without the write token, or listening on an address other than `127.0.0.1`;
-- a sandboxed worker (`LOOP_SANDBOX`) writing outside what [Sandbox](docs/sandbox.md) says it may write;
+- a sandboxed worker (`LOOPSTER_SANDBOX`) writing outside what [Sandbox](docs/sandbox.md) says it may write;
 - the runner or an installer overwriting files it says it keeps, or pushing a repository it says it never pushes;
 - secrets (tokens, `config.env`, credentials) printed to a log, a dashboard or a commit.
 
-[Security](docs/security.md) states what Loopster does and does not protect against. A worker with `LOOP_SANDBOX=off` can do whatever your user account can do: that is documented behaviour, not a vulnerability.
+[Security](docs/security.md) states what Loopster does and does not protect against. A worker with `LOOPSTER_SANDBOX=off` can do whatever your user account can do: that is documented behaviour, not a vulnerability.

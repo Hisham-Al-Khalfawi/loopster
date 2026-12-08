@@ -13,7 +13,7 @@ sys.path.insert(0, KIT)
 sys.path.insert(0, os.path.join(HERE, ".."))
 import status as S  # noqa: E402
 import dashboard  # noqa: E402
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 
 TASKS = """<!-- program: x-ctl -->
 # Loop tasks — ctl
@@ -39,7 +39,7 @@ def write(path, text):
 class StatusControlsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="loop-status-ctl-")
-        self.loop = os.path.join(self.tmp, "loop")
+        self.loop = os.path.join(self.tmp, "loopster")
         write(os.path.join(self.loop, "TASKS.md"), TASKS)
         self.st = os.path.join(self.loop, ".state")
 
@@ -48,7 +48,7 @@ class StatusControlsTest(unittest.TestCase):
 
     def add_controls(self):
         write(os.path.join(self.st, "controls.json"), json.dumps(
-            {"version": 1, "updated": 1796000000, "values": {"SOFT_LIMIT": "20m", "LOOP_CEILING_RUNG": "opus-high"},
+            {"version": 1, "updated": 1796000000, "values": {"SOFT_LIMIT": "20m", "LOOPSTER_CEILING_RUNG": "opus-high"},
              "overrides": {"x-ctl": {"S003": "sonnet-high", "T1": "opus-medium"}, "other": {"S009": "haiku-low"}}}))
         write(os.path.join(self.st, "owner_hold"), "until=%d\nreason=night\nby=cli\nt=1796000000\n" % HOLD_UNTIL)
         write(os.path.join(self.st, "wait"), "kind=hold\nuntil=%d\nreason=owner hold (night)\nsince=1796000000\n" % HOLD_UNTIL)
@@ -59,7 +59,7 @@ class StatusControlsTest(unittest.TestCase):
         write(os.path.join(self.st, "controls.log"),
               json.dumps({"t": 1796000000, "src": "cli", "actor": "o", "kind": "set", "key": "SOFT_LIMIT",
                           "old": None, "new": "20m", "result": "ok", "id": None}) + "\n" +
-              json.dumps({"t": 1796000200, "src": "web", "actor": "o", "kind": "set", "key": "LOOP_CEILING_RUNG",
+              json.dumps({"t": 1796000200, "src": "web", "actor": "o", "kind": "set", "key": "LOOPSTER_CEILING_RUNG",
                           "old": None, "new": "opus-high", "result": "ok", "id": None}) + "\n")
 
     def collect(self, waiting=None):
@@ -84,7 +84,7 @@ class StatusControlsTest(unittest.TestCase):
         d = self.collect(waiting="owner hold (night) until 2030-03-17 17:46 UTC")
         c = d["controls"]
         self.assertEqual(c["overlay_count"], 2)
-        self.assertEqual(c["overlay"], {"SOFT_LIMIT": "20m", "LOOP_CEILING_RUNG": "opus-high"})
+        self.assertEqual(c["overlay"], {"SOFT_LIMIT": "20m", "LOOPSTER_CEILING_RUNG": "opus-high"})
         self.assertEqual(c["overrides"], {"S003": "sonnet-high", "T1": "opus-medium"})
         self.assertEqual(c["hold"]["until"], HOLD_UNTIL)
         self.assertEqual(c["hold"]["reason"], "night")
@@ -93,14 +93,14 @@ class StatusControlsTest(unittest.TestCase):
         self.assertEqual(c["stop_after_program"], "x-ctl")
         self.assertEqual(c["pending_count"], 1)
         self.assertEqual(c["pending"][0]["action"], "note")
-        self.assertEqual(c["last_change"]["key"], "LOOP_CEILING_RUNG")
+        self.assertEqual(c["last_change"]["key"], "LOOPSTER_CEILING_RUNG")
         self.assertEqual(d["waiting_until"], HOLD_UNTIL)        # an epoch, as dashboard.at() and app.js expect
         text = S.render(d)
         self.assertIn("controls: 2 set", text)
         self.assertIn("owner hold (night) until 2030-03-17 17:46 UTC", text)
         self.assertIn("S003=sonnet-high", text)
         self.assertIn("Requests pending | 1 (note)", text)
-        self.assertIn("LOOP_CEILING_RUNG", text)
+        self.assertIn("LOOPSTER_CEILING_RUNG", text)
         self.assertIn("SOFT_LIMIT", json.dumps(d))
 
     def test_steps_view_untouched(self):
@@ -132,7 +132,7 @@ class StatusControlsTest(unittest.TestCase):
         self.assertIsNone(dashboard.wait_text(dict(d, waiting_until=None, wait=None)))
 
     def test_snapshot_carries_controls(self):
-        self.assertIn("controls", loop_web.SNAPSHOT_KEYS)
+        self.assertIn("controls", web_server.SNAPSHOT_KEYS)
 
 
 if __name__ == "__main__":

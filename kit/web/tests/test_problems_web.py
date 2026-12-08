@@ -1,8 +1,8 @@
 """Server routes of the problems model and the dependency graph (FEATURES § 14.8, § 14.10; S017):
 GET /api/problems, GET /api/deps (active, queued, archived, unknown key), the snapshot's `problems` and its change
 check, /api/step `deps`, POST /api/action retry-now / resolve / skip with the admin token, a scoped token with and
-without each permission and no token, hub dump rows with problem counts, and the new loop.log event types.
-Fixture platforms in a temp dir (test_controls_api), a temp LOOP_KIT_HOME for tokens.json, a free port."""
+without each permission and no token, hub dump rows with problem counts, and the new loopster.log event types.
+Fixture platforms in a temp dir (test_controls_api), a temp LOOPSTER_HOME for tokens.json, a free port."""
 import json
 import os
 import shutil
@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent / "engine"))
 sys.path.insert(0, str(HERE))
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 import model  # noqa: E402
 import hub  # noqa: E402
 import permissions  # noqa: E402
@@ -28,7 +28,7 @@ TASKS = """<!-- program: demo -->
 
 ## Context loading
 
-- `cat loop/RULES.md`.
+- `cat loopster/RULES.md`.
 
 ## T1 — first
 
@@ -60,21 +60,21 @@ class ProblemsWebTest(base.ControlsApiBase):
     @classmethod
     def setUpClass(cls):
         cls.kithome = Path(tempfile.mkdtemp(prefix="loopkithome."))
-        cls.khpatch = mock.patch.dict(os.environ, {"LOOP_KIT_HOME": str(cls.kithome)})
+        cls.khpatch = mock.patch.dict(os.environ, {"LOOPSTER_HOME": str(cls.kithome)})
         cls.khpatch.start()
         super().setUpClass()
         cls.store = tokens.Store(cls.kithome / "tokens.json")
-        loop = cls.new / "loop"
+        loop = cls.new / "loopster"
         (loop / "TASKS.md").write_text(TASKS, encoding="utf-8")
         (loop / "queue").mkdir(exist_ok=True)
         (loop / "queue" / "010-other.md").write_text(QUEUED, encoding="utf-8")
         arch = loop / "archive" / "2026-12-01-older"
         arch.mkdir(parents=True)
         (arch / "TASKS.md").write_text(QUEUED.replace("other", "older").replace("[ ]", "[x]"), encoding="utf-8")
-        base.git(cls.new, "add", "-f", "loop/TASKS.md")
+        base.git(cls.new, "add", "-f", "loopster/TASKS.md")
         base.git(cls.new, "commit", "-qm", "fixture steps")
         # the old platform: a loop installed before 4.2 has no engine/problems.py
-        os.remove(cls.old / "loop" / "engine" / "problems.py")
+        os.remove(cls.old / "loopster" / "engine" / "problems.py")
 
     @classmethod
     def tearDownClass(cls):
@@ -174,10 +174,10 @@ class ProblemsWebTest(base.ControlsApiBase):
     def test_step_pitfalls_and_guard_fields(self):   # FEATURES § 18.3 (4.7 S018)
         d = self.get_json("/api/step?p=%s&program=active:demo&step=S004" % self.pid_new)[1]
         self.assertEqual(d["pitfalls"], [])                       # no knowledge files
-        kdir = self.new / "loop" / "knowledge"
+        kdir = self.new / "loopster" / "knowledge"
         kdir.mkdir(exist_ok=True)
         facts = kdir / "facts.md"
-        metrics = self.new / "loop" / "metrics.jsonl"
+        metrics = self.new / "loopster" / "metrics.jsonl"
         old_m = metrics.read_text(encoding="utf-8") if metrics.exists() else None
         try:
             facts.write_text("# Facts\n\n## Learned pitfalls {#k-pitfalls}\n\nlead\n\n"
@@ -204,8 +204,8 @@ class ProblemsWebTest(base.ControlsApiBase):
     # ---- the change check ----------------------------------------------------------------------------------
     def test_new_problem_broadcasts_a_snapshot(self):
         plat = self.httpd.registry.get(self.pid_new)
-        w = loop_web.Watch(plat)
-        client = loop_web.Client()
+        w = web_server.Watch(plat)
+        client = web_server.Client()
         w.clients.add(client)
         self.state(self.new, "blocked.json").write_text(blocked_doc(), encoding="utf-8")
         w.start(plat.snapshot())
@@ -276,23 +276,23 @@ class ProblemsWebTest(base.ControlsApiBase):
 
     def test_permission_table(self):
         for a in ("retry-now", "resolve", "skip"):
-            self.assertIn(a, loop_web.FULL_ACTIONS)
+            self.assertIn(a, web_server.FULL_ACTIONS)
             self.assertEqual(permissions.ACTION_PERM[a], "request." + a)
             self.assertNotIn(a, hub.ACTION_VERBS + hub.FULL_VERBS)  # not hub verbs in 4.2
         for r in ("GET /api/problems", "GET /api/deps"):
-            self.assertEqual(loop_web.ROUTE_PERMS[r], "none")
+            self.assertEqual(web_server.ROUTE_PERMS[r], "none")
 
     # ---- hub -----------------------------------------------------------------------------------------------
     def test_hub_dump_rows(self):
         reg = self.httpd.registry
-        row = loop_web.dump_row(reg.get(self.pid_new), None)
+        row = web_server.dump_row(reg.get(self.pid_new), None)
         self.assertGreaterEqual(row["problems"], 1)
         self.assertGreaterEqual(row["problems_red"], 1)
-        old = loop_web.dump_row(reg.get(self.pid_old), None)
+        old = web_server.dump_row(reg.get(self.pid_old), None)
         self.assertNotIn("problems", old)
         self.assertIn("problems", hub.ROW_KEYS)
         self.assertIn("problems_red", hub.ROW_KEYS)
-        dump = dict(loop_web.dump_head(), platforms=[row, old])
+        dump = dict(web_server.dump_head(), platforms=[row, old])
         rows = hub.check_dump(json.loads(json.dumps(dump)))["platforms"]
         self.assertEqual((rows[0]["problems"], rows[0]["problems_red"]), (row["problems"], row["problems_red"]))
         self.assertNotIn("problems", rows[1])
@@ -300,16 +300,16 @@ class ProblemsWebTest(base.ControlsApiBase):
 
 class LogEventTypesTest(unittest.TestCase):
     LINES = [
-        ("blocked: S010 — probe: probe `x` exited 2; waited 5 min (LOOP_BLOCK_AFTER=5m); nothing to park", "blocked"),
+        ("blocked: S010 — probe: probe `x` exited 2; waited 5 min (LOOPSTER_BLOCK_AFTER=5m); nothing to park", "blocked"),
         ("skip ahead: S012 (S010 blocked; held up: S011)", "skip_ahead"),
         ("blocked check: S010 — still failing (probe exited 2)", "blocked_check"),
         ("unblocked: S010 — probe passed; runs next", "unblocked"),
         ("waiting on blocked: S010 (held up: 2); next check in 4 min (until 10:05 UTC)", "waiting_blocked"),
-        ("unpark: S010 — restored 3 files from loop/parked/S010", "unpark"),
-        ("unpark conflict: S010 — a.py; branch loop/parked/S010 kept; starting clean", "unpark"),
+        ("unpark: S010 — restored 3 files from loopster/parked/S010", "unpark"),
+        ("unpark conflict: S010 — a.py; branch loopster/parked/S010 kept; starting clean", "unpark"),
         ("park failed: S010 — git refused; not skipping ahead", "park_failed"),
-        ("same fault: S012 — probe as blocked S010; the loop waits (not the step's fault)", "same_fault"),
-        ("connection: down (api.anthropic.com https: timeout); the loop waits, no step is blocked", "connection"),
+        ("same fault: S012 — probe as blocked S010; Loopster waits (not the step's fault)", "same_fault"),
+        ("connection: down (api.anthropic.com https: timeout); Loopster waits, no step is blocked", "connection"),
         ("connection: back", "connection"),
     ]
 

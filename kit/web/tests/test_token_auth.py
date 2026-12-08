@@ -2,7 +2,7 @@
 every route and every value of the multiplexed routes; admin token, scoped token, missing, bad, revoked, expired
 and unreadable-store answers; permission and scope refusals (403 with the permission); the token routes; audit
 actors; the hub's accounts/sessions parts only for sessions.view. Fixture platforms in a temp dir, a temp
-LOOP_KIT_HOME for tokens.json, a free port."""
+LOOPSTER_HOME for tokens.json, a free port."""
 import http.client
 import json
 import os
@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent / "engine"))
 sys.path.insert(0, str(HERE))
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 import permissions  # noqa: E402
 import tokens  # noqa: E402
 import hub  # noqa: E402
@@ -27,24 +27,24 @@ import test_controls_api as base  # noqa: E402
 
 
 def needs(method, path, data):
-    return loop_web.request_needs(method, path, data)
+    return web_server.request_needs(method, path, data)
 
 
 class RouteTableTest(unittest.TestCase):
     """§ 13.6: a route, action, op, policy key, chat kind, cloud action or hub verb without a permission fails."""
 
     def test_every_route_has_a_row(self):
-        routes = ["GET " + r for r in loop_web.ROUTES] + ["POST " + r for r in loop_web.POST_ROUTES] + \
-                 ["GET " + r for r in loop_web.PREFIX_ROUTES] + \
-                 ["POST " + loop_web.HOOK_ROUTE, "POST " + loop_web.CHANNEL_REPLY_ROUTE]
-        unmapped = [r for r in routes if r not in loop_web.ROUTE_PERMS]
+        routes = ["GET " + r for r in web_server.ROUTES] + ["POST " + r for r in web_server.POST_ROUTES] + \
+                 ["GET " + r for r in web_server.PREFIX_ROUTES] + \
+                 ["POST " + web_server.HOOK_ROUTE, "POST " + web_server.CHANNEL_REPLY_ROUTE]
+        unmapped = [r for r in routes if r not in web_server.ROUTE_PERMS]
         self.assertEqual(unmapped, [], "routes without a permission row")
-        stale = [r for r in loop_web.ROUTE_PERMS if r not in routes]
+        stale = [r for r in web_server.ROUTE_PERMS if r not in routes]
         self.assertEqual(stale, [], "rows for routes that do not exist")
 
     def test_every_permission_named_is_in_the_catalogue(self):
         ids = permissions.by_id()
-        for route, rule in loop_web.ROUTE_PERMS.items():
+        for route, rule in web_server.ROUTE_PERMS.items():
             if rule in ("none", "outside", "any") or rule.startswith("by "):
                 continue
             self.assertIn(rule, ids, route)
@@ -56,7 +56,7 @@ class RouteTableTest(unittest.TestCase):
             self.assertIn(perm, permissions.by_id(), (path, data))
 
     def test_multiplexed_values_all_map(self):
-        for a in loop_web.FULL_ACTIONS:
+        for a in web_server.FULL_ACTIONS:
             self.check("/api/action", {"p": "x", "action": a})
         for key in controls.CATALOGUE:
             for op in ("set", "unset"):
@@ -124,16 +124,16 @@ class RouteTableTest(unittest.TestCase):
     def test_principal_scope(self):
         entry = {"id": "t00000001", "label": "a", "perms": ["runner.pause", "hub.actions", "hub.view"],
                  "platforms": ["p1"], "hosts": ["h1"]}
-        who = loop_web.Principal(False, entry, "web:t00000001:a")
+        who = web_server.Principal(False, entry, "web:t00000001:a")
         self.assertTrue(who.in_scope("runner.pause", "p1")[0])
         self.assertEqual(who.in_scope("runner.pause", "p2"), (False, "token not valid for this project"))
         self.assertEqual(who.in_scope("runner.pause", None)[0], False)  # no platform named: needs "*"
         self.assertTrue(who.in_scope("hub.actions", host="h1")[0])
         self.assertEqual(who.in_scope("hub.actions", host="h2"), (False, "token not valid for this host"))
         # a remote platform: only the host scope applies
-        self.assertTrue(who.in_scope("runner.pause", loop_web._ANY, "h1")[0])
-        self.assertFalse(who.in_scope("runner.pause", loop_web._ANY, "h2")[0])
-        self.assertTrue(loop_web.Principal(True, actor="web:admin:abcdef").in_scope("runner.pause", "zz")[0])
+        self.assertTrue(who.in_scope("runner.pause", web_server._ANY, "h1")[0])
+        self.assertFalse(who.in_scope("runner.pause", web_server._ANY, "h2")[0])
+        self.assertTrue(web_server.Principal(True, actor="web:admin:abcdef").in_scope("runner.pause", "zz")[0])
 
 
 class ServerTokenTest(base.ControlsApiBase):
@@ -142,7 +142,7 @@ class ServerTokenTest(base.ControlsApiBase):
     @classmethod
     def setUpClass(cls):
         cls.kithome = Path(tempfile.mkdtemp(prefix="loopkithome."))
-        cls.khpatch = mock.patch.dict(os.environ, {"LOOP_KIT_HOME": str(cls.kithome)})
+        cls.khpatch = mock.patch.dict(os.environ, {"LOOPSTER_HOME": str(cls.kithome)})
         cls.khpatch.start()
         super().setUpClass()
         cls.store = tokens.Store(cls.kithome / "tokens.json")
@@ -180,7 +180,7 @@ class ServerTokenTest(base.ControlsApiBase):
         return entry, secret
 
     def tokens_log(self):
-        p = Path(os.environ["LOOP_WEB_STATE"]) / "tokens.log"
+        p = Path(os.environ["LOOPSTER_WEB_STATE"]) / "tokens.log"
         return p.read_text(encoding="utf-8") if p.exists() else ""
 
     def test_admin_token_routes(self):
@@ -232,8 +232,8 @@ class ServerTokenTest(base.ControlsApiBase):
         self.addCleanup(lambda: (self.kithome / "hosts.conf").unlink())
         st, lst = self.req("GET", "/api/tokens")
         self.assertEqual(lst["hosts"], ["alpha"])
-        self.assertEqual(loop_web.STATIC["/tokens.js"][0], "tokens.js")
-        html = (Path(loop_web.__file__).parent / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(web_server.STATIC["/tokens.js"][0], "tokens.js")
+        html = (Path(web_server.__file__).parent / "index.html").read_text(encoding="utf-8")
         self.assertLess(html.index('<script src="/tokens.js" defer></script>'), html.index("/app.js"))
 
     def test_401_statuses_and_lockout(self):
@@ -307,7 +307,7 @@ class ServerTokenTest(base.ControlsApiBase):
         self.assertEqual(self.req("GET", "/api/accounts", token=secret)[0], 200)
 
     def test_hub_cards_hide_sessions_without_sessions_view(self):
-        h = loop_web.Handler.__new__(loop_web.Handler)
+        h = web_server.Handler.__new__(web_server.Handler)
         h.server = self.httpd
         h.headers = http.client.HTTPMessage()
         self.assertIsNone(h.optional_principal())

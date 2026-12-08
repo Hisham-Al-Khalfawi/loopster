@@ -1,7 +1,7 @@
 """Adapter interface for coding agents as rungs (FEATURES § 6.2): Agent, LaunchRequest, Launch, Result.
 
 An adapter turns one attempt (prompt file, model, effort, workdir, output file, resume id, sandbox mode) into an
-argv list (never a shell string), reads the agent's raw output into the metrics schema of loop_metrics.py
+argv list (never a shell string), reads the agent's raw output into the metrics schema of metrics.py
 (`extract`), and recognises usage-limit messages. Python 3 standard library only."""
 import os
 import sys
@@ -22,12 +22,12 @@ COST_SOURCES = ("reported", "priced", "local", "none")
 
 @dataclass
 class LaunchRequest:
-    """One attempt. PROMPT_FILE holds the exact text to send (loop/PROMPT.md plus the parallel tail, or the
+    """One attempt. PROMPT_FILE holds the exact text to send (loopster/PROMPT.md plus the parallel tail, or the
     resume prompt). The runner's own extras ride along: BIN (the agent's command, e.g. the resolved `claude`),
     WRAP (sandbox wrapper prefix), EXTRA_ARGS (lean / turn-budget / sandbox flags, appended last), ENV (K=V for
     the worker), SKIP_PERMISSIONS (False when the sandbox mode drops it), STRUCTURED (python3 present: machine
-    output), MODEL_SELECTION (LOOP_MODEL_SELECTION, Claude only), PROMPT_ON ('argv' as run_loop.sh, 'stdin' as
-    run_loop.ps1)."""
+    output), MODEL_SELECTION (LOOPSTER_MODEL_SELECTION, Claude only), PROMPT_ON ('argv' as runner.sh, 'stdin' as
+    runner.ps1)."""
     prompt_file: str
     model: str = ""
     effort: str = ""
@@ -73,7 +73,7 @@ class Result:
     extra_info: dict = field(default_factory=dict)
 
     def info(self, agent):
-        """The `k=v` info lines of loop_metrics.py extract, plus agent= and cost_source=."""
+        """The `k=v` info lines of metrics.py extract, plus agent= and cost_source=."""
         out = {"json": "1" if self.structured else "0"}
         out.update(self.extra_info)
         if self.structured:
@@ -210,6 +210,6 @@ class Agent:
 
 
 def read_prompt(path):
-    """The prompt text as run_loop.sh's "$(cat file)": trailing newlines dropped."""
+    """The prompt text as runner.sh's "$(cat file)": trailing newlines dropped."""
     with open(path, encoding="utf-8", newline="") as f:
         return f.read().rstrip("\n")

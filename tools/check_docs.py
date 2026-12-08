@@ -3,7 +3,8 @@
 
   python3 tools/check_docs.py            run every check; print each problem; exit 1 when there is one
   python3 tools/check_docs.py --no-gen   skip the generated-reference checks (gen_cli_ref, gen_controls_ref)
-  python3 tools/check_docs.py --strict   also fail on a missing PENDING file (CONTRIBUTING.md …)
+  python3 tools/check_docs.py --strict   also fail on a missing PENDING file, a coverage gap or a plain-language error
+  python3 tools/check_docs.py --verbose  list every long sentence and long paragraph (otherwise one count line)
   python3 tools/check_docs.py --list     print the pages that are checked and exit
 
 Checks:
@@ -16,6 +17,13 @@ Checks:
    sentence that says it is "only on" one system.
 5. Unless --no-gen: `tools/gen_cli_ref.py --check` and `tools/gen_controls_ref.py --check` pass (the generated
    parts of cli.md and controls.md are up to date).
+6. `tools/check_ui_text.py` passes: new or changed screen text follows the plain-language rule (one summary line).
+7. Coverage: every controls catalogue key, every `loopster` subcommand (written `loopster <cmd>`) and every token
+   permission is named somewhere in README.md or docs/ (code blocks count). A gap is a warning; --strict: a problem.
+8. Plain language: a step id (S012) or a spec reference (§, OWNER-UX, FEATURES) in the text a reader sees is an
+   error (a warning without --strict); code, inline code, link targets, HTML comments and the section between
+   `names: old-begin` and `names: old-end` are not read. Sentences over 30 words and paragraphs over 6 sentences
+   are warnings (counted; --verbose lists them).
 
 Pages checked: README.md and every docs/*.md at the top level of docs/ except the internal ones (INTERNAL).
 Standard library only; Linux, macOS and Windows.
@@ -183,11 +191,130 @@ def run_generator(script, problems):
         problems.append(f"tools/{script} --check failed: " + " | ".join(tail))
 
 
+def run_ui_text(problems):
+    """tools/check_ui_text.py: print its summary line; its errors count as one problem."""
+    path = os.path.join(ROOT, "tools", "check_ui_text.py")
+    if not os.path.exists(path):
+        problems.append("tools/check_ui_text.py: missing")
+        return
+    r = subprocess.run([sys.executable, "-B", path], cwd=ROOT, capture_output=True, text=True)
+    lines = (r.stdout + r.stderr).strip().splitlines()
+    print(lines[-1] if lines else "check_ui_text: no output")
+    if r.returncode != 0:
+        problems.append("tools/check_ui_text.py failed: run it for the entries with errors")
+
+
+def product_names():
+    """What the docs must name: every controls catalogue key, `loopster` subcommand and token permission."""
+    for sub in ("kit", os.path.join("kit", "engine")):
+        p = os.path.join(ROOT, sub)
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import cli  # noqa: E402  (kit/engine/cli.py)
+    import controls  # noqa: E402  (kit/controls.py)
+    import permissions  # noqa: E402  (kit/engine/permissions.py)
+    return {"setting": list(controls.CATALOGUE), "command": [s.name for s in cli.SUBCOMMANDS],
+            "permission": list(permissions.ids())}
+
+
+def check_coverage(text, names):
+    """[(kind, name)] not named in text. Code blocks count (an example names a thing); a command counts only as
+    `loopster <cmd>` (or `loopster.ps1 <cmd>`), because the generated help lists the bare names."""
+    gaps = []
+    for kind, items in names.items():
+        for name in items:
+            if kind == "command":
+                pat = r"\bloopster(?:\.ps1|\.cmd)? " + re.escape(name) + r"(?![\w-])"
+            else:
+                pat = r"(?<![\w.-])" + re.escape(name) + r"(?![\w-]|\.\w)"
+            if not re.search(pat, text):
+                gaps.append((kind, name))
+    return gaps
+
+
+STEP_ID = re.compile(r"\bS\d{3}[a-z]{0,2}\d{0,2}\b")
+SPEC_REF = re.compile(r"§|\bOWNER-UX\b|\bFEATURES(?:\.md)?\b")
+LINK_TEXT = re.compile(r"!?\[((?:[^\[\]]|\[[^\]]*\])*)\]\([^)]*\)")
+HTML_COMMENT = re.compile(r"<!--.*?-->")
+LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+SENTENCE_END = re.compile(r"(?<=[.!?])[\"')\]]*\s+(?=[A-Z0-9\"'(\[*_])")
+LONG_SENTENCE = 30  # words; more is a warning
+LONG_PARAGRAPH = 6  # sentences; more is a warning
+
+
+def _sentences(text):
+    return [s for s in SENTENCE_END.split(text.strip()) if s.strip()]
+
+
+def check_plain(rel, text):
+    """Plain-language check of one page -> (errors, warnings). Errors: a step id or a spec reference in the text a
+    reader sees (code, inline code, link targets, HTML comments, headings' ids and the old-names section are not
+    read). Warnings: a sentence over LONG_SENTENCE words, a paragraph over LONG_PARAGRAPH sentences."""
+    errors, warnings = [], []
+    para, start, old = [], 0, False
+
+    def end_para():
+        if para:
+            sents = _sentences(" ".join(para))
+            if len(sents) > LONG_PARAGRAPH:
+                warnings.append(f"{rel}:{start}: paragraph of {len(sents)} sentences (more than {LONG_PARAGRAPH})")
+            for s in sents:
+                words = len(s.split())
+                if words > LONG_SENTENCE:
+                    warnings.append(f"{rel}:{start}: sentence of {words} words: {s[:60]}…")
+        para.clear()
+
+    for n, line, code in split_lines(text):
+        if "names: old-begin" in line:
+            old = True
+        if old:
+            if "names: old-end" in line:
+                old = False
+            end_para()
+            continue
+        if code:
+            end_para()
+            continue
+        s = HTML_COMMENT.sub("", line)
+        s = INLINE_CODE.sub("", s)
+        s = LINK_TEXT.sub(lambda m: m.group(1), s)
+        s = HTML_HREF.sub("", s)
+        stripped = s.strip()
+        if not stripped or stripped.startswith("<"):
+            end_para()
+            continue
+        m = STEP_ID.search(s)
+        if m:
+            errors.append(f"{rel}:{n}: step id '{m.group(0)}' in the page text (write it as `{m.group(0)}` when it "
+                          "is an example value, or leave it out)")
+        m = SPEC_REF.search(s)
+        if m:
+            errors.append(f"{rel}:{n}: spec reference '{m.group(0)}' in the page text (say what it means instead)")
+        if stripped.startswith(("|", "#")):  # tables and headings: ids and references only, no sentence counts
+            end_para()
+            continue
+        if LIST_ITEM.match(s) or stripped.startswith(">"):
+            end_para()
+            s = LIST_ITEM.sub("", s.lstrip("> "))
+        if not para:
+            start = n
+        para.append(s.strip())
+    end_para()
+    return errors, warnings
+
+
+def report_gaps(gaps, problems, warnings, strict):
+    """Coverage and plain-language errors: problems under --strict, warnings otherwise."""
+    (problems if strict else warnings).extend(gaps)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Check README.md and docs/*.md: links, anchors, images, "
                                  "required pages, both OS forms, generated references.")
     ap.add_argument("--no-gen", action="store_true", help="skip gen_cli_ref.py and gen_controls_ref.py --check")
-    ap.add_argument("--strict", action="store_true", help="a missing PENDING file is a problem, not a warning")
+    ap.add_argument("--strict", action="store_true", help="a missing PENDING file, a coverage gap or a plain-language "
+                    "error is a problem, not a warning")
+    ap.add_argument("--verbose", action="store_true", help="list every long sentence and long paragraph")
     ap.add_argument("--list", action="store_true", help="print the pages that are checked and exit")
     args = ap.parse_args()
     checked = pages()
@@ -198,13 +325,26 @@ def main():
     for rel in REQUIRED:
         if not os.path.isfile(os.path.join(ROOT, rel)):
             problems.append(f"{rel}: required page missing")
+    texts, plain_errors, plain_warnings = [], [], []
     for rel in checked:
         text = read(rel)
+        texts.append(text)
         check_links(rel, text, problems, warnings, args.strict)
         check_howto(rel, text, problems)
+        e, w = check_plain(rel, text)
+        plain_errors += e
+        plain_warnings += w
+    gaps = [f"coverage: the {kind} {name} is not named in README.md or docs/"
+            for kind, name in check_coverage("\n".join(texts), product_names())]
+    report_gaps(gaps + plain_errors, problems, warnings, args.strict)
+    if args.verbose:
+        warnings += plain_warnings
+    elif plain_warnings:
+        print(f"plain language: {len(plain_warnings)} warning(s) (long sentences or paragraphs; --verbose lists them)")
     if not args.no_gen:
         run_generator("gen_cli_ref.py", problems)
         run_generator("gen_controls_ref.py", problems)
+    run_ui_text(problems)
     for w in warnings:
         print("warning: " + w)
     for p in problems:

@@ -6,10 +6,10 @@
                                           [--queue [--slug <slug>] [--repo <path>] [--no-start]]
     python3 <kit>/engine/templates.py check [<name>…]
 
-`loop-kit new` and `loop-kit templates` call this. Templates live in `<kit>/templates/` (`<name>.md` and
-`index.json`); LOOP_TEMPLATES_DIR overrides the folder (tests). `new` fills every placeholder from --set or the
+`loopster new` and `loopster templates` call this. Templates live in `<kit>/templates/` (`<name>.md` and
+`index.json`); LOOPSTER_TEMPLATES_DIR overrides the folder (tests). `new` fills every placeholder from --set or the
 index default (an unfilled one is an error that lists them), runs the plan checker (errors exit 65, warnings
-print) and writes the steps file to stdout or --out; --queue hands it to the repository's `loop/new_program.sh`
+print) and writes the steps file to stdout or --out; --queue hands it to the repository's `loopster/new_program.sh`
 (`new_program.ps1` on Windows). `check` fills each template with its sample values and runs the plan checker.
 Exit 0 ok, 2 usage (unknown template, unfilled or unknown placeholder), 65 plan checker errors.
 Python 3 standard library only."""
@@ -42,7 +42,7 @@ class TemplateError(Exception):
 
 
 def templates_dir():
-    env = os.environ.get("LOOP_TEMPLATES_DIR")
+    env = os.environ.get("LOOPSTER_TEMPLATES_DIR")
     return Path(env) if env else Path(_HERE).parent / "templates"
 
 
@@ -160,7 +160,7 @@ def queue(text, slug, repo, no_start):
     top = git_top(repo or os.getcwd())
     if top is None:
         raise TemplateError("--queue: not inside a git repository (pass --repo <path>)")
-    loop = Path(top) / "loop"
+    loop = Path(top) / "loopster"
     if os.name == "nt":
         script = loop / "new_program.ps1"
         cmd = ["pwsh", "-NoProfile", "-File", str(script)]
@@ -168,7 +168,7 @@ def queue(text, slug, repo, no_start):
         script = loop / "new_program.sh"
         cmd = ["bash", str(script)]
     if not script.is_file():
-        raise TemplateError(f"--queue: {top} has no loop (install one with: loop-kit init {top})", 1)
+        raise TemplateError(f"--queue: {top} has no Loopster (install it with: loopster init {top})", 1)
     fd, tmp = tempfile.mkstemp(prefix="loop-template-", suffix=".md")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
@@ -188,7 +188,7 @@ def cmd_list(a):
     w = max((len(t["name"]) for t in idx), default=4)
     for t in idx:
         print(f"{t['name']:<{w}}  {t.get('steps', '?'):>2} steps  {t.get('title', '')}: {t.get('description', '')}")
-    print("\nUse: loop-kit templates show <name>   ·   loop-kit new --template <name> --set GOAL=\"…\"")
+    print("\nUse: loopster templates show <name>   ·   loopster new --template <name> --set GOAL=\"…\"")
     return 0
 
 
@@ -246,7 +246,7 @@ def cmd_check(a):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="loop-kit templates", description="Templates library (FEATURES § 8.4).")
+    ap = argparse.ArgumentParser(prog="loopster templates", description="Templates library (FEATURES § 8.4).")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("list", help="list the templates")
     p.add_argument("--json", action="store_true")
@@ -258,7 +258,7 @@ def main(argv=None):
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     p.add_argument("--out")
     p.add_argument("--force", action="store_true")
-    p.add_argument("--queue", action="store_true", help="hand the file to loop/new_program")
+    p.add_argument("--queue", action="store_true", help="hand the file to loopster/new_program")
     p.add_argument("--slug")
     p.add_argument("--repo")
     p.add_argument("--no-start", action="store_true")

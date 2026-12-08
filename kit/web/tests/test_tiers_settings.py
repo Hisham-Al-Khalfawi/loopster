@@ -1,7 +1,7 @@
 """Settings for the tier map (FEATURES § 21.3–21.4; S024): `controls.py tiers show|set|reset` (validated, audited,
 next attempt), the `tiers` view in `controls.py show --json --full`, the settings.throughput permission of the web
 op, the `/api/control` op `tiers` argv, and the doctor rows for tiers with no installed candidate, `pinned` with
-LOOP_LIMIT_FALLBACK and a LOOP_LADDER that mixes agents."""
+LOOPSTER_LIMIT_FALLBACK and a LOOPSTER_LADDER that mixes agents."""
 import io
 import json
 import os
@@ -27,12 +27,12 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="looptiers."))
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.loop = self.tmp / "loop"
+        self.loop = self.tmp / "loopster"
         (self.loop / ".state").mkdir(parents=True)
         kh = self.tmp / "kit"
         kh.mkdir()
         (kh / "agents.conf").write_text("[stub]\ntype = custom\ncommand = stub-cli {prompt_file}\nefforts = low high\n")
-        p = mock.patch.dict(os.environ, {"LOOP_CONFIG": "", "LOOP_KIT_HOME": str(kh), "PATH": str(self.tmp / "bin") + os.pathsep + os.environ.get("PATH", "")})
+        p = mock.patch.dict(os.environ, {"LOOPSTER_CONFIG": "", "LOOPSTER_HOME": str(kh), "PATH": str(self.tmp / "bin") + os.pathsep + os.environ.get("PATH", "")})
         p.start()
         self.addCleanup(p.stop)
 
@@ -121,31 +121,31 @@ class TiersCli(Base):
 class WebSide(unittest.TestCase):
     def test_tiers_op_needs_the_throughput_permission(self):
         self.assertEqual(permissions.for_control("tiers"), "settings.throughput")
-        self.assertEqual(permissions.settings_perm("LOOP_VENDOR_POLICY"), "settings.throughput")
+        self.assertEqual(permissions.settings_perm("LOOPSTER_VENDOR_POLICY"), "settings.throughput")
 
     def test_tiers_args(self):
-        import loop_web
-        self.assertEqual(loop_web.tiers_args({"verb": "set", "tier": "t4", "candidates": ["claude:opus-medium",
+        import server as web_server
+        self.assertEqual(web_server.tiers_args({"verb": "set", "tier": "t4", "candidates": ["claude:opus-medium",
                                                                                          "codex:gpt-6-low"]}),
                          ["tiers", "set", "--", "t4", "claude:opus-medium", "codex:gpt-6-low"])
-        self.assertEqual(loop_web.tiers_args({"verb": "reset", "tier": "t2"}), ["tiers", "reset", "--", "t2"])
-        self.assertEqual(loop_web.tiers_args({"verb": "reset"}), ["tiers", "reset"])
+        self.assertEqual(web_server.tiers_args({"verb": "reset", "tier": "t2"}), ["tiers", "reset", "--", "t2"])
+        self.assertEqual(web_server.tiers_args({"verb": "reset"}), ["tiers", "reset"])
         for bad in ({"verb": "drop"}, {"verb": "set", "tier": "t9", "candidates": ["a:b"]},
                     {"verb": "set", "tier": "t4", "candidates": []}, {"verb": "set", "tier": "t4", "candidates": "x"},
                     {"verb": "set", "tier": "t4", "candidates": ["-rf"]},
                     {"verb": "set", "tier": "t4", "candidates": ["a b"]}):
-            with self.assertRaises(loop_web.BadRequest):
-                loop_web.tiers_args(bad)
+            with self.assertRaises(web_server.BadRequest):
+                web_server.tiers_args(bad)
 
 
 class LoopKitCli(unittest.TestCase):
     def test_loop_kit_tiers_runs_controls_tiers(self):
         """The runner's no-fit owner-queue line says `loop-kit tiers set <tier> …` (FEATURES § 21.4)."""
-        import loopkit
+        import cli as loopkit
         sub = {s.name: s for s in loopkit.SUBCOMMANDS}["tiers"]
         with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "loop").mkdir()
-            (Path(d) / "loop" / "controls.py").write_text("")
+            (Path(d) / "loopster").mkdir()
+            (Path(d) / "loopster" / "controls.py").write_text("")
             ctx = mock.Mock(py=["python3", "-B"])
             argv, cwd = sub.handler(ctx, ["--repo", d, "set", "t4", "claude:opus-high"])
         self.assertEqual([os.path.basename(argv[2])] + argv[3:], ["controls.py", "tiers", "set", "t4",
@@ -161,14 +161,14 @@ class DoctorTiers(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name)
         self.root = self.home / "proj"
-        (self.root / "loop").mkdir(parents=True)
-        (self.root / "loop" / "KIT_VERSION").write_text("4.8.0\n")
+        (self.root / "loopster").mkdir(parents=True)
+        (self.root / "loopster" / "KIT_VERSION").write_text("4.8.0\n")
         (self.home / "kit").mkdir()
 
     def doctor(self, tools=("bash", "git", "node", "tmux", "flock", "timeout", "claude")):
         import doctor
         m = self.T.FakeMachine(tools=tools)
-        env = doctor.Env(os_name="linux", environ={"LOOP_KIT_HOME": str(self.home / "kit"),
+        env = doctor.Env(os_name="linux", environ={"LOOPSTER_HOME": str(self.home / "kit"),
                                                    "CLAUDE_CONFIG_DIR": str(self.home / "claude")})
         env.which, env.run = m.which, m.run
         env.bind = lambda port: True
@@ -180,7 +180,7 @@ class DoctorTiers(unittest.TestCase):
         return {r["check"]: r for r in doctor.Doctor(env).run_all()}
 
     def test_tier_with_no_installed_candidate_warns(self):
-        (self.root / "loop" / "tiers.conf").write_text("t2 = codex:gpt-6.2-sol-low\n"
+        (self.root / "loopster" / "tiers.conf").write_text("t2 = codex:gpt-6.2-sol-low\n"
                                                         "t4 = claude:opus-medium codex:gpt-6.2-sol-medium\n")
         by = self.doctor()
         r = by["tiers proj"]
@@ -190,20 +190,20 @@ class DoctorTiers(unittest.TestCase):
         self.assertIn("tiers set", r["fix"])
 
     def test_tiers_all_covered_is_ok(self):
-        (self.root / "loop" / "tiers.conf").write_text("t4 = claude:opus-medium codex:gpt-6.2-sol-medium\n")
+        (self.root / "loopster" / "tiers.conf").write_text("t4 = claude:opus-medium codex:gpt-6.2-sol-medium\n")
         self.assertEqual(self.doctor()["tiers proj"]["status"], "ok")
 
     def test_no_tiers_conf_no_row(self):
         self.assertNotIn("tiers proj", self.doctor())
 
     def test_pinned_with_limit_fallback_warns_and_mixed_ladder_suggests_tiers(self):
-        (self.root / "loop" / "models.conf").write_text(
-            'LOOP_VENDOR_POLICY="pinned"\nLOOP_LIMIT_FALLBACK="codex:gpt-6.2-sol-medium"\n'
-            'LOOP_LADDER="haiku-low sonnet-medium sonnet-high sonnet-xhigh opus-medium codex:gpt-6.2-sol-high '
+        (self.root / "loopster" / "models.conf").write_text(
+            'LOOPSTER_VENDOR_POLICY="pinned"\nLOOPSTER_LIMIT_FALLBACK="codex:gpt-6.2-sol-medium"\n'
+            'LOOPSTER_LADDER="haiku-low sonnet-medium sonnet-high sonnet-xhigh opus-medium codex:gpt-6.2-sol-high '
             'opus-high opus-xhigh fable-high"\n')
         by = self.doctor()
         self.assertEqual(by["vendor policy proj"]["status"], "warn")
-        self.assertIn("LOOP_LIMIT_FALLBACK", by["vendor policy proj"]["detail"])
+        self.assertIn("LOOPSTER_LIMIT_FALLBACK", by["vendor policy proj"]["detail"])
         self.assertEqual(by["ladder proj"]["status"], "warn")
         self.assertIn("tiers.conf", by["ladder proj"]["fix"])
 

@@ -1,5 +1,5 @@
 """The attempt record (FEATURES § 20.1, 4.8 S002): kit/engine/attempts.py turns a rung, an agent and the agents.conf
-object into provider, model and effort; `loop_metrics.py record` writes agent, provider, model, model_id, effort,
+object into provider, model and effort; `metrics.py record` writes agent, provider, model, model_id, effort,
 account and actor on every new line (verify lines too); readers normalise old lines without rewriting them."""
 import json
 import os
@@ -112,7 +112,7 @@ class Normalise(unittest.TestCase):
 
 
 class Record(unittest.TestCase):
-    """`loop_metrics.py record` (both runners call it the same way) writes the seven fields on every new line."""
+    """`metrics.py record` (both runners call it the same way) writes the seven fields on every new line."""
 
     def run_record(self, info, *pairs, conf=""):
         with tempfile.TemporaryDirectory() as d:
@@ -122,8 +122,8 @@ class Record(unittest.TestCase):
                 (home / "agents.conf").write_text(conf)
             ip = Path(d) / "info"
             ip.write_text("".join("%s=%s\n" % kv for kv in info.items()))
-            env = dict(os.environ, LOOP_KIT_HOME=str(home))
-            subprocess.run([sys.executable, "-B", str(KIT / "loop_metrics.py"), "record", d,
+            env = dict(os.environ, LOOPSTER_HOME=str(home))
+            subprocess.run([sys.executable, "-B", str(KIT / "metrics.py"), "record", d,
                             str(ip) if info else "-", *pairs], check=True, env=env)
             return [json.loads(x) for x in (Path(d) / "metrics.jsonl").read_text().splitlines()]
 
@@ -165,10 +165,10 @@ class Record(unittest.TestCase):
 
 class Runners(unittest.TestCase):
     def test_both_runners_pass_account_and_actor(self):
-        sh = (KIT / "run_loop.sh").read_text()
+        sh = (KIT / "runner.sh").read_text()
         self.assertGreaterEqual(sh.count('"account=$ATTEMPT_ACCOUNT" "actor=$ATTEMPT_ACTOR"'), 3)
         self.assertGreaterEqual(sh.count("  attempt_actor\n"), 3)  # the actor from Queued-by (§ 20.4, S005)
-        ps = (KIT / "win" / "run_loop.ps1").read_text()
+        ps = (KIT / "win" / "runner.ps1").read_text()
         self.assertGreaterEqual(ps.count("account = $script:ATTEMPT_ACCOUNT; actor = (attempt_actor)"), 3)
 
 

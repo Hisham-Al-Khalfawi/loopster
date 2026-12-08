@@ -17,7 +17,7 @@ for p in (WEB, KIT, os.path.join(KIT, "engine")):
     if p not in sys.path:
         sys.path.insert(0, p)
 import hub  # noqa: E402
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 import overview as ov  # noqa: E402
 import status as S  # noqa: E402
 
@@ -59,10 +59,10 @@ LINES = [
 
 
 def platform(root, lines=LINES):
-    write(os.path.join(root, "loop", "run_loop.sh"), "#!/bin/sh\n")
-    write(os.path.join(root, "loop", "TASKS.md"), TASKS)
-    write(os.path.join(root, "loop", "metrics.jsonl"), "".join(lines))
-    return os.path.join(root, "loop")
+    write(os.path.join(root, "loopster", "runner.sh"), "#!/bin/sh\n")
+    write(os.path.join(root, "loopster", "TASKS.md"), TASKS)
+    write(os.path.join(root, "loopster", "metrics.jsonl"), "".join(lines))
+    return os.path.join(root, "loopster")
 
 
 class Base(unittest.TestCase):
@@ -234,15 +234,15 @@ class Route(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.on = platform(os.path.join(self.tmp, "alpha"))
         self.off = platform(os.path.join(self.tmp, "beta"))
-        env = mock.patch.dict(os.environ, {"LOOP_WEB_STATE": os.path.join(self.tmp, "state")})
+        env = mock.patch.dict(os.environ, {"LOOPSTER_WEB_STATE": os.path.join(self.tmp, "state")})
         env.start()
         self.addCleanup(env.stop)
-        self.reg = loop_web.Registry([os.path.dirname(self.on), os.path.dirname(self.off)])
-        self.reg.set_monitored(loop_web.platform_id(os.path.dirname(self.off)), False, "tester")
+        self.reg = web_server.Registry([os.path.dirname(self.on), os.path.dirname(self.off)])
+        self.reg.set_monitored(web_server.platform_id(os.path.dirname(self.off)), False, "tester")
 
     def test_access_none(self):
-        self.assertEqual(loop_web.ROUTE_PERMS["GET /api/overview"], "none")
-        self.assertIs(loop_web.ROUTES["/api/overview"], loop_web.Handler.api_overview)
+        self.assertEqual(web_server.ROUTE_PERMS["GET /api/overview"], "none")
+        self.assertIs(web_server.ROUTES["/api/overview"], web_server.Handler.api_overview)
 
     def test_unmonitored_never_opened(self):
         seen = []
@@ -257,17 +257,17 @@ class Route(unittest.TestCase):
             return real_stat(path, *a, **k)
         f = ov.parse_query({"range": "all"}, T0 + 20000)
         with mock.patch.object(builtins, "open", spy_open), mock.patch.object(os, "stat", spy_stat):
-            out = loop_web.overview_answer(self.reg, None, f, now=T0 + 20000)
+            out = web_server.overview_answer(self.reg, None, f, now=T0 + 20000)
         beta = os.path.dirname(self.off)
         self.assertEqual([p for p in seen if p.startswith(beta + os.sep)], [])
         self.assertEqual(out["unmonitored"], 1)
         self.assertEqual([c["name"] for c in out["projects"]], ["alpha"])
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "state", "overview",
-                                                    loop_web.platform_id(os.path.dirname(self.on)) + ".json")))
+                                                    web_server.platform_id(os.path.dirname(self.on)) + ".json")))
         self.assertEqual(out["servers"][0]["name"], "local")
 
     def test_snapshot_rows(self):  # FEATURES § 19.3 (4.8 S013): the project page's all-history rows
-        pid = loop_web.platform_id(os.path.dirname(self.on))
+        pid = web_server.platform_id(os.path.dirname(self.on))
         plat = self.reg.get(pid)
         snap = plat.snapshot()
         for k in ("providers", "models", "accounts", "people"):
@@ -276,9 +276,9 @@ class Route(unittest.TestCase):
         self.assertEqual(sorted(prov), ["claude", "openai"])
         self.assertEqual(prov["openai"]["tokens"], 3000)
         self.assertEqual(prov["openai"]["steps"], 1)
-        now = int(loop_web.time.time())
+        now = int(web_server.time.time())
         f = ov.parse_query({"range": "all", "project": pid, "server": "local"}, now)
-        out = loop_web.overview_answer(self.reg, None, f, now=now)
+        out = web_server.overview_answer(self.reg, None, f, now=now)
         for k in ("providers", "models"):
             self.assertEqual(snap[k], out[k], k)  # one aggregate: the page and /api/overview agree
         worked = (lambda rows: [r for r in rows if r["attempts"]])
@@ -289,7 +289,7 @@ class Route(unittest.TestCase):
         self.assertIn("bob", {p["actor"] for p in snap["people"]})
 
     def test_step_attempt_identity(self):  # § 19.3: step details show provider, model id, effort, account, actor
-        pid = loop_web.platform_id(os.path.dirname(self.on))
+        pid = web_server.platform_id(os.path.dirname(self.on))
         _v, tree, _b = self.reg.get(pid).tree()
         key = tree["programs"][0]["key"]
         atts = self.reg.get(pid).step(key, "S002")["attempts"]
@@ -302,8 +302,8 @@ class Route(unittest.TestCase):
 
     def test_monitoring_off_deletes_cache(self):
         f = ov.parse_query({}, T0 + 20000)
-        loop_web.overview_answer(self.reg, None, f, now=T0 + 20000)
-        pid = loop_web.platform_id(os.path.dirname(self.on))
+        web_server.overview_answer(self.reg, None, f, now=T0 + 20000)
+        pid = web_server.platform_id(os.path.dirname(self.on))
         path = os.path.join(self.tmp, "state", "overview", pid + ".json")
         self.assertTrue(os.path.isfile(path))
         self.reg.set_monitored(pid, False, "tester")
@@ -323,17 +323,17 @@ class Route(unittest.TestCase):
         block = hub.check_overview(ov.dump_block([(ov.card("rem1", "rem", "local", row, None, a, f), a)], [], [], T0))
         old = {"name": "old", "ok": True, "kit_version": "4.7.0", "updated": T0, "platforms": [dict(row, id="o1")]}
         new = {"name": "new", "ok": True, "kit_version": "4.8.0", "updated": T0, "platforms": [row], "overview": block}
-        out = loop_web.overview_answer(self.reg, Poller([old, new]), f, now=T0 + 20000)
+        out = web_server.overview_answer(self.reg, Poller([old, new]), f, now=T0 + 20000)
         byname = {(c["server"], c["id"]): c for c in out["projects"]}
         self.assertIsNone(byname[("old", "o1")]["tokens"])  # no statistics from a 4.7 remote
         # the page paints a remote card from its state facts (the summary row), never the dump's per-step facts
         self.assertEqual(byname[("new", "rem1")]["facts"]["runner_active"], True)
         self.assertEqual(byname[("new", "rem1")]["facts"]["steps_total"], 3)
-        self.assertEqual(byname[("new", "rem1")]["tokens"], byname[("local", loop_web.platform_id(
+        self.assertEqual(byname[("new", "rem1")]["tokens"], byname[("local", web_server.platform_id(
             os.path.dirname(self.on)))]["tokens"])
         self.assertEqual([s["statistics"] for s in out["servers"][1:]], [False, True])
         f = ov.parse_query({"server": "new", "range": "all"}, T0 + 20000)
-        out = loop_web.overview_answer(self.reg, Poller([old, new]), f, now=T0 + 20000)
+        out = web_server.overview_answer(self.reg, Poller([old, new]), f, now=T0 + 20000)
         self.assertEqual([c["server"] for c in out["projects"]], ["new"])
 
 

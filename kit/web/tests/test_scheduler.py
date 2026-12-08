@@ -22,7 +22,7 @@ KIT = WEB.parent
 sys.path.insert(0, str(KIT / "engine"))
 sys.path.insert(0, str(KIT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import loop_os  # noqa: E402
+import os_compat  # noqa: E402
 import scheduled  # noqa: E402
 import scheduler  # noqa: E402
 from slowmark import slow  # noqa: E402  (run.py skips it unless --all or --slow)
@@ -60,12 +60,12 @@ class Base(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.home = self.tmp / "kit-home"
         self.home.mkdir()
-        env = mock.patch.dict(os.environ, {"LOOP_KIT_HOME": str(self.home), "LOOP_TZ": "+3",
-                                           "LOOP_WEB_ROOTS": str(self.tmp / "projects"),
-                                           "LOOP_CONTROLS_ACTOR": "tester"})
+        env = mock.patch.dict(os.environ, {"LOOPSTER_HOME": str(self.home), "LOOPSTER_TZ": "+3",
+                                           "LOOPSTER_WEB_ROOTS": str(self.tmp / "projects"),
+                                           "LOOPSTER_CONTROLS_ACTOR": "tester"})
         env.start()
         self.addCleanup(env.stop)
-        os.environ.pop("LOOP_CONTROLS_SRC", None)
+        os.environ.pop("LOOPSTER_CONTROLS_SRC", None)
         live = mock.patch.object(scheduled, "_live_roots", lambda: [])   # no tmux / crontab of this machine
         live.start()
         self.addCleanup(live.stop)
@@ -73,9 +73,9 @@ class Base(unittest.TestCase):
 
     def platform(self, name, slug="prog-a", real=False):
         """A fixture platform; real=True copies the kit's Python files in so its own controls.py runs."""
-        loop = self.tmp / "projects" / name / "loop"
+        loop = self.tmp / "projects" / name / "loopster"
         (loop / ".state").mkdir(parents=True)
-        (loop / "run_loop.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (loop / "runner.sh").write_text("#!/bin/sh\n", encoding="utf-8")
         (loop / "TASKS.md").write_text(TASKS.format(slug=slug), encoding="utf-8")
         st = loop / "start.sh"
         st.write_text(START_SH.format(log=self.starts), encoding="utf-8")
@@ -164,7 +164,7 @@ class Tick(Base):
         self.assertEqual(self.listed(), [])
         log = (self.home / "scheduler" / "scheduler.log").read_text(encoding="utf-8")
         self.assertIn("no pending rule", log)
-        self.assertIn("no loop/", log)
+        self.assertIn("no loopster/", log)
 
     def test_next_wait_wakes_at_the_rule_time(self):
         a = self.platform("alpha")
@@ -184,9 +184,9 @@ class Tick(Base):
 
 
 class RealFire(Base):
-    """The scheduler runs the platform's own controls.py, which calls its loop/start.sh."""
+    """The scheduler runs the platform's own controls.py, which calls its loopster/start.sh."""
 
-    @unittest.skipIf(loop_os.IS_WINDOWS, "start.sh fixture")
+    @unittest.skipIf(os_compat.IS_WINDOWS, "start.sh fixture")
     def test_starts_once_and_records_the_rule(self):
         a = self.platform("alpha", real=True)
         r = self.add(a, "start-at", "+1h")
@@ -199,13 +199,13 @@ class RealFire(Base):
         self.assertEqual(len(self.started()), 1)
         self.assertNotIn(self.root(a), self.listed())     # nothing pending any more
 
-    @unittest.skipIf(loop_os.IS_WINDOWS, "flock fixture")
+    @unittest.skipIf(os_compat.IS_WINDOWS, "flock fixture")
     def test_runner_lock_held_means_no_start(self):
         a = self.platform("alpha", real=True)
         self.add(a, "start-at", "+1h")
-        with loop_os.lock(a / ".lock") as lk:
+        with os_compat.lock(a / ".lock") as lk:
             self.assertTrue(lk.ok)
-            with mock.patch.dict(os.environ, {"LOOP_NO_FLOCK": ""}):
+            with mock.patch.dict(os.environ, {"LOOPSTER_NO_FLOCK": ""}):
                 if not shutil.which("flock"):
                     self.skipTest("no flock(1)")
                 scheduler.tick(NOW + 3605)
@@ -216,7 +216,7 @@ class RealFire(Base):
 class Instance(Base):
     def test_one_instance_only(self):
         d = self.home / "scheduler"
-        with loop_os.lock(d / "lock", wait=0) as lk:
+        with os_compat.lock(d / "lock", wait=0) as lk:
             self.assertTrue(lk.ok)
             out = io.StringIO()
             with redirect_stdout(out):
@@ -264,7 +264,7 @@ class Instance(Base):
         self.assertIn("hello", (d / "scheduler.log").read_text(encoding="utf-8"))
         self.assertLess((d / "scheduler.log").stat().st_size, 200)
 
-    @unittest.skipIf(loop_os.IS_WINDOWS, "tmux")
+    @unittest.skipIf(os_compat.IS_WINDOWS, "tmux")
     def test_start_refuses_without_tmux(self):
         empty = self.tmp / "empty-bin"
         empty.mkdir()
@@ -281,7 +281,7 @@ class Status(Base):
         self.add(a, "start-at", "+1h")
         self.add(a, "pause-at", "+2h")
         out = io.StringIO()
-        with mock.patch.dict(os.environ, {"LOOP_CRONTAB_BIN": str(self.tmp / "no-crontab")}), redirect_stdout(out):
+        with mock.patch.dict(os.environ, {"LOOPSTER_CRONTAB_BIN": str(self.tmp / "no-crontab")}), redirect_stdout(out):
             rc = scheduler.main(["status", "--json"])
         self.assertEqual(rc, 0)
         st = json.loads(out.getvalue())
@@ -293,13 +293,13 @@ class Status(Base):
         self.assertEqual(p["pending"], 2)
         self.assertEqual(p["next"]["kind"], "start-at")
         self.assertEqual(p["next"]["at"], NOW + 3600)
-        self.assertIn("14:00", p["next"]["text"])                  # 11:00 UTC shown at LOOP_TZ +3
+        self.assertIn("14:00", p["next"]["text"])                  # 11:00 UTC shown at LOOPSTER_TZ +3
 
     def test_status_text(self):
         a = self.platform("alpha")
         self.add(a, "start-at", "+1h")
         out = io.StringIO()
-        with mock.patch.dict(os.environ, {"LOOP_CRONTAB_BIN": str(self.tmp / "no-crontab")}), redirect_stdout(out):
+        with mock.patch.dict(os.environ, {"LOOPSTER_CRONTAB_BIN": str(self.tmp / "no-crontab")}), redirect_stdout(out):
             scheduler.main(["status"])
         text = out.getvalue()
         self.assertIn("not running", text)
@@ -308,7 +308,7 @@ class Status(Base):
         self.assertIn("start-at", text)
 
 
-@unittest.skipIf(loop_os.IS_WINDOWS, "crontab")
+@unittest.skipIf(os_compat.IS_WINDOWS, "crontab")
 class Boot(Base):
     def setUp(self):
         super().setUp()
@@ -316,7 +316,7 @@ class Boot(Base):
         fake = self.tmp / "crontab"
         fake.write_text(CRONTAB.format(tab=self.tab), encoding="utf-8")
         fake.chmod(0o755)
-        p = mock.patch.dict(os.environ, {"LOOP_CRONTAB_BIN": str(fake)})
+        p = mock.patch.dict(os.environ, {"LOOPSTER_CRONTAB_BIN": str(fake)})
         p.start()
         self.addCleanup(p.stop)
 
@@ -337,7 +337,7 @@ class Boot(Base):
         self.assertTrue(ours[0].startswith("@reboot "))
         self.assertIn("scheduler.py", ours[0])
         self.assertIn(" start", ours[0])
-        self.assertIn(f"LOOP_KIT_HOME='{self.home}'", ours[0])
+        self.assertIn(f"LOOPSTER_HOME='{self.home}'", ours[0])
         self.assertIn("0 * * * * echo keep # mine", lines)
         self.assertTrue(scheduler.boot_enabled())
         rc, _ = self.run_main("boot", "off")
@@ -351,7 +351,7 @@ class Boot(Base):
         self.assertEqual(len(self.tab.read_text(encoding="utf-8").splitlines()), 1)
 
     def test_boot_refuses_a_path_cron_cannot_hold(self):
-        with mock.patch.dict(os.environ, {"LOOP_KIT_HOME": str(self.tmp / "50%home")}):
+        with mock.patch.dict(os.environ, {"LOOPSTER_HOME": str(self.tmp / "50%home")}):
             rc, _ = self.run_main("boot", "on")
         self.assertEqual(rc, 2)
         self.assertFalse(self.tab.exists())
@@ -361,17 +361,19 @@ class WindowsTask(Base):
     def test_logon_task_script(self):
         s = scheduler.task_script(True, python="C:\\Py'thon\\python.exe", script="C:\\kit\\engine\\scheduler.py")
         self.assertIn("Register-ScheduledTask", s)
-        self.assertIn("-TaskPath '\\loop-kit\\'", s)
-        self.assertIn("-TaskName 'loop-sched'", s)
+        self.assertIn("-TaskPath '\\loopster\\'", s)
+        self.assertIn("-TaskName 'scheduler'", s)
+        self.assertIn("-TaskPath '\\loop-kit\\' -TaskName 'loop-sched'", s)  # the 4.x task is removed  names: old
         self.assertIn("-AtLogOn", s)
         self.assertIn("C:\\Py''thon\\python.exe", s)
         off = scheduler.task_script(False)
         self.assertIn("Unregister-ScheduledTask", off)
+        self.assertIn("-TaskName 'loop-sched'", off)  # names: old
 
     def test_fake_task_folder(self):
         fake = self.tmp / "tasks"
         fake.mkdir()
-        with mock.patch.dict(os.environ, {"LOOP_SCHTASKS_FAKE": str(fake)}), \
+        with mock.patch.dict(os.environ, {"LOOPSTER_SCHTASKS_FAKE": str(fake)}), \
                 mock.patch.object(scheduler, "WINDOWS", True), redirect_stdout(io.StringIO()):
             self.assertFalse(scheduler.boot_enabled())
             self.assertEqual(scheduler.boot(True), 0)
@@ -381,7 +383,7 @@ class WindowsTask(Base):
 
 
 @slow
-@unittest.skipIf(loop_os.IS_WINDOWS or not shutil.which("tmux"), "needs tmux")
+@unittest.skipIf(os_compat.IS_WINDOWS or not shutil.which("tmux"), "needs tmux")
 class RealTmux(Base):
     """start, status and stop with a real tmux on a private server (TMUX_TMPDIR), never the owner's."""
 
@@ -406,9 +408,9 @@ class RealTmux(Base):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(scheduler.cmd_stop(), 0)
         deadline = time.time() + 5
-        while loop_os.pid_alive(pid) and time.time() < deadline:
+        while os_compat.pid_alive(pid) and time.time() < deadline:
             time.sleep(0.1)
-        self.assertFalse(loop_os.pid_alive(pid))
+        self.assertFalse(os_compat.pid_alive(pid))
         self.assertIsNone(scheduler.running_pid())
         r = subprocess.run(["tmux", "has-session", "-t", scheduler.SESSION], capture_output=True)
         self.assertNotEqual(r.returncode, 0)

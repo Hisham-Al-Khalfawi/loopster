@@ -1,5 +1,5 @@
 """S006: several running steps (parallel mode, FEATURES §§ 5.6–5.7) in status.py, dashboard.py, the web model
-and `controls.py kill --step`. The runner writes one `loop/.state/workers/w<n>` per running step (the
+and `controls.py kill --step`. The runner writes one `loopster/.state/workers/w<n>` per running step (the
 `.state/current` lines plus `worker=`, `worktree=`) and keeps `.state/current` on the oldest one."""
 import os
 import re
@@ -45,7 +45,7 @@ def kv_text(step, rung, started, worker=None):
 class ParallelViewsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="loop-par-views-")
-        self.loop = os.path.join(self.tmp, "loop")
+        self.loop = os.path.join(self.tmp, "loopster")
         os.makedirs(os.path.join(self.loop, ".state", "workers"))
         with open(os.path.join(self.loop, "TASKS.md"), "w", encoding="utf-8") as f:
             f.write(TASKS)
@@ -161,7 +161,7 @@ class ParallelViewsTest(unittest.TestCase):
     # ---- dashboard.py
     def test_dashboard_lists_every_running_step(self):
         self.parallel()
-        for name in ("status.py", "loop_metrics.py", "loop_os.py"):
+        for name in ("status.py", "metrics.py", "os_compat.py"):
             shutil.copy(os.path.join(KIT, name), os.path.join(self.loop, name))
         d = S.collect(self.loop, now=1300, runner_active=True, facts={})
         sys.path.insert(0, KIT)

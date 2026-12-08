@@ -51,7 +51,7 @@ On Windows: `pwsh -NoProfile -ExecutionPolicy Bypass -File kit\win\tests\run.ps1
   one attempt object, or `{"attempts": [...]}` used in order (the last repeats; the
   count is kept in `<scenario>.count`). Per attempt: `expect_stdin` (stdin must equal
   the file byte for byte, else exit 97), `tick` (tick the first unchecked step in
-  `loop/TASKS.md`, append a DONE entry to `loop/PROGRESS.md`, commit), `marker`
+  `loopster/TASKS.md`, append a DONE entry to `loopster/PROGRESS.md`, commit), `marker`
   (`{step}` = that step id, e.g. `STEP_DONE {step}`), `text`, `is_error`,
   `session_id`, `stdout_tail` (e.g. a usage-limit line), `stderr`, `sleep`,
   `child_sleep` (child pid in `<scenario>.child`, for tree-kill tests), `exit`.
@@ -73,13 +73,13 @@ array, UTF-8 output), `Get-LoopPython`, paths, the machine config loader
 stop flag (`stop_requested`, `stop_flag_set`, `stop_flag_clear`, `stop_check`), the push
 guard (`block_push`, `restore_push`), `Read-ModelsConf` (shell assignments parsed as
 data, whitelisted names only), `step_tag_rung`, `parse_tag`, the ladder helpers and
-`metrics_record` (through `loop_metrics.py record`). `tests/test_lib.ps1` checks each
-against `lib.sh`, `loop_os.py`, `loop_metrics.py` and `status.py` where bash exists.
+`metrics_record` (through `metrics.py record`). `tests/test_lib.ps1` checks each
+against `lib.sh`, `os_compat.py`, `metrics.py` and `status.py` where bash exists.
 
-## `run_loop.ps1`
+## `runner.ps1`
 
-The PowerShell runner, installed flat into `loop/` beside `lib.ps1`:
-`pwsh -NoProfile -File loop/run_loop.ps1`. Part 1 (S017): the main loop (stop flag,
+The PowerShell runner, installed flat into `loopster/` beside `lib.ps1`:
+`pwsh -NoProfile -File loopster/runner.ps1`. Part 1 (S017): the main loop (stop flag,
 program advance and archive, `controls.py env`, `MAX_ITERATIONS`), step selection and
 the rung (`controls.py rung`, else the 3.6 rules), the worker launch (`claude` resolved
 without `cmd.exe`, the prompt on stdin, `--model`/`--effort`, stream-json copied raw into
@@ -87,67 +87,67 @@ the temp file, stderr appended after exit, `.state/current` with `out=` and
 `worker_pid=`), one poll loop for the soft-limit line and the safety cap (process-tree
 kill; a Job Object per attempt on Windows, seams `New-WorkerJob`, `Add-WorkerToJob`,
 `Stop-WorkerTree`, `Close-WorkerJob` in `lib.ps1`; rc 124), the worker output block and
-iteration lines in `loop.log`, step done by the tick, and one `metrics.jsonl` line per
-attempt through `loop_metrics.py record`. `tests/test_run_loop.ps1` runs it on fixture
-repositories with the stub `claude`, and where bash exists runs `run_loop.sh` on the same
+iteration lines in `loopster.log`, step done by the tick, and one `metrics.jsonl` line per
+attempt through `metrics.py record`. `tests/test_run_loop.ps1` runs it on fixture
+repositories with the stub `claude`, and where bash exists runs `runner.sh` on the same
 fixture and compares the `status.py` table shape, the metrics keys and the log lines.
 
-Part 2 (S018): outcomes and recovery, in `run_loop.sh` order after each attempt: Fable
+Part 2 (S018): outcomes and recovery, in `runner.sh` order after each attempt: Fable
 usage limit (same session resumed on the fallback rung, `.state/fable-blocked-until`),
 account usage limit (wait for the reset or `LIMIT_FALLBACK_WAIT`, exit 6 past
-`LIMIT_MAX_WAITS`), environment faults (`LOOP_ENV_FAULT` with its `Probe:` line, exit
+`LIMIT_MAX_WAITS`), environment faults (`LOOPSTER_ENV_FAULT` with its `Probe:` line, exit
 126/127, API/network text; back-off up to `ENV_BACKOFF_MAX`; disk and probe checked before
-the next worker; the probe runs with bash, Git Bash on Windows), legacy `LOOP_BLOCKED`,
+the next worker; the probe runs with bash, Git Bash on Windows), legacy `LOOPSTER_BLOCKED`,
 WAITING (not counted), CONTINUE with the turn-budget state `told=1` (fresh session on the
-same rung up to `LOOP_MAX_CONTINUES`), counted attempts with escalation, stuck steps
-(`LOOP_STUCK`, top rung, no progress) → diagnose step `<id>dx` → deferral with its
+same rung up to `LOOPSTER_MAX_CONTINUES`), counted attempts with escalation, stuck steps
+(`LOOPSTER_STUCK`, top rung, no progress) → diagnose step `<id>dx` → deferral with its
 `Dependents:` and one owner-queue line, the rung trial (`trial_arm`, `trial_safety_check`),
 the step's dirty baseline and `.state/resume-note`, and at start an interrupted runner
 commit and an interrupted attempt (`recover_interrupted`: resume on its rung; from the
 second interruption it counts). `tests/test_runner_outcomes.ps1` has one test per outcome,
-each also run under `run_loop.sh` where bash exists (log lines and metrics outcomes must
+each also run under `runner.sh` where bash exists (log lines and metrics outcomes must
 agree; the usage-limit test runs ps1 only, bash sleeps 15 s per wait).
 
-Part 3 (S019): program archive and queue advance (`loop/archive/<stamp>-<slug>/` with
-`TASKS.md`, `PROGRESS.md`, `metrics.jsonl`, the same commits as `run_loop.sh`), stop after
+Part 3 (S019): program archive and queue advance (`loopster/archive/<stamp>-<slug>/` with
+`TASKS.md`, `PROGRESS.md`, `metrics.jsonl`, the same commits as `runner.sh`), stop after
 a program, and the 3.7 controls at the loop top: owner requests applied through
 `controls.py apply --as-runner` (each line logged `controls: …`), the upgrade hand-over at
 a step or program boundary (`.state/owner_upgrade` → `.state/upgrade-pending`, a copy
-`.state/upgrade_helper.run.ps1` of `loop/upgrade_helper.ps1` started detached — CIM on
+`.state/upgrade_helper.run.ps1` of `loopster/upgrade_helper.ps1` started detached — CIM on
 Windows, `setsid` elsewhere — with `<repo> <runner pid>`, exit 9), and `pre_attempt_gate`
 in the bash order: owner hold, run windows (`controls.py window-next`, fails open), budget
-guards (`loop_metrics.py guard`, one owner-queue line per trip), machine policy
+guards (`metrics.py guard`, one owner-queue line per trip), machine policy
 (`controls.py policy runner`, re-read when the file's creation time, write time or size
 changes) and machine slots (`slots/slot-<i>.lock` file locks, `slots/waiting/<platform
 id>` heartbeats), each wait in `.state/wait` and ended early by `gate_wait` on an owner
 change. The attempt watchdog runs inside `run_worker`'s poll loop: owner kill
 (`.state/owner_kill`, modes retry / escalate / defer / stop), relative cap, token cap
-(`loop_metrics.py live`), `.state/kill-reason` and the same log lines.
-`tests/test_runner_queue_controls.ps1` covers each, compared with `run_loop.sh` where
-bash exists (the upgrade test runs ps1 only: `run_loop.sh` hands over to
+(`metrics.py live`), `.state/kill-reason` and the same log lines.
+`tests/test_runner_queue_controls.ps1` covers each, compared with `runner.sh` where
+bash exists (the upgrade test runs ps1 only: `runner.sh` hands over to
 `upgrade_helper.sh`).
 
 ## `start.ps1`, `new_program.ps1`, `detach.ps1`, `waitpid.ps1`, `turn_budget.ps1`
 
 The counterparts of `start.sh`, `new_program.sh`, `detach.sh`, `waitpid.sh` and
-`turn_budget.sh`, installed flat into `loop/`:
+`turn_budget.sh`, installed flat into `loopster/`:
 
-- `loop/start.ps1` starts the runner hidden and detached: on Windows through CIM
+- `loopster/start.ps1` starts the runner hidden and detached: on Windows through CIM
   `Win32_Process.Create` (`pwsh -WindowStyle Hidden -EncodedCommand`, output in
-  `loop/.state/runner.out`; `Start-Process` with a warning if CIM is blocked), `setsid`
-  elsewhere. It first writes `loop/.state/start-env` (`PATH` and the loop settings of the
-  caller's environment, `KEY=value`), which `run_loop.ps1` imports. `-Stop`, `-Status`,
+  `loopster/.state/runner.out`; `Start-Process` with a warning if CIM is blocked), `setsid`
+  elsewhere. It first writes `loopster/.state/start-env` (`PATH` and the Loopster settings of the
+  caller's environment, `KEY=value`), which `runner.ps1` imports. `-Stop`, `-Status`,
   `-Table`, `-Steps`, `-Controls` work as the bash options; `-Status` prints the same
   lines as `start.sh --status`, and while a runner is active a
-  `watch: Get-Content -Wait -Tail 40 '<loop>\loop.log'` line (there is no tmux).
-- `loop/new_program.ps1 <slug> <steps-file> [-NoStart]` and `-Check <steps-file>`: same
+  `watch: Get-Content -Wait -Tail 40 '<loop>\loopster.log'` line (there is no tmux).
+- `loopster/new_program.ps1 <slug> <steps-file> [-NoStart]` and `-Check <steps-file>`: same
   validation messages and exit codes as `new_program.sh`; installs or queues, then runs
   `start.ps1`.
-- `loop/detach.ps1 <name> <command> [args…]` / `loop/waitpid.ps1 <name> [seconds]`: the
-  job writes `loop/<name>.pid` as `<pid> <created>` (FILETIME ticks), so a reused pid
+- `loopster/detach.ps1 <name> <command> [args…]` / `loopster/waitpid.ps1 <name> [seconds]`: the
+  job writes `loopster/<name>.pid` as `<pid> <created>` (FILETIME ticks), so a reused pid
   counts as finished; exit codes 0 / 124 / 2 as in bash. `detach.sh` and `waitpid.sh`
   hand over to them under Git Bash (MINGW/MSYS).
-- `loop/turn_budget.ps1`: the PostToolUse turn-budget hook, same counting, state lines and
+- `loopster/turn_budget.ps1`: the PostToolUse turn-budget hook, same counting, state lines and
   message as `turn_budget.sh`.
 
 The archive and install helpers (`archive_active_program`, `install_program`),

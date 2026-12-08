@@ -24,7 +24,7 @@ def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
-@unittest.skipIf(os.name == "nt", "POSIX only: runs kit/install.sh and loop/autostart.sh")
+@unittest.skipIf(os.name == "nt", "POSIX only: runs kit/install.sh and loopster/autostart.sh")
 class InitWizardTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="initwiz."))
@@ -35,10 +35,10 @@ class InitWizardTest(unittest.TestCase):
         cron.chmod(0o755)
         self.cron_store = cron.parent / "crontab.txt"
         self.home = self.tmp / "kithome"
-        self.env = dict(os.environ, LOOP_KIT_HOME=str(self.home), LOOP_CRONTAB_BIN=str(cron),
+        self.env = dict(os.environ, LOOPSTER_HOME=str(self.home), LOOPSTER_CRONTAB_BIN=str(cron),
                         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
                         GIT_COMMITTER_EMAIL="t@example.invalid", GIT_CONFIG_NOSYSTEM="1")
-        for k in ("LOOP_CONFIG", "LOOP_DIR", "LOOP_TZ", "CLAUDE_CONFIG_DIR"):
+        for k in ("LOOPSTER_CONFIG", "LOOPSTER_DIR", "LOOPSTER_TZ", "CLAUDE_CONFIG_DIR"):
             self.env.pop(k, None)
         self.repo = self.tmp / "proj"
         self.repo.mkdir()
@@ -48,9 +48,9 @@ class InitWizardTest(unittest.TestCase):
                               text=True, env=self.env, cwd=str(self.tmp), timeout=180)
 
     def conf(self):
-        text = (self.repo / "loop" / "models.conf").read_text(encoding="utf-8")
+        text = (self.repo / "loopster" / "models.conf").read_text(encoding="utf-8")
         return {ln.split("=", 1)[0]: ln.split("=", 1)[1].strip('"') for ln in text.splitlines()
-                if ln.startswith("LOOP_") and "=" in ln}
+                if ln.startswith("LOOPSTER_") and "=" in ln}
 
     def test_no_terminal_without_yes_exits_2(self):
         r = self.run_wiz(str(self.repo))
@@ -66,18 +66,18 @@ class InitWizardTest(unittest.TestCase):
         r = self.run_wiz("--yes", "--tz", "+03:00", "--notify", "desktop", "--autostart", "--sandbox", "off",
                          "--parallel", "2", str(self.repo))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertTrue((self.repo / "loop" / "run_loop.sh").is_file())
-        self.assertEqual((self.home / "config.env").read_text(encoding="utf-8"), "LOOP_TZ=+03:00\n")
+        self.assertTrue((self.repo / "loopster" / "runner.sh").is_file())
+        self.assertEqual((self.home / "config.env").read_text(encoding="utf-8"), "LOOPSTER_TZ=+03:00\n")
         c = self.conf()
-        self.assertEqual((c["LOOP_VERIFY"], c["LOOP_NOTIFY"], c["LOOP_NOTIFY_CHANNELS"], c["LOOP_PARALLEL"]),
+        self.assertEqual((c["LOOPSTER_VERIFY"], c["LOOPSTER_NOTIFY"], c["LOOPSTER_NOTIFY_CHANNELS"], c["LOOPSTER_PARALLEL"]),
                          ("commands", "on", "desktop", "2"))
-        self.assertNotIn("LOOP_SANDBOX", c)          # off = the kit default: nothing to write
-        self.assertNotIn("LOOP_PLAN_REVIEW", c)
-        self.assertNotIn("LOOP_QUESTIONS", c)        # upfront = the kit default
-        self.assertNotIn("LOOP_GATE_STRATEGY", c)
-        self.assertNotIn("LOOP_TESTS_FINAL", c)      # off = the kit default
+        self.assertNotIn("LOOPSTER_SANDBOX", c)          # off = the kit default: nothing to write
+        self.assertNotIn("LOOPSTER_PLAN_REVIEW", c)
+        self.assertNotIn("LOOPSTER_QUESTIONS", c)        # upfront = the kit default
+        self.assertNotIn("LOOPSTER_GATE_STRATEGY", c)
+        self.assertNotIn("LOOPSTER_TESTS_FINAL", c)      # off = the kit default
         self.assertIn("watchdog.sh", self.cron_store.read_text(encoding="utf-8"))
-        self.assertIn("loop-kit notify setup desktop", r.stdout)
+        self.assertIn("loopster notify setup desktop", r.stdout)
         self.assertNotIn("Recommended: turn on one notification channel", r.stdout)
         self.assertEqual(git(self.repo, "status", "--short"), "")
         head = git(self.repo, "rev-parse", "HEAD")
@@ -88,12 +88,12 @@ class InitWizardTest(unittest.TestCase):
         self.assertIn("Nothing changed", r.stdout)
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), head)
         self.assertEqual(self.cron_store.read_text(encoding="utf-8"), cron)
-        self.assertEqual((self.home / "config.env").read_text(encoding="utf-8"), "LOOP_TZ=+03:00\n")
+        self.assertEqual((self.home / "config.env").read_text(encoding="utf-8"), "LOOPSTER_TZ=+03:00\n")
 
     def test_scripted_answers(self):
         git(self.repo, "init", "-q")
         (self.home).mkdir()
-        (self.home / "config.env").write_text("# mine\nLOOP_WEB_PORT=8799\nLOOP_TZ=local\n", encoding="utf-8")
+        (self.home / "config.env").write_text("# mine\nLOOPSTER_WEB_PORT=8799\nLOOPSTER_TZ=local\n", encoding="utf-8")
         # install yes, sandbox off, verify full, notify none, autostart no, zone, plan review on,
         # parallel: 9 is refused and asked again, then 3
         answers = "y\noff\nfull\n\nno\nEurope/Berlin\non\n9\n3\n"
@@ -101,14 +101,14 @@ class InitWizardTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("a whole number from 1 to 8", r.stdout)
         c = self.conf()
-        self.assertEqual((c["LOOP_VERIFY"], c["LOOP_PLAN_REVIEW"], c["LOOP_PARALLEL"]), ("full", "on", "3"))
-        self.assertNotIn("LOOP_NOTIFY", c)
+        self.assertEqual((c["LOOPSTER_VERIFY"], c["LOOPSTER_PLAN_REVIEW"], c["LOOPSTER_PARALLEL"]), ("full", "on", "3"))
+        self.assertNotIn("LOOPSTER_NOTIFY", c)
         # OWNER-UX § 6d.3 (4.7 S007): notifications stay off, but init recommends one channel (ntfy needs no account)
         self.assertIn("recommended ntfy", r.stdout)
         self.assertIn("Recommended: turn on one notification channel", r.stdout)
         self.assertIn("--notify ntfy", r.stdout)
         self.assertEqual((self.home / "config.env").read_text(encoding="utf-8"),
-                         "# mine\nLOOP_WEB_PORT=8799\nLOOP_TZ=Europe/Berlin\n")
+                         "# mine\nLOOPSTER_WEB_PORT=8799\nLOOPSTER_TZ=Europe/Berlin\n")
         self.assertFalse(self.cron_store.exists())
 
     def test_stage_gate_settings(self):
@@ -117,18 +117,18 @@ class InitWizardTest(unittest.TestCase):
                          "--gate-timeout", "6h", str(self.repo))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         c = self.conf()
-        self.assertEqual(c.get("LOOP_QUESTIONS"), "gates")
-        self.assertEqual(c.get("LOOP_GATE_TIMEOUT"), "6h")
-        self.assertNotIn("LOOP_GATE_STRATEGY", c)    # wait-then-default = the kit default
+        self.assertEqual(c.get("LOOPSTER_QUESTIONS"), "gates")
+        self.assertEqual(c.get("LOOPSTER_GATE_TIMEOUT"), "6h")
+        self.assertNotIn("LOOPSTER_GATE_STRATEGY", c)    # wait-then-default = the kit default
         r = self.run_wiz("--yes", "--gate-strategy", "continue", str(self.repo))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual((self.conf().get("LOOP_QUESTIONS"), self.conf().get("LOOP_GATE_STRATEGY")),
+        self.assertEqual((self.conf().get("LOOPSTER_QUESTIONS"), self.conf().get("LOOPSTER_GATE_STRATEGY")),
                          ("gates", "continue"))
         # scripted: back to upfront; the strategy question is then not asked
         answers = "\n\n\n\n\n\n\nupfront\n"
         r = self.run_wiz("--interactive", "--repo", str(self.repo), stdin=answers)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.conf().get("LOOP_QUESTIONS", "upfront"), "upfront")
+        self.assertEqual(self.conf().get("LOOPSTER_QUESTIONS", "upfront"), "upfront")
         self.assertNotIn("When a stage's questions are open", r.stdout)
         r = self.run_wiz("--yes", "--gate-timeout", "30s", str(self.repo))
         self.assertEqual(r.returncode, 2)
@@ -137,18 +137,18 @@ class InitWizardTest(unittest.TestCase):
         # 10 scheduled full test (OWNER-UX § 6n.1 item 5, 4.7 S008b): off is the default and writes nothing
         r = self.run_wiz("--yes", "--tz", "UTC", "--tests-final", "build", str(self.repo))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.conf().get("LOOP_TESTS_FINAL"), "build")
+        self.assertEqual(self.conf().get("LOOPSTER_TESTS_FINAL"), "build")
         r = self.run_wiz("--yes", "--tests-final", "off", str(self.repo))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.conf().get("LOOP_TESTS_FINAL", "off"), "off")
+        self.assertEqual(self.conf().get("LOOPSTER_TESTS_FINAL", "off"), "off")
         self.assertEqual(self.run_wiz("--yes", "--tests-final", "always", str(self.repo)).returncode, 2)
 
     def test_no_install_writes_machine_key_only(self):
         git(self.repo, "init", "-q")
         r = self.run_wiz("--yes", "--no-install", "--tz", "UTC", "--repo", str(self.repo))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertFalse((self.repo / "loop").exists())
-        self.assertEqual((self.home / "config.env").read_text(encoding="utf-8"), "LOOP_TZ=UTC\n")
+        self.assertFalse((self.repo / "loopster").exists())
+        self.assertEqual((self.home / "config.env").read_text(encoding="utf-8"), "LOOPSTER_TZ=UTC\n")
 
     def test_bad_flag_value_and_declined_git_init(self):
         r = self.run_wiz("--yes", "--no-install", "--tz", "Not/AZone", str(self.repo))

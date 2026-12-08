@@ -3,7 +3,7 @@ description: Install or update the Loopster runtime (kit, CLAUDE.md block) after
 allowed-tools: Bash
 ---
 
-Install or update the Loopster runtime on this machine. The plugin provides the skills `loopster:loop-program` and `loopster:loop-status`; this command installs everything else: the kit in `<claude home>/loop-kit/` and the Loopster block in `<claude home>/CLAUDE.md` (the rest of that file is kept, a backup is written first).
+Install or update the Loopster runtime on this machine. The plugin provides the skills `loopster:program` and `loopster:status` (and the old names `loopster:loop-program` and `loopster:loop-status` as short redirects until Loopster 5.0); this command installs everything else: the kit in `<claude home>/loopster/` and the Loopster block in `<claude home>/CLAUDE.md` (the rest of that file is kept, a backup is written first). <!-- names: old -->
 
 Plugin root: `${CLAUDE_PLUGIN_ROOT}`
 
@@ -14,7 +14,7 @@ Plugin root: `${CLAUDE_PLUGIN_ROOT}`
 2. Show the user the output's last lines: the installed version, the self-test result, and any warning (for example a missing `claude`, `python3` or `tmux`).
 3. Tell the user:
    - After `/plugin update loopster@loopster`, run `/loopster:setup` again: the plugin update brings new skills, this command updates the kit.
-   - To put a loop into a project: `<claude home>/loop-kit/install.sh <repo>` (Windows: `pwsh -NoProfile -File <claude home>\loop-kit\install.ps1 <repo>`), or just ask for a multi-step task in that project.
-   - To remove everything: `<claude home>/loop-kit/uninstall.sh` (Windows: `uninstall.ps1`), then `/plugin uninstall loopster@loopster`.
+   - To put Loopster into a project: `<claude home>/loopster/install.sh <repo>` (Windows: `pwsh -NoProfile -File <claude home>\loopster\install.ps1 <repo>`), or just ask for a multi-step task in that project.
+   - To remove everything: `<claude home>/loopster/uninstall.sh` (Windows: `uninstall.ps1`), then `/plugin uninstall loopster@loopster`.
 
 $ARGUMENTS

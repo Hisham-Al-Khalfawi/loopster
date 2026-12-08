@@ -25,7 +25,7 @@ body:
     id: loopster_version
     attributes:
       label: Loopster version
-      description: Output of `loop-kit version` (Windows `loop-kit.ps1 version`), or the content of `<kit home>/VERSION`
+      description: Output of `loopster version` (Windows `loopster.ps1 version`), or the content of `<kit home>/VERSION`
     validations:
       required: true
   - type: input
@@ -58,5 +58,5 @@ body:
     id: log
     attributes:
       label: Log excerpt
-      description: The last lines of `loop/loop.log` and the status output (`loop/start.sh --status`). Remove tokens and personal paths first.
+      description: The last lines of `loopster/loopster.log` and the status output (`loopster/start.sh --status`). Remove tokens and personal paths first.
       render: text

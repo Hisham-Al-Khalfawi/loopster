@@ -18,7 +18,7 @@ const T = [
 test("groups: fixed order, empty groups skipped, unknown kinds dropped", () => {
   const g = C.groups(T.concat([{ target: "x:1", kind: "mail", label: "x" }, null]));
   assert.deepEqual(g.map((x) => [x.kind, x.label, x.items.length]), [
-    ["note", "Loop step notes", 2], ["bg", "Background sessions", 1], ["cloud", "Cloud sessions", 1],
+    ["note", "Step notes", 2], ["bg", "Background sessions", 1], ["cloud", "Cloud sessions", 1],
     ["channel", "Terminal sessions (preview)", 1]]);
   assert.deepEqual(C.groups([]), []);
   assert.deepEqual(C.groups(null), []);

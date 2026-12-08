@@ -20,7 +20,7 @@ STREAM = (HERE / "activity_stream.jsonl").read_text(encoding="utf-8")
 
 try:
     import test_controls_api as base  # noqa: E402
-    import loop_web  # noqa: E402
+    import server as web_server  # noqa: E402
 except ImportError:  # pragma: no cover
     base = None
 
@@ -32,7 +32,7 @@ class StepReportRoutesTest(base.ControlsApiBase if base else unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        loop = cls.new / "loop"
+        loop = cls.new / "loopster"
         tasks = loop / "TASKS.md"
         tasks.write_text(tasks.read_text(encoding="utf-8").replace("- [ ] **S001**", "- [x] **S001**", 1),
                          encoding="utf-8")
@@ -68,8 +68,8 @@ class StepReportRoutesTest(base.ControlsApiBase if base else unittest.TestCase):
         return r.status, raw
 
     def test_route_rows(self):
-        self.assertEqual(loop_web.ROUTE_PERMS["GET /api/step-reports"], "none")
-        self.assertEqual(loop_web.ROUTE_PERMS["GET /api/step-report"], "none")
+        self.assertEqual(web_server.ROUTE_PERMS["GET /api/step-reports"], "none")
+        self.assertEqual(web_server.ROUTE_PERMS["GET /api/step-report"], "none")
 
     def test_table_cells_without_token(self):
         st, raw = self.ask("/api/step-reports?p=%s" % self.pid_new, token=None)

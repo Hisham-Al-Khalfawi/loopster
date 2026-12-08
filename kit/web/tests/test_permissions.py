@@ -15,7 +15,7 @@ import permissions  # noqa: E402
 import controls  # noqa: E402
 import hub  # noqa: E402
 import chat  # noqa: E402
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 
 RISKS = {"view sensitive", "change", "runs code", "admin only"}
 SCOPES = {"platform", "machine", "host"}
@@ -52,12 +52,12 @@ class Catalogue(unittest.TestCase):
         for key in controls.CATALOGUE:
             self.assertIn(permissions.settings_perm(key), self.ids)
         self.assertIsNone(permissions.settings_perm("NO_SUCH_KEY"))
-        self.assertEqual(permissions.settings_perm("LOOP_PARALLEL"), "settings.throughput")
+        self.assertEqual(permissions.settings_perm("LOOPSTER_PARALLEL"), "settings.throughput")
 
     def test_every_web_action_mapped(self):
-        for a in loop_web.FULL_ACTIONS:
+        for a in web_server.FULL_ACTIONS:
             self.assertIn(permissions.ACTION_PERM.get(a), self.ids, "action %s" % a)
-        self.assertEqual(set(permissions.ACTION_PERM), set(loop_web.FULL_ACTIONS))
+        self.assertEqual(set(permissions.ACTION_PERM), set(web_server.FULL_ACTIONS))
 
     def test_every_request_action_mapped(self):
         for a in controls.REQUEST_ACTIONS:
@@ -68,11 +68,11 @@ class Catalogue(unittest.TestCase):
         self.assertEqual(self.ids["queue.program"]["risk"], "runs code")
 
     def test_control_ops(self):
-        src = inspect.getsource(loop_web.Handler.api_control)
+        src = inspect.getsource(web_server.Handler.api_control)
         ops = re.search(r'op not in \(([^)]*)\)', src).group(1)
         ops = set(re.findall(r'"([a-z-]+)"', ops))
         self.assertEqual(ops, set(permissions.CONTROL_OP_PERM) | {"set", "unset"})
-        self.assertEqual(permissions.for_control("set", "LOOP_PARALLEL"), "settings.throughput")
+        self.assertEqual(permissions.for_control("set", "LOOPSTER_PARALLEL"), "settings.throughput")
         self.assertEqual(permissions.for_control("unset", "SOFT_LIMIT"), "settings.time")
         self.assertEqual(permissions.for_control("reset"), "settings.reset")
         self.assertEqual(permissions.for_control("undo"), "settings.reset")
@@ -82,7 +82,7 @@ class Catalogue(unittest.TestCase):
         self.assertIsNone(permissions.for_control("bogus"))
 
     def test_policy_keys(self):
-        src = inspect.getsource(loop_web.Handler.api_policy_post)
+        src = inspect.getsource(web_server.Handler.api_policy_post)
         self.assertIn("k not in C.POLICY_KEYS", src)      # the route takes exactly the controls policy keys
         import controls
         self.assertEqual(set(controls.POLICY_KEYS), set(permissions.POLICY_PERM))
@@ -91,7 +91,7 @@ class Catalogue(unittest.TestCase):
 
     def test_chat_kinds_cloud_draft(self):
         self.assertEqual(set(permissions.CHAT_PERM), set(chat.KINDS))
-        src = inspect.getsource(loop_web.Handler.api_cloud_post)
+        src = inspect.getsource(web_server.Handler.api_cloud_post)
         acts = re.search(r'action not in \(([^)]*)\)', src).group(1)
         self.assertEqual(set(re.findall(r'"([a-z]+)"', acts)), set(permissions.CLOUD_PERM))
         for p in list(permissions.CHAT_PERM.values()) + list(permissions.CLOUD_PERM.values()):
@@ -106,18 +106,18 @@ class Catalogue(unittest.TestCase):
     def test_hub_verbs(self):
         verbs = set(hub.ACTION_VERBS) | set(hub.FULL_VERBS)
         self.assertEqual(set(permissions.HUB_VERB_PERM), verbs)
-        self.assertTrue(set(loop_web.REMOTE_POST) <= verbs)
-        self.assertTrue(set(loop_web.REMOTE_GET) <= verbs)
+        self.assertTrue(set(web_server.REMOTE_POST) <= verbs)
+        self.assertTrue(set(web_server.REMOTE_GET) <= verbs)
         for v in verbs:
             want = ("hub.full" if v in hub.FULL_VERBS else
-                    "hub.view" if v in loop_web.REMOTE_READ else "hub.actions")
+                    "hub.view" if v in web_server.REMOTE_READ else "hub.actions")
             self.assertEqual(permissions.HUB_VERB_PERM[v], want, v)
-            if v in loop_web.REMOTE_READ:
+            if v in web_server.REMOTE_READ:
                 self.assertIsNone(permissions.hub_own_perm(v))
             elif v not in ("control", "draft-submit"):
                 self.assertIn(permissions.hub_own_perm(v), self.ids, v)
         self.assertEqual(permissions.hub_own_perm("pause"), "runner.pause")
-        self.assertEqual(permissions.hub_own_perm("control", key="LOOP_PARALLEL"), "settings.throughput")
+        self.assertEqual(permissions.hub_own_perm("control", key="LOOPSTER_PARALLEL"), "settings.throughput")
         self.assertEqual(permissions.hub_own_perm("draft-save"), "editor.drafts")
         self.assertEqual(permissions.hub_own_perm("draft-submit", target="queue"), "queue.program")
         self.assertIsNone(permissions.hub_own_perm("chat"))

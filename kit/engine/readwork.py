@@ -248,8 +248,8 @@ def _is_status_py(words):
         if rest[0] not in ("-B", "-I", "-E", "-s", "-S", "-u", "-3"):
             return False
         rest = rest[1:]
-    return bool(rest) and rest[0].replace("\\", "/").endswith("loop/status.py") and (
-        rest[0].replace("\\", "/") == "loop/status.py" or rest[0].replace("\\", "/").endswith("/loop/status.py"))
+    return bool(rest) and rest[0].replace("\\", "/").endswith("loopster/status.py") and (
+        rest[0].replace("\\", "/") == "loopster/status.py" or rest[0].replace("\\", "/").endswith("/loopster/status.py"))
 
 
 def _git_read(args):

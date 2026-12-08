@@ -1,15 +1,16 @@
-# Shared files are byte-compatible (S025, WINDOWS.md 4): a fixture run by run_loop.ps1 and an identical one
-# run by run_loop.sh give the same answers from every shared reader: status.py (table and --steps),
-# dashboard.py --once (both views), controls.py show and the web /api/tree payload (loop_web.Platform.tree,
+# Shared files are byte-compatible (S025, WINDOWS.md 4): a fixture run by runner.ps1 and an identical one
+# run by runner.sh give the same answers from every shared reader: status.py (table and --steps),
+# dashboard.py --once (both views), controls.py show and the web /api/tree payload (web_server.Platform.tree,
 # the bytes the route sends). Only what legitimately differs between two runs is masked: the fixture
-# folder, clock times, attempt durations in seconds and what is computed from them (pace, projections).
+# folder, clock times (HH:MM included), attempt durations in seconds (tree.secs too) and what is computed from them
+# (pace, projections).
 # Needs bash (skipped on Windows and where bash is missing).
 
 $script:SharedTreeNorm = @'
 import json, re, sys
 sys.path.insert(0, sys.argv[1])
-import loop_web
-wire = json.loads(loop_web.Platform(sys.argv[2], ["scan"]).tree()[2])
+import server as web_server
+wire = json.loads(web_server.Platform(sys.argv[2], ["scan"]).tree()[2])
 fields = wire.get("step_fields") or []
 for p in wire.get("programs") or []:
     for ph in p.get("phases") or []:
@@ -20,7 +21,9 @@ def timed(k):
         "secs" in k and not k.startswith(("expected", "est")))
 def norm(v, key=""):
     if isinstance(v, dict):
-        return {k: ("<t>" if timed(k) and not isinstance(x, (dict, list)) else norm(x, k)) for k, x in v.items()}
+        # a timed map (tree.secs: step id -> seconds) masks its leaves too
+        return {k: ("<t>" if (timed(k) or timed(key)) and not isinstance(x, (dict, list)) else norm(x, key if timed(key) else k))
+                for k, x in v.items()}
     if isinstance(v, list):
         return [norm(x, key) for x in v]
     if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 1e9:
@@ -42,18 +45,19 @@ function Get-SharedOutputs {
         $t = [regex]::Replace($t, '\d{4}-\d\d-\d\d \d\d:\d\d(:\d\d)?', '<time>')
         $t = [regex]::Replace($t, '(?<![\d.])\d+d \d\dh \d\dm \d\ds\b', '<span>')
         $t = [regex]::Replace($t, '(?<![\d.])\d\d:\d\d:\d\d(?!\d)', '<clock>')
+        $t = [regex]::Replace($t, '(?<![\d.:])\d\d:\d\d(?![\d:])', '<hm>')   # finish clocks (status.py projections)
         $t = [regex]::Replace($t, '(?<![\d.])\d+(\.\d+)?s\b', '<secs>')
         $t = [regex]::Replace($t, '(?<![\d.])\d+(\.\d+)?x\b', '<pace>')
         $t = [regex]::Replace($t, '(?<![\d.])\d+% (faster|slower)\b', '<pct> $1')
         return $t
     }
     $runs = [ordered]@{
-        'status.py' = @('-B', "$Root/loop/status.py")
-        'status.py --steps' = @('-B', "$Root/loop/status.py", '--steps')
+        'status.py' = @('-B', "$Root/loopster/status.py")
+        'status.py --steps' = @('-B', "$Root/loopster/status.py", '--steps')
         'dashboard.py --once' = @('-B', "$script:KitDir/dashboard.py", '--repo', $Root, '--once', '--tz', '+0')
         'dashboard.py --once --pending' = @('-B', "$script:KitDir/dashboard.py", '--repo', $Root, '--once', '--pending', '--tz', '+0')
-        'controls.py show' = @('-B', "$Root/loop/controls.py", '--loop-dir', "$Root/loop", 'show')
-        'controls.py show --json' = @('-B', "$Root/loop/controls.py", '--loop-dir', "$Root/loop", 'show', '--json')
+        'controls.py show' = @('-B', "$Root/loopster/controls.py", '--loop-dir', "$Root/loopster", 'show')
+        'controls.py show --json' = @('-B', "$Root/loopster/controls.py", '--loop-dir', "$Root/loopster", 'show', '--json')
         '/api/tree' = @('-B', '-c', $script:SharedTreeNorm, "$script:KitDir/web", $Root, $base)
     }
     $out = [ordered]@{}
@@ -90,7 +94,8 @@ Test-Case 'shared files: status.py, dashboard.py --once, controls.py show and /a
             $i = 0; while ($i -lt [Math]::Min($la.Count, $lb.Count) -and $la[$i] -ceq $lb[$i]) { $i++ }
             $first = if ($i -lt $la.Count) { $la[$i] } else { '<end>' }
             $second = if ($i -lt $lb.Count) { $lb[$i] } else { '<end>' }
-            throw "${k}: ps1 and bash runs differ at line $($i + 1): ps1 '$first' / bash '$second'"
+            $ctx = ($la[[Math]::Max(0, $i - 8)..[Math]::Max(0, $i - 1)] | ForEach-Object { $_.Trim() }) -join ' '
+            throw "${k}: ps1 and bash runs differ at line $($i + 1): ps1 '$first' / bash '$second' (after: $ctx)"
         }
     }
 }

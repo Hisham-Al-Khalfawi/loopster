@@ -1,31 +1,31 @@
-"""Parking: a blocked step's own files on branch loop/parked/<id> (FEATURES § 14.3; S008).
+"""Parking: a blocked step's own files on branch loopster/parked/<id> (FEATURES § 14.3; S008).
 
 When the runner sets a step aside (blocked), `park` commits exactly the step's attempt files to branch
-loop/parked/<id> without moving HEAD, checks the commit, and only then puts those paths back to HEAD, so the next
+loopster/parked/<id> without moving HEAD, checks the commit, and only then puts those paths back to HEAD, so the next
 step starts on a clean tree. `unpark` brings them back at the start of the step's next attempt (after the runner takes
 the step's new baseline, before it writes the resume note). No worker is alive while either runs; both runners call
 this module, which holds all the logic.
 
-Which files: the resume note's attempt files (dirty now and not in the step's baseline, loop/.state/baseline.dirty),
-minus every path under loop/, the owner-queue file, the baseline's paths (foreign or owner files, also when their
+Which files: the resume note's attempt files (dirty now and not in the step's baseline, loopster/.state/baseline.dirty),
+minus every path under loopster/, the owner-queue file, the baseline's paths (foreign or owner files, also when their
 content changed during the step) and submodules or nested repositories (left in place, listed under `skipped`). A
 staged rename is parked as a deletion plus a new file. Ignored files are never touched.
 
-    parking.py park   --step <id> [--kind <k>] [--reason <text>] [--baseline loop/.state/baseline.dirty]
-                      [--owner-queue loop/OWNER_QUEUE.md]
-                      prints "parked <n> loop/parked/<id> <sha> <base>" | "nothing" | "failed: <reason>" (exit 1;
+    parking.py park   --step <id> [--kind <k>] [--reason <text>] [--baseline loopster/.state/baseline.dirty]
+                      [--owner-queue loopster/OWNER_QUEUE.md]
+                      prints "parked <n> loopster/parked/<id> <sha> <base>" | "nothing" | "failed: <reason>" (exit 1;
                       nothing was removed: fail closed)
-    parking.py unpark --step <id> [--tasks loop/TASKS.md] [--program <slug>] [--date YYYY-MM-DD]
+    parking.py unpark --step <id> [--tasks loopster/TASKS.md] [--program <slug>] [--date YYYY-MM-DD]
                       prints "restored <n>" | "none" (no branch) | "already" (restored by an earlier attempt) |
                       "kept" (a conflict kept it for the owner) | "conflict: <files>" (exit 1; nothing written, the
                       branch kept; with --tasks the runner's note goes under the step, JSON `note` and `owner_queue`)
     parking.py drop   --step <id>     after the step's `step done:`: "removed" (a restored branch), "kept" (never
                                       restored: the owner's to compare) or "none"
     parking.py list                   "<branch> <sha> <base> <files> <restored|conflict|parked>" per parked branch
-  every command: [--repo .] [--state-dir loop/.state] [--json] [--now <epoch>]; relative paths are taken from --repo.
+  every command: [--repo .] [--state-dir loopster/.state] [--json] [--now <epoch>]; relative paths are taken from --repo.
 
-The branch's state is kept in loop/.state/parked/<id> ("restored <sha>" or "conflict <sha>"). Without it a branch
-counts as never restored: it is restored when its step starts, and a new park renames it to loop/parked/<id>-<epoch>
+The branch's state is kept in loopster/.state/parked/<id> ("restored <sha>" or "conflict <sha>"). Without it a branch
+counts as never restored: it is restored when its step starts, and a new park renames it to loopster/parked/<id>-<epoch>
 instead of replacing it, so parked work survives a lost state directory. Exit codes as every engine module
 (common.py): 0 ok, 1 park failed or unpark conflict, 2 usage error, 4 internal error."""
 import argparse
@@ -42,7 +42,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common  # noqa: E402
 
 ID_RE = re.compile(r"^S[0-9a-z]+\Z")
-PREFIX = "loop/parked/"
+PREFIX = "loopster/parked/"
+OLD_PREFIX = "loop/parked/"  # names: old — branches parked before Loopster 4.9 are read until 5.0
 REASON_MAX = 200
 CHUNK = 200                                 # paths per git command line (Windows command-line limit)
 TEXT_MODES = ("100644", "100755")
@@ -230,7 +231,7 @@ def read_baseline(path):
 
 
 def _loop_path(path, owner_queue):
-    return path == "loop" or path.startswith("loop/") or (owner_queue and path == owner_queue)
+    return path == "loopster" or path.startswith("loopster/") or (owner_queue and path == owner_queue)
 
 
 def _rel(repo, path):
@@ -283,7 +284,7 @@ def park(repo, step, kind="worker", reason="", baseline=None, owner_queue="", st
     _check_id(step)
     repo = os.path.abspath(repo)
     state_dir = _abs_dir(repo, state_dir)
-    baseline = _abs_dir(repo, baseline or "loop/.state/baseline.dirty")
+    baseline = _abs_dir(repo, baseline or "loopster/.state/baseline.dirty")
     owner_queue = _rel(repo, owner_queue)
     res = {"ok": False, "status": "failed", "step": step, "ref": PREFIX + step, "sha": "", "base": "", "files": [],
            "deleted": [], "skipped": [], "renamed": None, "reason": ""}
@@ -323,7 +324,7 @@ def park(repo, step, kind="worker", reason="", baseline=None, owner_queue="", st
             tree = _out(repo, "write-tree", env=env).strip()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        msg = (f"chore(loop): park {step}\n\nBlocked: {one_line(kind, 40)}: {one_line(reason)}\nBase: {head}\n"
+        msg = (f"chore(loopster): park {step}\n\nBlocked: {one_line(kind, 40)}: {one_line(reason)}\nBase: {head}\n"
                f"Files: {', '.join(files)}\n")
         sha = _out(repo, "commit-tree", tree, "-p", head, "-F", "-", data=msg.encode("utf-8", "surrogateescape"),
                    env=_identity_env(repo)).strip()
@@ -377,7 +378,7 @@ def park(repo, step, kind="worker", reason="", baseline=None, owner_queue="", st
 
 
 def _abs_dir(repo, path):
-    path = path or "loop/.state"
+    path = path or "loopster/.state"
     return path if os.path.isabs(path) else _abs(repo, path.replace("\\", "/"))
 
 
@@ -438,13 +439,21 @@ def _write_file(repo, path, data, mode):
         os.chmod(full, st | ((st & 0o444) >> 2))
 
 
+def parked_ref(repo, step):
+    """The branch that holds STEP's parked work: loopster/parked/<id>, else an OLD_PREFIX branch that a
+    migration has not renamed yet; loopster/parked/<id> when neither exists."""
+    if not rev(repo, "refs/heads/" + PREFIX + step) and rev(repo, "refs/heads/" + OLD_PREFIX + step):
+        return OLD_PREFIX + step
+    return PREFIX + step
+
+
 def unpark(repo, step, tasks="", program="", date="", state_dir=None, now=None):
     """§ 14.3 restore of STEP's parked work. Returns {ok, status restored|none|already|kept|conflict, step, ref, sha,
     base, files, merged, conflicts, note, owner_queue}; on a conflict nothing is written (all or nothing)."""
     _check_id(step)
     repo = os.path.abspath(repo)
     state_dir = _abs_dir(repo, state_dir)
-    ref = PREFIX + step
+    ref = parked_ref(repo, step)
     res = {"ok": True, "status": "none", "step": step, "ref": ref, "sha": "", "base": "", "files": [], "merged": [],
            "conflicts": [], "note": "", "owner_queue": "", "changed": []}
     sha = rev(repo, "refs/heads/" + ref)
@@ -552,7 +561,7 @@ def drop(repo, step, state_dir=None):
     _check_id(step)
     repo = os.path.abspath(repo)
     state_dir = _abs_dir(repo, state_dir)
-    ref = PREFIX + step
+    ref = parked_ref(repo, step)
     sha = rev(repo, "refs/heads/" + ref)
     res = {"ok": True, "status": "none", "step": step, "ref": ref, "sha": sha or ""}
     if not sha:
@@ -569,14 +578,14 @@ def drop(repo, step, state_dir=None):
 
 
 def parked(repo, state_dir=None):
-    """Every loop/parked/* branch: [{branch, step, sha, base, files, state}]."""
+    """Every loopster/parked/* branch (and OLD_PREFIX ones): [{branch, step, sha, base, files, state}]."""
     repo = os.path.abspath(repo)
     state_dir = _abs_dir(repo, state_dir)
     out = []
     for line in _out(repo, "for-each-ref", "--format=%(refname:short) %(objectname)",
-                     "refs/heads/" + PREFIX).splitlines():
+                     "refs/heads/" + PREFIX, "refs/heads/" + OLD_PREFIX).splitlines():
         name, sha = line.split()
-        step = name[len(PREFIX):]
+        step = name[len(PREFIX if name.startswith(PREFIX) else OLD_PREFIX):]
         base = rev(repo, sha + "^1") or ""
         files = [f for f in _out(repo, "diff", "--name-only", "--no-renames", "-z", base, sha).split("\0") if f] \
             if base else []
@@ -635,23 +644,23 @@ def run(a):
 
 def main(argv=None):
     common.utf8_stdio()
-    p = _Parser(prog="parking.py", description="Park a blocked step's own files on loop/parked/<id> (FEATURES § 14.3).")
+    p = _Parser(prog="parking.py", description="Park a blocked step's own files on loopster/parked/<id> (FEATURES § 14.3).")
     sub = p.add_subparsers(dest="cmd")
 
     def cmd(name, help_):
         c = sub.add_parser(name, help=help_)
         c.add_argument("--repo", default=".")
-        c.add_argument("--state-dir", default="loop/.state")
+        c.add_argument("--state-dir", default="loopster/.state")
         c.add_argument("--json", action="store_true")
         c.add_argument("--now", type=int, default=None, help=argparse.SUPPRESS)
         return c
 
-    c = cmd("park", "commit the step's attempt files to loop/parked/<id>, then clean them from the tree")
+    c = cmd("park", "commit the step's attempt files to loopster/parked/<id>, then clean them from the tree")
     c.add_argument("--step", required=True)
     c.add_argument("--kind", default="worker")
     c.add_argument("--reason", default="")
-    c.add_argument("--baseline", default="loop/.state/baseline.dirty")
-    c.add_argument("--owner-queue", default="loop/OWNER_QUEUE.md")
+    c.add_argument("--baseline", default="loopster/.state/baseline.dirty")
+    c.add_argument("--owner-queue", default="loopster/OWNER_QUEUE.md")
     c = cmd("unpark", "restore the step's parked files (all or nothing)")
     c.add_argument("--step", required=True)
     c.add_argument("--tasks", default="", help="add the conflict note under the step in this TASKS file")

@@ -1,4 +1,4 @@
-"""Scheduled full test step (OWNER-UX § 6n.1 item 5, 4.7 S008b): LOOP_TESTS_FINAL=program|build makes new_program
+"""Scheduled full test step (OWNER-UX § 6n.1 item 5, 4.7 S008b): LOOPSTER_TESTS_FINAL=program|build makes new_program
 insert one "Full test" step S<n>ft before the docs or release topic (else at the end); `build` only while the queue
 is empty; never a second one; `off` (default) leaves the installed TASKS.md unchanged."""
 import os
@@ -24,7 +24,7 @@ Program: demo.
 
 ## Context loading
 
-- `cat loop/RULES.md`.
+- `cat loopster/RULES.md`.
 
 ## T1 — build
 
@@ -95,7 +95,7 @@ class InsertTests(unittest.TestCase):
         out, sid = fulltest.insert(WITH_RELEASE)
         res = plan_lint.lint(out)
         self.assertEqual(res["errors"], [])
-        # W7 only: the suites' commands are the project's own (loop/RULES.md), so the Verify clause names none.
+        # W7 only: the suites' commands are the project's own (loopster/RULES.md), so the Verify clause names none.
         self.assertEqual([w["id"] for w in res["warnings"] if w.get("step") == sid], ["W7"], res["warnings"])
         step = common.find_step(common.parse_tasks(out), sid)
         self.assertEqual(testlevel.resolve(step, "changed", "fast"), ("full", "tag"))
@@ -103,10 +103,10 @@ class InsertTests(unittest.TestCase):
 
     def test_catalogue(self):
         c = controls.CATALOGUE
-        self.assertEqual(c["LOOP_TESTS_FINAL"]["default"], "off")
-        self.assertEqual(c["LOOP_TESTS_FINAL"]["choices"], ("off", "program", "build"))
-        self.assertEqual(c["LOOP_TESTS_FINAL_RUNG"]["default"], "opus-high")
-        for k in ("LOOP_TESTS_FINAL", "LOOP_TESTS_FINAL_RUNG"):
+        self.assertEqual(c["LOOPSTER_TESTS_FINAL"]["default"], "off")
+        self.assertEqual(c["LOOPSTER_TESTS_FINAL"]["choices"], ("off", "program", "build"))
+        self.assertEqual(c["LOOPSTER_TESTS_FINAL_RUNG"]["default"], "opus-high")
+        for k in ("LOOPSTER_TESTS_FINAL", "LOOPSTER_TESTS_FINAL_RUNG"):
             self.assertTrue(controls.help_record(k)[2]["what"])
 
 
@@ -150,7 +150,7 @@ class CliTests(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "POSIX only: kit/install.sh fixture (Windows: selftest.ps1 section tests)")
 class NewProgramTests(unittest.TestCase):
-    """loop/new_program.sh on a fixture platform: install, queue, build mode, no second step."""
+    """loopster/new_program.sh on a fixture platform: install, queue, build mode, no second step."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="fulltest."))
@@ -158,8 +158,8 @@ class NewProgramTests(unittest.TestCase):
         self.repo = self.tmp / "plat"
         self.repo.mkdir()
         self.env = dict(os.environ, HOME=str(self.tmp / "home"), GIT_CONFIG_NOSYSTEM="1",
-                        LOOP_CONTROLS_ACTOR="tester")  # Queued-by: tester (FEATURES § 20.4)
-        for k in ("LOOP_TESTS_FINAL", "LOOP_TESTS_FINAL_RUNG", "LOOP_PLAN_REVIEW"):
+                        LOOPSTER_CONTROLS_ACTOR="tester")  # Queued-by: tester (FEATURES § 20.4)
+        for k in ("LOOPSTER_TESTS_FINAL", "LOOPSTER_TESTS_FINAL_RUNG", "LOOPSTER_PLAN_REVIEW"):
             self.env.pop(k, None)
         for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "selftest@example.invalid"],
                     ["git", "config", "user.name", "selftest"]):
@@ -168,46 +168,46 @@ class NewProgramTests(unittest.TestCase):
         subprocess.run(["git", "add", "f"], cwd=self.repo, check=True, env=self.env)
         subprocess.run(["git", "commit", "-qm", "init"], cwd=self.repo, check=True, env=self.env)
         subprocess.run([str(KIT / "install.sh"), str(self.repo)], check=True, env=self.env, capture_output=True)
-        rules = self.repo / "loop" / "RULES.md"
+        rules = self.repo / "loopster" / "RULES.md"
         rules.write_text("".join(ln for ln in rules.read_text(encoding="utf-8").splitlines(keepends=True)
                                  if "PROJECT-SPECIFICS-PENDING" not in ln), encoding="utf-8")
-        subprocess.run(["git", "commit", "-qm", "specifics", "--", "loop/RULES.md"], cwd=self.repo, check=True,
+        subprocess.run(["git", "commit", "-qm", "specifics", "--", "loopster/RULES.md"], cwd=self.repo, check=True,
                        env=self.env, capture_output=True)
 
     def new_program(self, slug, text, **env):
         f = self.tmp / f"{slug}.md"
         f.write_text(text, encoding="utf-8")
-        r = subprocess.run([str(self.repo / "loop" / "new_program.sh"), slug, str(f), "--no-start"],
+        r = subprocess.run([str(self.repo / "loopster" / "new_program.sh"), slug, str(f), "--no-start"],
                            env=dict(self.env, **env), capture_output=True, text=True, cwd=self.repo)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r
 
     def queued(self, slug):
-        q = list((self.repo / "loop" / "queue").glob(f"*-{slug}.md"))
+        q = list((self.repo / "loopster" / "queue").glob(f"*-{slug}.md"))
         self.assertEqual(len(q), 1)
         return q[0].read_text(encoding="utf-8")
 
     def test_off_by_default(self):
         self.new_program("demo", WITH_RELEASE)
-        self.assertEqual((self.repo / "loop" / "TASKS.md").read_text(encoding="utf-8"),
+        self.assertEqual((self.repo / "loopster" / "TASKS.md").read_text(encoding="utf-8"),
                          "<!-- program: demo -->\nQueued-by: tester\n" + WITH_RELEASE)
 
     def test_program_and_build(self):
-        self.new_program("demo", WITH_RELEASE, LOOP_TESTS_FINAL="program", LOOP_TESTS_FINAL_RUNG="opus-xhigh")
-        tasks = (self.repo / "loop" / "TASKS.md").read_text(encoding="utf-8")
+        self.new_program("demo", WITH_RELEASE, LOOPSTER_TESTS_FINAL="program", LOOPSTER_TESTS_FINAL_RUNG="opus-xhigh")
+        tasks = (self.repo / "loopster" / "TASKS.md").read_text(encoding="utf-8")
         self.assertEqual(tasks, "<!-- program: demo -->\nQueued-by: tester\n" + fulltest.insert(WITH_RELEASE, rung="opus-xhigh")[0])
         # Queued while the queue is empty: build inserts it (at the end: no docs or release topic).
-        self.new_program("two", PLAIN, LOOP_TESTS_FINAL="build")
+        self.new_program("two", PLAIN, LOOPSTER_TESTS_FINAL="build")
         self.assertEqual(self.queued("two").count("**S002ft**"), 1)
         # Another program waits in the queue: build inserts none; a rung off the ladder falls back to opus-high.
-        self.new_program("three", PLAIN, LOOP_TESTS_FINAL="build")
+        self.new_program("three", PLAIN, LOOPSTER_TESTS_FINAL="build")
         self.assertNotIn("ft**", self.queued("three"))
-        r = self.new_program("four", PLAIN, LOOP_TESTS_FINAL="program", LOOP_TESTS_FINAL_RUNG="nope-x")
-        self.assertIn("LOOP_TESTS_FINAL_RUNG 'nope-x' is not on the ladder", r.stderr)
+        r = self.new_program("four", PLAIN, LOOPSTER_TESTS_FINAL="program", LOOPSTER_TESTS_FINAL_RUNG="nope-x")
+        self.assertIn("LOOPSTER_TESTS_FINAL_RUNG 'nope-x' is not on the ladder", r.stderr)
         self.assertIn("{rung:opus-high est:20m", self.queued("four"))
         # A program that already has one gets no second.
         once = fulltest.insert(PLAIN)[0]
-        self.new_program("five", once, LOOP_TESTS_FINAL="program")
+        self.new_program("five", once, LOOPSTER_TESTS_FINAL="program")
         self.assertEqual(self.queued("five").count("ft**"), 1)
 
 

@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "engine"))
 sys.path.insert(0, HERE)
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 import permissions  # noqa: E402
 import tokens  # noqa: E402
 from test_model import write  # noqa: E402
@@ -34,22 +34,22 @@ class WarningsApi(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="loop-web-warnings-")
         cls.state = os.path.join(cls.tmp, "webstate")
-        cls.envpatch = mock.patch.dict(os.environ, {"LOOP_WEB_STATE": cls.state, "LOOP_PLAN_USAGE": os.path.join(
-            cls.tmp, "no-plan.json"), "LOOP_KIT_HOME": os.path.join(cls.tmp, "kithome")})
+        cls.envpatch = mock.patch.dict(os.environ, {"LOOPSTER_WEB_STATE": cls.state, "LOOPSTER_PLAN_USAGE": os.path.join(
+            cls.tmp, "no-plan.json"), "LOOPSTER_HOME": os.path.join(cls.tmp, "kithome")})
         cls.envpatch.start()
         cls.a = make_plat(cls.tmp, "alpha")
         cls.b = make_plat(cls.tmp, "beta")
         # alpha: an owner-queue line from today, committed (R3), and the stop flag (P1: its steps are pending)
-        write(os.path.join(cls.a, "loop", "OWNER_QUEUE.md"),
+        write(os.path.join(cls.a, "loopster", "OWNER_QUEUE.md"),
               "# Owner queue\n\n- %s · key · x-beta S002 · owner: provide the key · meanwhile: stub\n" % TODAY)
-        git(cls.a, "add", "loop/OWNER_QUEUE.md")
+        git(cls.a, "add", "loopster/OWNER_QUEUE.md")
         git(cls.a, "commit", "-q", "-m", "queue")
         cls.tokens_path = os.path.join(cls.tmp, "tokens.json")
         cls.store = tokens.Store(cls.tokens_path)
-        cls.httpd = loop_web.make_server(0, roots=[cls.a, cls.b], token=TOKEN, tokens_path=cls.tokens_path)
+        cls.httpd = web_server.make_server(0, roots=[cls.a, cls.b], token=TOKEN, tokens_path=cls.tokens_path)
         cls.port = cls.httpd.server_address[1]
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
-        cls.pa, cls.pb = loop_web.platform_id(cls.a), loop_web.platform_id(cls.b)
+        cls.pa, cls.pb = web_server.platform_id(cls.a), web_server.platform_id(cls.b)
 
     @classmethod
     def tearDownClass(cls):
@@ -98,7 +98,7 @@ class WarningsApi(unittest.TestCase):
         with open(plan, "w") as f:
             json.dump({"updated": int(time.time()), "five_hour": {"used_percentage": 80,
                                                                   "resets_at": int(time.time()) + 3600}}, f)
-        with mock.patch.object(loop_web.D, "PLAN_FILE", plan):
+        with mock.patch.object(web_server.D, "PLAN_FILE", plan):
             try:
                 st, cfg = self.req("GET", "/api/config")
                 self.assertEqual((st, cfg["warn_usage_pct"]), (200, 90))
@@ -170,13 +170,13 @@ class WarningsApi(unittest.TestCase):
             def holds(self, perm):
                 return self.admin or perm in self.perms
         rows = [{"kind": k, "id": k} for k in ("A1", "A3", "A4", "A5", "P1")]
-        self.assertEqual([r["kind"] for r in loop_web.visible(rows, None)], ["A1", "P1"])
-        self.assertEqual([r["kind"] for r in loop_web.visible(rows, P(False, ("sessions.view", "hub.view")))],
+        self.assertEqual([r["kind"] for r in web_server.visible(rows, None)], ["A1", "P1"])
+        self.assertEqual([r["kind"] for r in web_server.visible(rows, P(False, ("sessions.view", "hub.view")))],
                          ["A1", "A3", "A4", "P1"])
-        self.assertEqual(len(loop_web.visible(rows, P(True))), 5)
+        self.assertEqual(len(web_server.visible(rows, P(True))), 5)
 
     def test_owner_queue_seen(self):
-        self.assertEqual(loop_web.ROUTE_PERMS["POST /api/owner-queue/seen"], "queue.seen")
+        self.assertEqual(web_server.ROUTE_PERMS["POST /api/owner-queue/seen"], "queue.seen")
         p = permissions.by_id()["queue.seen"]
         self.assertEqual((p["group"], p["scope"]), ("Views", "platform"))
         self.assertIn("queue.seen", permissions.preset("operator"))
@@ -203,7 +203,7 @@ class WarningsApi(unittest.TestCase):
         self.assertEqual(before, after)                              # nothing written into the loop
 
     def test_read_only_server_refuses_seen(self):
-        httpd = loop_web.make_server(0, roots=[self.a], read_only=True)
+        httpd = web_server.make_server(0, roots=[self.a], read_only=True)
         port = httpd.server_address[1]
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         try:

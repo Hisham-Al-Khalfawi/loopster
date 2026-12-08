@@ -62,8 +62,8 @@ function Test-Case {
 }
 
 function Get-TestPython {
-    # Python for the stub: LOOP_PYTHON, then python3, then python (Store stub skipped).
-    if ($env:LOOP_PYTHON) { return $env:LOOP_PYTHON }
+    # Python for the stub: LOOPSTER_PYTHON, then python3, then python (Store stub skipped).
+    if ($env:LOOPSTER_PYTHON) { return $env:LOOPSTER_PYTHON }
     foreach ($n in 'python3', 'python') {
         foreach ($c in @(Get-Command $n -CommandType Application -ErrorAction SilentlyContinue)) {
             if ($c.Source -notmatch '\\WindowsApps\\') { return $c.Source }

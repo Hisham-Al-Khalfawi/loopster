@@ -1,6 +1,6 @@
 """The web chat box (4.1 S040, FEATURES § 12.8): GET /api/chat (token-only read: targets and log), POST /api/chat
 (token and Origin; chat.send refusals keep their status), the `/events` `chat` event without text (any change of
-loop/.state/chat.jsonl: a web send, a CLI send or a channel reply), and the page: /chat.js served, loaded by
+loopster/.state/chat.jsonl: a web send, a CLI send or a channel reply), and the page: /chat.js served, loaded by
 index.html, no HTML sinks, fetches only the chat routes, the drawer toggle for the policy key `channel`."""
 import http.client
 import json
@@ -19,7 +19,7 @@ import test_channel as tc  # noqa: E402
 KIT = HERE.parent.parent
 sys.path.insert(0, str(KIT / "web"))
 sys.path.insert(0, str(KIT / "engine"))
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 import channels  # noqa: E402
 import chat  # noqa: E402
 
@@ -30,7 +30,7 @@ WEB = KIT / "web"
 class ChatRoutesTest(tc.Base):
     def setUp(self):
         super().setUp()
-        self.httpd = loop_web.make_server(0, roots=[self.root], token=TOKEN)
+        self.httpd = web_server.make_server(0, roots=[self.root], token=TOKEN)
         self.port = self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.httpd.server_close)
@@ -129,7 +129,7 @@ class ChatRoutesTest(tc.Base):
 
 class ChatPageTest(unittest.TestCase):
     def test_static_and_index(self):
-        self.assertEqual(loop_web.STATIC["/chat.js"][0], "chat.js")
+        self.assertEqual(web_server.STATIC["/chat.js"][0], "chat.js")
         html = (WEB / "index.html").read_text()
         self.assertIn('<script src="/chat.js" defer></script>', html)
         self.assertLess(html.index("/chat.js"), html.index("/app.js"))

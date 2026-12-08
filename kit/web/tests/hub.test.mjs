@@ -106,7 +106,7 @@ test("settings rows of one group, with sources (S037b)", () => {
   const view = {
     catalogue: [{ key: "SOFT_LIMIT", group: "Time", type: "duration", default: "15m", applies: "attempt start" },
                 { key: "MAX_ITERATIONS", group: "Time", type: "int", default: "0" },
-                { key: "LOOP_SANDBOX", group: "Safety", type: "enum", choices: ["off", "on"], default: "off" },
+                { key: "LOOPSTER_SANDBOX", group: "Safety", type: "enum", choices: ["off", "on"], default: "off" },
                 { key: "STALL_LIMIT", group: "Retries", type: "int", default: "3" }, null],
     values: { SOFT_LIMIT: { value: "20m", source: "overlay" } }
   };

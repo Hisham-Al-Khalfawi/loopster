@@ -1,19 +1,20 @@
 """Plan checker (FEATURES § 3, S031): errors block installing, queueing and appending a program; warnings print.
 
-    python3 loop/engine/plan_lint.py check <steps-file> [--ladder "<rung> …"] [--metrics <metrics.jsonl>]…
+    python3 loopster/engine/plan_lint.py check <steps-file> [--ladder "<rung> …"] [--metrics <metrics.jsonl>]…
                                           [--loop-dir <loop>] [--allow-untagged] [--json]
 
-Errors E1–E13 and warnings W1–W13 as the tables in FEATURES § 3.1 (W9: § 14.1; E8, E9, W10, W11: stage gates,
+Errors E1–E13 and warnings W1–W14 as the tables in FEATURES § 3.1 (W9: § 14.1; E8, E9, W10, W11: stage gates,
 OWNER-UX § 6.2; W12: a `needs:` item of an unknown kind, OWNER-UX § 6d.2; E10–E13, W13: tiers and the step keys
 `vendors:`, `local-only`, `caps:`, FEATURES § 21.6, checked against the platform's `tiers.conf` (--loop-dir) and the
-adapters; E11 also asks whether a `vendors:` agent is installed here). The open steps' `needs:` items are listed
+adapters; E11 also asks whether a `vendors:` agent is installed here; W14: an open step's title, its first sentence,
+over 70 characters or with a `§`, a backtick, a step id or a path). The open steps' `needs:` items are listed
 too (`plan_lint: note S005: needs: bwrap, gh:repo`; --json "needs": [{step, line, needs}]) so the planner can check them
-with `loop-kit doctor --needs <list>` before handing off. A gate step (`{gate}`) needs no Verify: and no rung (E3, E4, W7, W8 do not apply) and is never a
+with `loopster doctor --needs <list>` before handing off. A gate step (`{gate}`) needs no Verify: and no rung (E3, E4, W7, W8 do not apply) and is never a
 W9 barrier. Only open steps (`- [ ]`) are checked for E3, E4,
 E5 and E7 and for the warnings about a single step: done and deferred steps are history and never run again, so a
 3.x program keeps linting clean. E1, E2 and E6 look at every step.
 
---allow-untagged turns E4 into a W8 warning (the 3.x behaviour: the step runs on LOOP_DEFAULT_RUNG); new_program
+--allow-untagged turns E4 into a W8 warning (the 3.x behaviour: the step runs on LOOPSTER_DEFAULT_RUNG); new_program
 passes it until the kit's own fixtures carry tags.
 
 Output: `plan_lint: error E3 S005: no 'Verify:' clause`, `plan_lint: warning W2 S012: est 45m above 30m`, then
@@ -60,6 +61,13 @@ BARRIER_WORDS = 4
 LEAD_SKIP_RE = re.compile(r"^(?:\s*(?:\[[^\]]*\]|\{[^}]*\}))*")    # refs and tag before the text
 TIER_MAX_RE = re.compile(r"^t[1-6]-(max|ultra)$")
 W9_MSG = "no `after:`/`par`: depends on every earlier step, skip-ahead cannot pass it"
+# W14 (4.10): the first sentence of a step is its title on the dashboard and in status.py (same split as status.py)
+TITLE_MAX = 70
+TITLE_SENT_RE = re.compile(r"(?<=[a-z0-9)`])\.\s")
+TITLE_STEP_ID_RE = re.compile(r"\bS\d{3}[0-9a-z]*\b")
+TITLE_PATH_RE = re.compile(r"(?:^|[\s(])(?:~|\.{1,2})?/[\w.-]"                 # /abs, ./rel, ~/home
+                           r"|\b[\w.-]+/[\w.-]+/"                              # a/b/…
+                           r"|\b[\w.-]+(?:/[\w.-]+)*\.(?:py|sh|ps1|md|js|mjs|json|ya?ml|toml|conf|txt|html|css|ts|tsx|go|rs|java|rb|sql)\b")
 
 
 def _unquoted(line):
@@ -195,6 +203,31 @@ def _stays_barrier(s):
     return any(BARRIER_KW_RE.match(w) for w in lead)
 
 
+def _title(line):
+    """The step's title: its text without refs and tags, up to the end of the first sentence (status.py's split)."""
+    m = common.STEP_LINE_RE.match(line)
+    rest = line[m.end():] if m else line
+    t = re.sub(r"\{[^{}]*\}", "", rest)
+    t = re.sub(r"^\s*(\[[^\]]*\]\s*)+", "", t).strip()
+    return TITLE_SENT_RE.split(t, maxsplit=1)[0]
+
+
+def title_problems(line):
+    """What makes a step's title unplain for a non-programmer (W14); [] when it reads well."""
+    t, out = _title(line), []
+    if len(t) > TITLE_MAX:
+        out.append(f"{len(t)} characters (above {TITLE_MAX})")
+    if "\u00a7" in t:
+        out.append("a \u00a7 reference")
+    if "`" in t:
+        out.append("a backtick")
+    if TITLE_STEP_ID_RE.search(t):
+        out.append("a step id")
+    if TITLE_PATH_RE.search(t):
+        out.append("a path")
+    return out
+
+
 def _lint_gates(text, steps, header_mode, err, warn):
     """E8 gate syntax, E9 `affects:`, W10 a gate that affects no open step, W11 a gate under `Questions: upfront`
     (OWNER-UX § 6.2). Open gates only: a done gate is history."""
@@ -253,8 +286,8 @@ def _lint_tier(s, tag, tmap, installed, err, warn):
                 if common.rung_agent(c2) == "claude" and c2 not in tmap._ladder:
                     off.append(c2)
             if off:
-                err("E10", s.id, s.line_no, f"tier:{tier}: Claude candidate {', '.join(off)} not on LOOP_LADDER "
-                    f"(use another effort, or add it to LOOP_LADDER)")
+                err("E10", s.id, s.line_no, f"tier:{tier}: Claude candidate {', '.join(off)} not on LOOPSTER_LADDER "
+                    f"(use another effort, or add it to LOOPSTER_LADDER)")
                 return None
         try:
             r = tmap.resolve(tier)
@@ -274,7 +307,7 @@ def _lint_tier(s, tag, tmap, installed, err, warn):
     for t in tiers.TIERS[tiers.TIERS.index(t0) + 1:]:
         pool += [c for c in tmap.tiers[t] if c not in pool]
     ag = tiers._agents()
-    fix = f"(add one: loop-kit tiers set {t0} …)"
+    fix = f"(add one: loopster tiers set {t0} …)"
     vend = keys.get("vendors") or []
     if vend:
         bad_v = False
@@ -397,15 +430,19 @@ def lint(text, ladder=None, records=None, allow_untagged=False, tmap=None, insta
             for b in bad:
                 err("E7", s.id, s.line_no, b)
             continue
+        tp = title_problems(s.line)
+        if tp:
+            warn("W14", s.id, s.line_no, "title (first sentence) is not plain: " + ", ".join(tp)
+                 + "; start with a short title a non-programmer understands, details after it")
         if not s.verify and "Verify:" not in s.line:
             err("E3", s.id, s.line_no, "no 'Verify:' clause")
         elif not CODE_RE.search(s.verify or ""):
-            warn("W7", s.id, s.line_no, "Verify: clause has no runnable command (checked only with LOOP_VERIFY=full)")
+            warn("W7", s.id, s.line_no, "Verify: clause has no runnable command (checked only with LOOPSTER_VERIFY=full)")
         start = tag["rung"] if tag else None
         tiered = bool(tag and (tag.get("tier") or tag.get("vendors") or tag.get("caps") or tag.get("local_only")))
         if tag is None or not (tag["rung"] or tag.get("tier")):
             if allow_untagged:
-                warn("W8", s.id, s.line_no, "no {rung:…} or {tier:…} tag: runs on LOOP_DEFAULT_RUNG")
+                warn("W8", s.id, s.line_no, "no {rung:…} or {tier:…} tag: runs on LOOPSTER_DEFAULT_RUNG")
             else:
                 err("E4", s.id, s.line_no, "no {rung:…} or {tier:…} tag")
         elif tag["rung"] and not tag.get("tier"):

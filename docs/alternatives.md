@@ -31,7 +31,7 @@ Sources: [claude.com/plugins/ralph-loop](https://claude.com/plugins/ralph-loop),
 The original "Ralph" technique is a shell loop such as `while :; do cat PROMPT.md | claude -p; done`: every iteration is a new session that reads the same prompt, looks at the repository, picks the next thing to do and does it. Many variants exist, usually with a to-do file the agent updates.
 
 - **Better choice when** you want the smallest possible setup, one prompt that stays the same, and you accept that the agent decides what to do next.
-- **Loopster differs** in that the plan is fixed before the run (steps, sizes, rungs, `Verify:` clauses), one step is done per session and then checked, failures escalate to stronger models and end in a diagnose step or the owner queue instead of looping, and you get status tables, dashboards and controls. It costs more set-up: a phase must be written (Claude Code's `loop-program` skill writes it for you).
+- **Loopster differs** in that the plan is fixed before the run (steps, sizes, rungs, `Verify:` clauses), one step is done per session and then checked, failures escalate to stronger models and end in a diagnose step or the owner queue instead of looping, and you get status tables, dashboards and controls. It costs more set-up: a phase must be written (Claude Code's `loopster-program` skill writes it for you).
 
 Source: [ghuntley.com/ralph](https://ghuntley.com/ralph/) (checked 2026-12-02).
 
@@ -40,7 +40,7 @@ Source: [ghuntley.com/ralph](https://ghuntley.com/ralph/) (checked 2026-12-02).
 vibe-kanban is a kanban board for coding agents (Claude Code, Codex, Gemini CLI and others). You plan tasks as issues, start an agent on a task in its own workspace and branch, review its diff and open a pull request. Its README said on 2026-12-02 that the project is being sunset; check its repository before adopting it.
 
 - **Better choice when** you want to run many independent tasks side by side and review each result yourself, across several agent tools.
-- **Loopster differs** in that it runs a long ordered phase without you, one step after another in the same branch; you review the commits afterwards. Several agents and parallel steps are planned for Loopster 4.1.
+- **Loopster differs** in that it runs a long ordered phase without you, one step after another in the same branch; you review the commits afterwards. Loopster can also run independent steps side by side ([Parallel steps](parallel.md)) and hand steps to other agent tools ([Agents](agents.md)).
 
 Source: [BloopAI/vibe-kanban](https://github.com/BloopAI/vibe-kanban) (checked 2026-12-02).
 
@@ -49,7 +49,7 @@ Source: [BloopAI/vibe-kanban](https://github.com/BloopAI/vibe-kanban) (checked 2
 Skill collections such as Superpowers give Claude Code a workflow: brainstorm, write a plan, then execute it task by task in the same interactive session, often dispatching a subagent per task and reviewing between tasks.
 
 - **Better choice when** you are at the keyboard, want to steer between tasks, and the work fits in an afternoon.
-- **Loopster differs** in that the main session is not needed at all: each step is its own `claude -p` process, so a phase can run for days, through usage limits and reboots, and every step's cost and time is measured. The two combine well: plan with a skill, then hand the steps to the loop.
+- **Loopster differs** in that the main session is not needed at all: each step is its own `claude -p` process, so a phase can run for days, through usage limits and reboots, and every step's cost and time is measured. The two combine well: plan with a skill, then hand the steps to Loopster.
 
 Source: [obra/superpowers](https://github.com/obra/superpowers) (checked 2026-12-02).
 
@@ -75,6 +75,6 @@ Sources: [GitHub Copilot coding agent](https://docs.github.com/en/copilot/concep
 - The work fits in about 15 minutes: do it in a normal Claude Code chat.
 - You cannot say what "done" looks like for each step: write a plan first (in a chat), then a phase.
 - The machine holds data an unattended agent must not touch and you cannot turn on a sandbox: see [Security](security.md).
-- You need several agent tools or parallel tasks today: those come in Loopster 4.1.
+- You want to pick and review each task by hand as it finishes: a task board such as vibe-kanban suits that better.
 
 Next: [Concepts](concepts.md) · [Install](install.md) · [Security](security.md)

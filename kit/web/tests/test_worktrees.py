@@ -48,12 +48,12 @@ class GitRepo(unittest.TestCase):
         self._env = {k: os.environ.get(k) for k in GIT_ENV}
         os.environ.update(GIT_ENV)
         self.git("init", "-q", "-b", "main")
-        Path(self.repo, "loop").mkdir()
-        Path(self.repo, "loop", "TASKS.md").write_text(TASKS, encoding="utf-8")
-        Path(self.repo, "loop", "PROGRESS.md").write_text(PROGRESS, encoding="utf-8")
+        Path(self.repo, "loopster").mkdir()
+        Path(self.repo, "loopster", "TASKS.md").write_text(TASKS, encoding="utf-8")
+        Path(self.repo, "loopster", "PROGRESS.md").write_text(PROGRESS, encoding="utf-8")
         Path(self.repo, "a.txt").write_text("a\n", encoding="utf-8")
-        Path(self.repo, ".gitignore").write_text("/loop/.state/\n", encoding="utf-8")
-        self.git("add", "loop/TASKS.md", "loop/PROGRESS.md", "a.txt", ".gitignore")
+        Path(self.repo, ".gitignore").write_text("/loopster/.state/\n", encoding="utf-8")
+        self.git("add", "loopster/TASKS.md", "loopster/PROGRESS.md", "a.txt", ".gitignore")
         self.git("commit", "-q", "-m", "init")
 
     def tearDown(self):
@@ -88,11 +88,11 @@ class GitRepo(unittest.TestCase):
 class TestLifecycle(GitRepo):
     def test_create_makes_branch_and_worktree_from_head(self):
         info = worktrees.create(self.repo, "S001")
-        wt = Path(self.repo, "loop", ".worktrees", "S001")
+        wt = Path(self.repo, "loopster", ".worktrees", "S001")
         self.assertEqual(info["worktree"], str(wt))
-        self.assertEqual(info["branch"], "loop/S001")
+        self.assertEqual(info["branch"], "loopster/S001")
         self.assertTrue((wt / "a.txt").is_file())
-        self.assertIn("loop/S001", self.branches())
+        self.assertIn("loopster/S001", self.branches())
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=str(wt)), self.git("rev-parse", "HEAD"))
         self.assertEqual(info["base"], self.git("rev-parse", "HEAD"))
         self.assertEqual(self.status(), "", "the worktree folder must not show in the main tree")
@@ -112,15 +112,15 @@ class TestLifecycle(GitRepo):
     def test_remove_deletes_worktree_and_branch(self):
         worktrees.create(self.repo, "S001")
         worktrees.remove(self.repo, "S001")
-        self.assertFalse(Path(self.repo, "loop", ".worktrees", "S001").exists())
-        self.assertNotIn("loop/S001", self.branches())
+        self.assertFalse(Path(self.repo, "loopster", ".worktrees", "S001").exists())
+        self.assertNotIn("loopster/S001", self.branches())
         self.assertEqual(worktrees.list_worktrees(self.repo), [])
 
     def test_remove_keep_branch(self):
         wt = worktrees.create(self.repo, "S001")["worktree"]
         self.commit_in(wt)
         worktrees.remove(self.repo, "S001", keep_branch=True)
-        self.assertIn("loop/S001", self.branches())
+        self.assertIn("loopster/S001", self.branches())
 
     def test_remove_with_dirty_files_and_missing(self):
         wt = worktrees.create(self.repo, "S001")["worktree"]
@@ -155,7 +155,7 @@ class TestLifecycle(GitRepo):
         self.assertEqual((excl / "info" / "exclude").read_text(encoding="utf-8").count(worktrees.IGNORE_LINE), 1)
 
     def test_gitignore_line_constant(self):
-        self.assertEqual(worktrees.IGNORE_LINE, "/loop/.worktrees/")
+        self.assertEqual(worktrees.IGNORE_LINE, "/loopster/.worktrees/")
 
 
 class TestRecover(GitRepo):
@@ -164,7 +164,7 @@ class TestRecover(GitRepo):
         self.commit_in(wt)
         self.write_handoff(wt, "S001", handoff("S001"))
         got = worktrees.recover(self.repo)
-        self.assertEqual(got, [{"step": "S001", "action": "merge", "branch": "loop/S001", "worktree": wt}])
+        self.assertEqual(got, [{"step": "S001", "action": "merge", "branch": "loopster/S001", "worktree": wt}])
         self.assertTrue(Path(wt).is_dir())
 
     def test_stale_with_commits_keeps_branch(self):
@@ -172,17 +172,17 @@ class TestRecover(GitRepo):
         self.commit_in(wt)
         got = worktrees.recover(self.repo, now=1700000000)
         self.assertEqual(got[0]["action"], "stale")
-        self.assertEqual(got[0]["branch"], "loop/stale/S001-1700000000")
+        self.assertEqual(got[0]["branch"], "loopster/stale/S001-1700000000")
         self.assertFalse(Path(wt).exists())
-        self.assertIn("loop/stale/S001-1700000000", self.branches())
-        self.assertNotIn("loop/S001", self.branches())
+        self.assertIn("loopster/stale/S001-1700000000", self.branches())
+        self.assertNotIn("loopster/S001", self.branches())
 
     def test_stale_without_commits_drops_branch(self):
         wt = worktrees.create(self.repo, "S002")["worktree"]
         self.write_handoff(wt, "S002", handoff("S002", "INCOMPLETE"))
         got = worktrees.recover(self.repo)
         self.assertEqual(got, [{"step": "S002", "action": "removed", "branch": None, "worktree": wt}])
-        self.assertNotIn("loop/S002", self.branches())
+        self.assertNotIn("loopster/S002", self.branches())
         self.assertEqual(self.status(), "")
 
     def test_live_worker_untouched(self):
@@ -197,27 +197,27 @@ class TestRecover(GitRepo):
         shutil.rmtree(wt)
         got = worktrees.recover(self.repo, now=5)
         self.assertEqual([(g["step"], g["action"], g["branch"]) for g in got],
-                         [("S001", "stale", "loop/stale/S001-5")])
+                         [("S001", "stale", "loopster/stale/S001-5")])
 
     def test_other_branches_untouched(self):
-        self.git("branch", "loop/conflict/S009")
+        self.git("branch", "loopster/conflict/S009")
         self.git("branch", "feature")
         self.assertEqual(worktrees.recover(self.repo), [])
-        self.assertTrue({"loop/conflict/S009", "feature"} <= self.branches())
+        self.assertTrue({"loopster/conflict/S009", "feature"} <= self.branches())
 
     def test_kept_blocked_step_keeps_worktree_and_branch(self):
-        # kit 4.2 (FEATURES § 14.3): a blocked par step keeps loop/.worktrees/<id> and loop/<id> through recovery
+        # kit 4.2 (FEATURES § 14.3): a blocked par step keeps loopster/.worktrees/<id> and loopster/<id> through recovery
         wt = worktrees.create(self.repo, "S001")["worktree"]
         self.commit_in(wt)
         Path(wt, "half.txt").write_text("half\n", encoding="utf-8")
         self.write_handoff(wt, "S001", handoff("S001", "ENV_FAULT"))
         wt2 = worktrees.create(self.repo, "S002")["worktree"]
         got = worktrees.recover(self.repo, keep=["S001"])
-        self.assertEqual(got, [{"step": "S001", "action": "kept", "branch": "loop/S001", "worktree": wt},
+        self.assertEqual(got, [{"step": "S001", "action": "kept", "branch": "loopster/S001", "worktree": wt},
                                {"step": "S002", "action": "removed", "branch": None, "worktree": wt2}])
         self.assertTrue(Path(wt, "half.txt").is_file())
-        self.assertIn("loop/S001", self.branches())
-        self.assertNotIn("loop/S002", self.branches())
+        self.assertIn("loopster/S001", self.branches())
+        self.assertNotIn("loopster/S002", self.branches())
 
 
 class TestReuse(GitRepo):
@@ -227,7 +227,7 @@ class TestReuse(GitRepo):
         Path(wt, "half.txt").write_text("half\n", encoding="utf-8")
         self.write_handoff(wt, "S001", handoff("S001", "ENV_FAULT"))
         info = worktrees.create(self.repo, "S001", reuse=True)
-        self.assertEqual((info["worktree"], info["branch"], info.get("reused")), (wt, "loop/S001", True))
+        self.assertEqual((info["worktree"], info["branch"], info.get("reused")), (wt, "loopster/S001", True))
         self.assertEqual(info["base"], self.git("rev-parse", "HEAD", cwd=wt))
         self.assertTrue(Path(wt, "half.txt").is_file(), "the step's work stays")
         self.assertFalse(Path(worktrees.handoff_path(wt, "S001")).exists(), "an old handoff is never read again")
@@ -264,11 +264,11 @@ class TestHandoff(unittest.TestCase):
             self.assertTrue(h["progress"].startswith(f"### S041 — {st} — "))
 
     def test_parse_sections(self):
-        h = worktrees.parse_handoff(handoff("S041", "ENV_FAULT", marker="LOOP_ENV_FAULT",
+        h = worktrees.parse_handoff(handoff("S041", "ENV_FAULT", marker="LOOPSTER_ENV_FAULT",
                                             notes="S047: rebuild the web\nS048: also this\n",
                                             queue="- 2026-12-05 · x · p S041 · owner: y · meanwhile: z\n",
                                             probe="python3 -c 'import socket'\n"), "S041")
-        self.assertEqual(h["marker"], "LOOP_ENV_FAULT")
+        self.assertEqual(h["marker"], "LOOPSTER_ENV_FAULT")
         self.assertEqual(h["notes"], [("S047", "rebuild the web"), ("S048", "also this")])
         self.assertEqual(h["owner_queue"], ["- 2026-12-05 · x · p S041 · owner: y · meanwhile: z"])
         self.assertEqual(h["probe"], "python3 -c 'import socket'")
@@ -344,7 +344,7 @@ class TestCli(GitRepo):
     def test_create_list_remove(self):
         code, obj = self.run_cli("create", "--repo", self.repo, "--step", "S001", "--json")
         self.assertEqual(code, common.OK)
-        self.assertEqual(obj["branch"], "loop/S001")
+        self.assertEqual(obj["branch"], "loopster/S001")
         code, obj = self.run_cli("list", "--repo", self.repo, "--json")
         self.assertEqual([w["step"] for w in obj["worktrees"]], ["S001"])
         code, obj = self.run_cli("remove", "--repo", self.repo, "--step", "S001", "--json")
@@ -364,9 +364,9 @@ class TestCli(GitRepo):
         code, obj = self.run_cli("record", "--repo", self.repo, "--worktree", wt, "--step", "S001", "--json")
         self.assertEqual(code, common.OK)
         self.assertEqual(obj["status"], "DONE")
-        self.assertIn("- [x] **S001**", Path(self.repo, "loop", "TASKS.md").read_text(encoding="utf-8"))
-        self.assertEqual(Path(self.repo, "loop", "OWNER_QUEUE.md").read_text(encoding="utf-8"), "- q\n")
-        self.assertEqual(sorted(obj["files"]), ["loop/OWNER_QUEUE.md", "loop/PROGRESS.md", "loop/TASKS.md"])
+        self.assertIn("- [x] **S001**", Path(self.repo, "loopster", "TASKS.md").read_text(encoding="utf-8"))
+        self.assertEqual(Path(self.repo, "loopster", "OWNER_QUEUE.md").read_text(encoding="utf-8"), "- q\n")
+        self.assertEqual(sorted(obj["files"]), ["loopster/OWNER_QUEUE.md", "loopster/PROGRESS.md", "loopster/TASKS.md"])
 
     def test_invalid_handoff_is_check_failed(self):
         wt = worktrees.create(self.repo, "S001")["worktree"]
@@ -376,7 +376,7 @@ class TestCli(GitRepo):
         self.write_handoff(wt, "S001", "status: MAYBE\n")
         code, obj = self.run_cli("record", "--repo", self.repo, "--worktree", wt, "--step", "S001", "--json")
         self.assertEqual(code, common.FAILED)
-        self.assertEqual(Path(self.repo, "loop", "TASKS.md").read_text(encoding="utf-8"), TASKS)
+        self.assertEqual(Path(self.repo, "loopster", "TASKS.md").read_text(encoding="utf-8"), TASKS)
 
     def test_recover_cli(self):
         wt = worktrees.create(self.repo, "S001")["worktree"]
@@ -421,41 +421,41 @@ class TestMergeBack(GitRepo):
 
     def test_loop_file_edit_is_refused_before_rebase(self):
         wt = worktrees.create(self.repo, "S001")["worktree"]
-        self.commit_in(wt, "loop/TASKS.md", TASKS + "- [ ] **S009** sneaked in\n")
+        self.commit_in(wt, "loopster/TASKS.md", TASKS + "- [ ] **S009** sneaked in\n")
         head = self.git("rev-parse", "HEAD", cwd=wt)
         got = worktrees.rebase(self.repo, "S001")
-        self.assertEqual((got["ok"], got["files"], got["reason"]), (False, ["loop/TASKS.md"], "loop-files"))
+        self.assertEqual((got["ok"], got["files"], got["reason"]), (False, ["loopster/TASKS.md"], "loop-files"))
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=wt), head)
 
     def test_conflict_requeues_serial_with_runner_note(self):
         wt = worktrees.create(self.repo, "S002")["worktree"]
         self.commit_in(wt, "a.txt", "from S002\n")
         got = worktrees.conflict(self.repo, "S002", ["a.txt", "c.txt"])
-        self.assertEqual(got["branch"], "loop/conflict/S002")
-        self.assertEqual(got["files"], ["loop/TASKS.md"])
+        self.assertEqual(got["branch"], "loopster/conflict/S002")
+        self.assertEqual(got["files"], ["loopster/TASKS.md"])
         self.assertFalse(Path(wt).exists())
-        self.assertIn("loop/conflict/S002", self.branches())
-        self.assertNotIn("loop/S002", self.branches())
-        self.assertTrue(Path(self.repo, "loop", ".state", "serial", "S002").is_file())
-        tasks = Path(self.repo, "loop", "TASKS.md").read_text(encoding="utf-8").split("\n")
+        self.assertIn("loopster/conflict/S002", self.branches())
+        self.assertNotIn("loopster/S002", self.branches())
+        self.assertTrue(Path(self.repo, "loopster", ".state", "serial", "S002").is_file())
+        tasks = Path(self.repo, "loopster", "TASKS.md").read_text(encoding="utf-8").split("\n")
         i = tasks.index("  - Note from S000: older note")
         self.assertEqual(tasks[i + 1], "  - Note from runner: merge conflict with a.txt c.txt; re-run alone on the "
-                                       "main tree (earlier work on branch loop/conflict/S002)")
+                                       "main tree (earlier work on branch loopster/conflict/S002)")
         self.assertTrue(tasks[i + 2].startswith("- [ ] **S003**"))
         # a second conflict of the same step replaces the branch and does not repeat an identical note
         wt = worktrees.create(self.repo, "S002")["worktree"]
         self.commit_in(wt, "a.txt", "again\n")
         got = worktrees.conflict(self.repo, "S002", ["a.txt", "c.txt"])
         self.assertEqual(got["files"], [])
-        self.assertEqual(Path(self.repo, "loop", "TASKS.md").read_text(encoding="utf-8").count("Note from runner"), 1)
-        self.assertEqual(self.git("show", "loop/conflict/S002:a.txt"), "again")
+        self.assertEqual(Path(self.repo, "loopster", "TASKS.md").read_text(encoding="utf-8").count("Note from runner"), 1)
+        self.assertEqual(self.git("show", "loopster/conflict/S002:a.txt"), "again")
 
     def test_discard_keeps_work_as_stale(self):
         wt = worktrees.create(self.repo, "S001")["worktree"]
         self.commit_in(wt)
         self.write_handoff(wt, "S001", handoff("S001"))
         got = worktrees.discard(self.repo, "S001", now=7)
-        self.assertEqual((got["action"], got["branch"]), ("stale", "loop/stale/S001-7"))
+        self.assertEqual((got["action"], got["branch"]), ("stale", "loopster/stale/S001-7"))
         self.assertFalse(Path(wt).exists())
         self.assertEqual(worktrees.recover(self.repo), [])
 
@@ -467,7 +467,7 @@ class TestMergeBack(GitRepo):
         code, obj = cli(self, "rebase", "--repo", self.repo, "--step", "S002", "--json")
         self.assertEqual((code, obj["reason"], obj["files"]), (common.FAILED, "conflict", ["a.txt"]))
         code, obj = cli(self, "conflict", "--repo", self.repo, "--step", "S002", "--files", "a.txt", "--json")
-        self.assertEqual((code, obj["files"]), (common.OK, ["loop/TASKS.md"]))
+        self.assertEqual((code, obj["files"]), (common.OK, ["loopster/TASKS.md"]))
         wt = worktrees.create(self.repo, "S001")["worktree"]
         self.commit_in(wt)
         code, obj = cli(self, "rebase", "--repo", self.repo, "--step", "S001", "--json")

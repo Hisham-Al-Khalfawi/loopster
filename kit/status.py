@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
-"""Loop status table (kit 3.0). Prints Markdown for the active program of this platform's loop.
+"""Loopster status table (kit 3.0). Prints Markdown for the active program of this platform's Loopster.
 
-  python3 loop/status.py                 active program (or the last archived one when nothing is active)
-  python3 loop/status.py --program SLUG  an archived program
-  python3 loop/status.py --json          the same numbers as JSON
-  python3 loop/status.py --build PREFIX  the build: archived programs whose slug starts with PREFIX (default: the
+  python3 loopster/status.py                 active program (or the last archived one when nothing is active)
+  python3 loopster/status.py --program SLUG  an archived program
+  python3 loopster/status.py --json          the same numbers as JSON
+  python3 loopster/status.py --build PREFIX  the build: archived programs whose slug starts with PREFIX (default: the
                                          active slug up to and including its first "-"; '' = none), the active
                                          program and every queued program
-  python3 loop/status.py --all-steps      every done step (default: the last 15 rows)
-  python3 loop/status.py --steps         the short view: steps finished, the running step, the remaining steps
+  python3 loopster/status.py --all-steps      every done step (default: the last 15 rows)
+  python3 loopster/status.py --steps         the short view: steps finished, the running step, the remaining steps
                                          (first 10; with --all-steps every one)
-  python3 loop/status.py --calibration   measured minutes, tokens and turns per finished step by rung (median,
-                                         75th percentile) over this loop's whole history; with --json a list
-  python3 loop/status.py --report ID     how step ID went (OWNER-UX § 6f.1): verdict, reasons, attempts, waits, where
+  python3 loopster/status.py --calibration   measured minutes, tokens and turns per finished step by rung (median,
+                                         75th percentile) over this project's whole history; with --json a list
+  python3 loopster/status.py --report ID     how step ID went: verdict, reasons, attempts, waits, where
                                          the time went; with --json the report as JSON
-  python3 loop/status.py --loop DIR      read the loop folder DIR instead of this script's own folder (read-only)
+  python3 loopster/status.py --step ID       what step ID did or is doing: state, tests level and its
+                                         source, PROGRESS fields (Did, Verify results, Decisions, Handoff), attempts,
+                                         files changed by its commits, final message and how it went; --json as JSON
+  python3 loopster/status.py --step ID --follow [--tail N|all] [--for SECS] [--full]
+                                         the step's live feed (Ctrl+C to leave): its last N events (default 20), then
+                                         each new one as it arrives, a new attempt included; --for leaves after SECS
+                                         (0 = print and leave); --full adds each event's text. Credentials masked.
+  python3 loopster/status.py --loop DIR      read the Loopster folder DIR instead of this script's own folder (read-only)
 
 From Python: collect(loop_dir, program=None, build_prefix=None, now=None) returns the dict --json prints.
 
@@ -43,6 +50,7 @@ Definitions
   attempts; Retry % = finished steps that needed more than one attempt / finished steps. A person is the
   attempt's actor, else the program's Queued-by: line; Controls = their control actions in the audit logs.
 """
+import calendar
 import hashlib
 import json
 import os
@@ -55,45 +63,59 @@ import time
 from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.dont_write_bytecode = True  # never leave loop/__pycache__ behind: workers treat untracked files as a dirty tree
+sys.dont_write_bytecode = True  # never leave loopster/__pycache__ behind: workers treat untracked files as a dirty tree
 sys.path.insert(0, HERE)
-import loop_metrics as lm  # noqa: E402
-try:  # the installed loop has loop/engine/ beside this file; a 3.x loop without it keeps the 3.x labels
+import metrics as lm  # noqa: E402
+try:  # the installed loop has loopster/engine/ beside this file; a 3.x loop without it keeps the 3.x labels
     from engine.common import rung_label as _rung_label, rung_agent as _rung_agent  # noqa: E402
 except ImportError:  # pragma: no cover
     _rung_label = None
     _rung_agent = None
-import loop_os  # noqa: E402  (OS seams, WINDOWS § 5)
-try:  # kit 4.2: the problems model (§ 14.6); an older loop/engine/ has none and shows no Problems section
+import os_compat  # noqa: E402  (OS seams, WINDOWS § 5)
+try:  # kit 4.2: the problems model (§ 14.6); an older loopster/engine/ has none and shows no Problems section
     sys.path.insert(1, os.path.join(HERE, "engine"))
     import problems as PR  # noqa: E402
 except ImportError:  # pragma: no cover
     PR = None
-try:  # kit 4.2: program briefs (§ 15.5); an older loop/engine/ has none and shows no brief line
+try:  # kit 4.2: program briefs (§ 15.5); an older loopster/engine/ has none and shows no brief line
     import brief as BR  # noqa: E402
 except ImportError:  # pragma: no cover
     BR = None
-try:  # kit 4.5: warnings (OWNER-UX § 6k.2); an older loop/engine/ has none and shows no Warnings section
+try:  # kit 4.5: warnings (OWNER-UX § 6k.2); an older loopster/engine/ has none and shows no Warnings section
     import warns as WN  # noqa: E402
 except ImportError:  # pragma: no cover
     WN = None
-try:  # kit 4.5: step reports "How it went" (OWNER-UX § 6f.1); an older loop/engine/ has none and shows no column
+try:  # kit 4.5: step reports "How it went" (OWNER-UX § 6f.1); an older loopster/engine/ has none and shows no column
     import step_report as SRP  # noqa: E402
 except ImportError:  # pragma: no cover
     SRP = None
-try:  # kit 4.7: tests level per step (OWNER-UX § 6n.1); an older loop/engine/ has none and shows no level
+try:  # kit 4.5: the kept activity streams (OWNER-UX § 6f); an older loopster/engine/ has no `--step` feed
+    import activity as ACT  # noqa: E402
+except ImportError:  # pragma: no cover
+    ACT = None
+try:  # kit 4.7: tests level per step (OWNER-UX § 6n.1); an older loopster/engine/ has none and shows no level
     import testlevel as TL  # noqa: E402
 except ImportError:  # pragma: no cover
     TL = None
-try:  # kit 4.8: provider-neutral rows (FEATURES § 19.4); an older loop/engine/ has none and shows no such tables
+try:  # kit 4.8: provider-neutral rows (FEATURES § 19.4); an older loopster/engine/ has none and shows no such tables
     import overview as OV  # noqa: E402
     import attempts as AT  # noqa: E402
 except ImportError:  # pragma: no cover
     OV = AT = None
+try:  # kit 4.9: coloured step lines with state marks (OWNER-UX § 6l Terminal); an older engine/ prints plain lines
+    import termcolor as TC  # noqa: E402
+except ImportError:  # pragma: no cover
+    TC = None
+try:  # kit 4.9: nested steps and live work time in the terminal (OWNER-UX §§ 6h, 6i); older engine/: flat lists
+    import nesting as NEST  # noqa: E402
+    import worktime as WT  # noqa: E402
+    import stepstate as SS  # noqa: E402
+except ImportError:  # pragma: no cover
+    NEST = WT = SS = None
 
 
 def problems_of(loop_dir, now):
-    """The § 14.6 problems dict of the loop, or None (older engine, unreadable files)."""
+    """The § 14.6 problems dict of this Loopster, or None (older engine, unreadable files)."""
     if PR is None:
         return None
     try:
@@ -103,18 +125,18 @@ def problems_of(loop_dir, now):
 
 def brief_of(loop_dir, ctl=None):
     """The § 15.5 brief object of the active program ({"state", "file", "stale", "reason"}), None without a
-    brief (no `Brief:` line, older engine). LOOP_BRIEF: owner overlay (and this program's override), then
+    brief (no `Brief:` line, older engine). LOOPSTER_BRIEF: owner overlay (and this program's override), then
     models.conf, then the environment, default 1 — the runner's order."""
     if BR is None:
         return None
     ctl = ctl or {}
-    val = (ctl.get("overrides") or {}).get("LOOP_BRIEF")
+    val = (ctl.get("overrides") or {}).get("LOOPSTER_BRIEF")
     if val is None:
-        val = (ctl.get("overlay") or {}).get("LOOP_BRIEF")
+        val = (ctl.get("overlay") or {}).get("LOOPSTER_BRIEF")
     if val is None:
-        val = _conf(loop_dir, "LOOP_BRIEF")
+        val = _conf(loop_dir, "LOOPSTER_BRIEF")
     if val is None:
-        val = os.environ.get("LOOP_BRIEF")
+        val = os.environ.get("LOOPSTER_BRIEF")
     try:
         return BR.program_state(os.path.dirname(os.path.abspath(loop_dir)), enabled=str(val or "1").strip() != "0",
                                 tasks_path=os.path.join(loop_dir, "TASKS.md"))
@@ -123,12 +145,12 @@ def brief_of(loop_dir, ctl=None):
 
 
 # ---- warnings (OWNER-UX § 6k.2 CLI; 4.5 S009m) -----------------------------------------------------------
-# The same facts as the web server's Warnings.project_facts / account_facts (kit/web/loop_web.py), read only, for
+# The same facts as the web server's Warnings.project_facts / account_facts (kit/web/server.py), read only, for
 # this project plus the account and machine kinds the terminal can read (A1, A2, A3, A6; A7 has no recorded
 # facts yet). Not A4, A5, P2, R4: those belong to the web server and the page. Never called by collect(), so the
 # web server's status reads stay as cheap as before.
-WARN_KEYS = ("LOOP_WARN_TIME_PCT", "LOOP_WARN_TOKENS_PCT")
-WARN_BUDGETS = ("LOOP_PROGRAM_TOKEN_BUDGET", "LOOP_PROGRAM_COST_BUDGET", "LOOP_DAY_TOKEN_CAP", "LOOP_DAY_COST_CAP")
+WARN_KEYS = ("LOOPSTER_WARN_TIME_PCT", "LOOPSTER_WARN_TOKENS_PCT")
+WARN_BUDGETS = ("LOOPSTER_PROGRAM_TOKEN_BUDGET", "LOOPSTER_PROGRAM_COST_BUDGET", "LOOPSTER_DAY_TOKEN_CAP", "LOOPSTER_DAY_COST_CAP")
 
 
 def _w_mtime(path):
@@ -157,14 +179,14 @@ def _w_git(root, *args):
 
 def _w_kit_home():
     try:
-        import loop_config
-        return str(loop_config.kit_home())
+        import config
+        return str(config.kit_home())
     except Exception:  # noqa: BLE001
-        return os.path.join(os.path.expanduser("~"), ".claude", "loop-kit")
+        return os.path.join(os.path.expanduser("~"), ".claude", "loopster")
 
 
 def _w_values(loop_dir, d):
-    keys = WARN_KEYS + WARN_BUDGETS + ("LOOP_TZ",)
+    keys = WARN_KEYS + WARN_BUDGETS + ("LOOPSTER_TZ",)
     vals = {k: v for k in keys for v in [_conf(loop_dir, k)] if v not in (None, "")}
     ov = ((d.get("controls") or {}).get("overlay")) or {}
     vals.update({k: v for k, v in ov.items() if k in keys})
@@ -172,38 +194,38 @@ def _w_values(loop_dir, d):
 
 
 def _w_budgets(loop_dir, program, vals, now):
-    """P8: the same sums as loop_metrics.guard_check (as the web server's Warnings._budgets)."""
-    p_tok, p_cost = lm.parse_count(vals.get("LOOP_PROGRAM_TOKEN_BUDGET")), lm._num(vals.get("LOOP_PROGRAM_COST_BUDGET"))
-    d_tok, d_cost = lm.parse_count(vals.get("LOOP_DAY_TOKEN_CAP")), lm._num(vals.get("LOOP_DAY_COST_CAP"))
+    """P8: the same sums as metrics.guard_check (as the web server's Warnings._budgets)."""
+    p_tok, p_cost = lm.parse_count(vals.get("LOOPSTER_PROGRAM_TOKEN_BUDGET")), lm._num(vals.get("LOOPSTER_PROGRAM_COST_BUDGET"))
+    d_tok, d_cost = lm.parse_count(vals.get("LOOPSTER_DAY_TOKEN_CAP")), lm._num(vals.get("LOOPSTER_DAY_COST_CAP"))
     out = []
     if (p_tok or p_cost) and program:
         mine = [r for r in lm.load_records([os.path.join(loop_dir, "metrics.jsonl")]) if r.get("program") == program]
         if p_tok:
-            out.append({"key": "LOOP_PROGRAM_TOKEN_BUDGET", "used": sum(lm._tok(r) for r in mine), "limit": p_tok})
+            out.append({"key": "LOOPSTER_PROGRAM_TOKEN_BUDGET", "used": sum(lm._tok(r) for r in mine), "limit": p_tok})
         if p_cost:
-            out.append({"key": "LOOP_PROGRAM_COST_BUDGET", "used": sum(lm._cost(r) for r in mine), "limit": p_cost})
+            out.append({"key": "LOOPSTER_PROGRAM_COST_BUDGET", "used": sum(lm._cost(r) for r in mine), "limit": p_cost})
     if d_tok or d_cost:
         day = [r for r in lm.load_records(lm.history_files(loop_dir))
                if isinstance(r.get("ended"), int) and now - lm.DAY < r["ended"] <= now]
         if d_tok:
-            out.append({"key": "LOOP_DAY_TOKEN_CAP", "used": sum(lm._tok(r) for r in day), "limit": d_tok})
+            out.append({"key": "LOOPSTER_DAY_TOKEN_CAP", "used": sum(lm._tok(r) for r in day), "limit": d_tok})
         if d_cost:
-            out.append({"key": "LOOP_DAY_COST_CAP", "used": sum(lm._cost(r) for r in day), "limit": d_cost})
+            out.append({"key": "LOOPSTER_DAY_COST_CAP", "used": sum(lm._cost(r) for r in day), "limit": d_cost})
     return out
 
 
 def _w_owner_queue(loop_dir):
-    rel = _conf(loop_dir, "LOOP_OWNER_QUEUE") or ""
+    rel = _conf(loop_dir, "LOOPSTER_OWNER_QUEUE") or ""
     if not rel or "$" in rel:
-        rel = "loop/OWNER_QUEUE.md"
+        rel = "loopster/OWNER_QUEUE.md"
     root = os.path.dirname(os.path.abspath(loop_dir))
     text = _w_read(rel if os.path.isabs(rel) else os.path.join(root, rel))
     return [l for l in (text or "").splitlines() if l.startswith("- ")]
 
 
 def _w_seen(pid):
-    """R3: the web server's seen mark for this project ($LOOP_WEB_STATE/owner-queue-seen.json), read only."""
-    state = os.environ.get("LOOP_WEB_STATE") or os.path.join(_w_kit_home(), "web", "state")
+    """R3: the web server's seen mark for this project ($LOOPSTER_WEB_STATE/owner-queue-seen.json), read only."""
+    state = os.environ.get("LOOPSTER_WEB_STATE") or os.path.join(_w_kit_home(), "web", "state")
     try:
         data = json.loads(_w_read(os.path.join(state, "owner-queue-seen.json")) or "")
         mark = (data.get("seen") or {}).get(pid)
@@ -220,7 +242,7 @@ def _w_engine(name):
 
 
 def warning_facts(loop_dir, d, now, quick=False):
-    """(P facts, S facts, R facts, account facts) of the loop in LOOP_DIR, `d` its collect() dict. QUICK (--steps)
+    """(P facts, S facts, R facts, account facts) of the loop in LOOPSTER_DIR, `d` its collect() dict. QUICK (--steps)
     skips `git status` (P7) and the knowledge stale check."""
     L = os.path.abspath(loop_dir)
     root = os.path.realpath(os.path.dirname(L))
@@ -229,7 +251,7 @@ def warning_facts(loop_dir, d, now, quick=False):
     proj = {"id": pid, "name": os.path.basename(root)}
     vals = _w_values(L, d)
     sets = {k: vals[k] for k in WARN_KEYS if k in vals}
-    tz = vals.get("LOOP_TZ") or ""
+    tz = vals.get("LOOPSTER_TZ") or ""
     archived = bool(d.get("archived"))
     running = [c for c in (d.get("running") or []) if c.get("id")]
     active = bool(d.get("runner_active"))
@@ -258,10 +280,10 @@ def warning_facts(loop_dir, d, now, quick=False):
     base = _w_read(os.path.join(sd, "baseline.dirty")) if running else None
     pf = {"project": proj, "monitored": True, "pending": 0 if archived else d.get("remaining_steps"), "alive": active,
           "step": running[0]["id"] if running else None, "wait": (w or {}).get("kind"),
-          "stop_flag": _w_mtime(os.path.join(git_dir, "loop-stop")),
+          "stop_flag": _w_mtime(os.path.join(git_dir, "loop-stop")),  # names: old
           "hold": dict(hold, t=_w_mtime(os.path.join(sd, "owner_hold"))) if hold is not None else None,
           "stop_after": _w_mtime(os.path.join(sd, "owner_stop_after_program")),
-          "last_line_t": _w_mtime(os.path.join(L, "loop.log")), "autostart": d.get("autostart"),
+          "last_line_t": _w_mtime(os.path.join(L, "loopster.log")), "autostart": d.get("autostart"),
           "kit_version": kit_ver, "kit_installed": kit_inst, "schedule": rules, "running": bool(running),
           "dirty": dirty, "baseline_dirty": [l.strip() for l in base.splitlines() if l.strip()] if base is not None else None,
           "budgets": _w_budgets(L, None if archived else d.get("program"), vals, now), "settings": sets, "tz": tz}
@@ -320,8 +342,8 @@ def warning_facts(loop_dir, d, now, quick=False):
     # account and machine: A1/A2 (plan usage), A3 (other accounts), A6 (this repository's disk)
     af = {"tz": tz}
     try:
-        import loop_config
-        path = loop_config.get("LOOP_PLAN_USAGE")
+        import config
+        path = config.get("LOOPSTER_PLAN_USAGE")
         text = _w_read(path) if path else None
         plan = json.loads(text) if text else None
         af["plan"] = plan if isinstance(plan, dict) else None
@@ -342,7 +364,7 @@ def warning_facts(loop_dir, d, now, quick=False):
         pass
     try:
         u = shutil.disk_usage(root)
-        mn = lm._num(_conf(L, "LOOP_MIN_FREE_MB")) or 2048
+        mn = lm._num(_conf(L, "LOOPSTER_MIN_FREE_MB")) or 2048
         mount = os.path.realpath(root)
         while not os.path.ismount(mount) and os.path.dirname(mount) != mount:
             mount = os.path.dirname(mount)
@@ -479,21 +501,21 @@ def _conf(loop_dir, key):
 
 
 def tests_reduced(vals):
-    """OWNER-UX § 6n (4.7 S008): the amber "tests reduced" line when LOOP_TESTS or LOOP_TESTS_AT_REVIEW (VALS:
+    """OWNER-UX § 6n (4.7 S008): the amber "tests reduced" line when LOOPSTER_TESTS or LOOPSTER_TESTS_AT_REVIEW (VALS:
     key -> value) is fast or off, else None."""
-    lv = (vals.get("LOOP_TESTS") or "smart").strip().lower()
-    ar = (vals.get("LOOP_TESTS_AT_REVIEW") or "full").strip().lower()
+    lv = (vals.get("LOOPSTER_TESTS") or "smart").strip().lower()
+    ar = (vals.get("LOOPSTER_TESTS_AT_REVIEW") or "full").strip().lower()
     if lv in ("fast", "off"):
-        return "tests reduced: %s (LOOP_TESTS; review and release steps: %s)" % (lv, ar)
+        return "tests reduced: %s (LOOPSTER_TESTS; review and release steps: %s)" % (lv, ar)
     if ar in ("fast", "off"):
-        return "tests reduced: %s at review and release steps (LOOP_TESTS_AT_REVIEW)" % ar
+        return "tests reduced: %s at review and release steps (LOOPSTER_TESTS_AT_REVIEW)" % ar
     return None
 
 
 def tests_values(loop_dir, ctl=None):
-    """LOOP_TESTS and LOOP_TESTS_AT_REVIEW in the runner's order: environment < models.conf < overlay."""
+    """LOOPSTER_TESTS and LOOPSTER_TESTS_AT_REVIEW in the runner's order: environment < models.conf < overlay."""
     vals = {}
-    for k in ("LOOP_TESTS", "LOOP_TESTS_AT_REVIEW"):
+    for k in ("LOOPSTER_TESTS", "LOOPSTER_TESTS_AT_REVIEW"):
         v = (((ctl or {}).get("overlay")) or {}).get(k) or _conf(loop_dir, k) or os.environ.get(k)
         if v:
             vals[k] = v
@@ -501,7 +523,7 @@ def tests_values(loop_dir, ctl=None):
 
 
 def _overlay_values(loop_dir):
-    """The overlay's values (loop/.state/controls.json "values"), {} when missing or broken."""
+    """The overlay's values (loopster/.state/controls.json "values"), {} when missing or broken."""
     try:
         with open(os.path.join(loop_dir, ".state", "controls.json"), encoding="utf-8") as f:
             v = json.load(f).get("values")
@@ -521,7 +543,7 @@ def annotate_tests(loop_dir, program, steps, recs=()):
     if TL is None:
         return
     vals = dict(tests_values(loop_dir), **{k: v for k, v in _overlay_values(loop_dir).items()
-                                          if k in ("LOOP_TESTS", "LOOP_TESTS_AT_REVIEW") and v})
+                                          if k in ("LOOPSTER_TESTS", "LOOPSTER_TESTS_AT_REVIEW") and v})
     ov = TL.load_overrides(loop_dir, program) if program else {}
     last = {}
     for r in recs or ():
@@ -531,7 +553,7 @@ def annotate_tests(loop_dir, program, steps, recs=()):
         m = TESTS_TAG_RE.search("".join(re.findall(r"\{[^{}]*\}", st.get("line") or "")[:1]))
         one = SimpleNamespace(id=st["id"], line=st.get("line") or "", section=st.get("section") or "",
                               tag={"tests": m.group(1)} if m else {})
-        a, b = vals.get("LOOP_TESTS"), vals.get("LOOP_TESTS_AT_REVIEW")
+        a, b = vals.get("LOOPSTER_TESTS"), vals.get("LOOPSTER_TESTS_AT_REVIEW")
         st["tests"], st["tests_from"] = TL.resolve(one, a, b, ov, program)
         st["tests_default"] = TL.resolve(SimpleNamespace(id=one.id, line=one.line, section=one.section, tag={}), a, b)[0]
         if st.get("done") and st["id"] in last:
@@ -544,8 +566,8 @@ def ftests(s):
 
 
 def max_continues(loop_dir):
-    """LOOP_MAX_CONTINUES as the runner reads it: environment, then loop/models.conf, else 4."""
-    for v in (_conf(loop_dir, "LOOP_MAX_CONTINUES"), os.environ.get("LOOP_MAX_CONTINUES")):
+    """LOOPSTER_MAX_CONTINUES as the runner reads it: environment, then loopster/models.conf, else 4."""
+    for v in (_conf(loop_dir, "LOOPSTER_MAX_CONTINUES"), os.environ.get("LOOPSTER_MAX_CONTINUES")):
         m = re.match(r"\d+", v or "")
         if m:
             return int(m.group())
@@ -553,7 +575,7 @@ def max_continues(loop_dir):
 
 
 def continues_of(loop_dir, program, step):
-    """The step's CONTINUE handoffs so far: 7th field of loop/.state/attempts (missing = 0)."""
+    """The step's CONTINUE handoffs so far: 7th field of loopster/.state/attempts (missing = 0)."""
     try:
         with open(os.path.join(loop_dir, ".state", "attempts"), encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -566,13 +588,13 @@ def continues_of(loop_dir, program, step):
 
 
 def default_rung(loop_dir):
-    r = _conf(loop_dir, "LOOP_DEFAULT_RUNG")
+    r = _conf(loop_dir, "LOOPSTER_DEFAULT_RUNG")
     return r if r and re.match(r"^[a-z]+-[a-z]+$", r) else "opus-medium"
 
 
 def ladder(loop_dir):
-    """The platform's LOOP_LADDER (models.conf), else the kit's default ladder."""
-    rungs = (_conf(loop_dir, "LOOP_LADDER") or "").split()
+    """The platform's LOOPSTER_LADDER (models.conf), else the kit's default ladder."""
+    rungs = (_conf(loop_dir, "LOOPSTER_LADDER") or "").split()
     return rungs or list(lm.LADDER)
 
 
@@ -620,23 +642,23 @@ def parse_tasks(path):
 
 def lib_env(loop_dir):
     """Environment for a lib.sh call on `loop_dir`. The CLI default (this folder) keeps the caller's
-    environment as it is; another loop gets LOOP_DIR, and lib.sh derives REPO_ROOT, the lock, the stop
-    flag and the owner queue from it (the caller's REPO_ROOT / LOOP_OWNER_QUEUE belong to another repo)."""
+    environment as it is; another loop gets LOOPSTER_DIR, and lib.sh derives REPO_ROOT, the lock, the stop
+    flag and the owner queue from it (the caller's REPO_ROOT / LOOPSTER_OWNER_QUEUE belong to another repo)."""
     if os.path.realpath(loop_dir) == os.path.realpath(HERE):
         return None
-    env = {k: v for k, v in os.environ.items() if k not in ("REPO_ROOT", "LOOP_OWNER_QUEUE")}
-    env["LOOP_DIR"] = os.path.abspath(loop_dir)
+    env = {k: v for k, v in os.environ.items() if k not in ("REPO_ROOT", "LOOPSTER_OWNER_QUEUE")}
+    env["LOOPSTER_DIR"] = os.path.abspath(loop_dir)
     return env
 
 
 def _python_facts():
-    """WINDOWS § 5.4: status facts come from loop_os on Windows and where bash is missing, else lib.sh."""
-    return loop_os.IS_WINDOWS or shutil.which("bash") is None
+    """WINDOWS § 5.4: status facts come from os_compat on Windows and where bash is missing, else lib.sh."""
+    return os_compat.IS_WINDOWS or shutil.which("bash") is None
 
 
 def runner_active(loop_dir):
     if _python_facts():
-        return loop_os.runner_active(loop_dir, env=lib_env(loop_dir) or os.environ)
+        return os_compat.runner_active(loop_dir, env=lib_env(loop_dir) or os.environ)
     try:
         r = subprocess.run(["bash", "-c", '. "$1/lib.sh"; loop_runner_active', "_", HERE],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, env=lib_env(loop_dir))
@@ -687,7 +709,7 @@ def status_facts(loop_dir):
         import io
         buf = io.StringIO()
         try:
-            loop_os.status_facts(loop_dir, env=lib_env(loop_dir) or os.environ, out=buf)
+            os_compat.status_facts(loop_dir, env=lib_env(loop_dir) or os.environ, out=buf)
         except Exception:
             return {}
         return dict(line.split(": ", 1) for line in buf.getvalue().splitlines() if ": " in line)
@@ -730,7 +752,7 @@ def next_scheduled(loop_dir):
 
 
 def controls_facts(loop_dir, program=None, waiting=None):
-    """Owner controls of kit 3.7 (CONTROLS § 1.5), read from loop/.state without a lock: the
+    """Owner controls of kit 3.7 (CONTROLS § 1.5), read from loopster/.state without a lock: the
     active wait (`.state/wait`, only while `waiting` says the runner waits), the owner hold, stop after the
     program, the overlay (values and this program's overrides), pending requests and the last audit entry.
     Empty on a loop that never used a control, so the 3.6 figures stay as they were."""
@@ -789,6 +811,16 @@ def controls_facts(loop_dir, program=None, waiting=None):
     return out
 
 
+def setting_name(key, value=None):
+    """A setting named to the user: its label first, the key after it (controls.display_name); without a label,
+    or without controls.py beside this file, exactly "KEY" or "KEY=value" as before."""
+    try:
+        import controls as C
+        return C.display_name(key, value)
+    except Exception:  # noqa: BLE001 — no controls.py beside this file
+        return key if value is None else "%s=%s" % (key, value)
+
+
 def controls_lines(c):
     """'key: value' lines for start.sh --status and the status table; none for an unused control set."""
     out = []
@@ -799,7 +831,7 @@ def controls_lines(c):
     if c.get("stop_after_program"):
         out.append("stop after program: %s" % c["stop_after_program"])
     if c.get("overlay_count"):
-        out.append("controls: %d set (%s)" % (c["overlay_count"], ", ".join("%s=%s" % kv for kv in c["overlay"].items())))
+        out.append("controls: %d set (%s)" % (c["overlay_count"], ", ".join(setting_name(k, v) for k, v in c["overlay"].items())))
     if c.get("overlay_error"):
         out.append("controls: %s" % c["overlay_error"])
     if c.get("overrides"):
@@ -809,9 +841,10 @@ def controls_lines(c):
         out.append("requests pending: %d (%s)" % (c["pending_count"], ", ".join(acts)))
     e = c.get("last_change")
     if e:
-        val = "" if e.get("kind") in ("unset", "reset", "undo") or e.get("new") is None else "=%s" % e.get("new")
-        out.append("last control change: %s · %s %s%s via %s · %s" % (
-            utc(to_int(e.get("t")) or 0), e.get("kind"), e.get("key") or "", val, e.get("src") or "?", e.get("result") or "?"))
+        new = None if e.get("kind") in ("unset", "reset", "undo") or e.get("new") is None else e.get("new")
+        name = setting_name(e.get("key"), new) if e.get("key") else ("" if new is None else "=%s" % new)
+        out.append("last control change: %s · %s %s via %s · %s" % (
+            utc(to_int(e.get("t")) or 0), e.get("kind"), name, e.get("src") or "?", e.get("result") or "?"))
     return out
 
 
@@ -893,6 +926,20 @@ def archive_slug(d, program):
     return program or re.sub(r"^\d{8}-\d{4}-", "", os.path.basename(d))
 
 
+def in_build(slug, prefix):
+    """True when program SLUG belongs to the build of PREFIX (its first word and "-"). The old and the new product
+    word are one build (RENAME.md § 8: programs named before and after the rename, `SLUG_PREFIXES`)."""
+    if not prefix or not slug:
+        return False
+    if slug.startswith(prefix):
+        return True
+    try:
+        from engine.aliases import SLUG_PREFIXES as group
+    except ImportError:  # pragma: no cover — an older engine/ without the alias table
+        group = ("loopster-", "loop-")  # names: old
+    return prefix in group and slug.startswith(tuple(group))
+
+
 def build_data(loop_dir, program, steps, archived, arch_dir, remaining, prefix, cal, drung, now, rw_map=None):
     """The whole build: archived programs sharing the prefix, the active program, every queued program."""
     if prefix is None:
@@ -905,7 +952,7 @@ def build_data(loop_dir, program, steps, archived, arch_dir, remaining, prefix, 
             continue
         slug, st = parse_tasks(os.path.join(d, "TASKS.md"))
         slug = archive_slug(d, slug)
-        if not (d == arch_dir or (prefix and slug.startswith(prefix))):
+        if not (d == arch_dir or in_build(slug, prefix)):
             continue
         recs = [r for r in lm.load_records([os.path.join(d, "metrics.jsonl")]) if r.get("program") == slug]
         annotate(loop_dir, st, recs, cal, drung, rw_map)
@@ -955,7 +1002,7 @@ def build_data(loop_dir, program, steps, archived, arch_dir, remaining, prefix, 
 
 
 def compute(program_arg=None, build=None):
-    """collect() on this folder's loop (kept for callers of kit 3.5 and older)."""
+    """collect() on this folder's Loopster (kept for callers of kit 3.5 and older)."""
     return collect(HERE, program_arg, build)
 
 
@@ -965,6 +1012,33 @@ def _agent_conf():
         return agents.load_conf()
     except Exception:  # noqa: BLE001  (a broken agents.conf never stops the status)
         return {}
+
+
+def provider_badges_mode(loop_dir):
+    """LOOPSTER_PROVIDER_BADGES (FEATURES § 23.7): overlay, then models.conf, then the environment; auto when unset
+    or not one of auto, always, never."""
+    v = _overlay_values(loop_dir).get("LOOPSTER_PROVIDER_BADGES") or _conf(loop_dir, "LOOPSTER_PROVIDER_BADGES") \
+        or os.environ.get("LOOPSTER_PROVIDER_BADGES") or "auto"
+    v = str(v).strip().lower()
+    return v if v in ("auto", "always", "never") else "auto"
+
+
+def provider_fields(loop_dir, recs, all_recs, running=None):
+    """FEATURES § 23.6: {"steps": {step id: {provider, providers}} of the program's attempt records RECS (RUNNING:
+    {step id: {rung, agent}}), "project": {multi_provider, provider_badges, show_provider_badges, provider_names}}
+    over ALL_RECS (the project's attempt records, active and archived, already read). An older engine without the
+    § 23 helpers gives no step entries and a project that shows no badges."""
+    mode = provider_badges_mode(loop_dir)
+    if AT is None or not hasattr(AT, "step_providers"):  # pragma: no cover — an older loopster/engine/
+        return {"steps": {}, "project": {"multi_provider": False, "provider_badges": mode,
+                                         "show_provider_badges": False, "provider_names": {}}}
+    conf = _agent_conf()
+    steps = AT.step_providers(recs, conf, running)
+    pids = AT.record_providers([all_recs], conf) | {p["provider"] for e in steps.values() for p in e["providers"]}
+    multi = AT.multi_provider([all_recs], conf)
+    return {"steps": steps, "project": {"multi_provider": multi, "provider_badges": mode,
+                                        "show_provider_badges": AT.show_provider_badges(mode, multi),
+                                        "provider_names": AT.provider_names(pids)}}
 
 
 def who_rows(loop_dir, program, recs, vrecs, now):
@@ -991,7 +1065,7 @@ def who_rows(loop_dir, program, recs, vrecs, now):
         m["providers"].add(n["provider"])
         if not r.get("kind") and n.get("model_id"):
             model_ids.setdefault(r.get("rung") or "?", set()).add(n["model_id"])
-    state = os.environ.get("LOOP_WEB_STATE") or os.path.join(_w_kit_home(), "web", "state")
+    state = os.environ.get("LOOPSTER_WEB_STATE") or os.path.join(_w_kit_home(), "web", "state")
     try:
         pinfo = OV.people_info([loop_dir], state, None, None, project_only=True)
     except Exception:  # noqa: BLE001
@@ -1009,6 +1083,83 @@ def who_rows(loop_dir, program, recs, vrecs, now):
            or (p["actor"] in mine and p["actor"] != AT.UNKNOWN_ACTOR)]
     return {"providers": t["providers"], "accounts": t["accounts"], "people": ppl,
             "model_ids": {k: sorted(v) for k, v in model_ids.items()}}
+
+
+def usage_of(now):
+    """OWNER-UX § 1: the plan-usage view (dashboard.usage_view of the status-line record), None when the
+    dashboard module or the config is missing (an older loop)."""
+    try:
+        import dashboard as D
+        return D.usage_view(D.read_plan_usage(), now)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def fwhen(d, ts):
+    """A finish time as OWNER-UX § 2 shows it (today 14:32, other days Mon 14:32, other years the date) in the
+    project's LOOPSTER_TZ, else the machine's, on LOOPSTER_CLOCK; '' when unknown."""
+    if not ts:
+        return ""
+    try:
+        import config
+        return config.fmt_when(ts, d.get("generated"), value=d.get("tz") or None)
+    except Exception:  # noqa: BLE001 — no config.py beside this file
+        return utc(ts)
+
+
+def usage_text(d):
+    """The usage block as text lines (dashboard.usage_lines), [] when unknown."""
+    if d.get("usage") is None:
+        return []
+    try:
+        import dashboard as D
+        return D.usage_lines(d["usage"], d.get("generated"), lambda ts: fwhen(d, ts))
+    except Exception:  # noqa: BLE001
+        return []
+
+
+_LOG_TIME_RE = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC\] (.*)$")
+_LOG_DONE_RE = re.compile(r"^step done: (\S+) \[([^\]]+)\]")
+_LOG_GATE_RE = re.compile(r"^gate (?:answered|default taken): (S\d+[0-9a-z]*)\b")
+_LOG_PROG_RE = re.compile(r"^--- iteration \d+ \[([^\]]+)\]|^started program (\S+)")
+
+
+def finish_times(loop_dir, program):
+    """OWNER-UX § 2: {step id: epoch} of PROGRAM's steps from the runner log: the time of a step's last
+    `step done:` line (a runner-ticked gate step: its `gate answered:` / `gate default taken:` line, which
+    belongs to the program of the iteration before it). Steps without such a line have none (never a guess)."""
+    try:
+        from engine.aliases import log_path
+        path = log_path(loop_dir)
+    except Exception:  # noqa: BLE001 — a 3.x loop without engine/aliases.py
+        path = os.path.join(loop_dir, "loopster.log")
+    out, cur = {}, None
+    try:
+        f = open(path, encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    with f:
+        for line in f:
+            if "step done:" not in line and "gate " not in line and "] --- iteration" not in line \
+                    and "started program" not in line:
+                continue
+            m = _LOG_TIME_RE.match(line.rstrip("\n"))
+            if not m:
+                continue
+            msg = m.group(2)
+            pm = _LOG_PROG_RE.match(msg)
+            if pm:
+                cur = pm.group(1) or pm.group(2)
+                continue
+            dm = _LOG_DONE_RE.match(msg)
+            gm = None if dm else _LOG_GATE_RE.match(msg)
+            sid, prog = (dm.group(1), dm.group(2)) if dm else ((gm.group(1), cur) if gm else (None, None))
+            if sid and prog == program:
+                try:
+                    out[sid] = calendar.timegm(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S"))
+                except ValueError:  # a damaged line (an impossible date) is skipped, never a crash
+                    continue
+    return out
 
 
 def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=None, facts=None):
@@ -1130,7 +1281,8 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         g["remaining"] = {"steps": len(mine), "expected_secs": sum(s["est_secs"] or 0 for s in mine),
                           "expected_tokens": etok, "pct_tokens": (etok / left_tok_all) if left_tok_all else 0}
 
-    # one row per finished step (done or deferred) in file order
+    # one row per finished step (done or deferred) in file order; `finished` = epoch of its `step done:` line
+    fin_at = finish_times(loop_dir, program) if program else {}
     def ratio(a, b):
         return (a / b) if a and b else None
     done_steps = [{
@@ -1143,7 +1295,7 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         "base_context_median": s["base_context_median"], "continues": s["continues"],
         "outcome": "done" if s["done"] else "deferred", "blocked_secs": s.get("blocked_secs") or 0,
         "verify": s.get("verify") or "", "rw": s["rw"], "tests": s.get("tests"), "tests_from": s.get("tests_from"),
-        "guard": s.get("guard")}
+        "guard": s.get("guard"), "finished": fin_at.get(s["id"]) if s["done"] else None}
         for s in steps if s["done"] or s.get("deferred")]
 
     retries = sum(1 for r in recs if r.get("outcome") in lm.RETRY_OUTCOMES)
@@ -1215,6 +1367,10 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
     running = [attempt(kv) for kv in (running_kvs(loop_dir) if active else []) if kv.get("program") == program]
     cur = running[0] if running else None
     run_ids = {c["id"] for c in running}
+    # FEATURES § 23.6 (4.10): which AI did each step; the project's providers over every program's attempt records
+    prov = provider_fields(loop_dir, recs, all_hist, {c["id"]: {"rung": c["rung"], "agent": c["agent"]} for c in running})
+    for row in done_steps + running:
+        row.update(prov["steps"].get(row["id"]) or {"provider": None, "providers": []})
     facts = status_facts(loop_dir) if facts is None else facts
     wait = None if archived or cur else facts.get("waiting")
     ctl = controls_facts(loop_dir, None if archived else program, wait)
@@ -1291,6 +1447,11 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         "providers": who["providers"], "accounts": who["accounts"], "people": who["people"],
         "done_rw": lm.rw_merge(s["rw"] for s in done),
         "verify_sessions": len(vrecs), "verify_tokens": verify_tokens, "verify_cost": verify_cost,
+        # OWNER-UX §§ 6h, 6i: every step id in file order, its finished work and each running attempt's start, so
+        # the terminal views nest the lists and count parents live (worktime.live_totals)
+        "tree": {"ids": [s["id"] for s in steps], "secs": {s["id"]: work for s in steps
+                                                         for work in [int(round(s["secs"] or 0))] if work},
+                 "running": {c["id"]: c["started"] for c in running if c.get("started")}},
         "current": cur, "running": running, "remaining_steps": len(left), "remaining_expected_secs": max(rem_est, 0),
         "remaining_projected_secs": max(rem_proj, 0), "remaining_expected_tokens": rem_tok,
         "remaining_projected_tokens": rem_tok_proj,
@@ -1303,6 +1464,7 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         "remaining_list": [dict({"id": s["id"], "rung": s["rung"], "est_secs": s["est_secs"], "est_tokens": s["est_tokens"],
                                  "name": s["name"], "section": s["section"], "tests": s.get("tests"),
                                  "tests_from": s.get("tests_from")},
+                                **(prov["steps"].get(s["id"]) or {"provider": None, "providers": []}),
                                 **({"labels": labels[s["id"]]} if labels.get(s["id"]) else {}))
                            for s in left if s["id"] not in run_ids],
         "estimate_sources": srcs, "remaining": remaining,
@@ -1313,9 +1475,12 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
         "gates_line": PR.gates_line(pdata) if pdata and hasattr(PR, "gates_line") else "",
         "blocked_secs": sum(s.get("blocked_secs") or 0 for s in steps),
         "brief": None if archived else brief_of(loop_dir, ctl),
+        **prov["project"],
     }
     if out["problems"]:
-        out["problems_tz"] = _conf(loop_dir, "LOOP_TZ") or ""
+        out["problems_tz"] = _conf(loop_dir, "LOOPSTER_TZ") or ""
+    out["tz"] = _conf(loop_dir, "LOOPSTER_TZ") or ""   # zone of shown times ("" = the machine's LOOPSTER_TZ)
+    out["usage"] = usage_of(now)
     return out
 
 
@@ -1595,26 +1760,33 @@ def attach_reports(loop_dir, d, ids=None):
             x["how"] = SRP.summary(r)
 
 
+def step_program(loop_dir, prog):
+    """(program, steps, archive dir or None) of the active program, else the archived one named PROG (or the
+    newest archive when nothing is active); (None, [], None) when there is none."""
+    program, steps = parse_tasks(os.path.join(loop_dir, "TASKS.md"))
+    if not (prog and prog != program or not steps):
+        return program, steps, None
+    arch = SRP.archive_dir(loop_dir, prog) if prog and SRP is not None else None
+    if arch is None and not prog:
+        a = os.path.join(loop_dir, "archive")
+        cands = sorted(x for x in (os.listdir(a) if os.path.isdir(a) else []) if os.path.isdir(os.path.join(a, x)))
+        arch = os.path.join(a, cands[-1]) if cands else None
+    if arch is None:
+        return None, [], None
+    program, steps = parse_tasks(os.path.join(str(arch), "TASKS.md"))
+    return program or prog or archive_slug(str(arch), None), steps, str(arch)
+
+
 def report_main(loop_dir, prog, step, as_json):
     """`status.py --report <id>`: the step's whole report as plain text (or JSON). Exit 1 when the step is in
     neither the program's tasks nor its metrics, or the loop has no step_report engine (kit older than 4.5)."""
     if SRP is None:
-        print("status.py --report needs kit 4.5 (loop/engine/step_report.py is missing).")
+        print("status.py --report needs kit 4.5 (loopster/engine/step_report.py is missing).")
         return 1
-    program, steps = parse_tasks(os.path.join(loop_dir, "TASKS.md"))
-    arch = None
-    if prog and prog != program or not steps:
-        arch = SRP.archive_dir(loop_dir, prog) if prog else None
-        if arch is None and not prog:
-            a = os.path.join(loop_dir, "archive")
-            cands = sorted(x for x in (os.listdir(a) if os.path.isdir(a) else [])
-                           if os.path.isdir(os.path.join(a, x)))
-            arch = os.path.join(a, cands[-1]) if cands else None
-        if arch is None:
-            print("No program %sin %s." % (prog + " " if prog else "", loop_dir))
-            return 1
-        program, steps = parse_tasks(os.path.join(str(arch), "TASKS.md"))
-        program = program or prog or archive_slug(str(arch), None)
+    program, steps, arch = step_program(loop_dir, prog)
+    if program is None:
+        print("No program %sin %s." % (prog + " " if prog else "", loop_dir))
+        return 1
     r = SRP.report(loop_dir, program, step, arch=arch)
     if step not in {s["id"] for s in steps} and not r["attempts"]:
         print("No step %s in program %s." % (step, program))
@@ -1626,28 +1798,356 @@ def report_main(loop_dir, prog, step, as_json):
     return 0
 
 
-def render_done_steps(out, d, all_steps):
+# ---------------------------------------------------------------------------------------------- step work (§ 6f)
+WORK_FIELDS = ("Did", "Verified", "Decision (Claude-chosen)", "Decision", "Handoff", "Notes added", "Issues", "Delays",
+               "Why", "Full-test leftovers", "Commit")
+FIELD_LABEL = {"Verified": "Verify results"}
+FOLLOW_TAIL = 20
+FOLLOW_POLL = 1.0
+KIND_MARK = {"start": "▶", "message": "💬", "thinking": "…", "tool_call": "→", "tool_result": "←", "todo": "☑",
+             "error": "✖", "end": "■", "segment": "↻", "truncated": "✂", "partial": "…"}
+
+
+def _repo_root(loop_dir):
+    try:
+        r = subprocess.run(["git", "-C", loop_dir, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                           timeout=10, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def _git_out(repo, *args):
+    try:
+        r = subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True, timeout=20,
+                           env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout if r.returncode == 0 else ""
+
+
+_START_SUBJ = re.compile(r"^chore\((?:loopster|loop)\): start program (\S+)\s*$")  # names: old (4.x scope until 5.0)
+_ARCH_SUBJ = re.compile(r"^chore\((?:loopster|loop)\): archive (?:finished )?program (\S+)")  # names: old
+
+
+def step_commits(loop_dir, program, step):
+    """[{sha, subject, files: [(status, path)]}] oldest first: the commits whose subject ends with `[STEP]`, made
+    while PROGRAM ran (from its latest `start program` commit to the archive or next start after it; the whole
+    history when the program has no start commit). Merge and loop-file-only bookkeeping commits are left out."""
+    repo = _repo_root(loop_dir)
+    if not repo:
+        return []
+    log = [ln.split("\t", 1) for ln in _git_out(repo, "log", "--reverse", "--format=%h\t%s").splitlines() if "\t" in ln]
+    starts = [i for i, (_, subj) in enumerate(log) for m in [_START_SUBJ.match(subj)] if m and m.group(1) == program]
+    lo, hi = (starts[-1], len(log)) if starts else (0, len(log))
+    for j in range(lo + 1, len(log)):
+        if _START_SUBJ.match(log[j][1]) or (_ARCH_SUBJ.match(log[j][1]) or [None, None])[1] == program:
+            hi = j
+            break
+    tag = "[%s]" % step
+    shas = [sha for sha, subj in log[lo:hi] if subj.rstrip().endswith(tag)]
+    out = []
+    for sha in shas[-20:]:
+        files = []
+        for ln in _git_out(repo, "show", "--no-renames", "--name-status", "--format=", sha).splitlines():
+            st, _, path = ln.partition("\t")
+            if path:
+                files.append((st.strip(), path))
+        subj = next(sj for sh, sj in log if sh == sha)
+        out.append({"sha": sha, "subject": ACT.mask(subj) if ACT else subj, "files": files})
+    return out
+
+
+def _progress_path(loop_dir, arch):
+    return os.path.join(arch, "PROGRESS.md") if arch else os.path.join(loop_dir, "PROGRESS.md")
+
+
+def step_work(loop_dir, prog, step, now=None):
+    """The step work data of OWNER-UX § 6f for the terminal and Claude Code (no token: the local user sees
+    everything; credentials still masked): None when the step is in neither the tasks nor the activity."""
+    program, steps, arch = step_program(loop_dir, prog)
+    if program is None:
+        return None
+    st = next((x for x in steps if x["id"] == step), None)
+    try:
+        with open(_progress_path(loop_dir, arch), encoding="utf-8", errors="replace") as f:
+            ptext = f.read()
+    except OSError:
+        ptext = ""
+    entries = SRP.progress_entries(ptext, step) if SRP is not None else []
+    atts = []
+    if ACT is not None:
+        try:
+            atts = ACT.attempts(loop_dir, program, step)
+        except ValueError:
+            atts = []
+    if st is None and not atts and not entries:
+        return None
+    mask = ACT.mask if ACT is not None else (lambda x: x)
+    run = [a for a in atts if a.get("running")]
+    if run:
+        state = "running"
+    elif st is None:
+        state = "unknown"
+    else:
+        state = "done" if st["done"] else "deferred" if st.get("deferred") else \
+            ("retrying" if atts or entries else "todo")
+    tests = tests_from = None
+    if st is not None and TL is not None:
+        recs = [r for r in lm.load_records([os.path.join(arch or loop_dir, "metrics.jsonl")])
+                if r.get("program") == program]
+        annotate_tests(loop_dir, None if arch else program, [st], recs)
+        tests, tests_from = st.get("tests"), st.get("tests_from")
+    rows = []
+    for a in atts:
+        sm = {}
+        if a.get("running"):
+            try:
+                sm = ACT.events(loop_dir, program, step, a["attempt"], limit=1)["summary"] or {}
+            except (ValueError, OSError):
+                sm = {}
+        else:
+            p = ACT.summary_path(loop_dir, program, step, a["attempt"])
+            try:
+                with open(p, encoding="utf-8") as f:
+                    sm = ACT.mask_obj(json.load(f))
+            except (OSError, ValueError):
+                sm = {}
+        rows.append({"attempt": a["attempt"], "rung": a.get("rung") or sm.get("rung") or "",
+                     "running": bool(a.get("running")), "kept": bool(a.get("kept")), "removed": a.get("removed"),
+                     "secs": sm.get("secs"), "tokens": sm.get("tokens"), "events": sm.get("events"),
+                     "errors": sm.get("errors"), "outcome": sm.get("outcome") or "",
+                     "files": sm.get("files") or [], "final": sm.get("final") or ""})
+    last = next((e for e in reversed(entries) if e["status"] == "DONE"), entries[-1] if entries else None)
+    fields = []
+    if last:
+        for k in WORK_FIELDS:
+            for v in last["lines"].get(k, []):
+                fields.append([FIELD_LABEL.get(k, k), mask(v)])
+    verify = ""
+    if st is not None:
+        m = re.search(r"\bVerify:\s*(.*)$", st["line"])
+        verify = mask(m.group(1).strip()) if m else ""
+    prov = {"provider": None, "providers": [], "show_provider_badges": False}
+    try:   # FEATURES § 23.5: the header's provider badge, by the same rule as collect()
+        precs = [r for r in lm.load_records([os.path.join(arch or loop_dir, "metrics.jsonl")])
+                 if r.get("program") == program]
+        pf = provider_fields(loop_dir, precs, lm.load_records(lm.history_files(loop_dir)),
+                             {step: {"rung": run[-1].get("rung") or "", "agent": run[-1].get("agent")}} if run else None)
+        prov.update(pf["steps"].get(step) or {})
+        prov["show_provider_badges"] = pf["project"]["show_provider_badges"]
+    except (OSError, ValueError, KeyError):  # pragma: no cover
+        pass
+    report = None
+    if SRP is not None:
+        try:
+            report = SRP.report(loop_dir, program, step, arch=arch)
+        except (ValueError, OSError):
+            report = None
+    return {"program": program, "step": step, "archived": bool(arch), "name": st["name"] if st else "",
+            "topic": st["section"] if st else "", "state": state, "tests": tests, "tests_from": tests_from,
+            "verify": verify, "entries": [{"status": e["status"], "when": e["when"]} for e in entries],
+            "last_entry": {"status": last["status"], "when": last["when"]} if last else None, "fields": fields,
+            "attempts": rows, "commits": step_commits(loop_dir, program, step),
+            "final": next((r["final"] for r in reversed(rows) if r["final"]), ""),
+            "report": report, "provider": prov["provider"], "providers": prov["providers"],
+            "show_provider_badges": prov["show_provider_badges"]}
+
+
+def render_step_work(w, paint=None):
+    pb = pbadge(w, w)
+    out = [pcolour("%s%s · %s — %s" % (w["step"], pb, w["program"], w["name"] or "(not in the tasks)"), pb,
+                   None, paint)]
+    head = ["State: %s" % w["state"]]
+    if w["topic"]:
+        head.append("topic %s" % w["topic"])
+    if w["tests"]:
+        src = w["tests_from"] or "default"
+        head.append("tests %s (set by %s)" % (w["tests"], "step tag" if src == "tag" else src))
+    out.append(" · ".join(head))
+    if w["verify"]:
+        out.append("Verify: " + w["verify"])
+    out.append("")
+    le = w["last_entry"]
+    out.append("What it did%s:" % (" (PROGRESS %s, %s)" % (le["status"], le["when"]) if le else ""))
+    if w["fields"]:
+        out += ["  %s: %s" % (k, v) for k, v in w["fields"]]
+    else:
+        out.append("  No PROGRESS entry yet.")
+    if len(w["entries"]) > 1:
+        out.append("  PROGRESS entries: " + ", ".join("%s %s" % (e["status"], e["when"]) for e in w["entries"]))
+    out.append("")
+    out.append("Attempts:" if w["attempts"] else "Attempts: no activity stream kept for this step.")
+    for a in w["attempts"]:
+        bits = ["a%d" % a["attempt"], frung(a["rung"]) if a["rung"] else "—"]
+        bits.append("running" if a["running"] else (a["outcome"] or "?"))
+        if a["secs"] is not None:
+            bits.append(fdur(a["secs"]))
+        if a["tokens"]:
+            bits.append(ftok(a["tokens"]) + " tokens")
+        if a["events"]:
+            bits.append("%s events" % a["events"])
+        if a["errors"]:
+            bits.append("%s errors" % a["errors"])
+        bits.append("stream kept" if a["kept"] else ("stream removed %s" % a["removed"] if a["removed"]
+                                                      else "live" if a["running"] else "no stream"))
+        out.append("  " + " · ".join(str(b) for b in bits))
+    touched = [f for a in w["attempts"] for f in a["files"]]
+    out.append("")
+    if w["commits"]:
+        out.append("Files changed (%d commit%s):" % (len(w["commits"]), "" if len(w["commits"]) == 1 else "s"))
+        for c in w["commits"]:
+            out.append("  %s %s" % (c["sha"], c["subject"]))
+            out += ["    %s %s" % (st, path) for st, path in c["files"]]
+    elif touched:
+        out.append("Files touched (no commit yet):")
+        out += ["  " + f for f in dict.fromkeys(touched)]
+    else:
+        out.append("Files changed: none recorded.")
+    if w["final"]:
+        out.append("")
+        out.append("Final message: " + w["final"])
+    if w["report"] and (w["report"].get("attempts") or w["state"] == "done"):
+        out.append("")
+        out.append(SRP.render_text(w["report"]).rstrip("\n"))
+    out.append("")
+    out.append("Live feed: status.py --step %s --follow (Ctrl+C to leave)." % w["step"])
+    return "\n".join(out) + "\n"
+
+
+def step_main(loop_dir, prog, step, as_json, paint=None):
+    """`status.py --step <id>`: what the step did (or is doing). Exit 1 when the step is unknown."""
+    w = step_work(loop_dir, prog, step)
+    if w is None:
+        print("No step %s%s." % (step, " in program " + prog if prog else ""))
+        return 1
+    if as_json:
+        print(json.dumps(w, ensure_ascii=False, indent=1, default=str))
+    else:
+        sys.stdout.write(render_step_work(w, paint))
+    return 0
+
+
+def event_line(e, full=False):
+    """One feed line of a normalised activity event: local time, a mark of its kind, its one-line summary."""
+    t = e.get("t")
+    hhmmss = time.strftime("%H:%M:%S", time.localtime(t)) if isinstance(t, (int, float)) else "--:--:--"
+    kind = e.get("kind") or ""
+    text = e.get("summary") or kind
+    if kind == "tool_call" and e.get("detail"):
+        text += " — " + e["detail"]
+    line = "%s %s %s" % (hhmmss, KIND_MARK.get(kind, "·"), text)
+    if e.get("sub"):
+        line = "%s   (sub-agent) %s" % (hhmmss, line[9:])
+    if full:
+        body = e.get("text") or e.get("input") or ""
+        if body and body != e.get("summary"):
+            line += "\n" + "\n".join("           " + x for x in str(body).splitlines()[:200])
+    return line
+
+
+def follow_feed(loop_dir, program, step, write, tail=FOLLOW_TAIL, secs=None, full=False, poll=FOLLOW_POLL,
+                clock=time.time, sleep=time.sleep):
+    """Print the step's activity as it arrives (OWNER-UX § 6f, the terminal feed): the running attempt (else the
+    latest), its last TAIL events (None = all), then each new event; a new attempt is announced and followed.
+    A provisional (partial) message is never printed: it comes again whole. Leaves after SECS seconds when given."""
+    end = None if secs is None else clock() + max(0.0, secs)
+    att, nxt, was_live, waiting = None, None, None, False
+    while True:
+        atts = ACT.attempts(loop_dir, program, step)
+        run = [a for a in atts if a.get("running")]
+        pick = run[-1]["attempt"] if run else (atts[-1]["attempt"] if atts else None)
+        if pick is None and not waiting:
+            write("No work recorded for %s yet; waiting for it to start." % step)
+            waiting = True
+        if pick is not None and pick != att:
+            first = att is None
+            att, nxt, was_live = pick, 0, None
+            if first:
+                total = ACT.live(loop_dir, program, step, att, since=0, limit=1)["total"]
+                nxt = 0 if tail is None else max(0, total - tail)
+            write("— attempt %d%s —" % (att, " (running)" if run else ""))
+        if att is not None:
+            while True:
+                ans = ACT.live(loop_dir, program, step, att, since=nxt, limit=ACT.LIMIT_MAX)
+                for e in ans["events"]:
+                    if e.get("kind") != "partial":
+                        write(event_line(e, full))
+                nxt = ans["next"]
+                if not ans["more"]:
+                    break
+            if was_live and not ans["running"]:
+                write("— attempt %d ended; waiting for a new attempt (Ctrl+C to leave) —" % att)
+            was_live = ans["running"]
+        if end is not None and clock() >= end:
+            return 0
+        sleep(poll if end is None else max(0.0, min(poll, end - clock())))
+
+
+def follow_main(loop_dir, prog, step, tail, secs, full):
+    if ACT is None:
+        print("status.py --step --follow needs kit 4.5 (loopster/engine/activity.py is missing).")
+        return 1
+    program, steps, _arch = step_program(loop_dir, prog)
+    if program is None:
+        print("No program %sin %s." % (prog + " " if prog else "", loop_dir))
+        return 1
+    try:
+        ACT.attempts(loop_dir, program, step)
+    except ValueError:
+        print("Not a step id: %s" % step)
+        return 1
+    if step not in {s["id"] for s in steps} and not ACT.attempts(loop_dir, program, step):
+        print("No step %s in program %s." % (step, program))
+        return 1
+
+    def write(text):
+        sys.stdout.write(text + "\n")
+        sys.stdout.flush()
+
+    write("Following %s · %s — Ctrl+C to leave." % (step, program))
+    try:
+        return follow_feed(loop_dir, program, step, write, tail=tail, secs=secs, full=full)
+    except KeyboardInterrupt:
+        write("\nLeft the feed of %s." % step)
+        return 0
+
+
+def render_usage(out, d):
+    """OWNER-UX § 1: the plan usage block (current session, weekly windows, resets, last updated)."""
+    lines = usage_text(d)
+    if not lines:
+        return
+    section(out, "Plan usage")
+    out.extend(lines[1:] if len(lines) > 1 else lines)
+
+
+def render_done_steps(out, d, all_steps, paint=None):
     section(out, "Done steps")
     rows = d["done_steps"]
     if not rows:
         out.append("No finished step yet.")
         return
     shown = rows if all_steps else rows[-DONE_ROWS:]
-    trows = [[x["id"], x["topic"] or "—", x["name"] or "—", ftier(x.get("tier"), frung(x["rung"])), frungs(x["rungs_tried"]), x["attempts"],
+    trows = [[x["id"] + pbadge(d, x), x["topic"] or "—", x["name"] or "—", ftier(x.get("tier"), frung(x["rung"])), frungs(x["rungs_tried"]), x["attempts"],
               ftime_blocked(x["secs"], x.get("blocked_secs")), fdur(x["est_secs"]), fratio(x["pace"]), ftok(x["tokens"]),
               frw_pair(x.get("rw"), "read_secs", "work_secs", True), frw_pair(x.get("rw"), "read_tokens", "work_tokens", False),
               frw_pct(x.get("rw")), ftok(x["est_tokens"]),
               fpct(x["token_ratio"], 0), fcost(x["cost"]) + ("*" if x.get("cost_priced") else ""), fctx(x.get("base_context_median")),
-              x.get("tests") or "—",
+              x.get("tests") or "—", fwhen(d, x.get("finished")) or "—",
               x["outcome"] + (" " + x["verify"] if x.get("verify") else "")
               + (" guard " + x["guard"] if x.get("guard") else "")] for x in shown]
     hows = any("how" in x for x in shown)
     if hows:
         for r, x in zip(trows, shown):
             r.append(how_text(x.get("how")))
+    first = len(out) + 2
     table(out, ["Step", "Topic", "Title", "Model · effort", "Rungs tried", "Attempts", "Time", "Expected", "Pace",
                 "Tokens", "Read · work", "Read · work tok.", "Read %", "Expected tokens", "% of expected", "Cost",
-                "Base ctx", "Tests", "Outcome"] + (["How it went"] if hows else []), trows)
+                "Base ctx", "Tests", "Finished", "Outcome"] + (["How it went"] if hows else []), trows)
+    keys = ["halt" if x["outcome"] == "deferred" else "done" for x in shown]
+    paint_rows(out, first, keys, paint)
+    badge_rows(out, first, [pbadge(d, x) for x in shown], keys, paint)
     rw_note(out, trows, [10, 11, 12])
     if hows:
         out.append("")
@@ -1664,7 +2164,7 @@ def render_running(out, d):
     rows = []
     for c in d["running"]:
         rung = frung(c["rung"]) + ("" if c["rung"] == c["base_rung"] else " (planned %s)" % frung(c["base_rung"]))
-        rows.append([c.get("worker") or "—", c["id"], c["topic"] or "—", c["name"] or "—", rung, c["attempt"],
+        rows.append([c.get("worker") or "—", c["id"] + pbadge(d, c), c["topic"] or "—", c["name"] or "—", rung, c["attempt"],
                      time.strftime("%H:%M UTC", time.gmtime(c["started"])) if c["started"] else "n/a",
                      fdur(c["elapsed"]), fdur(c["est_secs"]),
                      fpct((c["elapsed"] or 0) / c["est_secs"] if c["est_secs"] else None, 0),
@@ -1673,9 +2173,14 @@ def render_running(out, d):
                 "Expected time", "% of expected", "Tokens so far", "Projected end"], rows)
 
 
-def render_current(out, d):
+def render_current(out, d, paint=None):
     if len(d.get("running") or []) > 1:
-        return render_running(out, d)
+        first = len(out) + 5
+        render_running(out, d)
+        keys = [run_key(c) for c in d["running"]]
+        paint_rows(out, first, keys, paint)
+        badge_rows(out, first, [pbadge(d, c) for c in d["running"]], keys, paint)
+        return
     section(out, "Current step")
     c = d["current"]
     if not c:
@@ -1690,10 +2195,14 @@ def render_current(out, d):
     if c.get("continues"):
         rung += ", continue %s/%s" % (c["continues"], c["max_continues"])
     started = time.strftime("%H:%M UTC", time.gmtime(c["started"])) if c["started"] else "n/a"
+    first = len(out) + 2
     table(out, ["Step", "Topic", "Title", "Model · effort", "Started", "Elapsed", "Expected time", "% of expected",
                 "Expected tokens"], [
-        [c["id"], c["topic"] or "—", c["name"] or "—", rung, started, fdur(c["elapsed"]), fdur(c["est_secs"]),
+        [c["id"] + pbadge(d, c), c["topic"] or "—", c["name"] or "—", rung, started, fdur(c["elapsed"]), fdur(c["est_secs"]),
          fpct((c["elapsed"] or 0) / c["est_secs"] if c["est_secs"] else None, 0), ftok(c["est_tokens"])]])
+    key = "halt" if d.get("wait") else run_key(c)
+    paint_rows(out, first, [key], paint)
+    badge_rows(out, first, [pbadge(d, c)], [key], paint)
     out.append("")
     table(out, ["Tokens so far", "% of expected tokens", "Rungs tried", "Models so far", "Projected time",
                 "Projected tokens", "Projected time left", "Projected end"], [
@@ -1790,8 +2299,80 @@ def ftime_blocked(secs, blocked):
     return fdur(secs) + (" (+%s blocked)" % fdur(blocked) if blocked else "")
 
 
-def render_steps(d, all_steps=False):
-    """The short view (--steps): steps finished, the running step, the remaining steps."""
+def fmark(key):
+    """' [done]' … ' [todo]': the state mark that ends every step line (OWNER-UX § 6l Terminal)."""
+    return " " + TC.mark(key) if TC is not None else ""
+
+
+def step_line(text, key, paint=None):
+    """TEXT with its state mark, the whole line in the state colour when PAINT (a termcolor.Painter) is on."""
+    text += fmark(key)
+    return paint.line(text, key) if paint is not None else text
+
+
+def pbadge(d, s):
+    """' [openai +1]' after the step id of S when the project shows provider badges (FEATURES § 23.5), else ''."""
+    if TC is None or not hasattr(TC, "badge_text"):
+        return ""
+    return TC.badge_text(s, d.get("show_provider_badges"))
+
+
+def pcolour(line, badge, key=None, paint=None):
+    """LINE with BADGE in its provider colour (FEATURES § 23.3) when PAINT is on; LINE unchanged otherwise."""
+    if not badge or paint is None or not hasattr(paint, "badge"):
+        return line
+    return paint.badge(line, badge, key)
+
+
+def step_keys(d):
+    """{id: state key} of the steps the short view lists: done/halt (deferred), run/retry/halt, todo …"""
+    keys = {}
+    for x in d.get("done_steps") or []:
+        keys[x["id"]] = "halt" if x.get("outcome") == "deferred" else "done"
+    for s in d.get("remaining_list") or []:
+        keys[s["id"]] = TC.remaining_key(s) if TC is not None else "todo"
+    for r in d.get("running") or ([d["current"]] if d.get("current") else []):
+        keys[r["id"]] = "halt" if d.get("wait") else run_key(r)
+    return keys
+
+
+def tree_info(d, now=None):
+    """OWNER-UX §§ 6h, 6i: the nesting of this program's steps and each parent's work time (its own attempts plus
+    every sub-step's, the running attempts counted up to NOW, default the snapshot time), with the roll-up state
+    of each parent; None when no step has sub-steps (or an older engine/)."""
+    t = d.get("tree")
+    if NEST is None or WT is None or SS is None or not t or not t.get("ids"):
+        return None
+    par = NEST.parents(t["ids"])
+    kids = NEST.children(par)
+    if not kids:
+        return None
+    keys = step_keys(d)
+    below = SS.tree_rollup(keys, par)
+    roll = {p: SS.rollup(([keys[p]] if p in keys else []) + [below[p]]) for p in below}
+    run = t.get("running") or {}
+    live = {p for p in kids for r in run if p in NEST.path(r, par)}
+    return {"par": par, "kids": kids, "totals": WT.live_totals(t, d.get("generated") if now is None else now),
+            "rollup": roll, "keys": keys, "live": live, "any_live": bool(run)}
+
+
+def nest_suffix(ti, sid):
+    """' · work 1 h 2 min with 3 sub-steps, live' on a parent line; '' on any other line."""
+    if not ti or sid not in ti["kids"]:
+        return ""
+    n = len(ti["kids"][sid])
+    return " · work %s with %d sub-step%s%s" % (fdur(ti["totals"].get(sid, 0)), n, "" if n == 1 else "s",
+                                               ", live" if sid in ti["live"] else "")
+
+
+def nested(ti, ids):
+    """[(id, depth)]: IDS as a tree (children under their parents), or flat when nothing nests."""
+    return NEST.tree_order(ids, ti["par"]) if ti else [(i, 0) for i in ids]
+
+
+def render_steps(d, all_steps=False, paint=None):
+    """The short view (--steps): steps finished, the running step, the remaining steps. Every step line ends
+    with its state mark; PAINT (a termcolor.Painter) colours those lines whole."""
     out = ["**Steps · %s** · %s · runner %s" % (d["program"], utc(d["generated"]), run_state(d)), ""]
     out += problems_section(d)
     if d.get("gates_line"):
@@ -1812,18 +2393,43 @@ def render_steps(d, all_steps=False):
             fpct(d["progress_steps"], 0)))
     else:
         out.append("- **Finished:** %d / %d (%s)" % (d["steps_done"], d["steps_total"], fpct(d["progress_steps"], 0)))
+    ul = usage_text(d)
+    if len(ul) > 1:
+        out += ["- **%s:**" % ul[0]] + ul[1:]
+    elif ul:  # not available: one line on how to enable it
+        out.append("- **Plan usage limits:** " + ul[0])
+    ti = tree_info(d)
+    fin = d.get("done_steps") or []
+    if fin:
+        shown = fin if all_steps else fin[-STEPS_ROWS:]
+        out.append("- **Done:** %d%s" % (len(fin), "" if len(shown) == len(fin) else ", the last %d (--all-steps lists every one)" % len(shown)))
+        by_id = {x["id"]: x for x in shown}
+        for sid, dep in nested(ti, [x["id"] for x in shown]):
+            x = by_id[sid]
+            when = fwhen(d, x.get("finished"))
+            key = "halt" if x.get("outcome") == "deferred" else "done"
+            key = ti["rollup"].get(sid, key) if ti else key
+            pb = pbadge(d, x)
+            out.append(pcolour(step_line("  %s- %s%s — %s%s%s" % ("  " * dep, x["id"], pb, short_name(x["name"]) or "—",
+                                                                 " · " + when if when else "", nest_suffix(ti, sid)),
+                                         key, paint), pb, key, paint))
     c = d["current"]
     run = d.get("running") or []
     if len(run) > 1:  # parallel mode: every running step, each with its worker and own clock
         out.append("- **Running:** %d steps at once" % len(run))
         for r in run:
-            out.append("  - %s: %s%s · %s, attempt %s · %s of ~%s" % (
-                r.get("worker") or "?", r["id"], " — " + short_name(r["name"]) if r["name"] else "", frung(r["rung"]),
-                r["attempt"], fdur(r["elapsed"]), fdur(r["est_secs"])))
+            pb = pbadge(d, r)
+            out.append(pcolour(step_line("  - %s: %s%s%s · %s, attempt %s · %s of ~%s" % (
+                r.get("worker") or "?", r["id"], pb, " — " + short_name(r["name"]) if r["name"] else "",
+                frung(r["rung"]), r["attempt"], fdur(r["elapsed"]), fdur(r["est_secs"])), run_key(r), paint),
+                pb, run_key(r), paint))
     elif c:
-        out.append("- **Running:** %s%s · %s, attempt %s · %s of ~%s" % (
-            c["id"], " — " + short_name(c["name"]) if c["name"] else "", frung(c["rung"]), c["attempt"], fdur(c["elapsed"]),
-            fdur(c["est_secs"])))
+        pb, key = pbadge(d, c), "halt" if d.get("wait") else run_key(c)
+        out.append(pcolour(step_line("- **Running:** %s%s%s · %s, attempt %s · %s of ~%s%s" % (
+            NEST.path_text(c["id"], ti["par"]) if ti else c["id"], pb,
+            " — " + short_name(c["name"]) if c["name"] else "",
+            frung(c["rung"]), c["attempt"], fdur(c["elapsed"]), fdur(c["est_secs"]), nest_suffix(ti, c["id"])),
+            key, paint), pb, key, paint))
     else:
         out.append("- **Running:** none" + ("; interrupted %s resumes on the next start" % d["interrupted"]
                                             if d.get("interrupted") else ""))
@@ -1837,17 +2443,49 @@ def render_steps(d, all_steps=False):
     out.append("- **Remaining:** %d%s%s" % (len(rest), (" in this program after the running steps" if len(run) > 1 else " in this program after the running step") if c and rest else
                                             (" in this program" if multi else ""), later))
     shown = rest if all_steps else rest[:STEPS_ROWS]
-    for s in shown:
-        out.append("  - %s%s — %s (%s, ~%s%s)" % (s["id"], flabels(s), short_name(s["name"]) or "—", frung(s["rung"]),
-                                                fdur(s["est_secs"]), ", " + ftests(s) if s.get("tests") else ""))
+    by_id = {s["id"]: s for s in shown}
+    for sid, dep in nested(ti, [s["id"] for s in shown]):
+        s = by_id[sid]
+        key = TC.remaining_key(s) if TC is not None else "todo"
+        key = ti["rollup"].get(sid, key) if ti else key
+        pb = pbadge(d, s)   # § 23.5: only a remaining step with an attempt (a retry waiting) has a provider
+        out.append(pcolour(step_line("  %s- %s%s%s — %s (%s, ~%s%s)%s" % (
+            "  " * dep, s["id"], pb, flabels(s), short_name(s["name"]) or "—", frung(s["rung"]), fdur(s["est_secs"]),
+            ", " + ftests(s) if s.get("tests") else "", nest_suffix(ti, sid)), key, paint), pb, key, paint))
     if len(shown) < len(rest):
         out.append("  - … %d more (--all-steps lists every one)" % (len(rest) - len(shown)))
     if d.get("deferred_ids"):
-        out.append("- **Deferred:** %s" % " ".join(d["deferred_ids"]))
+        out.append(step_line("- **Deferred:** %s" % " ".join(d["deferred_ids"]), "halt", paint))
+    if ti:   # OWNER-UX § 6i: parent totals include the running attempts up to the snapshot time
+        out.append("- **Work time:** parents show their own attempts plus every sub-step's%s" % (
+            ", live at %s" % fwhen(d, d.get("generated")) if ti["any_live"] else ""))
     return "\n".join(out)
 
 
-def render(d, all_steps=False):
+def run_key(c):
+    """run (first attempt) or retry (2nd attempt or later) of a running step; halt while the runner waits on it."""
+    if TC is None:
+        return "run"
+    return TC.running_key(c.get("attempt"))
+
+
+def paint_rows(out, start, keys, paint):
+    """Colours the table rows out[start:] whole, one state key each (the Outcome/Attempt cells carry the state)."""
+    if paint is None or not paint.on:
+        return
+    for i, k in enumerate(keys):
+        if start + i < len(out):
+            out[start + i] = paint.line(out[start + i], k)
+
+
+def badge_rows(out, start, badges, keys, paint):
+    """Colours the provider badge (FEATURES § 23.3) of the table rows out[start:], after paint_rows."""
+    for i, (b, k) in enumerate(zip(badges, keys)):
+        if b and start + i < len(out):
+            out[start + i] = pcolour(out[start + i], b, k if paint is not None and paint.on else None, paint)
+
+
+def render(d, all_steps=False, paint=None):
     state = "running" if d["runner_active"] else "not running"
     if d["archived"]:
         state = "not running (archived program; no active program)"
@@ -1871,8 +2509,9 @@ def render(d, all_steps=False):
     render_done_by_rung(out, d)
     render_done_by_account(out, d)
     render_done_by_person(out, d)
-    render_done_steps(out, d, all_steps)
-    render_current(out, d)
+    render_usage(out, d)
+    render_done_steps(out, d, all_steps, paint)
+    render_current(out, d, paint)
     render_remaining(out, d)
     render_remaining_by_rung(out, d)
     render_quality(out, d)
@@ -1907,10 +2546,10 @@ def render_trial(out, d):
         out.append("no finished steps yet")
 
 
-CALIBRATION_NO_DATA = "no finished steps yet: use the defaults in loop/TASKS.template.md"
+CALIBRATION_NO_DATA = "no finished steps yet: use the defaults in loopster/TASKS.template.md"
 
 
-CALIBRATION_COST_NOTE = ("Rows are per provider · model · effort; Tier = the tier that lists the rung (loop/tiers.conf). "
+CALIBRATION_COST_NOTE = ("Rows are per provider · model · effort; Tier = the tier that lists the rung (loopster/tiers.conf). "
                          "Cost = the median list-price equivalent per finished step (n/a when unpriced).")
 
 
@@ -1931,7 +2570,7 @@ def render_calibration(rows):
 
 
 def main(argv):
-    loop_os.utf8_stdio()
+    os_compat.utf8_stdio()
     prog = None
     build = None
     as_json = False
@@ -1940,6 +2579,8 @@ def main(argv):
     steps_view = False
     facts_view = False
     report_id = None
+    step_id, follow, full, tail, secs = None, False, False, FOLLOW_TAIL, None
+    color_mode, theme = "auto", "auto"
     loop_dir = HERE
     i = 1
     while i < len(argv):
@@ -1954,6 +2595,38 @@ def main(argv):
         if argv[i] == "--report" and i + 1 < len(argv):
             report_id = argv[i + 1]
             i += 2
+            continue
+        if argv[i] == "--step" and i + 1 < len(argv):
+            step_id = argv[i + 1]
+            i += 2
+            continue
+        if argv[i] in ("--tail", "--for") and i + 1 < len(argv):
+            v = argv[i + 1]
+            try:
+                if argv[i] == "--tail":
+                    tail = None if v == "all" else max(0, int(v))
+                else:
+                    secs = max(0.0, float(v))
+            except ValueError:
+                print("status.py: %s needs a number%s, got %r" % (argv[i], " or all" if argv[i] == "--tail" else "", v))
+                return 2
+            i += 2
+            continue
+        if argv[i] == "--follow":
+            follow = True
+        if argv[i] == "--full":
+            full = True
+        if argv[i] in ("--color", "--colour", "--theme") and i + 1 < len(argv):
+            if argv[i] == "--theme":
+                theme = argv[i + 1]
+            else:
+                color_mode = argv[i + 1]
+            i += 2
+            continue
+        if argv[i].startswith(("--color=", "--colour=", "--theme=")):
+            k, _, v = argv[i].partition("=")
+            theme, color_mode = (v, color_mode) if k == "--theme" else (theme, v)
+            i += 1
             continue
         if argv[i] == "--build" and i + 1 < len(argv):
             build = argv[i + 1]
@@ -1978,13 +2651,18 @@ def main(argv):
         return 0
     if report_id:
         return report_main(loop_dir, prog, report_id, as_json)
+    if step_id:
+        if follow:
+            return follow_main(loop_dir, prog, step_id, tail, secs, full)
+        return step_main(loop_dir, prog, step_id, as_json,
+                         TC.painter(sys.stdout, color_mode, theme) if TC is not None and not as_json else None)
     if calib:
         rows = lm.calibration_table(lm.load_records(lm.history_files(loop_dir)), ladder(loop_dir))
         print(json.dumps(rows, indent=1) if as_json else render_calibration(rows))
         return 0
     d = collect(loop_dir, prog, build)
     if d is None:
-        print("No active or archived loop program found in %s." % loop_dir)
+        print("No active or archived Loopster program found in %s." % loop_dir)
         return 1
     # § 6k.2: warnings only for the CLI views (collect() stays as cheap for the web server); --steps skips git
     d["warnings"] = [] if prog else warnings_of(loop_dir, d, d["generated"], quick=steps_view)
@@ -1996,7 +2674,8 @@ def main(argv):
     if as_json:
         print(json.dumps(d, indent=1, default=str))
     else:
-        print(render_steps(d, all_steps) if steps_view else render(d, all_steps))
+        paint = TC.painter(sys.stdout, color_mode, theme) if TC is not None else None
+        print(render_steps(d, all_steps, paint) if steps_view else render(d, all_steps, paint))
     return 0
 
 

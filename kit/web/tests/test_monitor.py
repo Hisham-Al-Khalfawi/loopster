@@ -21,7 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "engine"))
 sys.path.insert(0, HERE)
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 import permissions  # noqa: E402
 import tokens  # noqa: E402
 from test_model import BETA, rec, write  # noqa: E402
@@ -36,16 +36,16 @@ def git(root, *args):
 
 def make_plat(base, name):
     root = os.path.join(base, name)
-    lp = os.path.join(root, "loop")
-    write(os.path.join(lp, "run_loop.sh"), "#!/bin/bash\n")
+    lp = os.path.join(root, "loopster")
+    write(os.path.join(lp, "runner.sh"), "#!/bin/bash\n")
     write(os.path.join(lp, "TASKS.md"), BETA)
     write(os.path.join(lp, "metrics.jsonl"), json.dumps(rec("x-beta", "S001", "done", 120, 50, "haiku-low")) + "\n")
     write(os.path.join(lp, "PROGRESS.md"), "# Loop progress log\n\n---\n\n### S001 — DONE — 2026-11-02 10:00 UTC\n")
-    write(os.path.join(lp, "loop.log"), "[2026-11-02 09:00:00 UTC] --- iteration 1 [x-beta]: step S001\n"
+    write(os.path.join(lp, "loopster.log"), "[2026-11-02 09:00:00 UTC] --- iteration 1 [x-beta]: step S001\n"
           "[2026-11-02 10:00:00 UTC] step done: S001 [x-beta]\n")
     git(root, "init", "-q")
-    git(root, "add", "loop")
-    git(root, "commit", "-q", "-m", "chore(loop): start program x-beta")
+    git(root, "add", "loopster")
+    git(root, "commit", "-q", "-m", "chore(loopster): start program x-beta")
     return os.path.realpath(root)
 
 
@@ -91,17 +91,17 @@ class MonitorTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="loop-web-monitor-")
         cls.state = os.path.join(cls.tmp, "webstate")
-        cls.envpatch = mock.patch.dict(os.environ, {"LOOP_WEB_STATE": cls.state,
-                                                    "LOOP_KIT_HOME": os.path.join(cls.tmp, "kithome")})
+        cls.envpatch = mock.patch.dict(os.environ, {"LOOPSTER_WEB_STATE": cls.state,
+                                                    "LOOPSTER_HOME": os.path.join(cls.tmp, "kithome")})
         cls.envpatch.start()
         cls.a = make_plat(cls.tmp, "alpha")
         cls.b = make_plat(cls.tmp, "beta")
         cls.tokens_path = os.path.join(cls.tmp, "tokens.json")
         cls.store = tokens.Store(cls.tokens_path)
-        cls.httpd = loop_web.make_server(0, roots=[cls.a, cls.b], token=TOKEN, tokens_path=cls.tokens_path)
+        cls.httpd = web_server.make_server(0, roots=[cls.a, cls.b], token=TOKEN, tokens_path=cls.tokens_path)
         cls.port = cls.httpd.server_address[1]
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
-        cls.pa, cls.pb = loop_web.platform_id(cls.a), loop_web.platform_id(cls.b)
+        cls.pa, cls.pb = web_server.platform_id(cls.a), web_server.platform_id(cls.b)
 
     @classmethod
     def tearDownClass(cls):
@@ -146,7 +146,7 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual((p["group"], p["scope"]), ("Views", "platform"))
         self.assertIn("view.monitor", permissions.preset("operator"))
         self.assertNotIn("view.monitor", permissions.preset("viewer"))
-        self.assertEqual(loop_web.ROUTE_PERMS["POST /api/monitor"], "view.monitor")
+        self.assertEqual(web_server.ROUTE_PERMS["POST /api/monitor"], "view.monitor")
 
     def test_default_every_project_monitored(self):
         rows = self.rows()
@@ -211,7 +211,7 @@ class MonitorTest(unittest.TestCase):
                 "/api/controls?p=%s" % p, "/api/schedule?p=%s" % p, "/api/notify?p=%s" % p,
                 "/api/undo-plan?p=%s" % p, "/api/drafts?p=%s" % p, "/api/chat?p=%s" % p, "/events?p=%s" % p]
         posts = [("/api/action", {"p": p, "action": "pause", "args": {"hours": "1"}}),
-                 ("/api/control", {"p": p, "op": "reset", "key": "LOOP_TIMEOUT"})]
+                 ("/api/control", {"p": p, "op": "reset", "key": "LOOPSTER_TIMEOUT"})]
         with Reads(self.b) as reads:
             rows = self.rows()
             self.assertEqual(rows[p], {"id": p, "name": "beta", "monitored": False})
@@ -225,7 +225,7 @@ class MonitorTest(unittest.TestCase):
                 self.assertEqual(d["error"], "monitoring off", path)
             st, d = self.req("GET", "/api/series/projects?unit=steps")
             self.assertEqual(st, 200)
-            dump = loop_web.dump_summary(self.httpd.registry)
+            dump = web_server.dump_summary(self.httpd.registry)
             self.assertEqual([r for r in dump["platforms"] if r["id"] == p],
                              [{"id": p, "name": "beta", "monitored": False}])
             self.httpd.registry.refresh(force=True)
@@ -234,7 +234,7 @@ class MonitorTest(unittest.TestCase):
     def test_watched_project_turned_off_drops_its_stream(self):
         reg, hub = self.httpd.registry, self.httpd.hub
         plat = reg.get(self.pb)
-        client = loop_web.Client()
+        client = web_server.Client()
         hub.add(plat, client, plat.snapshot())
         self.assertEqual(self.monitor(self.pb, False)[0], 200)
         end = time.time() + 5

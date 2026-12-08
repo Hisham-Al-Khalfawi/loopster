@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, "..")
 sys.path.insert(0, WEB)
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 
 RO = "Hosts are read-only unless both this hub and the remote machine allow control; each card shows its level."
 
@@ -27,14 +27,14 @@ def read(name):
 
 class HubPageTest(unittest.TestCase):
     def test_static_routes(self):
-        self.assertNotIn("/hub", loop_web.STATIC)  # 4.8 S009: the hub page moved into the Overview
-        self.assertEqual(loop_web.STATIC["/overview"][0], "overview.html")
-        self.assertEqual(loop_web.STATIC["/overview.js"][0], "overview.js")
-        self.assertEqual(loop_web.STATIC["/hub.js"][0], "hub.js")
+        self.assertNotIn("/hub", web_server.STATIC)  # 4.8 S009: the hub page moved into the Overview
+        self.assertEqual(web_server.STATIC["/overview"][0], "overview.html")
+        self.assertEqual(web_server.STATIC["/overview.js"][0], "overview.js")
+        self.assertEqual(web_server.STATIC["/hub.js"][0], "hub.js")
 
     def test_hub_redirect_target(self):
         """FEATURES § 19.1: /hub → /overview, host → server, p → project (with a host), other keys dropped."""
-        R = loop_web.hub_redirect
+        R = web_server.hub_redirect
         self.assertEqual(R(""), "/overview")
         self.assertEqual(R("host=web1"), "/overview?server=web1")
         self.assertEqual(R("host=web1&p=abc"), "/overview?server=web1&project=abc")
@@ -86,7 +86,7 @@ class HubServeTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.d, True)
 
     def serve(self, **kw):
-        httpd = loop_web.make_server(0, roots=[], **kw)
+        httpd = web_server.make_server(0, roots=[], **kw)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)

@@ -31,7 +31,7 @@ git clone https://github.com/halkhalfawi-cpu/loopster.git
 cd loopster
 ```
 
-Work from the clone. Do not run `kit/start.sh` or `kit/win/start.ps1` from the source tree: they start a runner for the directory they sit in. Use `loop-kit demo` (after `./setup.sh`) to try your change on fictional projects; it never calls the real `claude`.
+Work from the clone. Do not run `kit/start.sh` or `kit/win/start.ps1` from the source tree: they start a runner for the directory they sit in. Use `loopster demo` (after `./setup.sh`) to try your change on fictional projects; it never calls the real `claude`.
 
 ## Run the tests
 

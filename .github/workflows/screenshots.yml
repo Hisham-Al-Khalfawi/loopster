@@ -21,7 +21,7 @@ jobs:
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: utf-8
-      LOOP_TZ: UTC
+      LOOPSTER_TZ: UTC
       COLUMNS: "110"
       LINES: "45"
     steps:
@@ -30,7 +30,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - name: Time zone data for Python (Windows has no tz database; LOOP_TZ=UTC needs it)
+      - name: Time zone data for Python (Windows has no tz database; LOOPSTER_TZ=UTC needs it)
         run: python -m pip install --disable-pip-version-check -q tzdata
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -45,20 +45,20 @@ jobs:
           npx playwright install chromium
           Pop-Location
           "NODE_PATH=$pw\node_modules" >> $env:GITHUB_ENV
-      - name: Demo with the PowerShell scripts in its loops
+      - name: Demo with the PowerShell scripts in its Loopster folders
         run: |
           $demo = Join-Path $env:RUNNER_TEMP 'demo'
           python -B tools/demo/make_demo.py --out $demo
           foreach ($p in 'acme-shop', 'acme-api') {
             Get-ChildItem kit/win/*.ps1 | Where-Object { $_.Name -notin 'selftest.ps1', 'selftest_map.ps1', 'install.ps1' } |
-              Copy-Item -Destination (Join-Path $demo "$p/loop")
+              Copy-Item -Destination (Join-Path $demo "$p/loopster")
           }
           "DEMO=$demo" >> $env:GITHUB_ENV
       - name: Capture the terminal output and the screenshots (stand-in runner holds S014)
         # One step: the runner ends a step's background processes when the step ends.
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'standin.log'
-          $standin = Start-Process python -ArgumentList '-B', 'kit/demo/make_demo.py', 'run', '--loop', "$env:DEMO/acme-shop/loop", '--interval', '3600' `
+          $standin = Start-Process python -ArgumentList '-B', 'kit/demo/make_demo.py', 'run', '--loop', "$env:DEMO/acme-shop/loopster", '--interval', '3600' `
             -RedirectStandardOutput $log -RedirectStandardError "$log.err" -WindowStyle Hidden -PassThru
           Start-Sleep -Seconds 5
           if ($standin.HasExited) { Get-Content $log, "$log.err"; throw "stand-in runner exited ($($standin.ExitCode))" }
@@ -66,11 +66,11 @@ jobs:
           $OutputEncoding = [Text.Encoding]::UTF8
           $work = Join-Path $env:RUNNER_TEMP 'work'
           New-Item -ItemType Directory -Force $work | Out-Null
-          Remove-Item Env:LOOP_TURN_BUDGET, Env:LOOP_STEP_ID, Env:LOOP_TURN_STATE -ErrorAction SilentlyContinue
+          Remove-Item Env:LOOPSTER_TURN_BUDGET, Env:LOOPSTER_STEP_ID, Env:LOOPSTER_TURN_STATE -ErrorAction SilentlyContinue
           Push-Location (Join-Path $env:DEMO 'acme-shop')
-          pwsh -NoProfile -File loop/start.ps1 -Status > "$work/status.ans" 2>&1
-          pwsh -NoProfile -File loop/start.ps1 -Table > "$work/table.ans" 2>&1
-          python -B loop/dashboard.py --once --tz UTC > "$work/dash.ans" 2>&1
+          pwsh -NoProfile -File loopster/start.ps1 -Status > "$work/status.ans" 2>&1
+          pwsh -NoProfile -File loopster/start.ps1 -Table > "$work/table.ans" 2>&1
+          python -B loopster/dashboard.py --once --tz UTC > "$work/dash.ans" 2>&1
           Pop-Location
           if (Select-String -Quiet -Pattern 'runner: not running' "$work/status.ans") {
             Get-Content "$work/status.ans", $log, "$log.err"; throw 'the stand-in runner is not seen as running'

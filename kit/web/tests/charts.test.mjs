@@ -398,7 +398,7 @@ test("numbers toggle state round trip, one key per panel id", () => {
   const store = { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) };
   assert.equal(C.numbersGet(store, "done"), false); // default: chart
   C.numbersSet(store, "done", true);
-  assert.deepEqual([...m.keys()], ["loopweb.numbers.done"]);
+  assert.deepEqual([...m.keys()], ["loopster.numbers.done"]);
   assert.equal(C.numbersGet(store, "done"), true);
   assert.equal(C.numbersGet(store, "quality"), false);
   C.numbersSet(store, "done", false);
@@ -597,4 +597,13 @@ test("verify results per rung count passed and reopened attempts, empty without 
     { rung: "sonnet-medium", passed: 1, reopened: 1, unchecked: 0 },
     { rung: "unknown", passed: 1, reopened: 0, unchecked: 0 },
   ]);
+});
+
+test("a chart redraws at once on its first width report, later ones wait (no flicker on live updates)", () => {
+  // first report after the page is laid out: drawn at 1241 px before its neighbours were added, the grid gives 615
+  assert.equal(C.resizeAction(true, 615, 1241), "now");
+  assert.equal(C.resizeAction(true, 615, 615), "none"); // drawn at the right width: nothing to do
+  assert.equal(C.resizeAction(true, 0, 1241), "none"); // not shown (a hidden panel): nothing to do
+  assert.equal(C.resizeAction(false, 800, 615), "later"); // a window resize: debounced
+  assert.equal(C.resizeAction(false, 615, 615), "none");
 });

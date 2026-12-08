@@ -74,14 +74,14 @@ class Create(Base):
             return True
         self.make()   # the lock is POSIX here; only the write path runs as on Windows
         path = self.home / "tokens.json"
-        with mock.patch.object(tokens.loop_os, "IS_WINDOWS", True), \
-                mock.patch.object(tokens.loop_os, "owner_only", side_effect=acl):
+        with mock.patch.object(tokens.os_compat, "IS_WINDOWS", True), \
+                mock.patch.object(tokens.os_compat, "owner_only", side_effect=acl):
             tokens._atomic_write(path, b'{"x": 1}\n')
         self.assertTrue(calls, "no ACL set on Windows")
         self.assertTrue(calls[0][0].startswith("tokens.json.") and calls[0][1] == 0, calls)
         before = path.read_bytes()
-        with mock.patch.object(tokens.loop_os, "IS_WINDOWS", True), \
-                mock.patch.object(tokens.loop_os, "owner_only", return_value=False):
+        with mock.patch.object(tokens.os_compat, "IS_WINDOWS", True), \
+                mock.patch.object(tokens.os_compat, "owner_only", return_value=False):
             with self.assertRaises(OSError):
                 tokens._atomic_write(path, b'{"y": 2}\n')
         self.assertEqual((self.home / "tokens.json").read_bytes(), before)

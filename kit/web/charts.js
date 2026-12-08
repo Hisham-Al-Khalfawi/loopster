@@ -508,8 +508,8 @@
   }
 
   // ---------- S012: chart frame, pure parts (numbers state, CSV, export names, computed colours) ----------
-  function numbersGet(store, id) { try { return store.getItem("loopweb.numbers." + id) === "1"; } catch (e) { return false; } }
-  function numbersSet(store, id, on) { try { store.setItem("loopweb.numbers." + id, on ? "1" : "0"); } catch (e) { /* not remembered */ } }
+  function numbersGet(store, id) { try { return store.getItem("loopster.numbers." + id) === "1"; } catch (e) { return false; } }
+  function numbersSet(store, id, on) { try { store.setItem("loopster.numbers." + id, on ? "1" : "0"); } catch (e) { /* not remembered */ } }
   function csvCell(v) {
     var s = v === null || v === undefined ? "" : String(v);
     if (/^[=+\-@\t\r]/.test(s) && !isFinite(Number(s))) s = "'" + s; // a spreadsheet must not run it as a formula
@@ -621,7 +621,7 @@
       title: (kind === "time" ? v + " s" : v + " tokens") + (turns !== null && turns !== undefined ? " · " + turns + " turns" : "") +
         (why ? "; " + why + " (the sum covers the others)" : "") };
   }
-  // Column picker state (localStorage loopweb.treecols): {key: false} for hidden columns; junk = all shown.
+  // Column picker state (localStorage loopster.treecols): {key: false} for hidden columns; junk = all shown.
   function colsParse(raw, keys) {
     var o = null, out = {};
     try { o = JSON.parse(raw || "null"); } catch (e) { o = null; }
@@ -629,11 +629,77 @@
     return out;
   }
 
+  // ---------- provider badges (FEATURES § 23, 4.10 S023): pure helpers ----------
+  // The names come from the snapshot's provider_names ({id: {short, name, slot}}); only the slot rule lives here, the
+  // JS twin of attempts.provider_slot (fixed slots for the seven known ids, else FNV-1a 32 of the UTF-8 bytes mod 8).
+  var PROV_FIXED = { claude: 0, openrouter: 1, qwen: 2, google: 4, deepseek: 5, openai: 6, local: 7 };
+  var PROV_ORDER = ["claude", "openai", "google", "qwen", "deepseek", "openrouter", "local"]; // § 23.2 table order
+  function fnv1a(s) {
+    var b = unescape(encodeURIComponent(String(s || ""))), h = 0x811c9dc5;
+    for (var i = 0; i < b.length; i++) { h ^= b.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return h >>> 0;
+  }
+  function provSlot(id) {
+    id = String(id || "");
+    return Object.prototype.hasOwnProperty.call(PROV_FIXED, id) ? PROV_FIXED[id] : fnv1a(id) % 8;
+  }
+  function provInfo(id, names) { // {id, short, name, slot}: the snapshot's record, else the id itself
+    var r = names && typeof names === "object" && names[id] && typeof names[id] === "object" ? names[id] : {};
+    return { id: String(id || ""), short: String(r.short || id || ""), name: String(r.name || r.short || id || ""),
+      slot: typeof r.slot === "number" && r.slot >= 0 && r.slot < 8 ? r.slot : provSlot(id) };
+  }
+  function provList(step) { return step && Array.isArray(step.providers) ? step.providers.filter(function (a) { return a && typeof a === "object"; }) : []; }
+  function provOthers(step) { // other distinct providers among the step's attempts (the "+n")
+    var seen = {}, n = 0, own = step && step.provider;
+    provList(step).forEach(function (a) { var p = a.provider; if (p && p !== own && !seen[p]) { seen[p] = 1; n++; } });
+    return n;
+  }
+  var PROV_OUTCOMES = { done: "done", limit: "usage limit", usage_limit: "usage limit", no_progress: "no progress", running: "running",
+    failed: "failed", incomplete: "incomplete", stuck: "stuck", env_fault: "environment fault", timeout: "timed out", killed: "stopped" };
+  function provOutcome(w) { w = String(w || ""); return PROV_OUTCOMES[w] || w.replace(/_/g, " "); }
+  function provText(step, names) { // "OpenAI", "OpenAI +1"; "" without an attempt
+    if (!step || !step.provider) return "";
+    var n = provOthers(step);
+    return provInfo(step.provider, names).short + (n ? " +" + n : "");
+  }
+  function provTip(step, names, state) { // the tooltip lines (§ 23.2)
+    if (!step || !step.provider) return [];
+    var nm = provInfo(step.provider, names).name;
+    var head = state === "running" || state === "finishing" ? "Running on " : state === "done" ? "Finished by " : "Last attempt on ";
+    return [head + nm].concat(provList(step).map(function (a, i) {
+      var parts = [a.agent, a.model, a.effort, a.account].filter(function (x) { return x !== null && x !== undefined && x !== ""; });
+      return "#" + (a.n || i + 1) + " " + parts.join(" · ") + (a.outcome ? " — " + provOutcome(a.outcome) : "");
+    }));
+  }
+  function provAria(step, names) {
+    if (!step || !step.provider) return "";
+    var n = provOthers(step);
+    return "Provider: " + provInfo(step.provider, names).name + (n ? ", and " + n + " other provider" + (n > 1 ? "s" : "") : "");
+  }
+  function provShow(snap) { return !!(snap && snap.show_provider_badges === true); }
+  function provLegend(ids, names) { // [{id, short, name, slot, n}] for a list of provider ids (one per step), § 23.2 order, then by id
+    var count = {};
+    (ids || []).forEach(function (p) { if (p) count[p] = (count[p] || 0) + 1; });
+    return Object.keys(count).sort(function (a, b) {
+      var i = PROV_ORDER.indexOf(a), j = PROV_ORDER.indexOf(b);
+      return (i < 0 ? 99 : i) - (j < 0 ? 99 : j) || (a < b ? -1 : a > b ? 1 : 0);
+    }).map(function (p) { var r = provInfo(p, names); r.n = count[p]; return r; });
+  }
+  function provOfAttempt(step, n, rung) { // the provider of attempt N of a step (Timeline bars); the step's own without a match
+    // RUNG (the bar's "agent:model-effort", plain for Claude) picks the record of that agent first: a usage-limit
+    // fallback keeps the attempt number, so attempt N can be two records on two agents
+    var list = provList(step), ag = rung ? (String(rung).indexOf(":") > 0 ? String(rung).split(":")[0] : "claude") : "";
+    var hit = (ag && list.filter(function (a) { return a.agent === ag; })[0]) || list.filter(function (a) { return a.n === n; })[0];
+    return (hit && hit.provider) || (step && step.provider) || "";
+  }
+
   var api = {
+    provSlot: provSlot, provInfo: provInfo, provOthers: provOthers, provOutcome: provOutcome, provText: provText, provTip: provTip,
+    provAria: provAria, provShow: provShow, provLegend: provLegend, provOfAttempt: provOfAttempt, fnv1a: fnv1a, PROV_ORDER: PROV_ORDER,
     rwMerge: rwMerge, rwCell: rwCell, colsParse: colsParse,
     stepFinishing: stepFinishing,
     workOf: workOf, workFill: workFill, workSum: workSum, workFrac: workFrac,
-    legendLayout: legendLayout,
+    legendLayout: legendLayout, resizeAction: resizeAction,
     numbersGet: numbersGet, numbersSet: numbersSet, csvText: csvText, exportName: exportName, inlineStyles: inlineStyles,
     binCounts: binCounts, binLabel: binLabel, packLanes: packLanes, packWorkerLanes: packWorkerLanes, seqScale: seqScale, MARKERS: MARKERS, markerPath: markerPath,
     rungMarker: rungMarker, shiftCells: shiftCells, ganttOutcome: ganttOutcome, ganttFlags: ganttFlags,
@@ -724,11 +790,11 @@
     colorCache = out;
     return out;
   }
-  function hookTheme() { // view.js fires loopweb:view on a theme change (View menu or the OS, OWNER-UX § 5)
+  function hookTheme() { // view.js fires loopster:view on a theme change (View menu or the OS, OWNER-UX § 5)
     if (themeHooked || !root.addEventListener) return;
     themeHooked = true;
     var fn = function () { colorCache = null; liveCharts.slice().forEach(function (h) { h.redraw(); }); };
-    if (root.LoopView) { root.addEventListener("loopweb:view", fn); return; }
+    if (root.LoopView) { root.addEventListener("loopster:view", fn); return; }
     if (!root.matchMedia) return;
     var mq = root.matchMedia("(prefers-color-scheme: dark)");
     if (mq.addEventListener) mq.addEventListener("change", fn); else if (mq.addListener) mq.addListener(fn);
@@ -751,6 +817,11 @@
   }
 
   // ---------- frame, axes, grid ----------
+  // What a chart does when the browser reports its width (w; 0 = not shown) against the width it was drawn at.
+  // The first report comes once the page is laid out, before it is painted: a chart drawn before the cards beside it
+  // were added (a grid that re-flows, e.g. the panel charts) is redrawn at once, so it never shows at the wrong width
+  // for a moment (the flicker owners saw on every live update, 2026-12-08). Later changes (a window resize) wait 150 ms.
+  function resizeAction(first, w, lastW) { return !w || w === lastW ? "none" : first ? "now" : "later"; }
   function frame(container, opts) {
     opts = opts || {};
     var id = "lc" + (++uid), wrap = el("div", "lc");
@@ -770,11 +841,16 @@
       f.g = { w: w, h: h, x0: m.l, x1: w - m.r, y0: h - m.b, y1: m.t };
       return f.g;
     };
-    f.observe = function (redraw) { // redraw on width change, debounced 150 ms
+    f.width = function () { return wrap.clientWidth ? Math.max(240, Math.floor(wrap.clientWidth)) : 0; };
+    f.observe = function (redraw) { // redraw on width change: the first notice at once, later ones debounced 150 ms
       if (!root.ResizeObserver) return;
+      var first = true;
       f.ro = new root.ResizeObserver(function () {
+        var act = resizeAction(first, f.width(), f.lastW);
+        first = false;
         clearTimeout(f.timer);
-        f.timer = setTimeout(function () { if (wrap.clientWidth && Math.max(240, Math.floor(wrap.clientWidth)) !== f.lastW) redraw(); }, 150);
+        if (act === "now") { redraw(); return; }
+        f.timer = setTimeout(function () { if (resizeAction(false, f.width(), f.lastW) !== "none") redraw(); }, 150);
       });
       f.ro.observe(wrap);
     };
@@ -1750,6 +1826,21 @@
       var lad = opts.ladder || LADDER, rungs = []; // rung key (S022): bar colour is never the only signal of the rung
       atts.forEach(function (a) { if (rungs.indexOf(a[3] || "") < 0) rungs.push(a[3] || ""); });
       rungs.sort(function (a, b) { var i = lad.indexOf(a), j = lad.indexOf(b); return (i < 0 ? 99 : i) - (j < 0 ? 99 : j) || (a < b ? -1 : 1); });
+      var pv = opts.prov && typeof opts.prov.bar === "function" ? opts.prov : null; // § 23.4: Colour by provider
+      if (pv) {
+        var stepSeen = {}, stepIds = [];
+        atts.forEach(function (a) {
+          var sk = ((lanes[a[0]] || {}).key || "") + "|" + a[6];
+          if (stepSeen[sk]) return; stepSeen[sk] = 1; stepIds.push((pv.step || pv.bar)(a, lanes[a[0]] || {}));
+        });
+        provLegend(stepIds, pv.names).forEach(function (r) {
+          var k = el("span", "lc-leg lc-static prov-leg prov-s" + r.slot);
+          k.setAttribute("data-provider", r.id);
+          k.appendChild(el("span", "lc-key lc-key-box")); k.appendChild(doc.createTextNode(r.short + " · " + r.n + " step" + (r.n === 1 ? "" : "s")));
+          h.frame.legend.appendChild(k);
+        });
+        rungs = [];
+      }
       rungs.forEach(function (r) {
         var k = el("span", "lc-leg lc-static " + slotClass(rungSlot(r, opts.ladder)));
         k.appendChild(el("span", "lc-key lc-key-box")); k.appendChild(doc.createTextNode(rungName(r)));
@@ -1787,13 +1878,15 @@
           var by = laneY[li] + 5 + packs[li].row[k] * rowH, x0 = x(a[1]), x1 = Math.max(x0 + 2, x(end));
           if (x1 < g.x0 - 20 || x0 > g.x1 + 20) return;
           var slot = rungSlot(a[3], opts.ladder), node = svg("g", { "data-i": marks.length }, "ch-gb");
+          var bp = pv ? pv.bar(a, lanes[li] || {}) : "";
           node.appendChild(svg("rect", { x: r2(x0), y: r2(by), width: r2(x1 - x0), height: 10, rx: 2 },
-            "ch-gbar " + slotClass(slot) + (f.retry ? " is-retry" : "") + (a[4] === "running" ? " is-running" : "")));
+            "ch-gbar " + (pv ? "pv-s" + provInfo(bp, pv.names).slot : slotClass(slot)) + (f.retry ? " is-retry" : "") + (a[4] === "running" ? " is-running" : "")));
           if (f.escalated) node.appendChild(svg("text", { x: r2(x0 - 1), y: r2(by + 9), "text-anchor": "end" }, "ch-glyph warn", "↑"));
           node.appendChild(svg("text", { x: r2(x1 + 2), y: r2(by + 9) }, "ch-glyph " + o.cls, o.glyph));
           bars.appendChild(node);
           var p = prev[i], lines = [stepLab(a) + " · " + ((lanes[li] || {}).name || "") + (a[7] ? " · worker " + a[7] : ""), (a[3] || "unknown rung") + " · attempt " + (a[5] || 1),
             formatTime(a[1], tz) + " → " + (num(a[2]) ? formatTime(a[2], tz) : "now"), fmtDuration(end - a[1]) + " · " + o.glyph + " " + o.word];
+          if (pv && bp) lines.push("provider: " + provInfo(bp, pv.names).name);
           if (f.escalated && p) lines.push("↑ escalated from " + p[3]);
           else if (f.retry) lines.push("↻ retry");
           marks.push({ node: node, lines: lines, datum: { attempt: a, lane: lanes[li] } });
@@ -1856,6 +1949,7 @@
     var baseDestroy = h.destroy;
     h.destroy = function () { extra.forEach(function (l) { l[0].removeEventListener(l[1], l[2], l[3]); }); baseDestroy(); };
     h.update = function (d) { prepare(d); draw(); return h; };
+    h.setProv = function (pv) { opts.prov = pv || null; return h; }; // § 23.4: takes effect at the next update or draw
     h.setTz = function (tz) { opts.tz = tz; draw(); return h; };
     h.zoom = function (d) { setZoom(d); return h; };
     prepare(data);
@@ -1990,6 +2084,15 @@
   api.svg = svg; api.el = el; api.colors = colors; api.tooltip = tooltip; api.frame = frame;
   api.axisLeft = axisLeft; api.axisBottom = axisBottom; api.grid = grid; api.line = line; api.area = area;
   api.bar = bar; api.donut = donut; api.bullet = bullet;
+  function provBadge(step, names, state) { // the web badge: a chip with the slot's colour class, its tooltip and aria-label
+    var t = provText(step, names);
+    if (!t) return null;
+    var b = el("span", "prov prov-s" + provInfo(step.provider, names).slot, t);
+    b.tabIndex = 0; b.title = provTip(step, names, state).join("\n"); b.setAttribute("aria-label", provAria(step, names));
+    b.setAttribute("data-provider", step.provider);
+    return b;
+  }
+  api.provBadge = provBadge;
   api.histogram = histogram; api.scatter = scatter; api.heatmap = heatmap; api.gantt = gantt;
   api.chartCard = chartCard; api.exportSVG = exportSVG; api.exportCSV = exportCSV;
   api.liveCount = function () { return liveCharts.length; };

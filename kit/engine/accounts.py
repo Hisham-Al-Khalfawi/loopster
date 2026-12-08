@@ -15,12 +15,12 @@ write it (Windows: when its ACL grants anyone but the user and SYSTEM). The defa
 the `[default]` entry, else `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
 
 API: read(path, env) -> {accounts, errors, exists}; load(); env_for(label); label_for(config_dir);
-plan_usage(label). CLI (also `loop-kit accounts`):
+plan_usage(label). CLI (also `loopster accounts`):
   accounts.py list [--json]
   accounts.py add <label> [<config dir>] [--agent <a>] [--key-env <NAME>] [--note <text>]
   accounts.py remove <label>
   accounts.py test [<label>]
-  accounts.py launch-env --agent <a> --choice "<LOOP_ACCOUNTS>"   (runners, FEATURES § 20.3)
+  accounts.py launch-env --agent <a> --choice "<LOOPSTER_ACCOUNTS>"   (runners, FEATURES § 20.3)
 
 Every agent (§ 20.3): `agent =` (default claude) and `key_env =` (the NAME of the variable holding the account's
 API key; the value is never read, stored or printed here). config_dir goes into the adapter's `config_env`.
@@ -38,7 +38,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))  # kit folder: loop_config, loop_os
+sys.path.insert(0, str(HERE.parent))  # kit folder: config, os_compat
 
 LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}\Z")
 KEYS = ("agent", "config_dir", "key_env", "note")
@@ -53,7 +53,7 @@ HOOK_PATH = "/api/hooks/event"
 # the 3.7 controls FORBIDDEN characters; a backslash is a path separator on Windows
 FORBIDDEN = re.compile(r'[\n\r\x00"`$]' if os.name == "nt" else r'[\n\r\x00"`$\\]')
 HEADER = ("# Loopster accounts (FEATURES § 12.1): label -> CLAUDE_CONFIG_DIR. Parsed, never sourced.\n"
-          "# Edit with `loop-kit accounts add|remove`, or by hand (keys: agent, config_dir, key_env, note).\n")
+          "# Edit with `loopster accounts add|remove`, or by hand (keys: agent, config_dir, key_env, note).\n")
 
 
 class AccountsError(Exception):
@@ -62,8 +62,8 @@ class AccountsError(Exception):
 
 # --- paths ------------------------------------------------------------------------------------------------
 def kit_home():
-    import loop_config  # noqa: E402
-    return Path(loop_config.kit_home())
+    import config  # noqa: E402
+    return Path(config.kit_home())
 
 
 def conf_path():
@@ -291,7 +291,7 @@ def read(path=None, env=None):
         raise AccountsError("cannot read %s: %s" % (path, e))
     if os.name == "nt":
         if not acl_ok(path):
-            raise AccountsError("%s can be read or written by other users: run `loop-kit accounts add` to rewrite "
+            raise AccountsError("%s can be read or written by other users: run `loopster accounts add` to rewrite "
                                 "it, or `icacls \"%s\" /inheritance:r /grant:r %%USERNAME%%:(R,W)`" % (path, path))
     elif st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
         raise AccountsError("%s is writable by other users: chmod 600 it" % path)
@@ -307,7 +307,7 @@ def find(label, accounts):
     for a in accounts:
         if a["label"] == label:
             return a
-    raise AccountsError("no account %r (see loop-kit accounts list)" % label)
+    raise AccountsError("no account %r (see loopster accounts list)" % label)
 
 
 def env_for(label, accounts=None, env=None):
@@ -325,7 +325,7 @@ def claude_accounts(accounts):
 
 
 def parse_choice(value):
-    """LOOP_ACCOUNTS (`<agent>=<label> …`) -> {agent: label}; AccountsError on bad syntax or a repeated agent."""
+    """LOOPSTER_ACCOUNTS (`<agent>=<label> …`) -> {agent: label}; AccountsError on bad syntax or a repeated agent."""
     out = {}
     for item in (value or "").split():
         agent, sep, label = item.partition("=")
@@ -338,7 +338,7 @@ def parse_choice(value):
 
 
 def check_choice(value, accounts=None):
-    """controls.py set: every label of LOOP_ACCOUNTS exists and belongs to the agent it is named for."""
+    """controls.py set: every label of LOOPSTER_ACCOUNTS exists and belongs to the agent it is named for."""
     accounts = load() if accounts is None else accounts
     for agent, label in parse_choice(value).items():
         acc = find(label, accounts)
@@ -348,7 +348,7 @@ def check_choice(value, accounts=None):
 
 def launch_env(agent, choice="", accounts=None, env=None, agent_conf=None):
     """What an attempt of AGENT needs from its account (FEATURES § 20.3): {account, env, env_from}.
-    CHOICE is LOOP_ACCOUNTS. No account named for AGENT: the agent's default, i.e. today's environment unchanged
+    CHOICE is LOOPSTER_ACCOUNTS. No account named for AGENT: the agent's default, i.e. today's environment unchanged
     ({account: default, env: {}, env_from: {}}). env = {config variable: folder}; env_from = {the agent's key
     variable: the account's key_env NAME}: the runner copies the value in the child's environment, so a key
     never passes through this function, a file, argv or JSON. An agents.conf section with its own `key_env`
@@ -434,8 +434,8 @@ def plan_usage(label, kit=None, now=None):
     paths = [usage_dir(kit) / (label + ".json")]
     if label == DEFAULT:
         try:
-            import loop_config  # noqa: E402
-            paths.append(Path(loop_config.get("LOOP_PLAN_USAGE", warn=False)))
+            import config  # noqa: E402
+            paths.append(Path(config.get("LOOPSTER_PLAN_USAGE", warn=False)))
         except Exception:
             pass
     for p in paths:
@@ -482,8 +482,8 @@ def write_conf(path, text):
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
         try:
-            import loop_os  # noqa: E402
-            loop_os.replace(tmp, str(path))
+            import os_compat  # noqa: E402
+            os_compat.replace(tmp, str(path))
         except ImportError:
             os.replace(tmp, str(path))
     except BaseException:
@@ -529,8 +529,8 @@ def settings_facts(config_dir):
 # --- CLI ----------------------------------------------------------------------------------------------------
 def _when(ts):
     try:
-        import loop_config  # noqa: E402
-        off = loop_config.tz_offset(ts, warn=False)
+        import config  # noqa: E402
+        off = config.tz_offset(ts, warn=False)
     except Exception:
         off = -time.timezone
     return time.strftime("%a %H:%M", time.gmtime(ts + off))
@@ -675,7 +675,7 @@ def cmd_remove(args):
 
 
 def claude_bin(env):
-    name = env.get("LOOP_CLAUDE_BIN") or "claude"
+    name = env.get("LOOPSTER_CLAUDE_BIN") or "claude"
     return shutil.which(name, path=env.get("PATH")) or (name if os.path.isabs(name) else None)
 
 
@@ -751,7 +751,7 @@ def cmd_launch_env(args):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="loop-kit accounts", description="Accounts of every agent (FEATURES § 20.3) the "
+    ap = argparse.ArgumentParser(prog="loopster accounts", description="Accounts of every agent (FEATURES § 20.3) the "
                                  "kit shows: list, add, remove, test. File: <kit home>/accounts.conf.")
     sub = ap.add_subparsers(dest="cmd", metavar="list|add|remove|test|launch-env")
     p = sub.add_parser("list", help="the accounts and their plan usage")
@@ -766,9 +766,9 @@ def main(argv=None):
     p.add_argument("label")
     p = sub.add_parser("test", help="run claude --version and claude agents --json for each account")
     p.add_argument("label", nargs="?")
-    p = sub.add_parser("launch-env", help="(runners) the account of one attempt of AGENT under LOOP_ACCOUNTS")
+    p = sub.add_parser("launch-env", help="(runners) the account of one attempt of AGENT under LOOPSTER_ACCOUNTS")
     p.add_argument("--agent", required=True)
-    p.add_argument("--choice", default="", help="the LOOP_ACCOUNTS value")
+    p.add_argument("--choice", default="", help="the LOOPSTER_ACCOUNTS value")
     p.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     if not args.cmd:

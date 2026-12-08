@@ -31,7 +31,7 @@ test("stepLine and render follow engine/common.py's text", () => {
   assert.equal(st.tag_raw, "");
   assert.equal(st.est_auto, false);
   const d = E.blankDraft(); d.slug = "demo"; d.title = "Demo"; d.sections[1].steps[0].text = "First.";
-  assert.equal(E.render(d), "<!-- program: demo -->\n# Loop tasks — Demo\n\n## Context loading\n- `cat loop/RULES.md` (project rules).\n\n" +
+  assert.equal(E.render(d), "<!-- program: demo -->\n# Loopster tasks — Demo\n\n## Context loading\n- `cat loopster/RULES.md` (project rules).\n\n" +
     "## T1 — First topic\n\n- [ ] **S001** First.\n");  // empty context = one blank line, as in Python
 });
 

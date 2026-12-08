@@ -7,8 +7,8 @@
    (default all) and move to the next step by themselves when one ends and the next starts, across programs too;
    between steps and during waits the screen says what the runner waits for. A pane pinned to a step stays on it
    (its final state once it ended) until unpinned. Layout: tabs, or a grid of 1, 2 or 4 panes. The picks, pins,
-   layout and wrap are kept per browser (localStorage loopweb.live).
-   Shown only when the project's LOOP_LIVE_VIEW is on (/api/platforms row `live_view`) and the View menu's
+   layout and wrap are kept per browser (localStorage loopster.live).
+   Shown only when the project's LOOPSTER_LIVE_VIEW is on (/api/platforms row `live_view`) and the View menu's
    "Live screen" is not "hidden"; "open" opens it by itself when a step starts running (once per step).
    A screen button on every step (S009g, stepButton/openStep, placed by app.js): a running step opens the screen
    pinned to it, live; a finished, failed, deferred or retried step opens history mode (GET /api/live-history):
@@ -26,7 +26,7 @@
 })(typeof window !== "undefined" ? window : null, function (root) {
   "use strict";
 
-  var FOLD = 20, LS_KEY = "loopweb.live", POLL_MS = 1500, FOLLOW_MS = 2000, IDLE_FOLLOW_MS = 5000, MAX_GRID = 4;
+  var FOLD = 20, LS_KEY = "loopster.live", POLL_MS = 1500, FOLLOW_MS = 2000, IDLE_FOLLOW_MS = 5000, MAX_GRID = 4;
   var EDIT_TOOLS = { Edit: 1, Write: 1, MultiEdit: 1, NotebookEdit: 1 };
 
   // ---------- pure helpers ----------
@@ -184,7 +184,7 @@
     if (st === "between") return "Between steps: " + s(f.next) + " starts next. The screen moves to it by itself.";
     if (st === "boundary") return "This program is finished: the next program (" + s(f.next_program) + ") starts next. The screen moves to it by itself.";
     if (st === "done") return "Every step is done: nothing is left to run.";
-    if (st === "stopped") return "The runner is stopped: nothing runs. The screen follows the next step as soon as the loop runs again" + (f.next ? " (next: " + s(f.next) + ")." : ".");
+    if (st === "stopped") return "The runner is stopped: nothing runs. The screen follows the next step as soon as Loopster runs again" + (f.next ? " (next: " + s(f.next) + ")." : ".");
     return "Waiting for the runner…";
   }
   // the bottom status line: platform · step · rung · attempt · elapsed of expected · tokens · model
@@ -206,7 +206,7 @@
     if (on) rest.push("live");
     return rest.length ? "#" + rest.join("&") : "";
   }
-  // the panel item shows when the project's LOOP_LIVE_VIEW is on and the View choice is not "hidden"
+  // the panel item shows when the project's LOOPSTER_LIVE_VIEW is on and the View choice is not "hidden"
   function buttonShown(pref, liveView) { return liveView === true && pref !== "hidden"; }
   // "open for the running step": open by itself once per running step set (closing it keeps it closed for that set)
   function autoOpen(pref, f, closedFor) {
@@ -219,7 +219,7 @@
 
   // ---- a screen button on every step (S009g) ----
   var LIVE_STATES = { running: 1, finishing: 1 }, NOT_STARTED = "not started yet";
-  var UNLOCK_WORDS = "Locked: to watch this step, unlock the page with the write token: open ☰ → Write token (🔒) and paste the token that `loop web` printed.";
+  var UNLOCK_WORDS = "Locked: to watch this step, unlock the page with the write token: open ☰ → Write token (🔒) and paste the token that `loopster web` printed.";
   // which button a step gets: {show, mode: live|history|none|locked, disabled, title}. o = {state, attempts}
   function stepButtonState(o, liveView, unlocked, pref) {
     o = o || {};
@@ -462,8 +462,8 @@
       b.appendChild(pick);
     }
     var body = el("div", "live-body"); b.appendChild(body);
-    if (locked()) { msg(body, "Locked: the Live screen needs the write token. Open ☰ → Write token (🔒), paste the token that `loop web` printed, and the session appears here. Nothing is shown or fetched without it."); return; }
-    if (L.followErr === "off") { msg(body, "The Live screen is turned off for this project. Turn it on in Settings → This project → “Live screen” (LOOP_LIVE_VIEW = on), with a token that may change settings."); return; }
+    if (locked()) { msg(body, "Locked: the Live screen needs the write token. Open ☰ → Write token (🔒), paste the token that `loopster web` printed, and the session appears here. Nothing is shown or fetched without it."); return; }
+    if (L.followErr === "off") { msg(body, "The Live screen is turned off for this project. Turn it on in Settings → This project → “Live screen” (LOOPSTER_LIVE_VIEW = on), with a token that may change settings."); return; }
     if (L.followErr === "locked") { msg(body, "This token may not watch the Live screen (permission view.live). Unlock with a token that holds it."); return; }
     if (L.followErr) { msg(body, "The Live screen is unavailable: " + L.followErr); return; }
     if (!L.follow) { msg(body, "Loading…"); return; }
@@ -490,6 +490,11 @@
     box.setAttribute("aria-label", "Session of " + x.step);
     var h = el("div", "live-pane-head");
     h.appendChild(el("span", "live-pane-step", x.step + (x.running ? "" : " — ended (final state)")));
+    var LC = root && root.LoopCharts, sn = S().snap; // FEATURES § 23.4 (4.10 S023): the provider badge after the step id
+    if (LC && LC.provShow && LC.provShow(sn)) {
+      var pb = LC.provBadge(specRow(x.slug, x.step), (sn && sn.provider_names) || {}, x.running ? "running" : "done");
+      if (pb) h.appendChild(pb);
+    }
     var pin = btn("live-pin" + (x.pinned ? " on" : ""), x.pinned ? "Unpin" : "Pin",
       x.pinned ? "Unpin: this pane follows the running steps again" : "Pin: keep this step on screen after it ends", function () {
         L.prefs = togglePin(L.prefs, x.key); savePrefs(); poll(false); render();
@@ -600,8 +605,8 @@
       var h = hasLive(root.location.hash);
       if (h && !L.open) openScreen(true); else if (!h && L.open) closeScreen();
     });
-    root.addEventListener("loopweb:view", function () { applyTheme(); buttonSync(); });
-    doc.addEventListener("loopweb:token", function () { L.follow = null; L.panes = {}; if (L.open) poll(true); });
+    root.addEventListener("loopster:view", function () { applyTheme(); buttonSync(); });
+    doc.addEventListener("loopster:token", function () { L.follow = null; L.panes = {}; if (L.open) poll(true); });
     setInterval(function () { tickTimers(); buttonSync(); stepBtnsSync(); autoCheck(); }, 1000);
     buttonSync();
     if (hasLive(root.location.hash)) openScreen(true);
@@ -704,7 +709,7 @@
     tools.appendChild(btn("live-close", "✕", "Close the Live screen (Esc)", closeScreen));
     head.appendChild(tools); b.appendChild(head);
     var body = el("div", "live-body"); b.appendChild(body);
-    if (H.err) { msg(body, H.err === "off" ? "The Live screen is turned off for this project. Turn it on in Settings → This project → “Live screen” (LOOP_LIVE_VIEW = on)." :
+    if (H.err) { msg(body, H.err === "off" ? "The Live screen is turned off for this project. Turn it on in Settings → This project → “Live screen” (LOOPSTER_LIVE_VIEW = on)." :
       H.err === "locked" ? "This token may not watch the Live screen (permission view.live)." : "The history is unavailable: " + H.err); return; }
     if (!H.loaded) { msg(body, "Loading…"); return; }
     if (H.atts.length) {

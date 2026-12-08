@@ -55,7 +55,7 @@ class TreeParentFieldTest(unittest.TestCase):
         import model
         d = Path(tempfile.mkdtemp())
         try:
-            loop = d / "loop"
+            loop = d / "loopster"
             loop.mkdir()
             (loop / "TASKS.md").write_text(
                 "<!-- program: nest-fixture -->\n# T\n\n## T1 — One\n\n"
@@ -69,9 +69,9 @@ class TreeParentFieldTest(unittest.TestCase):
             self.assertEqual(rows["S001a1"]["parent"], "S001a")
             self.assertIsNone(rows["S0011"]["parent"])
             self.assertIsNone(rows["S001"]["parent"])
-            import loop_web
-            self.assertIn("parent", loop_web.STEP_FIELDS)
-            self.assertLess(loop_web.STEP_FIELDS.index("parent"), loop_web.STEP_FIELDS.index("read_secs"))
+            import server as web_server
+            self.assertIn("parent", web_server.STEP_FIELDS)
+            self.assertLess(web_server.STEP_FIELDS.index("parent"), web_server.STEP_FIELDS.index("read_secs"))
         finally:
             shutil.rmtree(d)
 

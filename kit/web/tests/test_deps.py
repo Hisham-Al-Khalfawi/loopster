@@ -273,8 +273,8 @@ class Cli(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = Path(self.tmp.name)
-        (d / "loop" / ".state" / "serial").mkdir(parents=True)
-        self.tasks = d / "loop" / "TASKS.md"
+        (d / "loopster" / ".state" / "serial").mkdir(parents=True)
+        self.tasks = d / "loopster" / "TASKS.md"
         self.tasks.write_text(prog(step("S1", mark="x"), step("S2", "par"), step("S3", "after:S2"),
                                    step("S4", "par")), encoding="utf-8")
 

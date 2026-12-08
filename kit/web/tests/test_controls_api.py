@@ -1,8 +1,8 @@
 """Control routes (S019, CONTROLS §§ 8, 9): GET /api/controls, POST /api/control, POST /api/action
-on fixture platforms only: a 3.7 fixture and an old-kit fixture (no loop/KIT_VERSION, no loop/controls.py).
+on fixture platforms only: a 3.7 fixture and an old-kit fixture (no loopster/KIT_VERSION, no loopster/controls.py).
 
-Every child gets HOME, LOOP_WEB_STATE, LOOP_PRESETS, LOOP_POLICY and LOOP_CRONTAB_BIN inside the temp folder.
-The fixtures' loop/start.sh (except --stop) and loop/autostart.sh are stubs that record their argv, so no
+Every child gets HOME, LOOPSTER_WEB_STATE, LOOPSTER_PRESETS, LOOPSTER_POLICY and LOOPSTER_CRONTAB_BIN inside the temp folder.
+The fixtures' loopster/start.sh (except --stop) and loopster/autostart.sh are stubs that record their argv, so no
 runner or crontab entry is ever started.
 """
 import atexit
@@ -22,7 +22,7 @@ from unittest import mock
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 
 KIT = Path(HERE).resolve().parents[1]
 TOKEN = "t0ken-for-control-tests-" + "y" * 20
@@ -31,7 +31,7 @@ STEPS = """# Loop tasks — demo
 
 ## Context loading
 
-- `cat loop/RULES.md`.
+- `cat loopster/RULES.md`.
 
 ## T1 — first
 
@@ -55,7 +55,7 @@ _PLATFORMS = {}  # (name, kit, STEPS) -> a built platform; built once per proces
 def make_platform(tmp, name, kit):
     """A fixture platform at tmp/roots/<name>: a copy of one built once per process (install.sh is slow and an
     installed platform holds no absolute path)."""
-    if os.name == "nt":  # runs kit/install.sh and loop/*.sh (POSIX; Windows: kit/win/tests)
+    if os.name == "nt":  # runs kit/install.sh and loopster/*.sh (POSIX; Windows: kit/win/tests)
         raise unittest.SkipTest("POSIX only: bash install fixture")
     key = (name, kit, STEPS)  # test_policy_whatif swaps STEPS for its own fixture steps
     if key not in _PLATFORMS:
@@ -79,21 +79,21 @@ def build_platform(tmp, name, kit):
     subprocess.run([str(KIT / "install.sh"), str(repo)], check=True, capture_output=True)
     steps = tmp / ("steps-%s.md" % name)
     steps.write_text(STEPS, encoding="utf-8")
-    subprocess.run([str(repo / "loop" / "new_program.sh"), "demo", str(steps), "--no-start"], check=True,
+    subprocess.run([str(repo / "loopster" / "new_program.sh"), "demo", str(steps), "--no-start"], check=True,
                    capture_output=True, cwd=repo)
-    loop = repo / "loop"
+    loop = repo / "loopster"
     if kit == "3.7":
         (loop / "KIT_VERSION").write_text("3.7.0\n", encoding="utf-8")  # a 3.7 platform: the page reads its installed KIT_VERSION
-        git(repo, "add", "loop/KIT_VERSION")
+        git(repo, "add", "loopster/KIT_VERSION")
     else:
         for f in ("KIT_VERSION", "controls.py"):
             if (loop / f).exists():
-                git(repo, "rm", "-q", "loop/" + f)
+                git(repo, "rm", "-q", "loopster/" + f)
     os.rename(loop / "start.sh", loop / "start.real.sh")
     for f in ("start.sh", "autostart.sh"):
         (loop / f).write_text(STUB, encoding="utf-8")
         (loop / f).chmod(0o755)
-    git(repo, "add", "-A", "loop")
+    git(repo, "add", "-A", "loopster")
     git(repo, "commit", "-qm", "fixture %s" % kit)
     return repo
 
@@ -104,21 +104,21 @@ class ControlsApiBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="loopctlapi."))
-        env = {"HOME": str(cls.tmp / "home"), "LOOP_WEB_STATE": str(cls.tmp / "webstate"),
-               "LOOP_PRESETS": str(cls.tmp / "presets.json"), "LOOP_POLICY": str(cls.tmp / "policy.json"),
-               "LOOP_CRONTAB_BIN": str(cls.tmp / "no-crontab"), "GIT_CONFIG_NOSYSTEM": "1",
-               "LOOP_WEB_ROOTS": str(cls.tmp / "roots")}
+        env = {"HOME": str(cls.tmp / "home"), "LOOPSTER_WEB_STATE": str(cls.tmp / "webstate"),
+               "LOOPSTER_PRESETS": str(cls.tmp / "presets.json"), "LOOPSTER_POLICY": str(cls.tmp / "policy.json"),
+               "LOOPSTER_CRONTAB_BIN": str(cls.tmp / "no-crontab"), "GIT_CONFIG_NOSYSTEM": "1",
+               "LOOPSTER_WEB_ROOTS": str(cls.tmp / "roots")}
         (cls.tmp / "home").mkdir()
         cls.envpatch = mock.patch.dict(os.environ, env)
         cls.envpatch.start()
         cls.new = make_platform(cls.tmp, "plat37", "3.7")
         cls.old = make_platform(cls.tmp, "platold", "old")
-        cls.httpd = loop_web.make_server(0, roots=[str(cls.new), str(cls.old)],
+        cls.httpd = web_server.make_server(0, roots=[str(cls.new), str(cls.old)],
                                          token=None if cls.read_only else TOKEN, read_only=cls.read_only)
         cls.port = cls.httpd.server_address[1]
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
-        cls.pid_new = loop_web.platform_id(os.path.realpath(cls.new))
-        cls.pid_old = loop_web.platform_id(os.path.realpath(cls.old))
+        cls.pid_new = web_server.platform_id(os.path.realpath(cls.new))
+        cls.pid_old = web_server.platform_id(os.path.realpath(cls.old))
 
     @classmethod
     def tearDownClass(cls):
@@ -155,7 +155,7 @@ class ControlsApiBase(unittest.TestCase):
         return self.request("POST", "/api/action", body)
 
     def state(self, repo, name):
-        return repo / "loop" / ".state" / name
+        return repo / "loopster" / ".state" / name
 
     def audit(self):
         p = self.state(self.new, "controls.log")
@@ -185,9 +185,9 @@ class FullKitTest(ControlsApiBase):
 
     def test_child_processes_bounded(self):
         """S021: GET /api/controls needs no token and forks a child, so children are capped server-wide."""
-        busy = loop_web.threading.BoundedSemaphore(1)
+        busy = web_server.threading.BoundedSemaphore(1)
         busy.acquire()
-        with mock.patch.object(loop_web, "_CHILDREN", busy), mock.patch.object(loop_web, "CHILD_WAIT", 0.1):
+        with mock.patch.object(web_server, "_CHILDREN", busy), mock.patch.object(web_server, "CHILD_WAIT", 0.1):
             code, v = self.get(self.pid_new)
             self.assertEqual(code, 503, v)
             self.assertIn("busy", v["error"])
@@ -238,7 +238,7 @@ class FullKitTest(ControlsApiBase):
         self.assertEqual((code, r["field"]), (400, "program"))
         code, r = self.control(p=self.pid_new, op="preset", verb="apply", name="Economy\n")
         self.assertEqual((code, r["field"]), (400, "name"))
-        C = loop_web.kit_controls()
+        C = web_server.kit_controls()
         for bad in ("S001\n", "demo\n"):
             self.assertIsNone(C.STEP_ID_RE.match(bad))
             self.assertIsNone(C.SLUG_RE.match(bad))
@@ -290,7 +290,7 @@ class FullKitTest(ControlsApiBase):
         code, r = self.action(self.pid_new, "resume")
         self.assertEqual(code, 200, r)
         self.assertFalse(self.state(self.new, "owner_stop_after_program").exists())
-        self.assertIn("start.sh \n", (self.new / "loop" / ".stub-calls").read_text(encoding="utf-8") + "\n")
+        self.assertIn("start.sh \n", (self.new / "loopster" / ".stub-calls").read_text(encoding="utf-8") + "\n")
         code, r = self.action(self.pid_new, "upgrade", {"at": "step"})
         self.assertEqual((code, r["error"]), (409, "kit is current"))
 
@@ -326,10 +326,10 @@ class FullKitTest(ControlsApiBase):
         code, r = self.action(self.pid_new, "note", {"step": "S002", "text": "from the web"})
         self.assertEqual(code, 200, r)
         self.assertEqual(r["result"], "applied")
-        self.assertEqual(git(self.new, "log", "-1", "--format=%s"), "chore(loop): owner note via web")
-        self.assertIn("Note from owner", (self.new / "loop" / "TASKS.md").read_text(encoding="utf-8"))
-        self.assertEqual(git(self.new, "status", "--short", "--", "loop/TASKS.md"), "")
-        self.assertEqual(os.listdir(os.path.join(os.environ["LOOP_WEB_STATE"], "tmp")), [])
+        self.assertEqual(git(self.new, "log", "-1", "--format=%s"), "chore(loopster): owner note via web")
+        self.assertIn("Note from owner", (self.new / "loopster" / "TASKS.md").read_text(encoding="utf-8"))
+        self.assertEqual(git(self.new, "status", "--short", "--", "loopster/TASKS.md"), "")
+        self.assertEqual(os.listdir(os.path.join(os.environ["LOOPSTER_WEB_STATE"], "tmp")), [])
         code, r = self.action(self.pid_new, "request-cancel", {"id": "../../etc"})
         self.assertEqual((code, r["field"]), (400, "id"))
 
@@ -353,7 +353,7 @@ class OldKitTest(ControlsApiBase):
         self.assertEqual(code, 200, r)
         code, r = self.action(self.pid_old, "autostart", {"state": "maybe"})
         self.assertEqual(code, 400)
-        calls = (self.old / "loop" / ".stub-calls").read_text(encoding="utf-8").splitlines()
+        calls = (self.old / "loopster" / ".stub-calls").read_text(encoding="utf-8").splitlines()
         self.assertEqual([c.strip() for c in calls], ["start.sh", "autostart.sh enable"])
 
     def test_everything_else_409(self):
@@ -364,7 +364,7 @@ class OldKitTest(ControlsApiBase):
             self.assertEqual(r["error"], "needs kit 3.7 (installed: 3.0)")
         code, r = self.control(p=self.pid_old, op="set", key="SOFT_LIMIT", value="20m")
         self.assertEqual((code, r["error"]), (409, "needs kit 3.7 (installed: 3.0)"))
-        st = self.old / "loop" / ".state"
+        st = self.old / "loopster" / ".state"
         for f in ("controls.json", "owner_hold", "controls.log", "requests"):
             self.assertFalse((st / f).exists(), f)
 

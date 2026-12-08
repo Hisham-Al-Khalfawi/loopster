@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Step report "How it went" (OWNER-UX § 6f.1): one deterministic report per step, no model call.
 
-Built from (1) the step's metrics records (`loop/metrics.jsonl`, archived `metrics.jsonl`): attempts, sessions, rungs,
+Built from (1) the step's metrics records (`loopster/metrics.jsonl`, archived `metrics.jsonl`): attempts, sessions, rungs,
 outcomes, times and tokens against the expected values; (2) the step's runner log lines (escalations, Fable
 fallback, usage-limit waits and the failed launches during them, environment faults, "still running after",
 safety-cap kills, stuck and diagnose steps, deferrals, merge conflicts, runner-verify failures); (3) the activity
 streams kept by `activity.py` (thinking time against tool time, tool time by kind, the longest calls, repeated
 runs of one command with their pass and fail counts); (4) the step's PROGRESS entries (outcome, decisions, the
-`Delays:` / `Issues:` / `Why:` lines), the owner queue and the test commands named in `loop/RULES.md`.
+`Delays:` / `Issues:` / `Why:` lines), the owner queue and the test commands named in `loopster/RULES.md`.
 
 build() takes the data; report() reads it from a loop directory; render_text() prints it. Command labels are masked
 as the Work view masks them (`activity.mask`); reason sentences never carry a command, only fixed words.
@@ -30,7 +30,7 @@ _PRI = ("tests", "builds", "waits", "network", "edits", "other", "reads")
 EARLY, LATE = 0.75, 1.25                    # on time = within 25 % of the expected time
 FAILED_LAUNCH_SECS = 60                     # a limit record this short with no tokens is a launch that failed
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-# a record's `end` (kit 4.5, loop_metrics.end_of: why the attempt ended) -> the outcome names used below
+# a record's `end` (kit 4.5, metrics.end_of: why the attempt ended) -> the outcome names used below
 END_OUTCOME = {"ticked": "done", "no-progress": "no_progress", "fable-limit": "limit_fable", "env-fault": "env_fault",
                "safety-cap": "killed", "owner-kill": "owner_kill", "merge-conflict": "merge_conflict",
                "verify-failed": "verify_failed", "fallback-failed": "fallback_failed", "stuck": "handoff"}
@@ -187,7 +187,7 @@ def _seg_kind(toks, tests):
 def classify(cmd, tests=(), jobs=None):
     """(kind, key) of a shell command: its kind by priority over its parts (tests > builds > waits > network >
     edits > other > reads) and the key of the part that decided it (the command without wrappers, pipes into
-    filters and redirections). `loop/detach.sh <name> <cmd>` counts as <cmd>; `loop/waitpid.sh <name>` as the job
+    filters and redirections). `loopster/detach.sh <name> <cmd>` counts as <cmd>; `loopster/waitpid.sh <name>` as the job
     started under <name> (JOBS remembers them)."""
     best, key = None, ""
     for seg in re.split(r"\s*(?:&&|\|\||;|\||\n)\s*", cmd or ""):
@@ -697,7 +697,7 @@ def build(step, program, records, log_lines=(), streams=None, progress_text="", 
                              "and PROGRESS." % a["attempt"])
     else:
         notes.append("No activity stream kept for this step (attempts before kit 4.5, or removed after "
-                     "LOOP_ACTIVITY_KEEP_DAYS): this report uses the metrics, the runner log and PROGRESS.")
+                     "LOOPSTER_ACTIVITY_KEEP_DAYS): this report uses the metrics, the runner log and PROGRESS.")
         if summaries:
             notes.append("The archive keeps a summary of %d attempt%s (tool counts, files, errors) but not the "
                          "stream." % (len(summaries), "" if len(summaries) == 1 else "s"))
@@ -778,9 +778,9 @@ def archive_dir(loop_dir, program):
 
 
 def owner_queue_path(loop_dir):
-    rel = "loop/OWNER_QUEUE.md"
+    rel = "loopster/OWNER_QUEUE.md"
     for ln in _read(Path(loop_dir) / "models.conf").splitlines():
-        m = re.match(r"^\s*LOOP_OWNER_QUEUE=[\"']?([^\"'#]+?)[\"']?\s*(#.*)?$", ln)
+        m = re.match(r"^\s*LOOPSTER_OWNER_QUEUE=[\"']?([^\"'#]+?)[\"']?\s*(#.*)?$", ln)
         if m:
             rel = m.group(1).strip()
     p = Path(rel)
@@ -796,7 +796,7 @@ def _by_owner(rows):
 
 def _inputs(loop_dir, program, log=None, arch=None):
     """What every report of PROGRAM shares, read once: its metrics records (live and archived, deduplicated),
-    the loop.log rows by owner, PROGRESS (live or archived), owner queue, RULES.md and the archive dir."""
+    the loopster.log rows by owner, PROGRESS (live or archived), owner queue, RULES.md and the archive dir."""
     loop_dir = Path(loop_dir)
     given = arch is not None
     arch = Path(arch) if given else archive_dir(loop_dir, program)
@@ -841,14 +841,14 @@ def _report_from(inp, program, step, secrets=()):
 
 
 def report(loop_dir, program, step, secrets=(), arch=None):
-    """build() on the data of a loop directory: its metrics (and the program's archived metrics), loop.log, the
+    """build() on the data of a loop directory: its metrics (and the program's archived metrics), loopster.log, the
     kept activity streams (or the archive's summaries), PROGRESS (live or archived), owner queue and RULES.md."""
     return _report_from(_inputs(loop_dir, program, arch=arch), program, step, secrets)
 
 
 def read_log(loop_dir):
-    """loop.log as owned_log() rows indexed by owner (program, step)."""
-    return _by_owner(owned_log(_read(Path(loop_dir) / "loop.log").splitlines()))
+    """loopster.log as owned_log() rows indexed by owner (program, step)."""
+    return _by_owner(owned_log(_read(Path(loop_dir) / "loopster.log").splitlines()))
 
 
 def reports(loop_dir, program, steps, secrets=(), log=None, arch=None):
@@ -924,7 +924,7 @@ def render_text(r):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="How a step went (OWNER-UX § 6f.1).")
     ap.add_argument("step")
-    ap.add_argument("--loop", default="loop", help="the loop directory (default: loop)")
+    ap.add_argument("--loop", default="loopster", help="the Loopster directory (default: loopster)")
     ap.add_argument("--program", default="", help="the program slug (default: the active one)")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)

@@ -81,12 +81,12 @@ test("search: every word must appear in the label, key or tip (any case); counts
     { tab: "display", label: "Theme", key: "theme", tip: "System follows your computer's light or dark setting." },
     { tab: "display", label: "Clock", key: "clock", tip: "How every time on the page is written" },
     { tab: "time", label: "Clock", key: "clock", tip: "How every time on the page is written" },
-    { tab: "time", label: "Time zone", key: "loopweb.tz", tip: "Chooses the time zone" },
+    { tab: "time", label: "Time zone", key: "loopster.tz", tip: "Chooses the time zone" },
     { tab: "logo", label: "Fade in (s)", key: "logo.running.fin", tip: "Seconds the glow takes to brighten" }];
   const r = V.searchSettings(items, "CLOCK");
   assert.deepEqual(r.matches.map((x) => x.tab), ["display", "time"]);
   assert.deepEqual(r.counts, { display: 1, time: 1 });
-  assert.deepEqual(V.searchSettings(items, "loopweb.tz").matches.map((x) => x.label), ["Time zone"]);
+  assert.deepEqual(V.searchSettings(items, "loopster.tz").matches.map((x) => x.label), ["Time zone"]);
   assert.deepEqual(V.searchSettings(items, "glow brighten").matches.map((x) => x.label), ["Fade in (s)"]);
   assert.equal(V.searchSettings(items, "glow nothing").matches.length, 0);
   assert.equal(V.searchSettings(items, "   ").matches.length, 5, "blank = everything");

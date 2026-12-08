@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, KIT)
 import model  # noqa: E402
 import status as S  # noqa: E402
-import loop_metrics as lm  # noqa: E402
+import metrics as lm  # noqa: E402
 
 TASKS = """<!-- program: v-prog -->
 # Loop tasks — v-prog
@@ -50,7 +50,7 @@ RECS = [
 class VerifyTotalsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="loop-verify-totals-")
-        self.loop = os.path.join(self.tmp, "loop")
+        self.loop = os.path.join(self.tmp, "loopster")
         os.makedirs(self.loop)
         with open(os.path.join(self.loop, "TASKS.md"), "w", encoding="utf-8") as f:
             f.write(TASKS)
@@ -99,16 +99,16 @@ class VerifyTotalsTest(unittest.TestCase):
         self.assertEqual(by["haiku-low"]["steps"], 0)
 
     def test_web_token_panel_counts_verify_outside_efficiency(self):
-        import loop_web
+        import server as web_server
         st = {"program": "v-prog", "build": {"prefix": "v-"}}
-        p = loop_web.token_panel([dict(r) for r in RECS], st, None, 5000)
+        p = web_server.token_panel([dict(r) for r in RECS], st, None, 5000)
         self.assertEqual((p["spent"], p["sessions"]), (4500, 3))
         self.assertAlmostEqual(p["cost"], 4.5)
         self.assertAlmostEqual(p["efficiency"], 4000 / 2000000)
         self.assertEqual(dict(p["models"]).get("haiku"), 500)
 
     def test_dashboard_once_counts_verify(self):
-        for name in ("status.py", "loop_metrics.py", "loop_os.py"):
+        for name in ("status.py", "metrics.py", "os_compat.py"):
             shutil.copy(os.path.join(KIT, name), os.path.join(self.loop, name))
         out = subprocess.run([sys.executable, "-B", os.path.join(KIT, "dashboard.py"), "--repo", self.tmp, "--once"],
                              capture_output=True, text=True, encoding="utf-8", timeout=60,

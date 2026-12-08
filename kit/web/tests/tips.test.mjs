@@ -45,8 +45,8 @@ test("lookup: the kit's action records win, then the page table, then action:<na
   T.setActionHelp(null);
   assert.equal(T.lookup("pause"), null);
   // the kit catalogue's setting records (/api/config setting_help): a platform whose kit predates them
-  assert.equal(T.setActionHelp({ pause: { what: "Holds." } }, { LOOP_SANDBOX: { what: "Runs each step in a container.", effect: "Next step." } }), 2);
-  assert.equal(T.lookup("LOOP_SANDBOX").effect, "Next step.");
+  assert.equal(T.setActionHelp({ pause: { what: "Holds." } }, { LOOPSTER_SANDBOX: { what: "Runs each step in a container.", effect: "Next step." } }), 2);
+  assert.equal(T.lookup("LOOPSTER_SANDBOX").effect, "Next step.");
   T.setActionHelp(null);
 });
 
@@ -95,7 +95,7 @@ test("tips.js is loaded before view.js and app.js on the pages that show tips", 
 test("Learn more (§ 6g): a record keeps its doc target; without one the control's id picks the docs page", () => {
   assert.deepEqual(T.normalize({ what: "W.", doc: "sandbox#modes" }), { what: "W.", doc: "sandbox#modes" });
   assert.equal(T.normalize({ doc: "sandbox" }), null);
-  assert.equal(T.docFor("LOOP_SANDBOX"), "controls");
+  assert.equal(T.docFor("LOOPSTER_SANDBOX"), "controls");
   assert.equal(T.docFor("lock"), "web-dashboard#the-write-token");
   assert.equal(T.docFor("tz"), "web-dashboard#time-zone");
   assert.equal(T.docFor("field:title"), "program-editor");
@@ -103,4 +103,34 @@ test("Learn more (§ 6g): a record keeps its doc target; without one the control
   assert.equal(T.docFor("stop"), "web-dashboard#the-controls-drawer");
   assert.equal(T.docFor("action:schedule-add"), "web-dashboard#the-controls-drawer");
   assert.equal(T.docFor(undefined), "web-dashboard");
+});
+
+test("the popover opens inside the button's open dialog (a modal dialog would cover it), else the page", () => {
+  // Regression: every ⓘ in the Settings dialog showed nothing: the popover sat on the body, under the modal dialog.
+  const dlg = { tagName: "DIALOG" };
+  const inDialog = { closest: (sel) => (sel === "dialog[open]" ? dlg : null) };
+  const onPage = { closest: () => null };
+  assert.equal(T.hostFor(inDialog), dlg);
+  assert.equal(T.hostFor(onPage), null); // no document in Node: the page body is the fallback in the browser
+  assert.equal(T.hostFor(null), null);
+});
+
+test("the ⓘ buttons are 11 px with a 21 px click area", () => {
+  const css = readFileSync(new URL("app.css", here), "utf8");
+  for (const cls of ["tip-btn", "view-tip-btn", "logo-tip-btn"]) {
+    const rule = new RegExp("\\n\\." + cls + " \\{[^}]*width: 11px; height: 11px;").test(css);
+    assert.ok(rule, cls + " is 11 px");
+    assert.ok(css.includes("." + cls + "::after { content: \"\"; position: absolute; inset: -5px;"), cls + " keeps a 21 px click area");
+  }
+  assert.ok(/\.tip-pop \{[^}]*inset: auto; margin: 0;/.test(css), "the popover undoes the [popover] centring");
+});
+
+test("a setting's tip title: its label first and the key small after it; without a label just the key", () => {
+  assert.deepEqual(T.titleParts("Live screen", "LOOPSTER_LIVE_VIEW"), { label: "Live screen", key: "LOOPSTER_LIVE_VIEW" });
+  assert.deepEqual(T.titleParts("SOFT_LIMIT", "SOFT_LIMIT"), { label: "SOFT_LIMIT", key: null });
+  assert.deepEqual(T.titleParts("Stop", undefined), { label: "Stop", key: null });
+  const app = readFileSync(new URL("app.js", here), "utf8");
+  const calls = app.match(/tipAdd\(null, k\.label \|\| k\.key, [^\n]*\)/g) || [];
+  assert.ok(calls.length >= 2, "the settings table and the forms add a tip per key");
+  calls.forEach((c) => assert.match(c, /key: k\.key/, c));
 });

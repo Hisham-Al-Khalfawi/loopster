@@ -5,19 +5,19 @@ resume-after) for platforms whose runner is not active. Pause and stop rules are
 One instance per machine: lock <kit home>/scheduler/lock (held for the scheduler's life, so a dead holder frees
 it), pid file <kit home>/scheduler/pid (first integer = pid; scheduled.scheduler_running reads it), log
 <kit home>/scheduler/scheduler.log (1 MB, one rotation). Which platforms: <kit home>/scheduler/platforms, one
-root per line (`schedule add` adds its root; the scheduler drops a root with no pending rule or no loop/ left).
+root per line (`schedule add` adds its root; the scheduler drops a root with no pending rule or no loopster/ left).
 
 Every 30 s, and at the exact time of the next time rule, for each listed platform with a due start-kind rule
-and no active runner (the 3.x lock check), it runs that platform's own `loop/controls.py schedule due --fire
+and no active runner (the 3.x lock check), it runs that platform's own `loopster/controls.py schedule due --fire
 --start-only`, which moves the rule pending -> fired once under the platform's schedule lock and calls its
-loop/start.sh (Windows start.ps1). It never starts a second runner: it checks first, the platform's code checks
+loopster/start.sh (Windows start.ps1). It never starts a second runner: it checks first, the platform's code checks
 again under its lock, and start.sh refuses a second runner itself.
 
 Linux and macOS: it runs in the tmux session `loop-sched`. Windows: a hidden detached background process.
 Start at boot or logon is opt-in (`boot on`): a crontab @reboot line or a Task Scheduler logon task in the
 kit's task path. Nothing starts the scheduler unasked.
 
-CLI: loop-kit scheduler start|stop|status [--json]|boot on|off (`run` is the scheduler itself). Stdlib only.
+CLI: loopster scheduler start|stop|status [--json]|boot on|off (`run` is the scheduler itself). Stdlib only.
 """
 import sys
 
@@ -39,20 +39,23 @@ HERE = Path(__file__).resolve().parent
 for _p in (str(HERE.parent), str(HERE)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
-import loop_config  # noqa: E402
-import loop_os  # noqa: E402
+import config  # noqa: E402
+import os_compat  # noqa: E402
 import scheduled  # noqa: E402
 
-WINDOWS = loop_os.IS_WINDOWS
+WINDOWS = os_compat.IS_WINDOWS
 SESSION = "loop-sched"
-TASK_NAME = "loop-sched"
+TASK_NAME = "scheduler"
+# The 4.x names (RENAME.md 6.2 item 6), read and removed until 5.0.
+OLD_TASK_PATH, OLD_TASK_NAME = "\\loop-kit\\", "loop-sched"  # names: old
+OLD_CRON_TAG = "# loop-kit scheduler"  # names: old
 TICK = 30
 LOG_MAX = 1 << 20
 FIRE_TIMEOUT = scheduled.START_TIMEOUT + 30
 START_WAIT = 8
-CRON_TAG = "# loop-kit scheduler"
+CRON_TAG = "# loopster scheduler"
 CRON_BAD = ("'", "%", "\n")
-ENV_KEYS = ("LOOP_KIT_HOME", "CLAUDE_CONFIG_DIR", "LOOP_CONFIG", "LOOP_TZ", "LOOP_WEB_ROOTS", "PATH", "HOME")
+ENV_KEYS = ("LOOPSTER_HOME", "CLAUDE_CONFIG_DIR", "LOOPSTER_CONFIG", "LOOPSTER_TZ", "LOOPSTER_WEB_ROOTS", "PATH", "HOME")
 DEVNULL = subprocess.DEVNULL
 _logged_errors = set()
 
@@ -70,16 +73,16 @@ def sdir():
 
 
 def _ensure_dir():
-    return loop_os.private_dir(sdir())   # 0700; Windows: owner-only ACL
+    return os_compat.private_dir(sdir())   # 0700; Windows: owner-only ACL
 
 
 def _write_private(path, text):
     tmp = path.with_name("." + path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | loop_os.O_BINARY, 0o600)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os_compat.O_BINARY, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-        loop_os.private_file(f.fileno())
+        os_compat.private_file(f.fileno())
         f.write(text)
-    loop_os.replace(tmp, path)
+    os_compat.replace(tmp, path)
 
 
 def log(msg, now=None):
@@ -88,12 +91,12 @@ def log(msg, now=None):
     p = d / "scheduler.log"
     try:
         if p.stat().st_size > LOG_MAX:
-            loop_os.replace(p, d / "scheduler.log.1")
+            os_compat.replace(p, d / "scheduler.log.1")
     except OSError:
         pass
     t = datetime.fromtimestamp(time.time() if now is None else now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
-        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND | loop_os.O_BINARY, 0o600)
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os_compat.O_BINARY, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8", newline="\n") as f:
             f.write(f"{t} {msg}\n")
     except OSError:
@@ -114,10 +117,10 @@ def read_platforms():
 
 
 def pending_rules(root):
-    """The pending rules of the platform at ROOT, or None when it has no loop/ left (a broken file raises)."""
+    """The pending rules of the platform at ROOT, or None when it has no loopster/ left (a broken file raises)."""
     if not scheduled.is_platform(root):
         return None
-    return [r for r in scheduled.read(Path(root) / "loop")["rules"] if r.get("state") == "pending"]
+    return [r for r in scheduled.read(Path(root) / "loopster")["rules"] if r.get("state") == "pending"]
 
 
 def drop_platforms(gone):
@@ -126,7 +129,7 @@ def drop_platforms(gone):
     if not gone:
         return []
     d = _ensure_dir()
-    with loop_os.lock(d / "platforms.lock"):
+    with os_compat.lock(d / "platforms.lock"):
         lines = read_platforms()
         drop = []
         for root in lines:
@@ -147,19 +150,19 @@ def drop_platforms(gone):
 # ---------------------------------------------------------------- one pass
 
 def runner_active(root):
-    """The 3.x check: a runner holds loop/.lock (or the .lock.d pid on a machine without flock)."""
-    return loop_os.runner_active(Path(root) / "loop")
+    """The 3.x check: a runner holds loopster/.lock (or the .lock.d pid on a machine without flock)."""
+    return os_compat.runner_active(Path(root) / "loopster")
 
 
 def fire_platform(root, now):
     """Run the platform's own `controls.py schedule due --fire --start-only`; returns its log lines."""
-    loop_dir = Path(root) / "loop"
+    loop_dir = Path(root) / "loopster"
     name = scheduled.platform_id(root)
     ctl = loop_dir / "controls.py"
     if not ctl.is_file() or not (loop_dir / "engine" / "scheduled.py").is_file():
-        return [f"{name}: cannot fire: its loop has no scheduled controls (upgrade it)"]
-    env = dict(os.environ, LOOP_CONTROLS_ACTOR="scheduler", GIT_OPTIONAL_LOCKS="0")
-    env.pop("LOOP_CONTROLS_SRC", None)
+        return [f"{name}: cannot fire: its Loopster has no scheduled controls (upgrade it)"]
+    env = dict(os.environ, LOOPSTER_CONTROLS_ACTOR="scheduler", GIT_OPTIONAL_LOCKS="0")
+    env.pop("LOOPSTER_CONTROLS_SRC", None)
     kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if WINDOWS else {}
     argv = [sys.executable or "python3", "-B", str(ctl), "schedule", "due", "--fire", "--start-only",
             "--now", str(int(now)), "--json"]
@@ -197,7 +200,7 @@ def tick(now, fire=None, active=None):
                 log(msg, now)
             continue
         if rules is None:
-            gone[root] = "no loop/ left"
+            gone[root] = "no loopster/ left"
             continue
         if not rules:
             gone[root] = "no pending rule"
@@ -205,7 +208,7 @@ def tick(now, fire=None, active=None):
         start = [r for r in rules if r.get("kind") in scheduled.START_KINDS]
         if not start:
             continue
-        loop_dir = Path(root) / "loop"
+        loop_dir = Path(root) / "loopster"
         try:
             todo = scheduled.due(now, {"rules": start, "facts": scheduled.rule_facts(loop_dir, start),
                                        "kinds": scheduled.START_KINDS})
@@ -247,7 +250,7 @@ def running_pid():
         pid = int(re.search(r"[0-9]+", text).group(0))
     except (OSError, AttributeError, ValueError):
         return None
-    if not loop_os.pid_alive(pid) or not loop_os.lock_probe(sdir() / "lock"):
+    if not os_compat.pid_alive(pid) or not os_compat.lock_probe(sdir() / "lock"):
         return None
     return pid
 
@@ -255,7 +258,7 @@ def running_pid():
 def run(clock=time.time, sleep=time.sleep, max_ticks=None):
     """The scheduler loop. Returns 1 at once when another instance holds the lock."""
     d = _ensure_dir()
-    lk = loop_os.lock(d / "lock", wait=0)
+    lk = os_compat.lock(d / "lock", wait=0)
     lk.__enter__()
     if not lk.ok:
         lk.__exit__(None, None, None)
@@ -327,7 +330,7 @@ def cmd_start():
         tmux = _tmux()
         if not tmux:
             print("scheduler: tmux is missing, and the scheduler runs in a tmux session (as the runner does). "
-                  "Install tmux, then run `loop-kit scheduler start` again.")
+                  "Install tmux, then run `loopster scheduler start` again.")
             return 1
         if _tmux_has(tmux):             # a leftover session whose scheduler is gone
             subprocess.run([tmux, "kill-session", "-t", "=" + SESSION], capture_output=True, timeout=10,
@@ -373,9 +376,9 @@ def cmd_stop():
         except OSError:
             pass
         deadline = time.time() + 5
-        while loop_os.pid_alive(pid) and time.time() < deadline:
+        while os_compat.pid_alive(pid) and time.time() < deadline:
             time.sleep(0.1)
-        if loop_os.pid_alive(pid) and not WINDOWS:
+        if os_compat.pid_alive(pid) and not WINDOWS:
             try:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
@@ -393,7 +396,7 @@ def cmd_stop():
 # ---------------------------------------------------------------- start at boot or logon
 
 def _crontab():
-    return os.environ.get("LOOP_CRONTAB_BIN") or "crontab"
+    return os.environ.get("LOOPSTER_CRONTAB_BIN") or "crontab"
 
 
 def _cron_read():
@@ -424,12 +427,12 @@ def _cron_write(lines):
 
 
 def cron_line():
-    home, script, py = str(loop_config.kit_home()), str(HERE / "scheduler.py"), sys.executable
+    home, script, py = str(config.kit_home()), str(HERE / "scheduler.py"), sys.executable
     for v in (home, script, py):
         if any(c in v for c in CRON_BAD):
             raise BootError(f"refusing {v}: a path with ', % or a newline cannot be used in a crontab line "
                             "(cron turns % into a newline). Move it to a plain path.", 2)
-    env = f"LOOP_KIT_HOME='{home}' " if os.environ.get("LOOP_KIT_HOME") else ""
+    env = f"LOOPSTER_HOME='{home}' " if os.environ.get("LOOPSTER_HOME") else ""
     path = os.environ.get("PATH", "")
     if path and not any(c in path for c in CRON_BAD):
         env = f"PATH='{path}' " + env
@@ -441,16 +444,19 @@ def _ps(s):
 
 
 def task_script(on, python=None, script=None):
-    """The PowerShell that registers (on) or removes (off) the logon task \\loop-kit\\loop-sched."""
-    tp, tn = _ps(loop_os.TASK_PATH), _ps(TASK_NAME)
+    """The PowerShell that registers (on) or removes (off) the logon task \\loopster\\scheduler; both remove the 4.x
+    task \\loop-kit\\loop-sched (names: old)."""
+    tp, tn = _ps(os_compat.TASK_PATH), _ps(TASK_NAME)
+    drop_old = (f"Get-ScheduledTask -TaskPath {_ps(OLD_TASK_PATH)} -TaskName {_ps(OLD_TASK_NAME)} -ErrorAction "
+                "SilentlyContinue | Unregister-ScheduledTask -Confirm:$false -ErrorAction Stop; ")
     if not on:
-        return (f"Import-Module ScheduledTasks -ErrorAction Stop; Unregister-ScheduledTask -TaskPath {tp} "
-                f"-TaskName {tn} -Confirm:$false -ErrorAction Stop")
+        return (f"Import-Module ScheduledTasks -ErrorAction Stop; {drop_old}Get-ScheduledTask -TaskPath {tp} "
+                f"-TaskName {tn} -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false -ErrorAction Stop")
     python = python or _pythonw()
     script = script or str(HERE / "scheduler.py")
     args = f'-B "{script}"'
-    if os.environ.get("LOOP_KIT_HOME"):
-        args += f' --home "{loop_config.kit_home()}"'
+    if os.environ.get("LOOPSTER_HOME"):
+        args += f' --home "{config.kit_home()}"'
     args += " start"
     return ("Import-Module ScheduledTasks -ErrorAction Stop; "
             f"$a = New-ScheduledTaskAction -Execute {_ps(python)} -Argument {_ps(args)}; "
@@ -460,18 +466,18 @@ def task_script(on, python=None, script=None):
             "-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5); "
             "$p = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited; "
             f"[void](Register-ScheduledTask -TaskPath {tp} -TaskName {tn} -Description 'Loopster machine scheduler' "
-            "-Action $a -Trigger $t -Settings $s -Principal $p -Force -ErrorAction Stop)")
+            "-Action $a -Trigger $t -Settings $s -Principal $p -Force -ErrorAction Stop); " + drop_old)
 
 
 def boot_enabled():
     if WINDOWS:
-        fake = os.environ.get("LOOP_SCHTASKS_FAKE")
+        fake = os.environ.get("LOOPSTER_SCHTASKS_FAKE")
         if fake:
-            return (Path(fake) / (TASK_NAME + ".json")).is_file()
-        rc, _ = loop_os._run_schtasks(["schtasks", "/Query", "/TN", loop_os.TASK_PATH + TASK_NAME])
-        return rc == 0
+            return any((Path(fake) / (n + ".json")).is_file() for n in (TASK_NAME, OLD_TASK_NAME))
+        return any(os_compat._run_schtasks(["schtasks", "/Query", "/TN", p + n])[0] == 0
+                   for p, n in ((os_compat.TASK_PATH, TASK_NAME), (OLD_TASK_PATH, OLD_TASK_NAME)))
     try:
-        return any(CRON_TAG in ln for ln in _cron_read())
+        return any(CRON_TAG in ln or OLD_CRON_TAG in ln for ln in _cron_read())
     except BootError:
         return False
 
@@ -480,7 +486,7 @@ def boot(on):
     """Add (on) or remove (off) the boot or logon start. Returns the exit code."""
     try:
         if WINDOWS:
-            fake = os.environ.get("LOOP_SCHTASKS_FAKE")
+            fake = os.environ.get("LOOPSTER_SCHTASKS_FAKE")
             if fake:
                 f = Path(fake) / (TASK_NAME + ".json")
                 if on:
@@ -488,17 +494,20 @@ def boot(on):
                                              "Script": task_script(True)}), encoding="utf-8")
                 elif f.exists():
                     f.unlink()
+                old = Path(fake) / (OLD_TASK_NAME + ".json")
+                if old.exists():
+                    old.unlink()
             elif on or boot_enabled():
                 r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", task_script(on)],
                                    capture_output=True, text=True, timeout=60, stdin=DEVNULL,
                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 if r.returncode != 0:
                     raise BootError("Task Scheduler refused: " + ((r.stderr or "").strip().splitlines() or [""])[0])
-            where = f"logon task {loop_os.TASK_PATH}{TASK_NAME}"
+            where = f"logon task {os_compat.TASK_PATH}{TASK_NAME}"
         else:
             line = cron_line() if on else None
             cur = _cron_read()
-            new = [ln for ln in cur if CRON_TAG not in ln] + ([line] if on else [])
+            new = [ln for ln in cur if CRON_TAG not in ln and OLD_CRON_TAG not in ln] + ([line] if on else [])
             if new != cur:
                 _cron_write(new)
             where = "crontab @reboot line"
@@ -524,7 +533,7 @@ def status_data():
             plats.append(item)
             continue
         if rules is None:
-            item["error"] = "no loop/ left"
+            item["error"] = "no loopster/ left"
             plats.append(item)
             continue
         item["pending"] = len(rules)
@@ -546,7 +555,7 @@ def status_data():
 
 def print_status(st):
     print(f"Machine scheduler: running (pid {st['pid']}, {st['where']})" if st["running"]
-          else "Machine scheduler: not running (start it with `loop-kit scheduler start`)")
+          else "Machine scheduler: not running (start it with `loopster scheduler start`)")
     print(f"boot: {'on' if st['boot'] else 'off'}")
     print(f"log: {st['log']}")
     if not st["platforms"]:
@@ -567,7 +576,7 @@ def _stop_signal(signum, frame):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="loop-kit scheduler",
+    ap = argparse.ArgumentParser(prog="loopster scheduler",
                                  description="The machine scheduler: starts stopped runners for their scheduled "
                                              "resume-at, start-at and resume-after rules.")
     ap.add_argument("--home", help=argparse.SUPPRESS)
@@ -581,7 +590,7 @@ def main(argv=None):
     sub.add_parser("run")             # the scheduler itself (start runs it)
     a = ap.parse_args(argv)
     if a.home:
-        os.environ["LOOP_KIT_HOME"] = a.home
+        os.environ["LOOPSTER_HOME"] = a.home
     if a.op == "start":
         return cmd_start()
     if a.op == "stop":
@@ -602,5 +611,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    loop_os.utf8_stdio()
+    os_compat.utf8_stdio()
     sys.exit(main())

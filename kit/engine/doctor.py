@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`loop-kit doctor`: check this machine for what the loop needs (FEATURES § 8.2).
+"""`loopster doctor`: check this machine for what Loopster needs (FEATURES § 8.2).
 
 One line per check, `ok`, `warn` or `FAIL`, and for every `warn`/`FAIL` a `fix:` line for the current OS.
 Exit 0 when there is no `FAIL`, 1 otherwise. `--json` prints the same as a list of
@@ -8,11 +8,11 @@ Exit 0 when there is no `FAIL`, 1 otherwise. `--json` prints the same as a list 
 Usage: doctor.py [--json] [--repo <path> …] [--os linux|macos|windows] [--needs <a,b,…>]
 
 --needs runs only the checks of those step prerequisites (the `needs:` tag word, OWNER-UX § 6d.2; engine/needs.py):
-one line `need <item>` each, with the per-OS install or fix command; the `loop-program` skill runs it before handing
+one line `need <item>` each, with the per-OS install or fix command; the `loopster-program` skill runs it before handing
 a program off. Relative `file:` items are read from the first --repo (else the current folder).
 
-Platforms checked: each `--repo`, the current folder's git top level, and the loop folders under
-LOOP_WEB_ROOTS. The signed-in check never calls a model: it asks `claude auth status` only when
+Platforms checked: each `--repo`, the current folder's git top level, and the Loopster folders under
+LOOPSTER_WEB_ROOTS. The signed-in check never calls a model: it asks `claude auth status` only when
 `claude --help` lists an `auth` command, else it looks for the credentials file, the macOS keychain item,
 ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN or the kit's container token.
 
@@ -35,6 +35,7 @@ HERE = Path(__file__).resolve().parent
 for _p in (str(HERE), str(HERE.parent)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+import aliases  # noqa: E402
 import common  # noqa: E402
 import signin  # noqa: E402
 
@@ -45,7 +46,7 @@ MIN_PWSH = (7, 2)
 MIN_CLAUDE = (2, 1, 314)          # same floor as engine/sandbox.py (FEATURES § 1.1)
 DEFAULT_PORT = 8765
 DEFAULT_MIN_FREE_MB = 2048
-CRON_RE = re.compile(r"#\s*loop-kit ([0-9a-f]{6}) (/.*?)\s*$")
+CRON_RE = re.compile(r"#\s*(?:loopster|loop-kit) ([0-9a-f]{6}) (/.*?)\s*$")  # names: old (4.x tag until 5.0)
 VERSION_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
 
 
@@ -85,7 +86,7 @@ def _kit_server(port):
     """True when the process on PORT answers like the kit's own web server."""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/platforms", timeout=3) as r:
-            return r.headers.get("Server", "").startswith("loop-web")
+            return r.headers.get("Server", "").startswith(("loopster-web", "loop-web"))  # names: old (a 4.8 server)
     except Exception:  # noqa: BLE001 — anything else on the port is "not ours"
         return False
 
@@ -114,18 +115,18 @@ class Env:
         self.kit = Path(kit) if kit else HERE.parent
         self.platforms = []          # repo roots
         self.crontab = None          # text; None = read it with `crontab -l`
-        import loop_os
-        self.pid_alive = loop_os.pid_alive
-        self.runner_active = lambda loop_dir: loop_os.runner_active(loop_dir, env=self.environ)
+        import os_compat
+        self.pid_alive = os_compat.pid_alive
+        self.runner_active = lambda loop_dir: os_compat.runner_active(loop_dir, env=self.environ)
 
     def kit_home(self):
         e = self.environ
-        if e.get("LOOP_KIT_HOME"):
-            return Path(os.path.expanduser(e["LOOP_KIT_HOME"]))
-        return Path(os.path.expanduser(e.get("CLAUDE_CONFIG_DIR") or "~/.claude")) / "loop-kit"
+        if e.get("LOOPSTER_HOME"):
+            return Path(os.path.expanduser(e["LOOPSTER_HOME"]))
+        return Path(os.path.expanduser(e.get("CLAUDE_CONFIG_DIR") or "~/.claude")) / "loopster"
 
     def config_path(self):
-        p = self.environ.get("LOOP_CONFIG")
+        p = self.environ.get("LOOPSTER_CONFIG")
         if p is not None:
             return Path(os.path.expanduser(p)) if p and p != "/dev/null" else None
         return self.kit_home() / "config.env"
@@ -278,7 +279,7 @@ class Doctor:
 
     def check_claude(self):
         e = self.env
-        claude = e.which(e.environ.get("LOOP_CLAUDE_BIN") or "claude")
+        claude = e.which(e.environ.get("LOOPSTER_CLAUDE_BIN") or "claude")
         install = "npm install -g @anthropic-ai/claude-code"
         if not claude:
             self.add("claude code", FAIL, "claude not found", install)
@@ -309,7 +310,7 @@ class Doctor:
         """({key: value} effective for ROOT's loop, [errors]) through the kit's controls.py."""
         try:
             import controls
-            eff, errors = controls.effective(str(Path(root) / "loop"), with_errors=True)
+            eff, errors = controls.effective(str(platform_dir(root)), with_errors=True)
             return {k: v[0] for k, v in eff.items()}, list(errors)
         except Exception as ex:  # noqa: BLE001 — a broken platform is a finding, not a crash
             return {}, [f"controls: {ex}"]
@@ -324,7 +325,7 @@ class Doctor:
         roots = []
         for r in e.platforms:
             r = str(Path(r).resolve())
-            if r not in roots and (Path(r) / "loop").is_dir():
+            if r not in roots and platform_dir(r).is_dir():
                 roots.append(r)
         if not roots:
             self.add("platforms", OK, "no platform found (pass --repo <path> to check one)")
@@ -332,23 +333,24 @@ class Doctor:
         tier_roots = []
         for root in roots:
             name = Path(root).name
-            lv_path = Path(root) / "loop" / "KIT_VERSION"
+            lv_path = platform_dir(root) / "KIT_VERSION"
             lv = lv_path.read_text(encoding="utf-8").strip() if lv_path.is_file() else None
             if kit_v and lv and ver(lv) and ver(kit_v) and ver(lv) < ver(kit_v):
-                self.add(f"platform {name}", WARN, f"loop {lv} is older than the kit {kit_v}",
-                         f"loop-kit update, or install.sh {root}")
+                self.add(f"platform {name}", WARN, f"Loopster {lv} is older than the kit {kit_v}",
+                         f"loopster update, or install.sh {root}")
             else:
-                self.add(f"platform {name}", OK, f"{root}: loop {lv or 'unknown'}")
+                self.add(f"platform {name}", OK, f"{root}: Loopster {lv or 'unknown'}")
             vals, errors = self.platform_values(root)
             if errors:
                 self.add(f"config {name}", FAIL, "; ".join(errors[:3]),
-                         f"fix the key in {root}/loop/models.conf or the overlay (loop-kit controls show)")
+                         f"fix the key in {root}/loopster/models.conf or the overlay (loopster controls show)")
             else:
                 self.add(f"config {name}", OK, "models.conf and overlay valid")
             tier_roots.append((root, name, vals))
+            self.check_adopt(root, name, vals)
             self.check_sandbox(root, name, vals)
             self.check_disk(root, name, vals)
-            min_free = vals.get("LOOP_MIN_FREE_MB", min_free)
+            min_free = vals.get("LOOPSTER_MIN_FREE_MB", min_free)
             if e.os == "windows":
                 self.check_win_paths(root, name)
         self.check_agents()
@@ -357,22 +359,22 @@ class Doctor:
         self.check_autostart()
 
     def check_tiers(self, root, name, vals):
-        """FEATURES § 21.3–21.4 (S024): a tier of the platform's loop/tiers.conf whose candidates are all missing
+        """FEATURES § 21.3–21.4 (S024): a tier of the platform's loopster/tiers.conf whose candidates are all missing
         (no candidate's agent installed: the `agent <name>` rows of check_agents, `claude code` for Claude);
-        `pinned` with LOOP_LIMIT_FALLBACK set (the fallback is ignored); a LOOP_LADDER that mixes agents."""
-        if (vals.get("LOOP_VENDOR_POLICY") or "") == "pinned" and (vals.get("LOOP_LIMIT_FALLBACK") or "").strip():
-            self.add(f"vendor policy {name}", WARN, "LOOP_VENDOR_POLICY=pinned ignores LOOP_LIMIT_FALLBACK "
-                     "(a usage limit is waited out)", "unset LOOP_LIMIT_FALLBACK, or choose another LOOP_VENDOR_POLICY")
+        `pinned` with LOOPSTER_LIMIT_FALLBACK set (the fallback is ignored); a LOOPSTER_LADDER that mixes agents."""
+        if (vals.get("LOOPSTER_VENDOR_POLICY") or "") == "pinned" and (vals.get("LOOPSTER_LIMIT_FALLBACK") or "").strip():
+            self.add(f"vendor policy {name}", WARN, "LOOPSTER_VENDOR_POLICY=pinned ignores LOOPSTER_LIMIT_FALLBACK "
+                     "(a usage limit is waited out)", "unset LOOPSTER_LIMIT_FALLBACK, or choose another LOOPSTER_VENDOR_POLICY")
         others = []
-        for r in str(vals.get("LOOP_LADDER") or "").split():
+        for r in str(vals.get("LOOPSTER_LADDER") or "").split():
             a = r.split(":", 1)[0] if ":" in r else "claude"
             if a != "claude" and a not in others:
                 others.append(a)
         if others:
-            self.add(f"ladder {name}", WARN, f"LOOP_LADDER mixes agents ({', '.join(others)})",
-                     "move those agents into loop/tiers.conf (loop-kit controls tiers set <tier> …) and keep "
-                     "LOOP_LADDER for Claude")
-        f = Path(root) / "loop" / "tiers.conf"
+            self.add(f"ladder {name}", WARN, f"LOOPSTER_LADDER mixes agents ({', '.join(others)})",
+                     "move those agents into loopster/tiers.conf (loopster controls tiers set <tier> …) and keep "
+                     "LOOPSTER_LADDER for Claude")
+        f = platform_dir(root) / "tiers.conf"
         if not f.is_file():
             return
         status = {r["check"]: r["status"] for r in self.results}
@@ -393,18 +395,55 @@ class Doctor:
                 missing.append(f"{m.group(1)} ({', '.join(dict.fromkeys(agents_))})")
         if missing:
             self.add(f"tiers {name}", WARN, "no installed candidate for " + "; ".join(missing),
-                     "install one of those agents, or loop-kit controls tiers set <tier> <candidates> "
+                     "install one of those agents, or loopster controls tiers set <tier> <candidates> "
                      "(or reset <tier>)")
         else:
             self.add(f"tiers {name}", OK, "every tier in tiers.conf has an installed candidate")
 
+    def check_adopt(self, root, name, vals):
+        """FEATURES § 22.7: what adoption does at ROOT's next program start, from the platform's own adopt.py."""
+        check = f"adopt {name}"
+        script = platform_dir(root) / "engine" / "adopt.py"
+        if not script.is_file():
+            self.add(check, OK, "kit older than 4.10 (no adoption)")
+            return
+        if (vals.get("LOOPSTER_ADOPT") or "on") == "off":
+            self.add(check, OK, "off (LOOPSTER_ADOPT=off)")
+            return
+        rc, out = self.env.run([sys.executable or "python3", "-B", str(script), "plan", "--json",
+                                "--repo", str(root)], timeout=60)
+        try:
+            r = json.loads((out or "").strip().splitlines()[-1]) if rc == 0 else None
+        except (ValueError, IndexError):
+            r = None
+        if not isinstance(r, dict) or "knowledge" not in r or "brief" not in r:
+            reason = (out or "").strip().splitlines()[-1][:200] if (out or "").strip() else f"exit {rc}"
+            self.add(check, WARN, f"adopt.py failed ({reason})", f"loopster update, or install.sh {root}")
+            return
+        if r.get("adopt") == "off":
+            self.add(check, OK, "off (LOOPSTER_ADOPT=off)")
+            return
+        k, b = r["knowledge"], r["brief"]
+        missing = ", ".join(k.get("missing") or [])
+        if k.get("reason") == "ran-before":
+            self.add(check, WARN, f"knowledge files still missing after knowledge-files ran (missing: {missing})",
+                     "python3 -B loopster/engine/adopt.py knowledge-program --out <file>, "
+                     "then loopster/new_program.sh knowledge-files <file>")
+            return
+        parts = []
+        if k.get("needed"):
+            parts.append(f"knowledge-files first (missing: {missing})")
+        if b.get("needed"):
+            parts.append(f"S000b for {r.get('program')} ({b.get('open_steps')} open steps)")
+        self.add(check, OK, ("next program start: " + "; ".join(parts)) if parts else "nothing to adopt")
+
     def check_sandbox(self, root, name, vals):
-        mode = vals.get("LOOP_SANDBOX") or "off"
+        mode = vals.get("LOOPSTER_SANDBOX") or "off"
         if mode == "off":
             return
         script = self.env.kit / "engine" / "sandbox.py"
         rc, out = self.env.run([sys.executable or "python3", "-B", str(script), "check", "--json",
-                                "--loop-dir", str(Path(root) / "loop")], timeout=60)
+                                "--loop-dir", str(platform_dir(root))], timeout=60)
         try:
             r = json.loads(out.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -413,19 +452,19 @@ class Doctor:
             self.add(f"sandbox {name}", OK, f"mode {mode}")
         else:
             self.add(f"sandbox {name}", FAIL, f"mode {mode}: {r.get('reason') or 'unavailable'}",
-                     "install what the reason names, or set LOOP_SANDBOX=off (loop-kit sandbox check)")
+                     "install what the reason names, or set LOOPSTER_SANDBOX=off (loopster sandbox check)")
 
     def check_disk(self, root, name, vals):
         try:
-            need = int(vals.get("LOOP_MIN_FREE_MB") or DEFAULT_MIN_FREE_MB)
+            need = int(vals.get("LOOPSTER_MIN_FREE_MB") or DEFAULT_MIN_FREE_MB)
         except ValueError:
             need = DEFAULT_MIN_FREE_MB
         free = self.env.disk_free_mb(root)
         if free is None:
             self.add(f"disk {name}", WARN, "free space unknown", "check the volume")
         elif free < need:
-            self.add(f"disk {name}", FAIL, f"{free} MB free, need {need} MB (LOOP_MIN_FREE_MB)",
-                     "free disk space, or lower LOOP_MIN_FREE_MB")
+            self.add(f"disk {name}", FAIL, f"{free} MB free, need {need} MB (LOOPSTER_MIN_FREE_MB)",
+                     "free disk space, or lower LOOPSTER_MIN_FREE_MB")
         else:
             self.add(f"disk {name}", OK, f"{free} MB free")
 
@@ -442,10 +481,10 @@ class Doctor:
     def check_agents(self):
         """Each agents.conf agent: `<bin> --version` through cli.py check; a type qwen section also its base_url and
         whether its key_env variable is set (the name and set / not set only, FEATURES § 20.5). The built-in qwen
-        agent without a section is checked when LOOP_LIMIT_FALLBACK names it."""
+        agent without a section is checked when LOOPSTER_LIMIT_FALLBACK names it."""
         e = self.env
         conf = e.kit_home() / "agents.conf"
-        fb = re.findall(r"(?:^|\s)qwen:", self.env.setting("LOOP_LIMIT_FALLBACK", "") or "")
+        fb = re.findall(r"(?:^|\s)qwen:", self.env.setting("LOOPSTER_LIMIT_FALLBACK", "") or "")
         tiered = self.tier_agents()
         if not conf.is_file() and not fb and not tiered:
             return
@@ -477,11 +516,11 @@ class Doctor:
                          f"install and sign in to the {n} CLI, or remove [{n}] from {conf}")
 
     def tier_agents(self):
-        """Agents other than claude that a platform's loop/tiers.conf names (FEATURES § 21.6: the planner reads the
+        """Agents other than claude that a platform's loopster/tiers.conf names (FEATURES § 21.6: the planner reads the
         installed agents from `doctor --json`), in first-seen order; [] when no platform has a tiers.conf."""
         out = []
         for root in self.env.platforms:
-            f = Path(root) / "loop" / "tiers.conf"
+            f = platform_dir(root) / "tiers.conf"
             if not f.is_file():
                 continue
             try:
@@ -533,7 +572,7 @@ class Doctor:
             m = CRON_RE.search(line)
             if m and not Path(m.group(2)).is_dir():
                 self.add("autostart", WARN, f"autostart entry points to missing folder {m.group(2)}",
-                         "crontab -e and delete the line (or loop/autostart.sh disable in the moved repo)")
+                         "crontab -e and delete the line (or loopster/autostart.sh disable in the moved repo)")
 
     # --- machine files -------------------------------------------------------------------------------------
     def check_config(self):
@@ -545,11 +584,11 @@ class Doctor:
             self.add("config.env", OK, str(path))
 
     def check_port(self):
-        raw = self.env.setting("LOOP_WEB_PORT", str(DEFAULT_PORT))
+        raw = self.env.setting("LOOPSTER_WEB_PORT", str(DEFAULT_PORT))
         try:
             port = int(raw)
         except ValueError:
-            self.add("web port", FAIL, f"LOOP_WEB_PORT={raw!r} is not a number", "set LOOP_WEB_PORT in config.env")
+            self.add("web port", FAIL, f"LOOPSTER_WEB_PORT={raw!r} is not a number", "set LOOPSTER_WEB_PORT in config.env")
             return
         if self.env.bind(port):
             self.add("web port", OK, f"{port} free")
@@ -557,12 +596,12 @@ class Doctor:
             self.add("web port", OK, f"{port} held by the kit's own web server")
         else:
             self.add("web port", WARN, f"{port} is used by another program",
-                     "set LOOP_WEB_PORT to a free port in config.env")
+                     "set LOOPSTER_WEB_PORT to a free port in config.env")
 
     def check_secret_files(self):
         e = self.env
         home = e.kit_home()
-        web_state = Path(os.path.expanduser(e.setting("LOOP_WEB_STATE") or str(home / "web" / "state")))
+        web_state = Path(os.path.expanduser(e.setting("LOOPSTER_WEB_STATE") or str(home / "web" / "state")))
         for p in (home / "notify.env", home / "hosts.conf", web_state / "token"):
             if not p.is_file():
                 continue
@@ -579,14 +618,14 @@ class Doctor:
         roots = []
         for r in self.env.platforms:
             r = str(Path(r).resolve())
-            if r not in roots and (Path(r) / "loop").is_dir():
+            if r not in roots and platform_dir(r).is_dir():
                 roots.append(r)
         return roots
 
     def check_t3(self):
         e = self.env
         home = e.kit_home()
-        web_state = Path(os.path.expanduser(e.setting("LOOP_WEB_STATE") or str(home / "web" / "state")))
+        web_state = Path(os.path.expanduser(e.setting("LOOPSTER_WEB_STATE") or str(home / "web" / "state")))
         roots = self._roots()
         # accounts.conf: parsed with the kit's own reader, each CLAUDE_CONFIG_DIR must exist
         conf = home / "accounts.conf"
@@ -599,7 +638,7 @@ class Doctor:
                 errs = [str(ex)]
             if errs:
                 self.add("t3 accounts.conf", WARN, "; ".join(errs[:3]),
-                         f"edit {conf} (loop-kit accounts list shows the accounts; each config_dir must exist)")
+                         f"edit {conf} (loopster accounts list shows the accounts; each config_dir must exist)")
             else:
                 self.add("t3 accounts.conf", OK, f"{len(r['accounts']) - 1} extra account(s)")
                 # each extra account (§ 20.3): folder or key variable set; names only, never a value
@@ -612,7 +651,7 @@ class Doctor:
                                  f"set {a['key_env']} in the runner's environment")
                     else:
                         self.add(f"t3 account {a['label']}", WARN, f"{agent}: no folder and no key variable",
-                                 f"loop-kit accounts add {a['label']} <dir> --agent {agent}")
+                                 f"loopster accounts add {a['label']} <dir> --agent {agent}")
         else:
             self.add("t3 accounts.conf", OK, "absent (accounts not used)")
         # tokens.json (FEATURES § 13.2): parsed with the kit's own reader; never a hash or a secret printed
@@ -625,7 +664,7 @@ class Doctor:
                 self.add("t3 tokens.json", OK, f"{active} active scoped token(s)")
             except Exception as ex:  # noqa: BLE001 — CorruptError or an unreadable file: a finding
                 self.add("t3 tokens.json", WARN, f"{tok}: {ex}; every scoped token is refused",
-                         "loop-kit token revoke-all (moves the file aside and starts an empty store)")
+                         "loopster token revoke-all (moves the file aside and starts an empty store)")
         else:
             self.add("t3 tokens.json", OK, "absent (no scoped tokens)")
         # owner-only modes: 0600 files, 0700 folders
@@ -645,7 +684,7 @@ class Doctor:
             if sched.is_dir():
                 paths += sorted(x for x in sched.iterdir() if x.is_file())
             for root in roots:
-                state = Path(root) / "loop" / ".state"
+                state = platform_dir(root) / ".state"
                 paths += [state / "schedule.json", state / "chat.jsonl"]
             bad = 0
             for p in paths:
@@ -676,35 +715,35 @@ class Doctor:
                 self.add("t3 scheduler", OK, f"running (pid {pid})")
             else:
                 self.add("t3 scheduler", WARN, f"{pidf} names no live process (stale)",
-                         "loop-kit scheduler stop (clears it), then loop-kit scheduler start if rules wait")
+                         "loopster scheduler stop (clears it), then loopster scheduler start if rules wait")
         else:
             self.add("t3 scheduler", OK, "not running")
         # a stopped platform's pending start rule needs the machine scheduler
         import scheduled
         for root in roots:
             name = Path(root).name
-            sj = Path(root) / "loop" / ".state" / "schedule.json"
+            sj = platform_dir(root) / ".state" / "schedule.json"
             if not sj.is_file():
                 continue
             try:
-                rules = scheduled.read(Path(root) / "loop")["rules"]
+                rules = scheduled.read(platform_dir(root))["rules"]
             except Exception as ex:  # noqa: BLE001
-                self.add(f"t3 schedule {name}", WARN, str(ex), f"loop-kit schedule list --project {root}")
+                self.add(f"t3 schedule {name}", WARN, str(ex), f"loopster schedule list --project {root}")
                 continue
             pend = [r for r in rules if r.get("state") == "pending" and r.get("kind") in scheduled.START_KINDS]
-            if pend and not running and not e.runner_active(Path(root) / "loop"):
+            if pend and not running and not e.runner_active(platform_dir(root)):
                 self.add(f"t3 schedule {name}", WARN,
                          f"{len(pend)} pending start rule(s) on a stopped platform, and the machine scheduler is "
-                         "not running", "loop-kit scheduler start")
+                         "not running", "loopster scheduler start")
             else:
                 self.add(f"t3 schedule {name}", OK, f"{len(pend)} pending start rule(s)")
 
     def check_desktop(self):
         e = self.env
         vals = {}
-        for k in ("LOOP_NOTIFY", "LOOP_NOTIFY_CHANNELS"):
+        for k in ("LOOPSTER_NOTIFY", "LOOPSTER_NOTIFY_CHANNELS"):
             vals[k] = e.environ.get(k) or e.config()[0].get(k, "")
-        if vals["LOOP_NOTIFY"] != "on" or "desktop" not in vals["LOOP_NOTIFY_CHANNELS"].replace(",", " ").split():
+        if vals["LOOPSTER_NOTIFY"] != "on" or "desktop" not in vals["LOOPSTER_NOTIFY_CHANNELS"].replace(",", " ").split():
             return
         if e.os == "linux" and not (e.environ.get("DBUS_SESSION_BUS_ADDRESS") and e.which("notify-send")):
             self.add("desktop notifications", WARN, "no session bus or notify-send",
@@ -739,22 +778,26 @@ def render(results):
     return "\n".join(lines)
 
 
+def platform_dir(root):
+    """The installed folder of the platform at ROOT: `<root>/loopster`, or its 4.x folder until it migrates
+    (RENAME.md § 5; doctor then warns that its Loopster is older than the kit)."""
+    return Path(root) / (aliases.platform_folder(root, ps1=True) or "loopster")
+
+
 def discover(env, repos):
-    """Repo roots: --repo values, the current git top level, and loop folders under LOOP_WEB_ROOTS."""
+    """Repo roots: --repo values, the current git top level, and loop folders under LOOPSTER_WEB_ROOTS."""
     out = list(repos)
     rc, top = env.run(["git", "rev-parse", "--show-toplevel"])
     if rc == 0 and top.strip():
         out.append(top.strip().splitlines()[0])
-    roots = env.setting("LOOP_WEB_ROOTS") or ""
-    for base in [os.path.expanduser(b) for b in roots.split(os.pathsep) if b]:
-        for pat in ("*/loop/run_loop.sh", "*/*/loop/run_loop.sh"):
-            out.extend(str(p.parent.parent) for p in sorted(Path(base).glob(pat)))
+    roots = env.setting("LOOPSTER_WEB_ROOTS") or ""
+    out.extend(aliases.scan_roots([os.path.expanduser(b) for b in roots.split(os.pathsep) if b]))
     return out
 
 
 def main(argv=None):
     common.utf8_stdio()
-    ap = argparse.ArgumentParser(prog="loop-kit doctor", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="loopster doctor", description=__doc__.split("\n\n")[0])
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--repo", action="append", default=[], help="a platform to check (repeatable)")
     ap.add_argument("--os", choices=("linux", "macos", "windows"), help=argparse.SUPPRESS)

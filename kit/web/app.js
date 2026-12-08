@@ -2,8 +2,8 @@
 // Loopster web dashboard page (PLAN § 8). Read-only: the only setting is the display
 // time zone, kept in localStorage. All text goes in through textContent; no inline code or style.
 (function () {
-  var LS_TZ = "loopweb.tz", LS_PLATFORM = "loopweb.platform";
-  // Until /api/config answers: the browser's own offset (minutes east of UTC). The machine's LOOP_TZ then
+  var LS_TZ = "loopster.tz", LS_PLATFORM = "loopster.platform";
+  // Until /api/config answers: the browser's own offset (minutes east of UTC). The machine's LOOPSTER_TZ then
   // replaces it (GENERALIZE § 2.5); a zone saved in this browser always wins.
   var DEFAULT_TZ = -new Date().getTimezoneOffset();
 
@@ -121,7 +121,7 @@
       S.tz = parseInt(sel.value, 10) || 0; store(LS_TZ, S.tz); rerenderTz();
     });
     // Settings › Time › Reset this tab (4.5 S009v): forget the choice, back to the machine's display zone
-    window.addEventListener("loopweb:tzreset", function () {
+    window.addEventListener("loopster:tzreset", function () {
       try { localStorage.removeItem(LS_TZ); } catch (e) { /* private mode */ }
       S.tz = DEFAULT_TZ; tzOption(S.tz); sel.value = String(S.tz); rerenderTz(); configTz();
     });
@@ -134,7 +134,7 @@
         var m = d.mode === "local" ? -new Date().getTimezoneOffset() : parseInt(d.offset_min, 10);
         if (!isFinite(m) || m === S.tz) return;
         S.tz = m; tzOption(m); sel.value = String(m); rerenderTz();
-        sel.dispatchEvent(new Event("loopweb:tzshown")); // the Settings dialog's "Now:" sample
+        sel.dispatchEvent(new Event("loopster:tzshown")); // the Settings dialog's "Now:" sample
       }).catch(function () {});
     }
   }
@@ -179,7 +179,7 @@
       o.value = p.id; sel.appendChild(o);
     });
     renderProjects(); renderLogo(); wnCheck();
-    if (!S.platforms.length) { notice("No project with a loop was found."); return; }
+    if (!S.platforms.length) { notice("No project with Loopster was found."); return; }
     var want = S.pid || queryPlatform() || load(LS_PLATFORM);
     var ids = S.platforms.map(function (p) { return p.id; });
     var pid = ids.indexOf(want) >= 0 ? want : ids[0];
@@ -416,6 +416,9 @@
     S.runKey = rk;
     notice("");
     if (snap.tree_version && snap.tree_version !== S.treeEtag) fetchTree();
+    var pvk = S.pid + "|" + provOn(); // § 23.1: badges appear or go (first snapshot, the setting changed): redraw the step lists
+    if (pvk !== S.provKey && S.tree) { renderTree(); renderFinished(); renderTimeline(); }
+    S.provKey = pvk;
     alertsFromSnap(S.pid, snap);
     pbOnSnapshot(); wnCheck();
     renderCards(); tickUpdated(); renderDetails(); renderLogo();
@@ -440,7 +443,7 @@
       if (res && pid === S.pid) {
         S.tree = res.t; S.treeEtag = res.etag || res.t.version || null;
         renderCards();
-        document.dispatchEvent(new CustomEvent("loopweb:tree", { detail: S.tree }));
+        document.dispatchEvent(new CustomEvent("loopster:tree", { detail: S.tree }));
       }
       done();
     }).catch(function (e) { if (pid === S.pid) notice(e.message); done(); });
@@ -565,11 +568,11 @@
       seen(); var d = parse(ev); if (d) {
         scheduleControls();
         if (Array.isArray(d.changed) && d.changed.indexOf("policy") >= 0) schedulePolicy();
-        document.dispatchEvent(new CustomEvent("loopweb:controls", { detail: d })); }
+        document.dispatchEvent(new CustomEvent("loopster:controls", { detail: d })); }
     });
-    es.addEventListener("chat", function () { seen(); document.dispatchEvent(new CustomEvent("loopweb:chat")); }); // no text: chat.js reads /api/chat
+    es.addEventListener("chat", function () { seen(); document.dispatchEvent(new CustomEvent("loopster:chat")); }); // no text: chat.js reads /api/chat
     es.addEventListener("log", function (ev) {
-      seen(); var d = parse(ev); if (d) document.dispatchEvent(new CustomEvent("loopweb:log", { detail: d }));
+      seen(); var d = parse(ev); if (d) document.dispatchEvent(new CustomEvent("loopster:log", { detail: d }));
     });
   }
 
@@ -751,7 +754,7 @@
     if (num(st.done_cost)) line(c, "card-sub", "cost-eq. $" + st.done_cost.toFixed(2));
     root.appendChild(c);
 
-    // Usage (OWNER-UX § 1, 4.5 S002): the plan's usage windows, then the loop's own figures below a divider.
+    // Usage (OWNER-UX § 1, 4.5 S002): the plan's usage windows, then Loopster's own figures below a divider.
     c = card("Usage", "usage");
     usageBlock(c, usageNow());
     root.appendChild(c);
@@ -1117,7 +1120,7 @@
   // ---------- toggle chips (PLAN § 8.3) ----------
   // Each chip sets body class "hide-<name>" when off; anything tagged ".g-<name>" follows it.
   // Phases and Steps also change the tree's levels; Time, Tokens and Models switch its column groups.
-  var LS_CHIPS = "loopweb.chips", LS_FINSORT = "loopweb.finsort";
+  var LS_CHIPS = "loopster.chips", LS_FINSORT = "loopster.finsort";
   var CHIPS = ["programs", "phases", "steps", "time", "tokens", "models", "reading", "quality", "trial", "charts", "timeline", "activity"]; // 4.4 S008: no Logs chip (Logs is a dialog)
   // The keys keep the code names (stored view state survives); labels use the owner's words (CHARTS § 2).
   var CHIP_LABELS = { programs: "Phases (programs)", phases: "Topics", reading: "Reading & working" };
@@ -1145,7 +1148,7 @@
         chipOn[k] = !chipOn[k]; store(LS_CHIPS, JSON.stringify(chipOn));
         applyChips(); renderChips();
         if (k === "phases" || k === "steps") renderTree();
-        document.dispatchEvent(new CustomEvent("loopweb:chips", { detail: chipOn }));
+        document.dispatchEvent(new CustomEvent("loopster:chips", { detail: chipOn }));
       });
       root.appendChild(b);
     });
@@ -1223,8 +1226,8 @@
   // Only expanded nodes are rendered. Step rows are arrays keyed by tree.step_fields.
   var T = { open: {}, opened: false, f: null, sel: null, limit: 400, marks: {} }; // f: the tree filter (fltGet("tree"))
   // Columns of the tree after Name (FEATURES § 17.5): [key, header, class, header tooltip]; the Columns picker
-  // keeps the hidden ones in localStorage loopweb.treecols (all shown by default).
-  var LS_TREECOLS = "loopweb.treecols";
+  // keeps the hidden ones in localStorage loopster.treecols (all shown by default).
+  var LS_TREECOLS = "loopster.treecols";
   var TREE_COLS = [["state", "State", "", ""], ["pct", "%", "num", ""], ["expected", "Expected", "g-time", ""],
     ["actual", "Actual", "g-time", ""], ["pace", "Pace", "g-time", ""], ["exptok", "Exp. tokens", "g-tokens", ""],
     ["tokens", "Tokens", "g-tokens", ""], ["ratio", "Ratio", "g-tokens", ""], ["rung", "Model · effort", "g-models", ""],
@@ -1292,6 +1295,10 @@
     var LV = window.LoopView;
     return !num(t) ? "–" : LV && LV.fmtFull ? LV.fmtFull(t, S.tz) : at(t) + " " + tzLabel(S.tz);
   }
+  // FEATURES § 23 (4.10 S023): the provider badge of a listed step, only when the snapshot says badges show
+  function provOn() { return !!(window.LoopCharts && window.LoopCharts.provShow && window.LoopCharts.provShow(S.snap)); }
+  function provNames() { return (S.snap && S.snap.provider_names) || {}; }
+  function provBadgeEl(o, state) { return o && provOn() ? window.LoopCharts.provBadge(o, provNames(), state || o.state) : null; }
   function rowObj(r) {
     var o = {}; (S.tree.step_fields || []).forEach(function (f, i) { o[f] = r[i]; }); return o;
   }
@@ -1310,9 +1317,9 @@
     return o;
   }
   // ---------- nested steps (OWNER-UX § 6h, 4.5 S004): nest.js puts sub-steps under their parents ----------
-  // A parent step's collapsed state is remembered per browser (localStorage loopweb.treenest: {key: 1} = collapsed;
+  // A parent step's collapsed state is remembered per browser (localStorage loopster.treenest: {key: 1} = collapsed;
   // open by default); a running or waiting sub-step keeps its parent open.
-  var LS_NEST = "loopweb.treenest", NESTSHUT = null;
+  var LS_NEST = "loopster.treenest", NESTSHUT = null;
   function nestShut(key) {
     if (!NESTSHUT) { try { NESTSHUT = JSON.parse(load(LS_NEST) || "{}") || {}; } catch (e) { NESTSHUT = {}; } }
     return !!NESTSHUT[key];
@@ -1472,6 +1479,16 @@
         opts.forEach(function (o) { var op = el("option", null, o[1]); op.value = o[0]; c.appendChild(op); });
         c.value = f[key] || "";
         c.addEventListener("change", function () { fltGet(name)[key] = c.value; changed(id); });
+      } else if (kind === "multi") { // § 23.4: several values, kept comma-separated; none chosen = any
+        c = el("select"); c.multiple = true;
+        var want = String(f[key] || "").split(",").filter(function (v) { return v; }), mo = (x[4] || []).slice();
+        want.forEach(function (v) { if (!mo.some(function (o) { return o[0] === v; })) mo.push([v, v]); }); // a linked value stays visible
+        c.size = Math.min(4, Math.max(2, mo.length));
+        mo.forEach(function (o) { var op = el("option", o[2] || null, o[1]); op.value = o[0]; op.selected = want.indexOf(o[0]) >= 0; c.appendChild(op); });
+        c.addEventListener("change", function () {
+          fltGet(name)[key] = Array.prototype.filter.call(c.options, function (op) { return op.selected; }).map(function (op) { return op.value; }).join(",");
+          changed(id);
+        });
       } else if (kind === "check") {
         c = el("input"); c.type = "checkbox"; c.checked = !!f[key];
         c.addEventListener("change", function () { fltGet(name)[key] = c.checked ? "1" : ""; changed(id); });
@@ -1661,6 +1678,7 @@
       lb.addEventListener("click", function () { pickStep(v.step, lb); });
       td.appendChild(lb);
     } else td.appendChild(el("span", "lbl", label));
+    if (v.prov) td.appendChild(v.prov); // § 23.4: after the step's title, before its time
     if (v.when) { // OWNER-UX § 2: a done step's finish time, a running step's start time; full date in the tooltip
       var wh = el("span", "muted small step-when " + v.when.kind, v.when.text); wh.title = v.when.title;
       td.appendChild(wh);
@@ -1705,7 +1723,7 @@
   }
   function pickStep(sp, opener, tab) { // opens the Step dialog (OWNER-UX § 6j) at TAB; inside another dialog it stacks (← Back)
     T.sel = sp.key; STEP.opener = opener || null; STEP.openTab = tab || null;
-    document.dispatchEvent(new CustomEvent("loopweb:step", { detail: sp }));
+    document.dispatchEvent(new CustomEvent("loopster:step", { detail: sp }));
     renderTree();
   }
   function buildFilters(root) { // OWNER-UX § 6j: text, state, model · effort, topic, only my attention
@@ -1867,6 +1885,7 @@
             rung: o.rung, final: o.final_rung, tries: o.attempts, verify: o.verify || "", rw: W.rwMerge([stepRw(o)]),
             when: stepWhen(o.state === "running" && cur && num(cur.started) && !num(o.started) ? { state: o.state, started: cur.started } : o),
             wt: WTV["s:" + p.key + "/" + o.id], wtKey: "s:" + p.key + "/" + o.id,
+            prov: o.kids ? null : provBadgeEl(o, o.state),
             cls: "step" + (T.sel === o.key ? " sel" : "") });
           addBadges(trow.firstChild, pbb[o.id]);
           testsBadgeEl(trow.firstChild, o); // OWNER-UX § 6n.1 (4.7 S008c)
@@ -1934,6 +1953,7 @@
     if (!rows.length) { root.appendChild(el("p", "muted", "No finished step yet.")); return; }
     howLoad();
     // OWNER-UX § 6j filters (filters.js finMatch): phase, topic, model · effort, outcome, ended, duration, pace, tokens, text
+    var pvOn = provOn();
     var LF = window.LoopFilters, ff = fltGet("finished"), opt = function (k, txt) {
       var m = {}; rows.forEach(function (o) { var v = k(o); if (v) m[v] = 1; });
       return Object.keys(m).sort().map(function (v) { return [v, txt ? txt(v) : v]; });
@@ -1955,16 +1975,23 @@
       ["hlate", "Late", "Shows only steps that took more than 25 % longer than expected (How it went)", "check"],
       ["hretry", "Retried", "Shows only steps that needed more than one attempt (How it went)", "check"],
       ["hup", "Upgraded", "Shows only steps that moved to another model or more effort on a later attempt (How it went)", "check"]
-    ], function () { FIN.limit = 200; renderFinished(); });
+    ].concat(pvOn ? [ // § 23.4: only when badges show
+      ["prov", "Provider", "Shows only steps finished by one of the chosen providers (none chosen: any); Ctrl or Shift picks several", "multi", LF.provOptions(rows, provNames())],
+      ["provany", "Any attempt", "With a provider chosen: also shows steps with any attempt on it, not only the finishing one", "check"]
+    ] : []), function () { FIN.limit = 200; renderFinished(); });
     var all = rows.length;
-    rows = rows.filter(function (o) { return LF.finMatch(o, ff, S.tz); });
+    var ffx = pvOn ? ff : Object.assign({}, ff, { prov: "", provany: "" }); // hidden badges: prov kept in the link, not applied
+    rows = rows.filter(function (o) { return LF.finMatch(o, ffx, S.tz); });
     var WTm = window.LoopWorkTime, fsum = WTm ? rows.reduce(function (a, o) { return a + WTm.stepSecs(o.secs); }, 0) : null; // § 6i: same rule
     fcount.textContent = LF.countText(rows.length, all) + " finished steps, all phases" + (num(fsum) && rows.length ? " · work time " + span(fsum) : "");
     if (num(fsum)) fcount.setAttribute("data-work", String(fsum));
     if (!rows.length) { root.appendChild(el("p", "muted", "No finished step matches the filters.")); return; }
-    var key = { ended: "ended", duration: "secs", pace: "pace", tokens: "tokens" }[FIN.sort] || "ended";
+    if (!pvOn && FIN.sort === "provider") FIN.sort = "ended";
+    var key = { ended: "ended", duration: "secs", pace: "pace", tokens: "tokens", provider: "provsort" }[FIN.sort] || "ended";
+    if (key === "provsort") rows.forEach(function (o) { o.provsort = o.provider ? window.LoopCharts.provInfo(o.provider, provNames()).short.toLowerCase() : null; });
     rows.sort(function (a, b) {
       var x = a[key], y = b[key];
+      if (key === "provsort") { if (x === y) return 0; if (x === null) return 1; if (y === null) return -1; return (x < y ? -1 : 1) * FIN.dir; }
       if (!num(x) && !num(y)) return 0;
       if (!num(x)) return 1; if (!num(y)) return -1; // missing values last either way
       return (x - y) * FIN.dir;
@@ -1984,6 +2011,7 @@
     th("Step"); th("How it went", null, "how-col"); th("Phase"); th("Ended", "ended", "num"); th("Duration", "duration", "num g-time");
     th("Expected", null, "num g-time"); th("Pace", "pace", "num g-time"); th("Tokens", "tokens", "num g-tokens");
     th("Model · effort", null, "g-models");
+    if (pvOn) th("Provider", "provider", "prov-col");
     var thead = el("thead"); thead.appendChild(tr); table.appendChild(thead);
     var tbody = el("tbody");
     rows.slice(0, FIN.limit).forEach(function (o) {
@@ -2003,6 +2031,7 @@
       cell(r, "num g-time " + ratioCls(o.pace, true), num(o.pace) ? o.pace.toFixed(2) + "× " + (o.pace >= 1 ? "▲" : "▼") : "–");
       cell(r, "num g-tokens", tok(o.tokens));
       cell(r, "g-models", tierRungText(o.tier, o.final_rung || o.rung));
+      if (pvOn) { var pc = el("td", "prov-col"), pb = provBadgeEl(o, "done"); if (pb) pc.appendChild(pb); else pc.textContent = "–"; r.appendChild(pc); }
       tbody.appendChild(r);
     });
     table.appendChild(tbody); wrap.appendChild(table); root.appendChild(wrap);
@@ -2012,7 +2041,7 @@
       root.appendChild(more);
     }
   }
-  document.addEventListener("loopweb:tree", function () { renderTree(); });
+  document.addEventListener("loopster:tree", function () { renderTree(); });
 
   // ---------- "How it went" (OWNER-UX § 6f.1, 4.5 S009c): the Finished steps cell and the Step dialog tab ----------
   // /api/step-reports answers without a token (verdict, reasons, marks: never a command); it is fetched again when
@@ -2048,7 +2077,7 @@
   }
   var HW = { key: null, data: null, err: null, seq: 0 };
   function hwReset() { HW = { key: null, data: null, err: null, seq: HW.seq + 1 }; }
-  document.addEventListener("loopweb:token", function () { hwReset(); }); // locked or unlocked: ask again
+  document.addEventListener("loopster:token", function () { hwReset(); }); // locked or unlocked: ask again
   function stepHowTab(pane, pk, redo) {
     var LD = window.LoopCardDialog, key = stepKey(pk) + (wkOpen() ? "#u" : "#l");
     if (HW.key !== key) {
@@ -2185,7 +2214,7 @@
 
   // ---------- per-panel charts (S016; CHARTS § 3 charts 12–17 and 24, § 8.3) ----------
   // Each panel: one chartCard first, the panel's tables and notes behind its "numbers" toggle
-  // (loopweb.numbers.<panel id>). Charts are destroyed before every details re-render.
+  // (loopster.numbers.<panel id>). Charts are destroyed before every details re-render.
   var DETC = { charts: [], cards: [] };
   function detDestroy() {
     DETC.charts.forEach(function (h) { try { h.destroy(); } catch (e) { /* already gone */ } });
@@ -2767,7 +2796,7 @@
         ["Expected tokens (build)", tok(t.expected_build) + " · left " + tok(t.expected_left) + (num(t.projected_left) ? " · at measured ratio " + tok(t.projected_left) : "")],
         ["Efficiency (spent ÷ expected)", num(eff) ? eff.toFixed(2) + " · " + Math.abs((eff - 1) * 100).toFixed(0) + "% " + (eff > 1 ? "over" : "under") + " expected on " + t.finished + " finished steps" : "no finished steps yet"],
         ["Burn rate", tok(t.last_hour) + "/h last hour · " + tok(t.day_rate) + "/h 24-hour average · " + tok(t.median_step) + " median per step"],
-        t.week_tokens && num(wk.used_percentage) && wk.used_percentage > 0 ? ["Weekly limit, estimated", "≈ " + tok(t.week_tokens / (wk.used_percentage / 100)) + " (loop spend ÷ % used; other Claude use counts too)"] : null,
+        t.week_tokens && num(wk.used_percentage) && wk.used_percentage > 0 ? ["Weekly limit, estimated", "≈ " + tok(t.week_tokens / (wk.used_percentage / 100)) + " (Loopster spend ÷ % used; other Claude use counts too)"] : null,
         ["Token mix", mixTot ? "cache reads " + pct(t.mix.cache_read / mixTot, 0) + " · cache writes " + pct(t.mix.cache_write / mixTot) + " · input " + pct(t.mix.input / mixTot, 2) + " · output " + pct(t.mix.output / mixTot, 2) : "–"],
         ["By model", mt ? t.models.map(function (m) { return m[0] + " " + pct(m[1] / mt, 0); }).join(" · ") : "–"],
         c ? ["Current step tokens", tok(t.live) + (c.est_tokens ? " of " + tok(c.est_tokens) + " expected (" + pct(t.live / c.est_tokens, 0) + ")" : "")] : null,
@@ -2802,7 +2831,7 @@
     detSummaries(root);
     cdlRefresh();
   }
-  document.addEventListener("loopweb:tree", function () { renderDetails(); });
+  document.addEventListener("loopster:tree", function () { renderDetails(); });
 
   // ---------- chart overview grid (S015; CHARTS § 1.2, § 3 charts 2–11, § 8.2) ----------
   // Every chart is a charts.js chart inside a chartCard (tooltip, export, numbers toggle, dark mode, hidden
@@ -3035,7 +3064,7 @@
   // Lives in its own host at the top of #charts: renderCharts() rebuilds the grid below it but never this
   // graph, so the zoom survives tree updates. Live: SSE `tree` → fetch only the new points (from = last
   // point) and append them; a changed total (steps inserted) or a new series → one full refetch.
-  var LS_PG = "loopweb.progress";
+  var LS_PG = "loopster.progress";
   var PG_LEVELS = [["project", "Projects"], ["phase", "Phases"], ["topic", "Topics"], ["step", "Steps"]];
   var PG_UNITS = [["steps", "% steps"], ["time", "% expected time"], ["count", "count"]];
   var PG_RANGES = [["6h", "6 h", 6 * 3600], ["24h", "24 h", 86400], ["7d", "7 d", 7 * 86400], ["all", "all", 0]];
@@ -3454,14 +3483,14 @@
     pgLoad(true);
     return G.host;
   }
-  document.addEventListener("loopweb:tree", function () {
+  document.addEventListener("loopster:tree", function () {
     if (!G.host) return;
     if (G.level !== "project" && G.pid !== S.pid) { // platform switched: start on its phases
       G.pid = S.pid; if (G.level !== "phase") { G.level = "phase"; G.key = null; } pgSave(); pgControls(); pgLoad(true); return;
     }
     if (G.data) pgLive(); else pgLoad(true);
   });
-  document.addEventListener("loopweb:log", function (ev) { // a wait starts or ends: refetch the bands
+  document.addEventListener("loopster:log", function (ev) { // a wait starts or ends: refetch the bands
     var es = (ev.detail && ev.detail.events) || [], open = ((G.data && G.data.waits) || []).some(function (w) { return !num(w.to) || w.open; });
     if (G.data && es.some(function (e) { return e && (PG_WAIT_TYPES[e.type] || open); })) pgLive();
   });
@@ -3525,13 +3554,13 @@
     if (OV.burn && (OV.burn.pid !== S.pid || OV.burn.ver !== S.treeEtag)) ovBurnLoad(); // keep the old lines until the new answer lands
     OV_CHARTS.forEach(function (c) { c[1](cg.slots["ov-" + c[0]], ser).id = c[0]; });
   }
-  document.addEventListener("loopweb:tree", function () { renderCharts(); }); // charts.js frames redraw themselves on resize
+  document.addEventListener("loopster:tree", function () { renderCharts(); }); // charts.js frames redraw themselves on resize
 
   // ---------- Timeline and Activity sections (S018; CHARTS § 3 charts 25–26, § 8.1, § 8.4) ----------
   // Timeline: Gantt of step attempts (/api/timeline), lanes = phases of the build or topics of one phase,
   // wait bands, zoom kept across live updates, click → the step's details. Activity: steps done by hour × day
   // (tree aggregates.series.activity, UTC cells shifted to the chosen zone). A hidden section is not rendered.
-  var LS_TL = "loopweb.timeline";
+  var LS_TL = "loopster.timeline";
   var TL = { chart: null, card: null, key: null, data: null, ver: null, seq: 0, zoom: null, pid: null, ex: null };
   var ACT = { chart: null, card: null };
   // Lazy sections (S021): Timeline and Activity sit below the fold. They draw (and Timeline fetches) only when
@@ -3560,6 +3589,30 @@
   function tlKeyValid(k) {
     return k === "build" || ((S.tree && S.tree.programs) || []).some(function (p) { return p.key === k; });
   }
+  // § 23.4 (4.10 S023): Timeline "Colour by: state | provider", per browser and in the deep link as tcolor=provider
+  var LS_TLC = "loopster.timeline.color";
+  function tlColor() {
+    if (!provOn()) return "state";
+    var m = /(?:^#|&)tcolor=([^&]*)/.exec(location.hash || "");
+    return (m ? m[1] : load(LS_TLC)) === "provider" ? "provider" : "state";
+  }
+  function tlColorSet(v) {
+    store(LS_TLC, v);
+    var it = String(location.hash || "").replace(/^#/, "").split("&").filter(function (x) { return x && !/^tcolor=/.test(x); });
+    if (v === "provider") it.push("tcolor=provider");
+    try { history.replaceState(null, "", location.pathname + location.search + (it.length ? "#" + it.join("&") : "")); } catch (e) { /* kept per browser */ }
+  }
+  function tlProv() { // the gantt's provider colouring: attempt N of a step → its provider (the step's rows of the tree)
+    if (tlColor() !== "provider") return null;
+    var LC = window.LoopCharts, by = {};
+    ((S.tree && S.tree.programs) || []).forEach(function (p) {
+      (p.phases || []).forEach(function (ph) { (ph.steps || []).forEach(function (r) { var o = rowObj(r); by[p.key + "/" + o.id] = o; }); });
+    });
+    function stepOf(a, lane) { return by[String((lane && lane.key) || "").split("#")[0] + "/" + a[6]] || null; }
+    return { names: provNames(),
+      bar: function (a, lane) { return LC.provOfAttempt(stepOf(a, lane), a[5] || 1, a[3]); },
+      step: function (a, lane) { var o = stepOf(a, lane); return (o && o.provider) || LC.provOfAttempt(o, a[5] || 1); } };
+  }
   function tlDestroy() {
     if (TL.chart) { try { TL.chart.destroy(); } catch (e) { /* gone */ } TL.chart = null; }
     if (TL.card) { TL.card.destroy(); TL.card = null; }
@@ -3585,7 +3638,7 @@
       (TL.key === "build" ? " phases" : " topics") + (w ? ", " + w + " wait band" + (w === 1 ? "" : "s") : "") +
       (d.capped ? " (newest 4,000 attempts)" : "") + "; times in " + tzLabel(S.tz);
   }
-  function tlClip(d) { // waits only where attempts ran (loop.log holds every wait since the loop began), clipped to that span
+  function tlClip(d) { // waits only where attempts ran (loopster.log holds every wait since Loopster began), clipped to that span
     var lo = Infinity, hi = -Infinity, t = num(d.now) ? d.now : now();
     d.attempts.forEach(function (a) { if (num(a[1])) { lo = Math.min(lo, a[1]); hi = Math.max(hi, num(a[2]) ? a[2] : t); } });
     if (!(hi > lo)) return d;
@@ -3607,8 +3660,9 @@
     }
     TL.card.ready();
     d = tlClip(d);
-    if (TL.chart) { TL.chart.setLabel && TL.chart.setLabel(tlLabel(d)); TL.chart.update(d); return; } // keeps the zoom
-    TL.chart = LC.gantt(TL.card.body, d, { tz: S.tz, laneWidth: 160, label: tlLabel(d), onClick: tlClick, stepLabel: tlStepLabel,
+    var pv = tlProv();
+    if (TL.chart) { TL.chart.setProv && TL.chart.setProv(pv); TL.chart.setLabel && TL.chart.setLabel(tlLabel(d)); TL.chart.update(d); return; } // keeps the zoom
+    TL.chart = LC.gantt(TL.card.body, d, { tz: S.tz, laneWidth: 160, label: tlLabel(d), onClick: tlClick, stepLabel: tlStepLabel, prov: pv,
       onZoom: function (z) { TL.zoom = z && z.zoomed ? [z.from, z.to] : null; if (TL.ex) TL.ex.update(); } });
     if (TL.zoom) TL.chart.zoom(TL.zoom);
     if (TL.ex) TL.ex.update();
@@ -3648,6 +3702,7 @@
     try { saved = JSON.parse(load(LS_TL) || "null"); } catch (e) { saved = null; }
     var want = saved && saved[S.pid] && tlKeyValid(saved[S.pid]) ? saved[S.pid] : tlKeyDefault();
     if (TL.pid !== S.pid || TL.key !== want) { TL.pid = S.pid; TL.key = want; TL.data = null; TL.zoom = null; TL.ver = null; tlDestroy(); }
+    if (TL.pvOn !== provOn()) { TL.pvOn = provOn(); tlDestroy(); } // the toggle appears or goes with the badges
     if (!TL.card) {
       clear(root);
       root.appendChild(cgTitle("Timeline"));
@@ -3667,6 +3722,14 @@
         renderTimeline();
       });
       lab.appendChild(sel); bar.appendChild(lab);
+      if (TL.pvOn) {
+        var clab = el("label", "tl-color", "Colour by "), csel = el("select");
+        csel.id = "tl-color";
+        [["state", "state"], ["provider", "provider"]].forEach(function (c) { var o = el("option", null, c[1]); o.value = c[0]; csel.appendChild(o); });
+        csel.value = tlColor();
+        csel.addEventListener("change", function () { tlColorSet(csel.value); tlDraw(); });
+        clab.appendChild(csel); bar.appendChild(clab);
+      }
       bar.appendChild(el("span", "muted", "Drag to zoom, double-click to reset; click an attempt to open its step."));
       root.appendChild(bar);
       TL.card = window.LoopCharts.chartCard(root, { id: "timeline", title: "Step attempts over time",
@@ -3701,14 +3764,14 @@
         label: "Activity heatmap: " + total + " steps done in the last 28 days by hour of day in " + tzLabel(S.tz) });
     } catch (e) { ACT.card.error(e.message); }
   }
-  document.addEventListener("loopweb:tree", function () { renderTimeline(); renderActivity(); });
-  document.addEventListener("loopweb:log", function (ev) { // a wait starts or ends: refetch the Gantt's bands
+  document.addEventListener("loopster:tree", function () { renderTimeline(); renderActivity(); });
+  document.addEventListener("loopster:log", function (ev) { // a wait starts or ends: refetch the Gantt's bands
     var es = (ev.detail && ev.detail.events) || [];
     if (TL.card && es.some(function (e) { return e && PG_WAIT_TYPES[e.type]; })) tlLoad();
   });
-  document.addEventListener("loopweb:chips", function () { renderTimeline(); renderActivity(); });
+  document.addEventListener("loopster:chips", function () { renderTimeline(); renderActivity(); });
 
-  // ---------- logs: live loop.log events, owner queue, deferred (PLAN § 8.8) ----------
+  // ---------- logs: live loopster.log events, owner queue, deferred (PLAN § 8.8) ----------
   var LOG_CAP = 500;
   var LOG = { events: [], paused: false, held: 0, older: [], olderQ: null, olderSeq: 0 }; // older: matching events before the window (S009)
   var EVENT_CLS = { stuck: "st-bad", env_fault: "st-bad", usage_wait: "st-warn", deferred: "st-warn", escalation: "st-warn",
@@ -3743,7 +3806,7 @@
     logBadge();
   }
   // ---------- the Logs dialog (OWNER-UX § 6j): the panel's Logs button carries #logs-badge, new problems (§ 6k.3 4) ----------
-  function logSeenKey() { return "loopweb.logseen." + (S.pid || ""); }
+  function logSeenKey() { return "loopster.logseen." + (S.pid || ""); }
   function logNew() { var D = window.LoopCardDialog; return D ? D.newProblems(LOG.events, Number(load(logSeenKey()) || 0)) : 0; }
   function logBadge() {
     var D = window.LoopCardDialog; if (!D) return;
@@ -4234,7 +4297,7 @@
     if (!n) note(pane, "No file changed by this step's commits.");
     if (WK.diff.cut) note(pane, "Some diffs were cut: the answer is capped.");
   }
-  document.addEventListener("loopweb:token", function () { if (!wkOpen()) wkReset(null); }); // locked: drop the feed
+  document.addEventListener("loopster:token", function () { if (!wkOpen()) wkReset(null); }); // locked: drop the feed
   function stepWorkTab(pane, d, pk, redo) {
     var LD = window.LoopCardDialog, key = stepKey(pk);
     var row = stepSpecRow(pk), state = (row && row.state) || pk.state || "";
@@ -4245,6 +4308,8 @@
     if (WK.key !== key) wkReset(key);
     if (WK.err === "locked") { wkLocked(pane, d); return; } // the server refused this token the Work view
     if (view === "none") { note(pane, "Not started yet: the Work view fills in when the step runs."); return; }
+    var wpb = provBadgeEl(row, state === "finishing" ? "running" : state); // § 23.4: the step's finishing (or running) attempt
+    if (wpb) { var wph = el("p", "work-prov"); wph.appendChild(el("span", "work-prov-id", pk.step)); wph.appendChild(wpb); pane.appendChild(wph); }
     if (view === "waiting") {
       pane.appendChild(el("h3", "det-sub", "Why it waits"));
       if (!mine.length) note(pane, "Nothing recorded holds it up now: it runs when the steps before it are done (" + state + ").");
@@ -4357,10 +4422,10 @@
           ", read % " + cs(null, "pct", null) + ", orientation " + cs("orient_secs", "time", span) + " · " +
           cs("orient_tokens", "tokens", tok) + (rt.rw_timed < rt.attempts ? " (* some attempts have no transcript)" : ""));
       }
-      // FEATURES § 18.3 (4.7 S018): a "Loop guard" row per attempt the in-session loop guard fired in
+      // FEATURES § 18.3 (4.7 S018): a "Repeat guard" row per attempt the in-session repeat guard fired in
       var gAtt = d.attempts.filter(function (a) { return a && typeof a.guard_trigger === "string" && a.guard_trigger; });
       if (gAtt.length) {
-        root.appendChild(el("h3", "det-sub", "Loop guard"));
+        root.appendChild(el("h3", "det-sub", "Repeat guard"));
         var gStop = { note: "stop note given", ended: "attempt ended by the guard" };
         grid(root, ["#", "Trigger", "Redirects", "Looping", "Stopped"], gAtt.map(function (a) {
           return [String(a.attempt), a.guard_trigger, num(a.guard_nudges) ? String(a.guard_nudges) : "0",
@@ -4385,12 +4450,12 @@
       root.appendChild(ul);
     }
   }
-  document.addEventListener("loopweb:step", function (ev) {
+  document.addEventListener("loopster:step", function (ev) {
     var o = STEP.opener, tab = STEP.openTab; STEP.opener = null; STEP.openTab = null;
     openStepDialog(ev.detail, o, tab);
   });
-  document.addEventListener("loopweb:log", function (ev) { addEvents(ev.detail.events); });
-  document.addEventListener("loopweb:tree", function () {
+  document.addEventListener("loopster:log", function (ev) { addEvents(ev.detail.events); });
+  document.addEventListener("loopster:tree", function () {
     renderLogSide(); loadStep(); loadStepPins(); renderFinished(); dlgFromHash(); wnPending();
     var fb = $("fin-open"); if (fb && S.tree) fb.textContent = "Finished steps (" + finishedCount(S.tree) + ")";
     syncSections();
@@ -4434,10 +4499,10 @@
 
   // ---------- problems: banner, Problems panel, step-row labels, step dependencies (FEATURES § 14.8, S018) ----------
   // The snapshot carries the problem list without `detail`; /api/problems (with detail) is fetched again whenever
-  // that list changes. Every text from the loop goes in through textContent.
+  // that list changes. Every text from Loopster goes in through textContent.
   var PB = { pid: null, sig: null, data: null, dataSig: null, err: null, seq: 0, msg: {}, busy: false, bkey: null, red: null,
     open: {}, gate: null };
-  var LS_PBHIDE = "loopweb.pbhide.";
+  var LS_PBHIDE = "loopster.pbhide.";
   function pbL() { return window.LoopDrawer; }
   function pbSnap() { var p = S.snap && S.snap.problems; return p && typeof p === "object" ? p : null; }
   function pbSnapItems() { var sp = pbSnap(); return sp && Array.isArray(sp.items) ? sp.items : []; }
@@ -4567,7 +4632,7 @@
     var head = el("div", "panel-head");
     head.appendChild(el("h2", "panel-title", "Problems" + (items.length ? " (" + items.length + ")" : "")));
     root.appendChild(head);
-    if (sp.unsupported) { note(root, "Problems need kit 4.2: this project's loop is older."); return; }
+    if (sp.unsupported) { note(root, "Problems need kit 4.2: this project's Loopster is older."); return; }
     if (PB.err) root.appendChild(el("p", "st-bad small", "Details could not be loaded: " + PB.err));
     var wrap = el("div", "pb-cards");
     items.forEach(function (p) { wrap.appendChild(problemCard(p)); });
@@ -4586,7 +4651,7 @@
       if (src) r.appendChild(el("span", "small muted pb-src", " " + src));
       c.appendChild(r);
     }
-    if (p.now) c.appendChild(el("div", null, "The loop now: " + p.now));
+    if (p.now) c.appendChild(el("div", null, "Loopster now: " + p.now));
     if (num(p.next_check)) c.appendChild(el("div", null, (p.kind === "gate" ? "Recommended answers taken at " : "Next check: ") + at(p.next_check)
       + (p.kind === "gate" ? " (in " + clock(p.next_check - now()) + ")" : "")));
     var hl = L.heldList(p.held_up);
@@ -4602,7 +4667,7 @@
       pd.open = !!PB.open[p.id];
       pd.addEventListener("toggle", function () { PB.open[p.id] = pd.open; });
       pd.appendChild(el("summary", null, "Parked: " + files.length + (files.length === 1 ? " file" : " files") + " on " +
-        (dt.parked.ref || "loop/parked/" + p.step)));
+        (dt.parked.ref || "loopster/parked/" + p.step)));
       var ul = el("ul", "queue-lines");
       files.forEach(function (f) { ul.appendChild(el("li", null, String(f))); });
       pd.appendChild(ul); c.appendChild(pd);
@@ -4654,7 +4719,7 @@
   function skipDialog(p) {
     var s = p.step, reason, conf;
     dialog("Set aside " + s, function (b, okB) {
-      b.appendChild(el("p", "muted", "Parks this step's work on loop/parked/" + s + " and runs the next step that does not depend on it. " +
+      b.appendChild(el("p", "muted", "Parks this step's work on loopster/parked/" + s + " and runs the next step that does not depend on it. " +
         "Retry now or Mark resolved brings it back."));
       var lb = el("label", null, "Reason (required) "); reason = el("input"); reason.type = "text"; reason.id = "ctl-skip-reason";
       reason.maxLength = 200; lb.htmlFor = reason.id; lb.appendChild(reason); b.appendChild(lb);
@@ -4841,20 +4906,25 @@
 
   // ---------- unlock and controls (CONTROLS § 10.1, § 10.2) ----------
   // The write token lives only in memory and sessionStorage (never localStorage, a URL or a log).
-  var SS_TOKEN = "loopWebToken";
+  var SS_TOKEN = "loopster.token";
   var C = { data: null, pid: null, error: null, fetching: false, again: false, timer: null, mem: "", msg: "", form: false, treeKey: null,
     sched: null, schedErr: null };
   function tokenGet() {
     var t = null; try { t = sessionStorage.getItem(SS_TOKEN); } catch (e) { t = null; }
     return t || C.mem || "";
   }
+  // Stores a token that passes the shape check (tokencheck.js); false, and nothing changed, when it does not.
+  var TC = window.LoopsterTokenCheck || null;
   function tokenSet(t) {
+    if (t) { t = TC ? TC.clean(String(t)) : null; if (!t) return false; }
     C.mem = t || "";
     try { if (t) sessionStorage.setItem(SS_TOKEN, t); else sessionStorage.removeItem(SS_TOKEN); } catch (e) { /* private mode: memory only */ }
     TK.me = null; TK.list = null; TK.secret = null;
     if (t) loadMe();
-    document.dispatchEvent(new CustomEvent("loopweb:token")); // the chat box (chat.js) reads again or locks
+    document.dispatchEvent(new CustomEvent("loopster:token")); // the chat box (chat.js) reads again or locks
+    return true;
   }
+  var NOT_TOKEN = TC ? TC.MSG : "Not a token: it holds characters a token never has (paste only the part after #token=)";
   // ---------- admin and scoped tokens (FEATURES § 13.9, S052) ----------
   // TK.me = GET /api/token/me of the token in this tab; TK.pm = GET /api/permissions (catalogue, presets, maps);
   // TK.list = GET /api/tokens (admin only). A scoped token greys out every control it cannot use.
@@ -4905,7 +4975,7 @@
     var h = location.hash || "", m = /(?:^#|&)token=([^&]*)/.exec(h);
     if (!m) return;
     var t = m[1]; try { t = decodeURIComponent(t); } catch (e) { /* keep raw */ }
-    if (t) { tokenSet(t); C.msg = ""; DW.openAfterUnlock = true; }
+    if (t) { if (tokenSet(t)) { C.msg = ""; DW.openAfterUnlock = true; } else C.msg = NOT_TOKEN; }
     var rest = h.replace(/(^#|&)token=[^&]*/, "$1").replace(/^#&/, "#").replace(/&$/, "");
     if (rest === "#") rest = "";
     try { history.replaceState(null, "", location.pathname + location.search + rest); } catch (e) { location.hash = ""; }
@@ -5021,7 +5091,8 @@
         var m = /(?:#|^)token=([^&\s]+)/.exec(v); if (m) v = m[1]; // a pasted URL works too
         if (!v) return;
         ["lock-input", "dlock-input", "alock-input"].forEach(function (id) { var o = $(id); if (o) o.value = ""; });
-        tokenSet(v); C.msg = ""; C.form = false; DW.openAfterUnlock = true; renderLock(); renderControls();
+        if (!tokenSet(v)) { C.msg = NOT_TOKEN; renderLock(); return; }
+        C.msg = ""; C.form = false; DW.openAfterUnlock = true; renderLock(); renderControls();
       });
     }
     root.appendChild(f);
@@ -5208,7 +5279,7 @@
   }
   // ⚙ Settings › Tiers and vendors: the tier map (tier, candidates in order, installed and usable now, source) with
   // a per-tier edit (POST /api/control {op: "tiers"}: controls.py validates, audits, applies at the next attempt),
-  // then the vendor keys (LOOP_VENDOR_POLICY, LOOP_RUNG_TRIAL_VENDORS, the limit fallback) as a form.
+  // then the vendor keys (LOOPSTER_VENDOR_POLICY, LOOPSTER_RUNG_TRIAL_VENDORS, the limit fallback) as a form.
   var TIER_EDIT = { tier: null, text: "", err: "" };
   function renderTiersTab(root, d, why) {
     if (!d) { line(root, "muted", C.error ? "Project settings unavailable: " + C.error : "Loading the project's settings…"); return; }
@@ -5287,7 +5358,7 @@
       var nm = el("td", "name");
       nm.appendChild(el("span", "lbl", k.label || k.key));
       if (k.label && k.label !== k.key) nm.appendChild(el("span", "sub muted", k.key));
-      tipAdd(null, k.label || k.key, k.help || tipId(k.key), { into: nm, id: k.key });
+      tipAdd(null, k.label || k.key, k.help || tipId(k.key), { into: nm, id: k.key, key: k.key });
       tr.appendChild(nm);
       var vc = el("td", "ctl-val", valueText(v.value));
       if (v.below && v.source === "overlay") vc.appendChild(el("span", "sub muted", "below: " + valueText(v.below.value) + " (" + (v.below.source || "default") + ")"));
@@ -5302,7 +5373,7 @@
   }
 
   // ---------- Runner panel (CONTROLS § 10.2 item 1, § 10.4, S023) ----------
-  var LS_CTLOPEN = "loopweb.ctlopen";
+  var LS_CTLOPEN = "loopster.ctlopen";
   var R = { msg: null, busy: false, wait: null }; // msg = {text, ok}: the last action's result, kept across re-renders
   function ctlOpen(id, dflt) {
     var m = {}; try { m = JSON.parse(load(LS_CTLOPEN) || "{}") || {}; } catch (e) { m = {}; }
@@ -5343,7 +5414,7 @@
     "warn-level": "Usage warning level warn_usage_pct: plan usage % at which the logo turns amber and the Warnings list warns",
     token: "Write token: rotate the token; every other tab is locked",
     alerts: "Browser alerts: per event list pop-up sound, quiet hours, urgent repeat, tones volume, mute, desktop pop-up permission, recent alerts",
-    notify: "Outside messages channels: ntfy Telegram e-mail desktop webhook, configured, Send test, loop-kit notify setup",
+    notify: "Outside messages channels: ntfy Telegram e-mail desktop webhook, configured, Send test, loopster notify setup",
     tokens: "Scoped tokens: create a token with chosen permissions for other people or tabs, list and revoke" };
   function epochOf(v) { var n = typeof v === "number" ? v : parseFloat(v); return isFinite(n) && n > 0 ? n : null; }
   function errText(r) {
@@ -5809,7 +5880,7 @@
   // No hand-written key list: every key of a group in FORM_GROUPS gets the widget of its catalogue type.
   // Edits stay in F across re-renders (SSE refetches) until applied or discarded; the server's message
   // for a key shows under its field.
-  var FORM_GROUPS = ["Time", "Models", "Budget", "Retries", "Worker", "Notifications"];
+  var FORM_GROUPS = ["Time", "Models", "Budget", "Retries", "Worker", "Runner", "Notifications"];
   var ADVANCED_TYPES = { ladder: 1, ere: 1 };
   var F = { pid: null, edits: {}, errs: {}, msg: null, busy: false };
   var DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -5818,7 +5889,7 @@
     return F;
   }
   function ladderOf(d) {
-    var v = d && d.values && d.values.LOOP_LADDER;
+    var v = d && d.values && d.values.LOOPSTER_LADDER;
     return String(v && v.value || "").split(/\s+/).filter(Boolean);
   }
   function durText(secs) {
@@ -6042,9 +6113,9 @@
         var meta = [rangeHint(k), k.since ? "since " + k.since : "", "applies: " + appliesText(k.applies)].filter(Boolean).join(" · ");
         row.appendChild(el("div", "sub muted", meta));
         // OWNER-UX § 6n (4.7 S008): fast or off tests show an amber note under both tests keys
-        var tred = (k.key === "LOOP_TESTS" || k.key === "LOOP_TESTS_AT_REVIEW") && LD.testsReduced ? LD.testsReduced(vals) : null;
+        var tred = (k.key === "LOOPSTER_TESTS" || k.key === "LOOPSTER_TESTS_AT_REVIEW") && LD.testsReduced ? LD.testsReduced(vals) : null;
         if (tred) row.appendChild(el("div", "ctl-fmsg ctl-amber", "⚠ " + tred));
-        tipAdd(null, k.label || k.key, k.help || tipId(k.key), { into: head, why: gwhy, id: k.key });
+        tipAdd(null, k.label || k.key, k.help || tipId(k.key), { into: head, why: gwhy, id: k.key, key: k.key });
         var msg = el("div", "ctl-fmsg ctl-err", f.errs[k.key] ? "✗ " + f.errs[k.key] : ""); msg.id = "ctl-f-" + k.key + "-msg";
         if (f.errs[k.key]) msg.setAttribute("role", "alert");
         row.appendChild(msg);
@@ -6232,7 +6303,7 @@
       var lb = el("label", null, "Model · effort "); sel = el("select"); sel.id = "ctl-ovr-sel"; lb.htmlFor = sel.id;
       ladder.forEach(function (r) { option(sel, r, rungText(r)); });
       if (cur) option(sel, "", "clear override (back to the tag)");
-      sel.value = cur || C.data.values && C.data.values.LOOP_DEFAULT_RUNG && C.data.values.LOOP_DEFAULT_RUNG.value || ladder[0] || "";
+      sel.value = cur || C.data.values && C.data.values.LOOPSTER_DEFAULT_RUNG && C.data.values.LOOPSTER_DEFAULT_RUNG.value || ladder[0] || "";
       lb.appendChild(sel); b.appendChild(lb);
       if (cur) b.appendChild(el("p", "sub muted", "Current override: " + rungText(cur)));
     }, "Preview…", function () {
@@ -6467,7 +6538,7 @@
     var ladder = ladderOf(d);
     ladder.forEach(function (r) { option(sel, r, rungText(r)); });
     if (!Q.v.rung || ladder.indexOf(Q.v.rung) < 0) {
-      var dr = d.values && d.values.LOOP_DEFAULT_RUNG && d.values.LOOP_DEFAULT_RUNG.value;
+      var dr = d.values && d.values.LOOPSTER_DEFAULT_RUNG && d.values.LOOPSTER_DEFAULT_RUNG.value;
       Q.v.rung = ladder.indexOf(dr) >= 0 ? dr : ladder[0] || "";
     }
     sel.value = Q.v.rung;
@@ -6562,7 +6633,7 @@
   function removeDialog(e) {
     var slug = entrySlug(e), conf;
     dialog("Remove queued phase " + slug, function (b, okB) {
-      b.appendChild(el("p", "muted", "Moves " + e + " to loop/queue/removed/. Restore brings it back."));
+      b.appendChild(el("p", "muted", "Moves " + e + " to loopster/queue/removed/. Restore brings it back."));
       var lc = el("label", null, "Type " + slug + " to confirm "); conf = el("input"); conf.type = "text"; conf.id = "ctl-rm-confirm"; lc.htmlFor = conf.id;
       conf.autocomplete = "off"; lc.appendChild(conf); b.appendChild(lc);
       okB.disabled = true;
@@ -6616,7 +6687,7 @@
     if (!vs.length && !(GQ.data && GQ.data.unsupported) && !GQ.err) return; // the panel shows only while a gate waits
     var open = vs.filter(function (v) { return v.status === "open"; }).length;
     var p = ctlPanel(root, "questions", "Questions (" + (open ? open + " stage gate" + (open > 1 ? "s" : "") + " open" : "none open") + ")", open > 0);
-    if (GQ.data && GQ.data.unsupported) { line(p, "muted", "Stage gates need kit 4.7: this project's loop is older."); return; }
+    if (GQ.data && GQ.data.unsupported) { line(p, "muted", "Stage gates need kit 4.7: this project's Loopster is older."); return; }
     if (GQ.err) line(p, "st-bad small", "Questions could not be loaded: " + GQ.err);
     var why = ctlReason("gate-answer");
     if (why && !readOnly()) line(p, "card-sub ctl-why-off", "Read only: " + why);
@@ -6626,9 +6697,9 @@
       h.appendChild(el("span", "pb-badge pb-amber", v.status === "open" ? "stage gate" : v.status === "pending" ? "answers kept" : "upcoming"));
       h.appendChild(stepLink(v.step, v.step + (v.section ? " — " + v.section : "")));
       c.appendChild(h);
-      var when = v.status !== "open" ? "The loop asks these when it reaches " + v.step + "; answers given now are kept until then."
+      var when = v.status !== "open" ? "Loopster asks these when it reaches " + v.step + "; answers given now are kept until then."
         : v.leftText ? "Recommended answers are taken in " + v.leftText + " (" + at(now() + v.left) + ")."
-        : v.strategy === "continue" ? "Steps that do not need the answers keep running." : "The loop waits for your answers.";
+        : v.strategy === "continue" ? "Steps that do not need the answers keep running." : "Loopster waits for your answers.";
       c.appendChild(el("p", "small gate-when", when));
       if (v.holds.length) c.appendChild(el("p", "small muted", "Waiting for the answers: " + v.holds.join(", ")));
       var pk = GQ.picks[v.step] = GQ.picks[v.step] || {}, ot = GQ.otherText[v.step] = GQ.otherText[v.step] || {}, ready = [];
@@ -6861,7 +6932,7 @@
   function saveDefaultsDialog() {
     var v = (C.data && C.data.values) || {}, keys = overlayKeys(C.data);
     dialog("Save the overlay as defaults", function (b) {
-      b.appendChild(el("p", null, "These values are written into loop/models.conf and committed (chore(loop): owner save-defaults); they then leave the overlay. The runner applies the request between steps."));
+      b.appendChild(el("p", null, "These values are written into loopster/models.conf and committed (chore(loopster): owner save-defaults); they then leave the overlay. The runner applies the request between steps."));
       var ul = el("ul");
       keys.forEach(function (k) { ul.appendChild(el("li", null, k + "=" + valueText(v[k].value))); });
       if (!keys.length) ul.appendChild(el("li", "muted", "(the overlay is empty)"));
@@ -6873,11 +6944,11 @@
   function rotateDialog() {
     dialog("Rotate the write token?", function (b) {
       b.appendChild(el("p", "st-warn", "⚠ Other open tabs lose write access at once and show Locked. This tab keeps the new token."));
-      b.appendChild(el("p", "muted", "To unlock another tab, run “loop web token” (loop_web.py --token) for the new URL, or paste the new token there."));
+      b.appendChild(el("p", "muted", "To unlock another tab, run “loopster web token” (server.py --token) for the new URL, or paste the new token there."));
     }, "Rotate", function () {
       hAct("Rotate token", "/api/token/rotate", {}, function (r) {
         var t = r.data && r.data.token;
-        if (t) { tokenSet(String(t)); renderLock(); }
+        if (t) { if (!tokenSet(String(t))) C.msg = NOT_TOKEN; renderLock(); }
       });
     });
   }
@@ -7036,7 +7107,7 @@
   }
   // ---------- Notifications panel (FEATURES § 7.7, S015) ----------
   // Each channel "configured" or "not configured" (GET /api/notify: never a value; the page has no secret field:
-  // secrets are typed into the terminal with `loop-kit notify setup <channel>`). The LOOP_NOTIFY* keys are in the
+  // secrets are typed into the terminal with `loopster notify setup <channel>`). The LOOPSTER_NOTIFY* keys are in the
   // "Notifications settings" form; "Send test" is the action notify-test (token required).
   var NT = { pid: null, data: null, error: null, loading: false };
   var NOTIFY_CHANNEL_NAMES = { ntfy: "ntfy", telegram: "Telegram", email: "E-mail", desktop: "Desktop", webhook: "Webhook" };
@@ -7100,9 +7171,9 @@
     var p = ctlPanel(root, "notify", "Channels", false), n = NT.data;
     if (NT.error) { line(p, "card-sub muted", "Notifications: " + NT.error + "."); return; }
     if (!n) { line(p, "card-sub muted", "Loading…"); return; }
-    line(p, "card-sub", (n.on ? "On" : "Off (LOOP_NOTIFY=off)") + " for this platform" +
+    line(p, "card-sub", (n.on ? "On" : "Off (LOOPSTER_NOTIFY=off)") + " for this platform" +
       (n.on && Array.isArray(n.events) ? " · events: " + n.events.join(", ") : "") + ".");
-    if (n.mode_problem) line(p, "ctl-err", "⚠ The secrets file notify.env is readable by others: run loop-kit doctor.");
+    if (n.mode_problem) line(p, "ctl-err", "⚠ The secrets file notify.env is readable by others: run loopster doctor.");
     var reasons = {}, list = el("div", "ctl-notify");
     Object.keys(NOTIFY_CHANNEL_NAMES).forEach(function (c) {
       var ok = n.channels && n.channels[c] === "configured", row = el("div", "ctl-inline");
@@ -7216,7 +7287,7 @@
   }
 
   // ---------- Machine policy panel (CONTROLS § 5, § 9.4, § 10.2 item 8, S028) ----------
-  // The policy is machine-wide (`~/.claude/loop-kit/policy.json`): its write route needs the token but
+  // The policy is machine-wide (`~/.claude/loopster/policy.json`): its write route needs the token but
   // no platform, so a platform's old kit does not disable it. Old-kit platforms are shown "not bound".
   var P = { data: null, error: null, fetching: false, again: false, timer: null, v: {}, msg: null, busy: false };
   function fetchPolicy() {
@@ -7274,7 +7345,7 @@
     var B = window.LoopBrand, dflt = B && B.WARN_PCT_DEFAULT ? B.WARN_PCT_DEFAULT : 90;
     var lvl = typeof pol.warn_usage_pct === "number" ? pol.warn_usage_pct : null, w5 = policyReason("warn_usage_pct");
     var lvlTip = "The plan-usage % at which the logo turns amber and the Warnings section warns; " + dflt + " by default. " +
-      "One value for this machine: plan usage belongs to the account, not to one project. Loops still wait only at 100 %.";
+      "One value for this machine: plan usage belongs to the account, not to one project. Projects still wait only at 100 %.";
     var f5 = el("form", "ctl-q-form ctl-inline"); f5.id = "pol-warn-form";
     var wu = policyNum(f5, "pol-warn", "Usage warning level %", String(lvl === null ? dflt : lvl),
       "50–99 · empty = default " + dflt + (lvl === null ? " (in use)" : ""));
@@ -7303,7 +7374,7 @@
     if (!d) { line(p, "muted", P.error ? "Machine policy unavailable: " + P.error : "Loading policy…"); return; }
     var pol = d.policy || {}, why = policyReason(), sl = d.slots || {};
     if (!d.valid) line(p, "ctl-err", "⚠ " + (d.error || "invalid policy file") + ". A change replaces the file.");
-    if (d.path_is_default === false) line(p, "muted small", "Policy file: a test path (LOOP_POLICY), not the machine default.");
+    if (d.path_is_default === false) line(p, "muted small", "Policy file: a test path (LOOPSTER_POLICY), not the machine default.");
     line(p, "card-line", sl.max ? "Machine slots: " + (sl.busy || 0) + " of " + sl.max + " busy" : "Machine slots: no limit (max active workers 0)");
     if (P.msg) line(p, "ctl-res " + (P.msg.ok ? "st-ok" : "st-bad"), P.msg.text).setAttribute("role", "status");
     var dis = !!why || P.busy, ro = readOnly(); // read-only: values as text lines, no form or button (§ 2.8)
@@ -7404,7 +7475,7 @@
           ? "Terminal sessions stop getting chat messages, and every message still waiting for one is dropped."
           : "Claude Code sessions in a terminal that you started with the Loopster channel can then get messages " +
             "from the chat box and reply to it. The message reaches Claude as if you typed it. This is a preview " +
-            "and applies to every project on this machine. Set the channel up with: loop-kit chat channel"));
+            "and applies to every project on this machine. Set the channel up with: loopster chat channel"));
       }, on ? "Turn off" : "Turn on", function () {
         policySet("Chat into terminal sessions " + (on ? "off" : "on"), { channel: on ? "off" : "on" }, function () {
           if (window.LoopChat) window.LoopChat.refresh();
@@ -7420,7 +7491,7 @@
   // Notification API shows pop-ups locally, the Web Audio API makes the tones (no audio file); no request is
   // sent for an alert. Pure helpers (types, switches, quiet hours, repeat, detection) in alerts.js.
   var LA = window.LoopAlerts;
-  var LS_ALERTS = "loopWebAlerts", LS_ALERT_FIRED = "loopWebAlertFired";
+  var LS_ALERTS = "loopster.alerts", LS_ALERT_FIRED = "loopster.alertfired";
   var A = { list: [], seen: {}, recent: {}, cfg: null, start: Date.now() / 1000, lastPost: 0, wait: {}, audit: {}, msg: null,
     ctx: null, prevSnap: null, prevPid: null, logMemo: {} };
   function loadAlertCfg() { A.cfg = LA.parseCfg(load(LS_ALERTS)); }
@@ -7456,7 +7527,7 @@
   function fireAlert(a, ch) {
     a.last = now();
     if (ch.popup && typeof Notification !== "undefined" && Notification.permission === "granted") {
-      try { new Notification("Loop: " + alertLabel(a.type), { body: (a.plat ? a.plat + " · " : "") + a.text, tag: a.key }); } catch (e) { /* not allowed here */ }
+      try { new Notification("Loopster: " + alertLabel(a.type), { body: (a.plat ? a.plat + " · " : "") + a.text, tag: a.key }); } catch (e) { /* not allowed here */ }
     }
     if (ch.sound) playTone(a.urgent);
   }
@@ -7518,7 +7589,7 @@
     renderAlertTop();
   }
   // ---- detection: log tail, snapshots, controls (waits, audit), the clock ----
-  document.addEventListener("loopweb:log", function (ev) {
+  document.addEventListener("loopster:log", function (ev) {
     ((ev.detail && ev.detail.events) || []).forEach(function (e) {
       if (!e || !(e.t >= A.start - 120)) return; // live events only, never the backlog of an old log
       var memo = A.logMemo[S.pid] || (A.logMemo[S.pid] = {}); // "waiting on blocked" once per stretch
@@ -7551,7 +7622,7 @@
     A.audit[pid] = mx;
   }
   function tickAlerts(t) {
-    var v = C.data && C.data.values && C.data.values.LOOP_RELATIVE_CAP, k = parseFloat(v && v.value);
+    var v = C.data && C.data.values && C.data.values.LOOPSTER_RELATIVE_CAP, k = parseFloat(v && v.value);
     if (!(k > 0)) k = 2;
     snapRunning().forEach(function (sc) { // every running step (one per worker in parallel mode)
       if (!sc || !sc.started || !sc.est_secs) return;
@@ -7686,9 +7757,9 @@
   }
 
   // ---------- Controls drawer (3.9, DRAWER §§ 2–4) ----------
-  // Open state and width per viewer in localStorage "loopweb.drawer"; #controls[=panel] deep link; open once
+  // Open state and width per viewer in localStorage "loopster.drawer"; #controls[=panel] deep link; open once
   // after an unlock; docked (non-modal) ≥ 1200 px, overlay (page inert, focus trapped) below.
-  var LS_DRAWER = "loopweb.drawer";
+  var LS_DRAWER = "loopster.drawer";
   var DW = { open: false, mode: "docked", w: 460, ready: false, openAfterUnlock: false, lastFocus: null, panel: null, panelFocus: false, drag: false };
   var LD = window.LoopDrawer || { BREAK: 1200, W_DEF: 460, drawerMode: function (w) { return w >= 1200 ? "docked" : "overlay"; },
     clampWidth: function () { return 460; }, parseState: function () { return { open: false, w: 460 }; },
@@ -8000,13 +8071,13 @@
       function () { return stepPinSpec(LP.CURRENT_STEP); });
     add("finished", "Finished steps", "✔", "Finished steps: every step that has finished, with filters", finishedSpec,
       { badge: function () { return S.tree ? finishedCount(S.tree) : null; }, badgeLabel: function (n) { return n + " finished"; } });
-    add("logs", "Logs", "📜", "Logs: the loop's events, live; the badge counts new problems since you last looked", logsSpec,
+    add("logs", "Logs", "📜", "Logs: Loopster's events, live; the badge counts new problems since you last looked", logsSpec,
       { badge: function () { return logNew(); }, badgeId: "logs-badge",
         badgeLabel: function (n) { return n + " new problem" + (n === 1 ? "" : "s") + " since you last looked"; } });
     if (window.LoopWarnings) add("warnings", "Warnings", "⚑", window.LoopWarnings.TIP, warningsSpec,
       { badge: function () { return wnBadge().n || null; }, badgeTone: function () { return wnBadge().tone; },
         badgeLabel: function () { return wnBadge().label; } });
-    add("problems", "Problems", "⚠", "Problems: what holds the loop up now (waits, blocked or parked steps, gates, faults) and what you can do",
+    add("problems", "Problems", "⚠", "Problems: what holds Loopster up now (waits, blocked or parked steps, gates, faults) and what you can do",
       function () { return hostSpec("problems", "problems", "Problems", function (body, n) { if (n.hidden) note(body, "No problems now."); }); },
       { badge: function () { return S.pid && pbSnap() ? pbItems().length : null; }, badgeLabel: function (n) { return n + " problem" + (n === 1 ? "" : "s"); } });
     DET_SECTIONS.forEach(function (d) {
@@ -8015,9 +8086,9 @@
     });
     if (document.querySelector('#cards [data-card="usage"]'))
       add("usage", "Usage", "📶", "Usage: the plan's usage windows, their resets and the guard thresholds", function () { return cdlSpec("usage"); });
-    add("projects", "Projects", "🗂", "Projects: every loop this dashboard reads; pick one to show it",
+    add("projects", "Projects", "🗂", "Projects: every project this dashboard reads; pick one to show it",
       function () { return hostSpec("projects", "projects", "Projects"); });
-    add("chat", "Chat", "💬", "Chat: messages to and from the loop's sessions (needs the write token)",
+    add("chat", "Chat", "💬", "Chat: messages to and from Loopster's sessions (needs the write token)",
       function () { return hostSpec("chat", "chat", "Chat"); });
     add("docs", "Docs", "📖", "Docs: where the guides are", docsSpec);
     if (DM.has) add("deps", "Dependency map", "🕸", "Dependency map: which steps wait for which (opens its own dialog; it has no pin)", null,
@@ -8059,7 +8130,7 @@
   function start() {
     initTz();
     var lastClock = window.LoopView && window.LoopView.clock ? window.LoopView.clock() : "24";
-    window.addEventListener("loopweb:view", function () { // View menu: a clock change rewrites every time on the page
+    window.addEventListener("loopster:view", function () { // View menu: a clock change rewrites every time on the page
       var c = window.LoopView && window.LoopView.clock ? window.LoopView.clock() : "24";
       if (c !== lastClock) { lastClock = c; rerenderTz(); }
       renderLogo(); // the logo's Show on switches
@@ -8082,8 +8153,8 @@
     setInterval(tick, 1000);
     setInterval(renderBanner, 30000); // the banner's ages
     setInterval(refreshPlatformsQuiet, 20000); // the logo state of the other loops (§ 6c)
-    document.addEventListener("loopweb:token", function () { renderMonitor(); renderProjects(); }); // § 6c.2 D switches
-    document.addEventListener("loopweb:token", function () { wnFetch(); }); // A3–A5 rows come and go with the token
+    document.addEventListener("loopster:token", function () { renderMonitor(); renderProjects(); }); // § 6c.2 D switches
+    document.addEventListener("loopster:token", function () { wnFetch(); }); // A3–A5 rows come and go with the token
     setInterval(function () { if (wnOpen() && document.visibilityState !== "hidden") wnFetch(); else renderWarnings(); }, 60000); // § 6k.2
   }
   window.LoopWeb = { state: S, el: el, clear: clear, at: at, span: span, clock: clock, tok: tok, pct: pct, rungText: rungText, paceWord: paceWord,

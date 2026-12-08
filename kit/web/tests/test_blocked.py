@@ -1,4 +1,4 @@
-"""Blocked state engine kit/engine/blocked.py (FEATURES §§ 14.2, 14.5; S007): loop/.state/blocked.json, the block
+"""Blocked state engine kit/engine/blocked.py (FEATURES §§ 14.2, 14.5; S007): loopster/.state/blocked.json, the block
 clock (tick: counting / blocked / paused, the same-fault rule, persistence), reset, mark / clear / checked, the
 re-check back-off, due and check-due, held-up refresh from deps.py, a file of another program or a broken file moved
 aside, and the CLI the runners call."""
@@ -127,7 +127,7 @@ class MarkClear(Base):
         st, _ = self.load()
         bl.tick(st, "S002", "probe", "probe:pg", 300, 300, reason="probe exited 2", now=400)
         e, first = bl.mark(st, "S002", "probe", "probe:pg", "probe exited 2", probe="pg", now=410,
-                           parked={"ref": "loop/parked/S002", "sha": "a" * 40, "base": "b" * 40, "files": ["k.py"]},
+                           parked={"ref": "loopster/parked/S002", "sha": "a" * 40, "base": "b" * 40, "files": ["k.py"]},
                            held_up=["S003"])
         self.assertTrue(first)
         self.assertNotIn("S002", st["clocks"])
@@ -268,7 +268,7 @@ class Cli(Base):
                                   "--after", "300", "--json", *args)
         self.assertEqual(json.loads(out)["result"], "blocked")
         rc, out, _ = self.run_cli("mark", "--step", "S002", "--kind", "probe", "--fault", "probe:pg", "--reason",
-                                  "probe exited 2", "--probe", "pg", "--parked-ref", "loop/parked/S002",
+                                  "probe exited 2", "--probe", "pg", "--parked-ref", "loopster/parked/S002",
                                   "--parked-sha", "a" * 40, "--parked-base", "b" * 40, "--parked-files", "k.py,d/c.md",
                                   "--held-up", "S003", *args)
         self.assertEqual((rc, out), (0, "first\n"))
@@ -342,15 +342,15 @@ class Catalogue(unittest.TestCase):
     def test_block_after_setting(self):
         sys.path.insert(0, str(KIT))
         import controls
-        e = controls.CATALOGUE["LOOP_BLOCK_AFTER"]
+        e = controls.CATALOGUE["LOOPSTER_BLOCK_AFTER"]
         self.assertEqual((e["group"], e["type"], e["default"], e["since"], e["applies"]),
                          ("Throughput", "duration", "5m", "4.2", "next"))
-        self.assertEqual(controls.validate_value("LOOP_BLOCK_AFTER", "0"), "0")
-        self.assertEqual(controls.validate_value("LOOP_BLOCK_AFTER", "5s"), "5s")
-        self.assertEqual(controls.validate_value("LOOP_BLOCK_AFTER", "24h"), "24h")
+        self.assertEqual(controls.validate_value("LOOPSTER_BLOCK_AFTER", "0"), "0")
+        self.assertEqual(controls.validate_value("LOOPSTER_BLOCK_AFTER", "5s"), "5s")
+        self.assertEqual(controls.validate_value("LOOPSTER_BLOCK_AFTER", "24h"), "24h")
         for bad in ("4s", "25h", "soon"):
             with self.assertRaises(controls.ControlError):
-                controls.validate_value("LOOP_BLOCK_AFTER", bad)
+                controls.validate_value("LOOPSTER_BLOCK_AFTER", bad)
 
 
 if __name__ == "__main__":

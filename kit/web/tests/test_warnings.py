@@ -61,17 +61,17 @@ class Module(unittest.TestCase):
 
 class Settings(unittest.TestCase):
     def test_defaults_and_range(self):
-        self.assertEqual(W.settings({}), {"LOOP_WARN_TIME_PCT": 150, "LOOP_WARN_TOKENS_PCT": 150})
-        s = W.settings({"LOOP_WARN_USAGE_PCT": "70", "LOOP_WARN_TIME_PCT": "x", "LOOP_WARN_TOKENS_PCT": "5000"})
-        self.assertNotIn("LOOP_WARN_USAGE_PCT", s)          # 4.5 S009t: one machine value, policy warn_usage_pct
-        self.assertEqual(s["LOOP_WARN_TIME_PCT"], 150)       # not a number: the default
-        self.assertEqual(s["LOOP_WARN_TOKENS_PCT"], 150)     # out of range: the default
+        self.assertEqual(W.settings({}), {"LOOPSTER_WARN_TIME_PCT": 150, "LOOPSTER_WARN_TOKENS_PCT": 150})
+        s = W.settings({"LOOPSTER_WARN_USAGE_PCT": "70", "LOOPSTER_WARN_TIME_PCT": "x", "LOOPSTER_WARN_TOKENS_PCT": "5000"})
+        self.assertNotIn("LOOPSTER_WARN_USAGE_PCT", s)          # 4.5 S009t: one machine value, policy warn_usage_pct
+        self.assertEqual(s["LOOPSTER_WARN_TIME_PCT"], 150)       # not a number: the default
+        self.assertEqual(s["LOOPSTER_WARN_TOKENS_PCT"], 150)     # out of range: the default
 
     def test_catalogue(self):
         sys.path.insert(0, KIT)
         import controls as C
-        self.assertNotIn("LOOP_WARN_USAGE_PCT", C.CATALOGUE)
-        for key, lo, hi in (("LOOP_WARN_TIME_PCT", 100, 1000), ("LOOP_WARN_TOKENS_PCT", 100, 1000)):
+        self.assertNotIn("LOOPSTER_WARN_USAGE_PCT", C.CATALOGUE)
+        for key, lo, hi in (("LOOPSTER_WARN_TIME_PCT", 100, 1000), ("LOOPSTER_WARN_TOKENS_PCT", 100, 1000)):
             spec = C.CATALOGUE[key]
             self.assertEqual((spec["group"], spec["type"], spec["lo"], spec["hi"]), ("Warnings", "int", lo, hi))
             self.assertEqual(int(spec["default"]), W.DEFAULTS[key])
@@ -94,7 +94,7 @@ class A1Usage(unittest.TestCase):
         self.assertEqual(kinds(W.account_kinds({"plan": plan(five=75), "warn_usage_pct": 75}, now=NOW)), ["A1"])
         self.assertEqual(W.account_kinds({"plan": plan(five=74), "warn_usage_pct": 75}, now=NOW), [])
         self.assertEqual(W.account_kinds({"plan": plan(five=95), "warn_usage_pct": 97}, now=NOW), [])
-        self.assertEqual(W.account_kinds({"plan": plan(five=85), "settings": {"LOOP_WARN_USAGE_PCT": "80"}},
+        self.assertEqual(W.account_kinds({"plan": plan(five=85), "settings": {"LOOPSTER_WARN_USAGE_PCT": "80"}},
                                          now=NOW), [])
         for bad in (None, "x", 49, 100, True, 12.5):
             self.assertEqual(W.usage_pct(bad), 90, bad)
@@ -313,11 +313,11 @@ class P6Schedule(unittest.TestCase):
 
 class P7Dirty(unittest.TestCase):
     def test_outside_the_loop(self):
-        rows = proj(dirty=["kit/web/app.css", "loop/PROGRESS.md", "kit/web/brand.js"], running=False)
+        rows = proj(dirty=["kit/web/app.css", "loopster/PROGRESS.md", "kit/web/brand.js"], running=False)
         self.assertEqual(kinds(rows), ["P7"])
         self.assertEqual(rows[0]["figures"]["count"], 2)
         self.assertIn("kit/web/app.css", rows[0]["reason"])
-        self.assertEqual(proj(dirty=["loop/TASKS.md"], running=False), [])
+        self.assertEqual(proj(dirty=["loopster/TASKS.md"], running=False), [])
         self.assertEqual(proj(dirty=[], running=False), [])
         self.assertEqual(proj(running=False), [])                          # git missing: nothing
 
@@ -336,7 +336,7 @@ class P7Dirty(unittest.TestCase):
 
 class P8Budget(unittest.TestCase):
     def test_threshold(self):
-        b = {"key": "LOOP_PROGRAM_TOKEN_BUDGET", "limit": 200_000_000}
+        b = {"key": "LOOPSTER_PROGRAM_TOKEN_BUDGET", "limit": 200_000_000}
         self.assertEqual(proj(budgets=[dict(b, used=159_000_000)]), [])
         r = proj(budgets=[dict(b, used=160_000_000)])
         self.assertEqual(kinds(r), ["P8"])
@@ -346,7 +346,7 @@ class P8Budget(unittest.TestCase):
         self.assertEqual(r["sig"], proj(budgets=[dict(b, used=161_000_000)])[0]["sig"])
         self.assertEqual(proj(budgets=[dict(b, used=200_000_000)]), [])       # at 100 % it is a problem
         self.assertEqual(proj(budgets=[dict(b, limit=0, used=5)]), [])        # not set
-        c = proj(budgets=[{"key": "LOOP_DAY_COST_CAP", "limit": 20.0, "used": 17.5}])[0]
+        c = proj(budgets=[{"key": "LOOPSTER_DAY_COST_CAP", "limit": 20.0, "used": 17.5}])[0]
         self.assertIn("$17.50 of $20.00", c["reason"])
 
 
@@ -415,7 +415,7 @@ class S1Long(unittest.TestCase):
         self.assertNotIn("S1", kinds(run({"started": NOW - 99999, "est_secs": None})))
 
     def test_setting_and_sig(self):
-        self.assertIn("S1", kinds(run({"started": NOW - 1800}, settings={"LOOP_WARN_TIME_PCT": 120})))
+        self.assertIn("S1", kinds(run({"started": NOW - 1800}, settings={"LOOPSTER_WARN_TIME_PCT": 120})))
         a = [r for r in run({"started": NOW - 2280}) if r["kind"] == "S1"][0]
         b = [r for r in run({"started": NOW - 2330}) if r["kind"] == "S1"][0]
         c = [r for r in run({"started": NOW - 3000}) if r["kind"] == "S1"][0]
@@ -472,9 +472,9 @@ class R1Stale(unittest.TestCase):
     def test_brief_and_knowledge(self):
         self.assertEqual(recs(brief_stale=None, knowledge_stale=None), [])
         self.assertEqual(recs(brief_stale={"text": "  ", "t": NOW}), [])
-        r = recs(brief_stale={"text": "changed: loop/RULES.md\nchanged: docs/a.md\nchanged: kit/x.py\n", "t": NOW - 9})[0]
+        r = recs(brief_stale={"text": "changed: loopster/RULES.md\nchanged: docs/a.md\nchanged: kit/x.py\n", "t": NOW - 9})[0]
         self.assertEqual((r["kind"], r["severity"], r["since"]), ("R1", "info", NOW - 9))
-        self.assertTrue(r["reason"].startswith("Brief stale: 3 sources changed (loop/RULES.md, docs/a.md"), r["reason"])
+        self.assertTrue(r["reason"].startswith("Brief stale: 3 sources changed (loopster/RULES.md, docs/a.md"), r["reason"])
         k = recs(knowledge_stale={"count": 5, "anchors": ["k-a", "k-b", "k-c", "k-d", "k-e"]})[0]
         self.assertEqual(k["reason"], "5 knowledge entries stale")
         self.assertEqual(recs(knowledge_stale={"count": 0, "anchors": []}), [])

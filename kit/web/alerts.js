@@ -33,8 +33,8 @@
     // OWNER-UX § 6d.3 (4.7 S007): a step set aside until the owner acts, and the Claude Code sign-in ending soon
     ["owner_action", "Owner action needed", true, true],
     ["signin_expiring", "Claude Code sign-in expiring", true, true],
-    // FEATURES § 18.3 (4.7 S018): the loop guard found a step looping; a learned pitfall was written (off by default)
-    ["looping", "Step looping (loop guard)", false, true],
+    // FEATURES § 18.3 (4.7 S018): the repeat guard found a step looping; a learned pitfall was written (off by default)
+    ["looping", "Step repeating (repeat guard)", false, true],
     ["pitfall_learned", "Pitfall learned", false, false]];
   var URGENT = {};
   TYPES.forEach(function (t) { if (t[2]) URGENT[t[0]] = true; });
@@ -49,7 +49,7 @@
   function hm(v, def) { return typeof v === "string" && HM_RE.test(v) ? v : def; }
   function minutes(v) { var m = HM_RE.exec(v); return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : null; }
 
-  // localStorage "loopWebAlerts" → normalised settings. Version 1 kept a boolean per type (the list and,
+  // localStorage "loopster.alerts" → normalised settings. Version 1 kept a boolean per type (the list and,
   // with desktop on, the pop-up); it becomes {list: b, popup: b, sound: false}. Junk → defaults.
   function parseCfg(raw) {
     var c = null;
@@ -106,7 +106,7 @@
     return nowSecs - a.last >= cfg.repeat.mins * 60;
   }
 
-  // A parsed loop.log event (model.parse_log_line: {t, type, step, program, text}) → {type, step, text} or null.
+  // A parsed loopster.log event (model.parse_log_line: {t, type, step, program, text}) → {type, step, text} or null.
   // MEMO (optional, one object per platform kept by the caller): "waiting on blocked" repeats at every check, so
   // with a memo it fires once per stretch; the stretch ends when work shows again (or a step comes back).
   var WAIT_END = { unblocked: 1, iteration_start: 1, step_done: 1, loop_start: 1, program_started: 1 };
@@ -129,9 +129,9 @@
       case "usage_wait": return { type: "usage_wait", step: step, text: text };
       case "env_fault": return /probe passed/.test(text) ? null : { type: "env_fault", step: step, text: text };
       case "looping": { // the message names the step, the trigger and the shape or path, never a command line
-        var lg = /^loop guard: \S+ looping \((.*)\)$/.exec(text), le = /^loop guard: \S+ ending the attempt \((\w+)\)/.exec(text);
+        var lg = /^(?:repeat|loop) guard: \S+ (?:looping|repeating) \((.*)\)$/.exec(text), le = /^(?:repeat|loop) guard: \S+ ending the attempt \((\w+)\)/.exec(text);
         var what = lg ? lg[1] : le ? le[1] + "; the attempt ends" : "";
-        return { type: "looping", step: step, text: "step " + (step || "?") + " looping (loop guard)" + (what ? ": " + what : "") };
+        return { type: "looping", step: step, text: "step " + (step || "?") + " repeating (repeat guard)" + (what ? ": " + what : "") };
       }
       case "pitfall_learned": {
         var pl = /^pitfall learned: \S+ — (.*?)(?: \(\d+ confirmations?:.*)?$/.exec(text);
@@ -199,7 +199,7 @@
 
   // ---- the Notifications tab (OWNER-UX § 6k.4 5, 4.5 S009x) ----
   // Outside channels in the order of kit/engine/notify.py CHANNELS; per channel the prompts of
-  // `loop-kit notify setup <channel>` (notify.py SETUP_FIELDS: [prompt, typed hidden]). Names only: secrets never
+  // `loopster notify setup <channel>` (notify.py SETUP_FIELDS: [prompt, typed hidden]). Names only: secrets never
   // reach the page.
   var NOTIFY_CHANNELS = [
     ["ntfy", "ntfy", [["ntfy topic or URL", false], ["access token (optional)", true]]],
@@ -214,8 +214,8 @@
       if (c[0] !== channel) continue;
       var asks = c[2].map(function (a) { return a[0]; });
       var text = asks.length ? "Asks for: " + c[2].map(function (a) { return a[0] + (a[1] ? " (typed hidden)" : ""); }).join(", ") + "."
-        : "Asks nothing: it turns on desktop notifications of the machine that runs the loop.";
-      return { command: "loop-kit notify setup " + channel, asks: asks, text: text };
+        : "Asks nothing: it turns on desktop notifications of the machine that runs Loopster.";
+      return { command: "loopster notify setup " + channel, asks: asks, text: text };
     }
     return null;
   }

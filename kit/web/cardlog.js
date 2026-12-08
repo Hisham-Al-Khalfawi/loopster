@@ -123,17 +123,17 @@
     return rows;
   }
 
-  // the last n loop.log events about one step (its `step` field, or its id as a whole word in the text), oldest first
+  // the last n loopster.log events about one step (its `step` field, or its id as a whole word in the text), oldest first
   // 4.4 S007: per card, its chart group in the Charts panel (charts.js CHART_GROUPS id), the slot whose
   // explanation (explain.js) the dialog repeats, its ⓘ tip, and whether it links to Step details / Controls.
   var CARDS = {
-    runner: { group: "timeline", slot: "timeline", controls: 1, tip: "Whether the loop's runner is working, waiting or stopped, and what it does next. Stop, pause and resume it in Controls." },
+    runner: { group: "timeline", slot: "timeline", controls: 1, tip: "Whether Loopster's runner is working, waiting or stopped, and what it does next. Stop, pause and resume it in Controls." },
     phase: { group: "progress", slot: "pg", controls: 1, tip: "The phase (program) the runner works on now: how many of its steps are done and when it should finish at the current pace." },
     current: { group: "time", slot: "det-current", step: 1, controls: 1, tip: "The step a worker session is doing now: its time against the expected time and the tokens it has used so far." },
     build: { group: "progress", slot: "ov-completion", tip: "The whole build: the active phase plus every queued phase. The finish time is a projection at the pace so far." },
     avg: { group: "time", slot: "det-avg", tip: "How long finished steps took on average against the time they were expected to take. Pace above 1× is faster than expected." },
     tokens: { group: "tokens", slot: "det-tokens", tip: "Tokens the steps have used against what was expected, and what is left. Cost-equivalent is the API price of those tokens." },
-    usage: { group: "tokens", slot: "ov-tokens-hour", controls: 1, tip: "How much of the Claude plan's weekly and 5-hour limits is used. The plan guard pauses the loop before a limit is reached." },
+    usage: { group: "tokens", slot: "ov-tokens-hour", controls: 1, tip: "How much of the Claude plan's weekly and 5-hour limits is used. The plan guard pauses Loopster before a limit is reached." },
     "det-build": { group: "progress", slot: "ov-phases", tip: "Every phase of the build with its steps done and left and the expected time and tokens left." },
     "det-done": { group: "time", slot: "det-done", tip: "Everything about the finished steps of this phase: time, tokens, retries, waits and flags." },
     "det-rungs": { group: "models", slot: "det-rungs", tip: "Which model and effort level did the work, with the time, tokens and cost of each." },
@@ -244,7 +244,7 @@
     });
     var available = rows.length > 0, age = num(u.updated) ? Math.max(0, now - u.updated) : (num(u.age) ? u.age : null);
     if (num(t.week_tokens))
-      extras.push([t.week_known === false ? "Spent in the last 7 days by the loop" : "Spent this week by the loop",
+      extras.push([t.week_known === false ? "Spent in the last 7 days by Loopster" : "Spent this week by Loopster",
         f.tok(t.week_tokens) + " · cost-eq. $" + (num(t.week_cost) ? t.week_cost : 0).toFixed(2)]);
     if (guard) {
       var g = [];
@@ -273,7 +273,7 @@
   // 4.5 S009l: #dlg=warnings with its filter items wproj, wkind, wsev, wseen (OWNER-UX § 6k.2)
   var DLGS = { step: 1, finished: 1, logs: 1, warnings: 1 }, DLG_KEYS = ["dlg", "prog", "step", "tab",
     "phase", "topic", "rung", "outcome", "from", "to", "dmin", "dmax", "pace", "tmin", "tmax", "q", "kind", "sid", "st", "att", "path",
-    "wproj", "wkind", "wsev", "wseen", "hlate", "hretry", "hup"]; // 4.5 S009c: the How it went chips
+    "wproj", "wkind", "wsev", "wseen", "hlate", "hretry", "hup", "prov", "provany"]; // 4.5 S009c: the How it went chips; 4.10 S023: the provider filter (FEATURES § 23.4)
   function hashItems(h) { return String(h || "").replace(/^#/, "").split("&").filter(function (x) { return x; }); }
   function dec(v) { try { return decodeURIComponent(v); } catch (e) { return v; } }
   function dlgHash(h) {

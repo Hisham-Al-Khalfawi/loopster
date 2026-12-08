@@ -1,17 +1,17 @@
 """Preview channel route into interactive terminal sessions (FEATURES § 12.9, S039): the registrations and
-message queues shared by the stdio channel server (engine/channel/server.py), `loop web` and the chat box.
+message queues shared by the stdio channel server (engine/channel/server.py), `loopster web` and the chat box.
 
 OFF by default: the machine policy key `channel` (off|on) in <kit home>/policy.json. While it is off nothing
 registers, nothing is queued, and every channel route answers 403 with OFF.
 
-Files, all owner-only, under <web state>/channels/ (folder 0700, files 0600; <web state> = LOOP_WEB_STATE or
+Files, all owner-only, under <web state>/channels/ (folder 0700, files 0600; <web state> = LOOPSTER_WEB_STATE or
 <kit home>/web/state):
   <id>.json        the registration the server writes: {id, secret, pid, ppid, cwd, started}. Writing it is the
                    registration (only the user's own processes can); the server removes it when stdin closes.
   <id>.queue.json  {queued: [{msg_id, content, sender, project}], sent: [times], msgs: {msg_id: project root}}:
                    the messages waiting for the server's next poll, the rate window and where replies go.
   <id>.lock        the queue lock.
-A file-backed queue lets the CLI (`loop-kit chat send --target channel:<id>`) and `loop web` share it.
+A file-backed queue lets the CLI (`loopster chat send --target channel:<id>`) and `loopster web` share it.
 A registration whose ppid (the Claude Code process) is dead is deleted with its queue.
 """
 import hmac
@@ -24,8 +24,8 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))  # kit folder: loop_os, loop_config, controls
-import loop_os  # noqa: E402
+sys.path.insert(0, str(HERE.parent))  # kit folder: os_compat, config, controls
+import os_compat  # noqa: E402
 
 ID_RE = re.compile(r"^[0-9a-f]{16}\Z")
 SECRET_RE = re.compile(r"^[0-9a-f]{64}\Z")
@@ -58,12 +58,12 @@ class Full(ChannelError):
 
 
 def kit_home():
-    import loop_config  # noqa: E402
-    return Path(loop_config.kit_home())
+    import config  # noqa: E402
+    return Path(config.kit_home())
 
 
 def state_dir():
-    return Path(os.environ.get("LOOP_WEB_STATE") or (kit_home() / "web" / "state")).resolve() / "channels"
+    return Path(os.environ.get("LOOPSTER_WEB_STATE") or (kit_home() / "web" / "state")).resolve() / "channels"
 
 
 def on():
@@ -76,7 +76,7 @@ def on():
 
 
 def _dir():
-    return loop_os.private_dir(state_dir())   # 0700; Windows: owner-only ACL
+    return os_compat.private_dir(state_dir())   # 0700; Windows: owner-only ACL
 
 
 def reg_path(cid):
@@ -88,24 +88,24 @@ def queue_path(cid):
 
 
 def _lock(cid):
-    return loop_os.lock(state_dir() / (cid + ".lock"))
+    return os_compat.lock(state_dir() / (cid + ".lock"))
 
 
 def _write_private(path, obj, exclusive=False):
     data = json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8")
     if exclusive:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | loop_os.O_BINARY, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os_compat.O_BINARY, 0o600)
         target = None
     else:
         target, path = path, path.with_name(path.name + ".tmp")
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | loop_os.O_BINARY, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os_compat.O_BINARY, 0o600)
     try:
-        loop_os.private_file(fd)
+        os_compat.private_file(fd)
         os.write(fd, data)
     finally:
         os.close(fd)
     if target is not None:
-        loop_os.replace(str(path), str(target))
+        os_compat.replace(str(path), str(target))
 
 
 def register(cwd, pid, ppid, now=None):
@@ -148,7 +148,7 @@ def load(cid):
 
 def _alive(reg):
     ppid = reg.get("ppid")
-    return loop_os.pid_alive(ppid) if isinstance(ppid, int) and ppid > 1 else loop_os.pid_alive(reg.get("pid"))
+    return os_compat.pid_alive(ppid) if isinstance(ppid, int) and ppid > 1 else os_compat.pid_alive(reg.get("pid"))
 
 
 def find(cid):

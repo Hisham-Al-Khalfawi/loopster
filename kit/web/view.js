@@ -1,6 +1,6 @@
 "use strict";
 /* View settings (OWNER-UX § 5): how this browser shows the dashboard. Saved per browser in localStorage under one
-   key, `loopweb.view` (a JSON object {v: 1, theme, …}); nothing goes to the server, so the View menu needs no token
+   key, `loopster.view` (a JSON object {v: 1, theme, …}); nothing goes to the server, so the View menu needs no token
    and works on a --read-only server.
    Loaded WITHOUT defer in <head>, before app.css, so the attributes are on <html> before the first paint (no flash);
    an external file because the CSP allows no inline script. It sets:
@@ -12,7 +12,7 @@
      the logo variables --claw-/--glow-/--fade-in-/--fade-out-/--anim-<state>, --body-none and data-logo-glow-<state>
      on|off (§ 6c "User-adjustable", § 6c.2 C; unequal fade times add a logo-glow-s<split> @keyframes rule through the
      CSSOM; view.logo.watch = the upper/lower claw "Show on" switches that brand.js logoState reads),
-   and fires `loopweb:view` on window after every change (detail: {view, theme}); charts.js and app.js redraw on it.
+   and fires `loopster:view` on window after every change (detail: {view, theme}); charts.js and app.js redraw on it.
    Browser: window.LoopView {get(), set(patch), reset(part), theme(), clock(), fmtHM(h, m), fmtTime(epoch, zone),
      fmtFull(epoch, zone) and stepWhen(step, zone) (OWNER-UX § 2)};
    Node tests: module.exports (pure parts only).
@@ -23,7 +23,7 @@
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else { root.LoopView = api; api.boot(root); }
 })(typeof window !== "undefined" ? window : this, function () {
-  var KEY = "loopweb.view", VERSION = 1;
+  var KEY = "loopster.view", VERSION = 1;
   var SPEC = {
     theme: { values: ["system", "light", "dark"], dflt: "system",
       label: "Theme", options: { system: "System", light: "Light", dark: "Dark" },
@@ -73,11 +73,11 @@
   var LOGO_WATCH = ["running", "paused", "stopping", "warn", "stopped"];
   var LOGO = {
     none: { claw: "#9d52ec", glow: "#9d52ec", on: false, label: "No glow", what: "nothing is running and nothing needs you" },
-    running: { claw: "#9d52ec", glow: "#9d52ec", on: true, label: "Running", what: "a loop is running" },
-    paused: { claw: "#8b95a1", glow: "#9aa3ad", on: false, label: "Paused", what: "you stopped or paused a loop that still has steps left" },
-    stopping: { claw: "#e8489a", glow: "#ff5fb4", on: true, label: "Stopping", what: "a loop is running but set to stop: stop flag, stop after its program, or a pending kit upgrade stop" },
+    running: { claw: "#9d52ec", glow: "#9d52ec", on: true, label: "Running", what: "Loopster is running" },
+    paused: { claw: "#8b95a1", glow: "#9aa3ad", on: false, label: "Paused", what: "you stopped or paused Loopster in a project that still has steps left" },
+    stopping: { claw: "#e8489a", glow: "#ff5fb4", on: true, label: "Stopping", what: "Loopster is running but set to stop: stop flag, stop after its program, or a pending kit upgrade stop" },
     warn: { claw: "#e39a00", glow: "#f0a500", on: true, label: "Usage warning", what: "a plan usage window is at or above the usage warning level" },
-    stopped: { claw: "#e0313c", glow: "#ff3b47", on: true, label: "Stopped", what: "a loop stopped with steps left, a limit was reached or the connection was lost" }
+    stopped: { claw: "#e0313c", glow: "#ff3b47", on: true, label: "Stopped", what: "Loopster stopped with steps left, a limit was reached or the connection was lost" }
   };
   // 4.5 S009t: the warn row's label names the machine's plan-usage warning level (policy warn_usage_pct, 50–99,
   // default from brand.js); the page passes it with LoopView.setWarnPct(n) once /api/config answers.
@@ -419,7 +419,7 @@
       Object.keys(a).forEach(function (n) { html.setAttribute(n, a[n]); });
       Object.keys(cv).forEach(function (n) { if (html.style && html.style.setProperty) html.style.setProperty(n, cv[n]); });
       if (fire && typeof win.CustomEvent === "function") {
-        win.dispatchEvent(new win.CustomEvent("loopweb:view", { detail: { view: api.get(), theme: a["data-theme"] } }));
+        win.dispatchEvent(new win.CustomEvent("loopster:view", { detail: { view: api.get(), theme: a["data-theme"] } }));
       }
     }
     api.get = function () { return merge(current, {}); };
@@ -549,7 +549,7 @@
         lab.appendChild(range); lab.appendChild(num); lab.appendChild(doc.createTextNode("×"));
         row.appendChild(lab);
         row.appendChild(tipAfter(row, sc.label, sc.tip + " (" + sc.min + "× to " + sc.max + "×, in steps of " + sc.step + ")."));
-        markItem(row, "logo", sc.label, "loopweb.view logo." + k, sc.tip + (k === "size" ? " top bar scale" : " glow logo claws o"));
+        markItem(row, "logo", sc.label, "loopster.view logo." + k, sc.tip + (k === "size" ? " top bar scale" : " glow logo claws o"));
         c.range = range; c.num = num; logoIn["scale-" + k] = c;
         fs.appendChild(row);
       });
@@ -572,7 +572,7 @@
       logoIn.same = ctl(top, "Same timing for every state", same,
         "On: every state fades in and out with the Running state's times; the other states' times are greyed out.");
       flushTips(top);
-      markItem(top, "logo", "Same timing for every state", "loopweb.view logo.same", "Every state fades in and out with the Running state's times");
+      markItem(top, "logo", "Same timing for every state", "loopster.view logo.same", "Every state fades in and out with the Running state's times");
       fs.appendChild(top);
       LOGO_STATES.forEach(function (s) {
         var row = el("div", "view-logo-row"), c = {};
@@ -615,7 +615,7 @@
         seconds("fin", "Fade in (s)", "Seconds the glow takes to brighten, 0.5 to 10 in steps of 0.5 (default 2).");
         seconds("fout", "Fade out (s)", "Seconds the glow takes to dim again, 0.5 to 10 in steps of 0.5 (default 2).");
         flushTips(row);
-        markItem(row, "logo", LOGO[s].label + " state", "loopweb.view logo." + s, "logo claw colour glow glows fade in fade out seconds while " + LOGO[s].what +
+        markItem(row, "logo", LOGO[s].label + " state", "loopster.view logo." + s, "logo claw colour glow glows fade in fade out seconds while " + LOGO[s].what +
           (s === "warn" ? " usage warning level" : "") + (s === "none" ? " body theme teal" : ""));
         logoIn[s] = c;
         fs.appendChild(row);
@@ -634,7 +634,7 @@
             " state and show the worst state left that is on, else no glow. On by default.");
         });
         flushTips(row);
-        markItem(row, "logo", pt[1], "loopweb.view logo.watch." + pt[0], "Which states " + pt[2] + " shows");
+        markItem(row, "logo", pt[1], "loopster.view logo.watch." + pt[0], "Which states " + pt[2] + " shows");
         fs.appendChild(row);
       });
       var foot = el("div", "view-logo-foot"), lreset = el("button", "chip view-logo-reset", "Reset logo");
@@ -649,7 +649,7 @@
     // Opened by ⚙ Settings #settings-open in the Page group or by #settings[=<tab>][&q=…] / #view; the Display tab holds
     // the old View menu, Time the zone selector #tz (same element, moved by the HTML) and the clock, Logo the logo group.
     // The other tabs app.js draws from the controls data (renderSettings). Native modal <dialog>: focus stays inside, Escape closes.
-    var LS_TAB = "loopweb.settingstab", dlg = null, tabsEl = null, bodyEl = null, qEl = null, tabs = [], cur = "display";
+    var LS_TAB = "loopster.settingstab", dlg = null, tabsEl = null, bodyEl = null, qEl = null, tabs = [], cur = "display";
     var items = [], panels = {}, tabBtns = {}, lastFocus = null, sampleEl = null, sampleTimer = null, toastTimer = null;
     // a setting row: searchable, with its where-stored line (kind/applies: whereStored). dyn = drawn by app.js
     // into a tab's box (settingsPanel) and drawn again on every controls refetch: its old rows leave the search.
@@ -746,7 +746,7 @@
     function resetTab(slug) { // browser tabs reset at once, with Undo for 10 s
       var before = api.get(), z = doc.getElementById("tz"), zBefore = z ? z.value : null;
       current = reset(current, slug); save(current); apply(true); syncMenu();
-      if (slug === "time" && typeof win.CustomEvent === "function") win.dispatchEvent(new win.CustomEvent("loopweb:tzreset"));
+      if (slug === "time" && typeof win.CustomEvent === "function") win.dispatchEvent(new win.CustomEvent("loopster:tzreset"));
       sample();
       toast(tabLabel(slug) + " reset to the defaults.", function () {
         current = sanitize(before); save(current); apply(true); syncMenu();
@@ -826,7 +826,7 @@
     function display(p) {
       Object.keys(SPEC).forEach(function (k) {
         var fs = radioGroup(k, "view-");
-        p.appendChild(markItem(fs, "display", SPEC[k].label, "loopweb.view " + k, SPEC[k].hint + " " + SPEC[k].values.map(function (v) { return SPEC[k].options[v]; }).join(" ")));
+        p.appendChild(markItem(fs, "display", SPEC[k].label, "loopster.view " + k, SPEC[k].hint + " " + SPEC[k].values.map(function (v) { return SPEC[k].options[v]; }).join(" ")));
       });
       var sfs = el("fieldset", "view-group view-status");
       sfs.appendChild(el("legend", null, "Status colours"));
@@ -842,19 +842,19 @@
       sreset.addEventListener("click", function () { api.reset("status"); });
       sfs.appendChild(sreset);
       sfs.appendChild(el("p", "view-hint muted", "The colours of step states: finished, running, retrying and halted."));
-      p.appendChild(markItem(sfs, "display", "Status colours", "loopweb.view status", "The colours of step states: finished running retry halted"));
+      p.appendChild(markItem(sfs, "display", "Status colours", "loopster.view status", "The colours of step states: finished running retry halted"));
       resetRow(p, "display", "theme, text size, density, clock, motion, explanations, chart colours and status colours");
     }
     function time(p) {
       var tzItem = p.querySelector(".settings-item"); // the static #tz row (the dashboard page only)
       if (tzItem) {
         tzItem.classList.remove("settings-item");
-        markItem(tzItem, "time", "Time zone", "loopweb.tz", "Chooses the time zone every time on this page is shown in. display zone GMT UTC offset");
+        markItem(tzItem, "time", "Time zone", "loopster.tz", "Chooses the time zone every time on this page is shown in. display zone GMT UTC offset");
         doc.getElementById("tz").addEventListener("change", sample);
-        doc.getElementById("tz").addEventListener("loopweb:tzshown", sample);
+        doc.getElementById("tz").addEventListener("loopster:tzshown", sample);
       }
       var fs = radioGroup("clock", "set-time-");
-      p.appendChild(markItem(fs, "time", "Clock", "loopweb.view clock", SPEC.clock.hint + " 24 h 12 h (the same value as in Display)"));
+      p.appendChild(markItem(fs, "time", "Clock", "loopster.view clock", SPEC.clock.hint + " 24 h 12 h (the same value as in Display)"));
       sampleEl = el("p", "settings-sample"); sampleEl.id = "settings-now"; sampleEl.setAttribute("aria-live", "off");
       p.appendChild(sampleEl);
       resetRow(p, "time", "the clock" + (tzItem ? " and the time zone (to the machine's display zone)" : ""));
@@ -918,7 +918,7 @@
       });
       var ob = doc.getElementById("settings-open");
       if (ob) ob.addEventListener("click", function () { if (isOpen()) closeDlg(); else openDlg(null); });
-      win.addEventListener("loopweb:view", sample);
+      win.addEventListener("loopster:view", sample);
       syncMenu(); sample();
       if (hs0.open) openDlg(hs0.tab, hs0.q || undefined);
     }

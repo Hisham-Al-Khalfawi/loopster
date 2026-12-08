@@ -1,7 +1,7 @@
 """Web schedule routes (FEATURES § 12.6, S035): GET /api/schedule, POST /api/action schedule-add,
 schedule-cancel and scheduler-start, on the fixture platforms of test_controls_api only.
 
-LOOP_KIT_HOME points into the temp folder, so `schedule add` notes its root in a temp scheduler list and the
+LOOPSTER_HOME points into the temp folder, so `schedule add` notes its root in a temp scheduler list and the
 machine scheduler is never started: scheduler-start runs a stand-in script (SCHEDULER_PY patched).
 """
 import json
@@ -17,14 +17,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import test_controls_api as base  # noqa: E402
 
-loop_web = base.loop_web
+web_server = base.web_server
 
 
 class ScheduleApiTest(base.ControlsApiBase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()  # its env patch restores os.environ in tearDownClass
-        os.environ["LOOP_KIT_HOME"] = str(cls.tmp / "kithome")
+        os.environ["LOOPSTER_HOME"] = str(cls.tmp / "kithome")
         os.environ.pop("CLAUDE_CONFIG_DIR", None)
 
     def tearDown(self):
@@ -82,7 +82,7 @@ class ScheduleApiTest(base.ControlsApiBase):
                                   ("pause-after-step", ["S001"], {"hours": "1", "until": "1999999999"}),
                                   ("stop-after-step", ["S001"], {"hours": "1"}),
                                   ("pause-at", ["+5m"], {"note": "x" * 200}), ("pause-at", "+5m", {})):
-            with mock.patch.object(loop_web.Handler, "run_controls", side_effect=AssertionError("child ran")):
+            with mock.patch.object(web_server.Handler, "run_controls", side_effect=AssertionError("child ran")):
                 code, r = self.add(kind, args, **extra)
             self.assertEqual(code, 400, (kind, args, extra, r))
         code, r = self.add("resume-after", [self.pid_new, "S001"])  # this platform: controls.py refuses it
@@ -108,18 +108,18 @@ class ScheduleApiTest(base.ControlsApiBase):
                                   ("skip", [at], {"step": "S002", "reason": "x" * 201}),
                                   ("resolve", ["S002"], {}), ("pause-at", [at], {"step": "S002"}),
                                   ("pause-at", [at], {"reason": "x"}), ("retry-now", [at], {"hours": "1"})):
-            with mock.patch.object(loop_web.Handler, "run_controls", side_effect=AssertionError("child ran")):
+            with mock.patch.object(web_server.Handler, "run_controls", side_effect=AssertionError("child ran")):
                 code, r = self.add(kind, args, **extra)
             self.assertEqual(code, 400, (kind, args, extra, r))
 
     def test_problem_kinds_are_not_hub_verbs(self):
         """FEATURES § 14.8: the hub shows problems read only, scheduled ones included (both sides refuse)."""
-        with self.assertRaises(loop_web.BadRequest):
-            loop_web.hub_precheck({"kind": "skip", "args": ["+1h"], "step": "S001", "reason": "x"}, None, "schedule-add")
-        loop_web.hub_precheck({"kind": "pause-at", "args": ["+1h"]}, None, "schedule-add")
+        with self.assertRaises(web_server.BadRequest):
+            web_server.hub_precheck({"kind": "skip", "args": ["+1h"], "step": "S001", "reason": "x"}, None, "schedule-add")
+        web_server.hub_precheck({"kind": "pause-at", "args": ["+1h"]}, None, "schedule-add")
         raw = json.dumps({"remote_action": 1, "rid": "0" * 16, "verb": "schedule-add", "platform": self.pid_new,
                           "args": {"kind": "retry-now", "args": ["+1h"]}, "actor": "hub:h:admin"}).encode()
-        code, ans = loop_web._remote_run(raw, {}, None, {})
+        code, ans = web_server._remote_run(raw, {}, None, {})
         self.assertEqual((code, ans["ok"]), (403, False), ans)
         self.assertIn("not hub verbs", ans["error"])
 
@@ -151,7 +151,7 @@ class ScheduleApiTest(base.ControlsApiBase):
         fake = self.tmp / "fake_scheduler.py"
         fake.write_text("import sys\nprint('started ' + ' '.join(sys.argv[1:]))\n", encoding="utf-8")
         fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
-        with mock.patch.object(loop_web, "SCHEDULER_PY", str(fake)):
+        with mock.patch.object(web_server, "SCHEDULER_PY", str(fake)):
             code, r = self.action(self.pid_new, "scheduler-start")
         self.assertEqual(code, 200, r)
         self.assertIn("started start", r["output"])

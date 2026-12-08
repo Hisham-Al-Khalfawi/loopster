@@ -2,21 +2,21 @@
 """Step work view data (OWNER-UX § 6f, kit 4.5): each attempt's worker stream kept, normalised and masked.
 
 Both runners call `keep` once an attempt ends: the raw stream-json output (the runner's `claude-loop-iter.*`
-temp file) is kept as `loop/.state/activity/<program>/<step>-a<n>.jsonl.gz` (local, gitignored), capped at
-LOOP_ACTIVITY_MAX_MB of stream (the head is kept, then a `loop_truncated` line, then the final `result` line;
+temp file) is kept as `loopster/.state/activity/<program>/<step>-a<n>.jsonl.gz` (local, gitignored), capped at
+LOOPSTER_ACTIVITY_MAX_MB of stream (the head is kept, then a `loop_truncated` line, then the final `result` line;
 one huge line has its long strings cut), with a small summary beside it (`<step>-a<n>.json`). A resumed or
 re-run session of the same attempt number is appended after a `loop_segment` line. Streams older than
-LOOP_ACTIVITY_KEEP_DAYS are removed (never the running program's); their summary stays, with `removed`.
+LOOPSTER_ACTIVITY_KEEP_DAYS are removed (never the running program's); their summary stays, with `removed`.
 `archive` writes the program's summaries into its archive directory (`activity.json`); the raw files stay local.
 
 `events` normalises a stream into events (time, kind, tool, target, one-line summary, status, tokens so far) with
 credentials masked (`mask`): key, token and password patterns, `Authorization` headers, URL credentials,
 private keys, and the exact strings the caller passes (the web token). The running attempt is read from the
-`out=` file named in `loop/.state/current` or `loop/.state/workers/w<n>`, only when it is a runner temp file.
-`diffs` gives a step's commits as per-file patches, masked and capped. Used by `loop_web.py` (token-only routes
+`out=` file named in `loopster/.state/current` or `loopster/.state/workers/w<n>`, only when it is a runner temp file.
+`diffs` gives a step's commits as per-file patches, masked and capped. Used by `server.py` (token-only routes
 `/api/activity`, `/api/diff`) and later by the CLI. Python standard library only.
 
-CLI (`python3 -B loop/engine/activity.py <verb> …`, exit 0 = done, 2 = bad arguments):
+CLI (`python3 -B loopster/engine/activity.py <verb> …`, exit 0 = done, 2 = bad arguments):
   keep    --loop D --raw F --program P --step S --attempt N [--max-mb 20] [--keep-days 30] [--rung R]
   prune   --loop D [--keep-days 30] [--active P]
   archive --loop D --program P --dest DIR      (prints 1 when activity.json was written, else 0)
@@ -51,7 +51,7 @@ KINDS = ("start", "message", "thinking", "tool_call", "tool_result", "todo", "er
 JOB_TAIL_LINES = 200           # lines of a detached job's log the Live screen gets (OWNER-UX § 6f.2)
 JOB_TAIL_BYTES = 32 * 1024     # ... read from at most this many bytes at the end of the log
 JOB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_JOB_CALL_RE = re.compile(r"(?:^|[\s;&|(/])loop/(?:detach|waitpid)\.(?:sh|ps1)['\"]?\s+['\"]?([^\s;&|)'\"]+)")
+_JOB_CALL_RE = re.compile(r"(?:^|[\s;&|(/])loopster/(?:detach|waitpid)\.(?:sh|ps1)['\"]?\s+['\"]?([^\s;&|)'\"]+)")
 EDIT_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 
 # ---------------------------------------------------------------------------------------------- masking
@@ -358,7 +358,7 @@ _ERRLINE_RE = re.compile(r"(?i)\b(error|failed|fatal|denied|exception|traceback|
 
 def normalise(lines, secrets=()):
     """[event] of the stream LINES (stream-json; other lines kept as message or error). Every string masked.
-    Partial-message lines (`stream_event`, LOOP_LIVE_PARTIAL=on) build no events of their own: text that has not
+    Partial-message lines (`stream_event`, LOOPSTER_LIVE_PARTIAL=on) build no events of their own: text that has not
     yet arrived as a whole assistant message ends the list as one provisional `partial` event (its unfinished last
     word held back, so a credential is never shown half-typed and unmasked). A tool call without a result and
     without a later `end` gets `running: true` and `started` (its start time) (OWNER-UX § 6f.2)."""
@@ -669,7 +669,7 @@ def _unmark(evs):
 
 
 def job_name(command):
-    """The job name of the last `loop/detach.sh <name>` or `loop/waitpid.sh <name>` (.ps1 too) in COMMAND, else
+    """The job name of the last `loopster/detach.sh <name>` or `loopster/waitpid.sh <name>` (.ps1 too) in COMMAND, else
     None."""
     names = _JOB_CALL_RE.findall(str(command or ""))
     name = names[-1] if names else None
@@ -677,8 +677,8 @@ def job_name(command):
 
 
 def job_tail(loop_dir, name, secrets=(), lines=JOB_TAIL_LINES, cap=JOB_TAIL_BYTES):
-    """{name, text, cut, bytes, mtime} of the end of `loop/<NAME>.log`, only when detach.sh wrote it: the name is a
-    plain job name, `loop/<NAME>.pid` exists, neither file is a link and the log lies in LOOP_DIR itself. The text
+    """{name, text, cut, bytes, mtime} of the end of `loopster/<NAME>.log`, only when detach.sh wrote it: the name is a
+    plain job name, `loopster/<NAME>.pid` exists, neither file is a link and the log lies in LOOPSTER_DIR itself. The text
     is the last LINES lines of at most CAP bytes, masked. None otherwise."""
     if not isinstance(name, str) or not JOB_NAME_RE.match(name) or ".." in name:
         return None

@@ -6,7 +6,7 @@
    series: [visible series names] | null, tz (minutes east of UTC), clock "24"|"12", level "off"|"short"|"full",
    hidden: [chips that are off], now (epoch seconds)}. rightNow is pure (no DOM, no clock: `now` comes in view).
    Browser: defines window.LoopExplain; attach(card, slot, get) renders into a chartCard and follows the View
-   menu's Explanations setting (`loopweb:view`). Node tests: module.exports.
+   menu's Explanations setting (`loopster:view`). Node tests: module.exports.
    CSP rules: textContent only, no innerHTML, no style attribute. */
 (function (root, factory) {
   var api = factory(root);
@@ -542,7 +542,7 @@
       caption: "When steps get finished: one square per hour of each day of the last 28 days, darker = more steps done.",
       howToRead: [
         "Rows are days (newest at the bottom), columns the 24 hours of the day in the chosen time zone.",
-        "A dark band at the same hours every day is the loop's busy time; empty columns are hours it rarely finishes a step (a run window, usage limits or nights).",
+        "A dark band at the same hours every day is Loopster's busy time; empty columns are hours it rarely finishes a step (a run window, usage limits or nights).",
         "Change the time zone in the View menu to see the hours in another zone."
       ],
       rightNow: function (view, data) {
@@ -732,7 +732,7 @@
     prune();
     live.forEach(function (h) { h.update(); });
   }
-  if (root && root.document && root.addEventListener) root.addEventListener("loopweb:view", refreshAll);
+  if (root && root.document && root.addEventListener) root.addEventListener("loopster:view", refreshAll);
 
   return {
     LEVELS: LEVELS, CHART_TEXT: CHART_TEXT, explain: explain, context: context, hiddenText: hiddenText,

@@ -1,11 +1,11 @@
 """Notifications (FEATURES § 7, kit 4.1 S014): ntfy, Telegram, e-mail, desktop and a generic webhook.
 
-Off by default (LOOP_NOTIFY=off: the runner never calls this module). The runner starts
+Off by default (LOOPSTER_NOTIFY=off: the runner never calls this module). The runner starts
 `notify.py emit --event <e> --program <p> [--step <id>] [--detail <line>] [--until <epoch>]` in the background
-and never waits for it. An emit appends the event to `loop/.state/notify/outbox.jsonl`, takes a non-blocking
+and never waits for it. An emit appends the event to `loopster/.state/notify/outbox.jsonl`, takes a non-blocking
 per-platform lock (a second emitter leaves its event in the outbox and exits) and sends what the rate allows;
 the rest is held for one digest. A failed message is retried at the next emit (3 tries, then dropped with a line
-in `notify.log`). `loop.log` gets only `notify: <channel> failing (<reason>)`, at most once per hour per channel.
+in `notify.log`). `loopster.log` gets only `notify: <channel> failing (<reason>)`, at most once per hour per channel.
 
 Secrets live in one machine-wide file `<kit home>/notify.env` (KEY=value, parsed, never sourced; 0600 in a 0700
 folder; icacls on Windows), written by `notify.py setup <channel>` (getpass) or by hand. They never reach the
@@ -52,7 +52,7 @@ EVENT_NAMES = {"step_done": "step done", "program_done": "program done", "all_do
                "gate_open": "stage gate open", "gate_default": "stage gate default taken",
                "owner_action": "owner action needed", "signin_expiring": "sign-in expiring",
                "pitfall_learned": "pitfall learned", "pitfall_dropped": "pitfall dropped",
-               "looping": "step looping (loop guard)", "test": "test"}
+               "looping": "step repeating (repeat guard)", "test": "test"}
 # pitfall_learned / pitfall_dropped (FEATURES § 18.3, 4.7 S016): the runner's miner wrote or removed a learned pitfall;
 # not urgent and not in the default event list
 # looping (FEATURES § 18.2/18.3, 4.7 S017): the loop guard found an attempt looping or ended it; not urgent, on by default
@@ -65,11 +65,11 @@ URGENT = {"stuck", "deferred", "env_fault", "runner_stopped", "blocked", "waitin
 # the held-up count (a "<word>: <text>" part such as a fault or probe text is dropped, "held up:"/"blocked:" stay).
 PROBLEM_EVENTS = {"blocked", "skip_ahead", "unblocked", "waiting_blocked"}
 _PROBLEM_PART_RE = re.compile(r"^(?:held up|blocked): |^[^:]*$")
-DEFAULTS = {"LOOP_NOTIFY": "off", "LOOP_NOTIFY_CHANNELS": "",
-            "LOOP_NOTIFY_EVENTS": "program_done all_done stuck deferred owner_queue env_fault runner_stopped "
+DEFAULTS = {"LOOPSTER_NOTIFY": "off", "LOOPSTER_NOTIFY_CHANNELS": "",
+            "LOOPSTER_NOTIFY_EVENTS": "program_done all_done stuck deferred owner_queue env_fault runner_stopped "
                                   "blocked waiting_blocked gate_open gate_default owner_action signin_expiring looping",
-            "LOOP_NOTIFY_DETAIL": "ids", "LOOP_NOTIFY_RATE": "6", "LOOP_NOTIFY_DIGEST": "1h",
-            "LOOP_NOTIFY_QUIET": "", "LOOP_NOTIFY_LABEL": ""}
+            "LOOPSTER_NOTIFY_DETAIL": "ids", "LOOPSTER_NOTIFY_RATE": "6", "LOOPSTER_NOTIFY_DIGEST": "1h",
+            "LOOPSTER_NOTIFY_QUIET": "", "LOOPSTER_NOTIFY_LABEL": ""}
 # notify.env keys per channel; the first list = required to count as configured.
 CHANNEL_KEYS = {
     "ntfy": (["NOTIFY_NTFY_URL"], ["NOTIFY_NTFY_TOKEN"]),
@@ -94,7 +94,7 @@ NTFY_SERVER = "https://ntfy.sh"
 _DUR_RE = re.compile(r"^\s*(\d+)\s*([smhd]?)\s*$")
 _QUIET_RE = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$")
 
-WIN_TOAST = r"""$t = $env:LOOP_NOTIFY_TITLE; $b = $env:LOOP_NOTIFY_BODY
+WIN_TOAST = r"""$t = $env:LOOPSTER_NOTIFY_TITLE; $b = $env:LOOPSTER_NOTIFY_BODY
 if (Get-Module -ListAvailable -Name BurntToast) { Import-Module BurntToast; New-BurntToastNotification -Text $t, $b; exit 0 }
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
 $x = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
@@ -113,12 +113,12 @@ class NotifyError(Exception):
 
 def kit_home():
     try:
-        import loop_config
-        return Path(loop_config.kit_home())
+        import config
+        return Path(config.kit_home())
     except ImportError:
-        if os.environ.get("LOOP_KIT_HOME"):
-            return Path(os.path.expanduser(os.environ["LOOP_KIT_HOME"]))
-        return Path(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")) / "loop-kit"
+        if os.environ.get("LOOPSTER_HOME"):
+            return Path(os.path.expanduser(os.environ["LOOPSTER_HOME"]))
+        return Path(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")) / "loopster"
 
 
 def env_path(home=None):
@@ -238,7 +238,7 @@ def duration_secs(text, default=3600):
 
 
 def settings(loop_dir, environ=None):
-    """The LOOP_NOTIFY* values: through the controls catalogue for keys it knows (models.conf, overlay, env),
+    """The LOOPSTER_NOTIFY* values: through the controls catalogue for keys it knows (models.conf, overlay, env),
     else the environment, else the defaults."""
     env = os.environ if environ is None else environ
     out = dict(DEFAULTS)
@@ -260,8 +260,8 @@ def settings(loop_dir, environ=None):
 
 def tz_offset(now, value=None):
     try:
-        import loop_config
-        return loop_config.tz_offset(now, warn=False, value=value)
+        import config
+        return config.tz_offset(now, warn=False, value=value)
     except Exception:
         return 0
 
@@ -293,7 +293,7 @@ def one_line(text, limit=300):
 
 
 def task_counts(loop_dir, step_id=None):
-    """(done, total, title of STEP_ID or '') from loop/TASKS.md; (None, None, '') when unreadable."""
+    """(done, total, title of STEP_ID or '') from loopster/TASKS.md; (None, None, '') when unreadable."""
     try:
         text = (Path(loop_dir) / "TASKS.md").read_text(encoding="utf-8", errors="replace")
         steps = common.parse_tasks(text)
@@ -470,7 +470,7 @@ def desktop_command(title, body, plat=None):
     if plat == "windows":
         enc = base64.b64encode(WIN_TOAST.encode("utf-16-le")).decode("ascii")
         return (["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
-                {"LOOP_NOTIFY_TITLE": title, "LOOP_NOTIFY_BODY": body})
+                {"LOOPSTER_NOTIFY_TITLE": title, "LOOPSTER_NOTIFY_BODY": body})
     if plat == "darwin":
         return (["osascript", "-e", "on run argv", "-e",
                  "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run",
@@ -495,7 +495,7 @@ def send_desktop(s, ev, title, body, run=subprocess.run, plat=None):
 # ---------------------------------------------------------------------------------------------- notifier
 
 class Notifier:
-    """One platform's notification state (loop/.state/notify/). Every outside effect is injectable for tests."""
+    """One platform's notification state (loopster/.state/notify/). Every outside effect is injectable for tests."""
 
     def __init__(self, loop_dir, settings=None, secrets=None, now=None, post=None, smtp=None, smtp_ssl=None,
                  run=None, plat=None, offset=None):
@@ -512,25 +512,25 @@ class Notifier:
 
     # -- settings
     def on(self):
-        return str(self.cfg.get("LOOP_NOTIFY", "off")).lower() == "on"
+        return str(self.cfg.get("LOOPSTER_NOTIFY", "off")).lower() == "on"
 
     def label(self):
-        return one_line(self.cfg.get("LOOP_NOTIFY_LABEL") or self.loop.resolve().parent.name, 40)
+        return one_line(self.cfg.get("LOOPSTER_NOTIFY_LABEL") or self.loop.resolve().parent.name, 40)
 
     def offset(self, now):
         return self._offset if self._offset is not None else tz_offset(now)
 
     def events(self):
-        return set(str(self.cfg.get("LOOP_NOTIFY_EVENTS", "")).split())
+        return set(str(self.cfg.get("LOOPSTER_NOTIFY_EVENTS", "")).split())
 
     def channels(self):
         conf = configured(self.secrets)
-        want = str(self.cfg.get("LOOP_NOTIFY_CHANNELS", "")).split()
+        want = str(self.cfg.get("LOOPSTER_NOTIFY_CHANNELS", "")).split()
         return [c for c in CHANNELS if conf[c] == "configured" and (not want or c in want)]
 
     def rate(self):
         try:
-            return max(1, min(60, int(self.cfg.get("LOOP_NOTIFY_RATE", 6))))
+            return max(1, min(60, int(self.cfg.get("LOOPSTER_NOTIFY_RATE", 6))))
         except (TypeError, ValueError):
             return 6
 
@@ -634,7 +634,7 @@ class Notifier:
               "done": done, "total": total, "label": self.label()}
         if until:
             ev["until"] = int(until)
-        if self.cfg.get("LOOP_NOTIFY_DETAIL") == "full":
+        if self.cfg.get("LOOPSTER_NOTIFY_DETAIL") == "full":
             ev["title"] = mask(title, self.secrets)
             ev["detail"] = mask(one_line(detail), self.secrets)
         self._append("outbox.jsonl", ev)
@@ -688,7 +688,7 @@ class Notifier:
             st["seen"][key] = it.get("ts", now)
             pending += [{"channel": c, "ev": it, "tries": 0} for c in chans]
         held = self._read_jsonl("held.jsonl")
-        quiet = in_quiet(self.cfg.get("LOOP_NOTIFY_QUIET", ""), now, self.offset(now))
+        quiet = in_quiet(self.cfg.get("LOOPSTER_NOTIFY_QUIET", ""), now, self.offset(now))
         retry, sent = [], 0
         for d in pending:
             if d["channel"] not in chans:
@@ -697,7 +697,7 @@ class Notifier:
                 held.append({"channel": d["channel"], "ev": d["ev"]})
                 continue
             title, body = format_message(d["ev"], d["ev"].get("label") or self.label(),
-                                         self.cfg.get("LOOP_NOTIFY_DETAIL", "ids"), self.offset(now))
+                                         self.cfg.get("LOOPSTER_NOTIFY_DETAIL", "ids"), self.offset(now))
             if self._deliver(st, d["channel"], d["ev"], title, body, now):
                 sent += 1
             else:
@@ -717,7 +717,7 @@ class Notifier:
         return sent
 
     def _digests(self, st, held, chans, now):
-        gap = duration_secs(self.cfg.get("LOOP_NOTIFY_DIGEST", "1h"))
+        gap = duration_secs(self.cfg.get("LOOPSTER_NOTIFY_DIGEST", "1h"))
         sent = 0
         for c in chans:
             mine = [h for h in held if h["channel"] == c]
@@ -744,7 +744,7 @@ class Notifier:
             self._log("%s: failed (%s)" % (ch, reason))
             if now - st["failing"].get(ch, 0) >= FAIL_LOG_GAP:
                 st["failing"][ch] = now
-                self._append_text("loop.log", "notify: %s failing (%s)" % (ch, reason), base=self.loop)
+                self._append_text("loopster.log", "notify: %s failing (%s)" % (ch, reason), base=self.loop)
             return False
         st["sent"].setdefault(ch, []).append(now)
         st["failing"].pop(ch, None)
@@ -795,8 +795,8 @@ def status(loop_dir=None, path=None):
            "mode_problem": mode_problem(p)}
     if loop_dir:
         cfg = settings(loop_dir)
-        out["on"] = str(cfg["LOOP_NOTIFY"]).lower() == "on"
-        out["events"] = cfg["LOOP_NOTIFY_EVENTS"].split()
+        out["on"] = str(cfg["LOOPSTER_NOTIFY"]).lower() == "on"
+        out["events"] = cfg["LOOPSTER_NOTIFY_EVENTS"].split()
     return out
 
 
@@ -826,7 +826,7 @@ def setup(channel, ask=input, ask_secret=None, path=None, out=sys.stdout):
     for key, prompt, secret in SETUP_FIELDS[channel]:
         default = ""
         if key == "NOTIFY_NTFY_URL":
-            default = "loop-" + "".join(_random.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(16))
+            default = "loopster-" + "".join(_random.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(16))
             prompt += " [Enter = new random topic]"
         elif key == "NOTIFY_SMTP_PORT":
             default = "587"
@@ -846,7 +846,7 @@ def _loop_dir(arg):
     if arg:
         return Path(arg)
     here = HERE.parent
-    return here if (here / "TASKS.md").exists() or here.name == "loop" else Path.cwd() / "loop"
+    return here if (here / "TASKS.md").exists() or here.name == "loopster" else Path.cwd() / "loopster"
 
 
 def main(argv=None):
@@ -878,7 +878,7 @@ def main(argv=None):
         elif a.cmd == "flush":
             Notifier(loop).flush()
         elif a.cmd == "test":
-            Notifier(loop, settings=dict(settings(loop), LOOP_NOTIFY="on")).test(a.channel)
+            Notifier(loop, settings=dict(settings(loop), LOOPSTER_NOTIFY="on")).test(a.channel)
             print("sent a test message on %s" % a.channel)
         elif a.cmd == "status":
             st = status(loop if (loop / "TASKS.md").exists() else None)

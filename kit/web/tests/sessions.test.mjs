@@ -20,7 +20,7 @@ test("state text: background state, live status, loop worker", () => {
   assert.equal(S.stateText({ kind: "interactive", status: "busy" }), "busy");
   assert.equal(S.stateText({ kind: "background", state: "blocked" }), "blocked");
   assert.equal(S.stateText({ kind: "background", state: "working", status: "busy" }), "working · busy");
-  assert.equal(S.stateText({ status: "busy", role: "loop-worker", step: "S030" }), "busy (loop step S030)");
+  assert.equal(S.stateText({ status: "busy", role: "loop-worker", step: "S030" }), "busy (step S030)");
   assert.equal(S.stateText({}), "–");
   assert.equal(S.stateText(null), "–");
 });
@@ -29,7 +29,7 @@ test("view-only unless the engine allows a message", () => {
   assert.equal(S.viewOnly({ kind: "interactive", actions: [] }), true);
   assert.equal(S.viewOnly({ kind: "interactive" }), true);
   assert.equal(S.accessText({ kind: "interactive", actions: [] }), "view-only");
-  assert.equal(S.accessText({ role: "loop-worker", actions: [] }), "view-only (the loop runs it)");
+  assert.equal(S.accessText({ role: "loop-worker", actions: [] }), "view-only (Loopster runs it)");
   assert.equal(S.viewOnly({ kind: "background", actions: ["message"] }), false);
   assert.equal(S.accessText({ kind: "background", actions: ["message"] }), "can take a message");
 });

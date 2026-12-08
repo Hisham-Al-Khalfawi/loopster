@@ -10,7 +10,7 @@ An id matches ^(session|cse)_[A-Za-z0-9]{8,64}$; the only link the kit builds is
 
 API: parse_ref(text) -> id; link(id); find_id(output); list_sessions(); add(ref, title, account, platform);
 create(task, account, root, platform); send(ref, message); remove(ref); find_platform(project, cwd).
-CLI (also `loop-kit cloud`):
+CLI (also `loopster cloud`):
   cloud.py new "<task>" [--account <a>] [--project <path|id>]
   cloud.py add <id|url> [--title <t>] [--account <a>] [--project <path|id>]
   cloud.py list [--json]
@@ -29,7 +29,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))         # accounts, sessions
-sys.path.insert(0, str(HERE.parent))  # kit folder: loop_config, loop_os, controls
+sys.path.insert(0, str(HERE.parent))  # kit folder: config, os_compat, controls
 import accounts  # noqa: E402
 
 ID_PART = r"(?:session|cse)_[A-Za-z0-9]{8,64}"
@@ -151,9 +151,9 @@ class _Edit:
     """with _Edit() as sessions: … — read under the lock, written back on a clean exit."""
 
     def __enter__(self):
-        import loop_os  # noqa: E402
+        import os_compat  # noqa: E402
         self.path = registry_path()
-        self.lock = loop_os.lock(self.path.with_name(".cloud-sessions.lock"), wait=10)
+        self.lock = os_compat.lock(self.path.with_name(".cloud-sessions.lock"), wait=10)
         self.lock.__enter__()
         if not self.lock.ok:
             self.lock.__exit__(None, None, None)
@@ -182,7 +182,7 @@ def _find(sessions, sid):
     for e in sessions:
         if e["id"] == sid:
             return e
-    raise NotRegistered("cloud session %s is not registered (see loop-kit cloud list)" % sid)
+    raise NotRegistered("cloud session %s is not registered (see loopster cloud list)" % sid)
 
 
 def _account(label):
@@ -289,7 +289,7 @@ def create(task, account=None, root=None, platform=None, env=None, now=None, run
         lines = [clean(_mask(x, env), 300) for x in (out + err).strip().splitlines() if x.strip()][-5:]
         why = "exit %d; " % rc if rc else ""
         return {"ok": False, "id": None, "tail": lines,
-                "error": "%sno claude.ai/code link in the output: register it with `loop-kit cloud add <id|url>`"
+                "error": "%sno claude.ai/code link in the output: register it with `loopster cloud add <id|url>`"
                          % why}
     now = time.time() if now is None else now
     try:
@@ -348,7 +348,9 @@ def platform_id(root):
 
 
 def _is_platform(d):
-    return any(os.path.isfile(os.path.join(d, "loop", s)) for s in ("run_loop.sh", "run_loop.ps1"))
+    """`loopster/` or a 4.x folder not migrated yet (RENAME.md § 5); either runner, as before."""
+    import aliases  # noqa: E402
+    return aliases.platform_folder(d, ps1=True) is not None
 
 
 def find_platform(project=None, cwd=None):
@@ -381,7 +383,9 @@ def audit(root, action, sid, result="ok", src=None):
         return
     try:
         import controls  # noqa: E402
-        controls.audit(Path(root) / "loop", "cloud", action, None, sid, result=result, src=src)
+        import aliases  # noqa: E402
+        lp = Path(root) / (aliases.platform_folder(root, ps1=True) or "loopster")
+        controls.audit(lp, "cloud", action, None, sid, result=result, src=src)
     except Exception:
         pass
 
@@ -399,8 +403,8 @@ def cmd_list(args):
         print(json.dumps(rows, indent=1))
         return 0
     if not rows:
-        print("No cloud session registered. Create one with `loop-kit cloud new \"<task>\"` or register one with "
-              "`loop-kit cloud add <id|url>`.")
+        print("No cloud session registered. Create one with `loopster cloud new \"<task>\"` or register one with "
+              "`loopster cloud add <id|url>`.")
         return 0
     for e in rows:
         print("%s  %s" % (e["id"], e["title"] or "(no title)"))
@@ -449,7 +453,7 @@ def cmd_remove(args):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="loop-kit cloud", description="Claude Code cloud sessions (claude.ai/code) "
+    ap = argparse.ArgumentParser(prog="loopster cloud", description="Claude Code cloud sessions (claude.ai/code) "
                                  "through the claude CLI: new, add, list, send, remove. "
                                  "File: <kit home>/cloud-sessions.json. " + STATUS_TEXT + ".")
     sub = ap.add_subparsers(dest="cmd", metavar="new|add|list|send|remove")

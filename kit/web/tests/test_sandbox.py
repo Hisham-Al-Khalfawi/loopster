@@ -21,13 +21,13 @@ import sandbox  # noqa: E402
 HOME = "/home/u"
 KITH = "/home/u/.claude/loop-kit"
 REPO = "/srv/acme-shop"
-LOOP = REPO + "/loop"
+LOOP = REPO + "/loopster"
 
 
 def build(mode, plat="linux", **values):
     vals = {k: "" for k in sandbox.KEYS}
-    vals.update(LOOP_SANDBOX=mode, LOOP_SANDBOX_IMAGE="loop-kit-worker:4", LOOP_SANDBOX_ENGINE="auto",
-                LOOP_SANDBOX_FIREWALL="0")
+    vals.update(LOOPSTER_SANDBOX=mode, LOOPSTER_SANDBOX_IMAGE="loopster-worker:4", LOOPSTER_SANDBOX_ENGINE="auto",
+                LOOPSTER_SANDBOX_FIREWALL="0")
     vals.update(values)
     return sandbox.build(mode, LOOP, REPO, vals, home=HOME, kit_home=KITH, plat=plat,
                          which=lambda n: f"/usr/bin/{n}", ids=(1000, 1000))
@@ -42,38 +42,38 @@ class TypeTests(unittest.TestCase):
             controls.validate_value(key, value)
 
     def test_domains(self):
-        self.ok("LOOP_SANDBOX_NET", "", "")
-        self.ok("LOOP_SANDBOX_NET", "*", "*")
-        self.ok("LOOP_SANDBOX_NET", "github.com, *.github.com  pypi.org:443", "github.com *.github.com pypi.org:443")
+        self.ok("LOOPSTER_SANDBOX_NET", "", "")
+        self.ok("LOOPSTER_SANDBOX_NET", "*", "*")
+        self.ok("LOOPSTER_SANDBOX_NET", "github.com, *.github.com  pypi.org:443", "github.com *.github.com pypi.org:443")
         for v in ("*.*", "git_hub", "a..b", "-x.com", "x.com:99999", "x.com:0", "*foo.com", "http://x.com",
                   "x.com/path", "* github.com", "'x.com'", "x$y.com", "a\\b"):
-            self.bad("LOOP_SANDBOX_NET", v)
+            self.bad("LOOPSTER_SANDBOX_NET", v)
 
     def test_paths(self):
-        self.ok("LOOP_SANDBOX_READ", "", "")
-        self.ok("LOOP_SANDBOX_READ", "/srv/data  ~/notes ~", "/srv/data ~/notes ~")
-        self.ok("LOOP_SANDBOX_WRITE", "C:/work/cache", "C:/work/cache")
+        self.ok("LOOPSTER_SANDBOX_READ", "", "")
+        self.ok("LOOPSTER_SANDBOX_READ", "/srv/data  ~/notes ~", "/srv/data ~/notes ~")
+        self.ok("LOOPSTER_SANDBOX_WRITE", "C:/work/cache", "C:/work/cache")
         for v in ("relative/dir", "/srv/../etc", "~/a/..", "~user/x", "/a\"b", "$HOME/x", "/a`b", "C:\\x",
                   "/a/./b"):
-            self.bad("LOOP_SANDBOX_DENY", v)
+            self.bad("LOOPSTER_SANDBOX_DENY", v)
 
     def test_catalogue_entries(self):
         c = controls.CATALOGUE
-        self.assertEqual(c["LOOP_SANDBOX"]["default"], "off")
-        self.assertEqual(c["LOOP_SANDBOX"]["choices"], sandbox.MODES)
+        self.assertEqual(c["LOOPSTER_SANDBOX"]["default"], "off")
+        self.assertEqual(c["LOOPSTER_SANDBOX"]["choices"], sandbox.MODES)
         for k in sandbox.KEYS:
             self.assertEqual(c[k]["group"], "Safety", k)
             self.assertEqual(c[k]["since"], "4.0", k)
             self.assertEqual(c[k]["applies"], "attempt start", k)
-        self.assertEqual(c["LOOP_SANDBOX_NET"]["type"], "domains")
-        for k in ("LOOP_SANDBOX_READ", "LOOP_SANDBOX_WRITE", "LOOP_SANDBOX_DENY"):
+        self.assertEqual(c["LOOPSTER_SANDBOX_NET"]["type"], "domains")
+        for k in ("LOOPSTER_SANDBOX_READ", "LOOPSTER_SANDBOX_WRITE", "LOOPSTER_SANDBOX_DENY"):
             self.assertEqual(c[k]["type"], "paths")
-        self.assertEqual(c["LOOP_SANDBOX_IMAGE"]["default"], "loop-kit-worker:4")
-        self.bad("LOOP_SANDBOX", "on")
-        self.bad("LOOP_SANDBOX_IMAGE", "bad image")
-        self.ok("LOOP_SANDBOX_IMAGE", "ghcr.io/acme/worker:4.0", "ghcr.io/acme/worker:4.0")
-        self.bad("LOOP_SANDBOX_ENGINE", "lxc")
-        self.bad("LOOP_SANDBOX_FIREWALL", "yes")
+        self.assertEqual(c["LOOPSTER_SANDBOX_IMAGE"]["default"], "loopster-worker:4")
+        self.bad("LOOPSTER_SANDBOX", "on")
+        self.bad("LOOPSTER_SANDBOX_IMAGE", "bad image")
+        self.ok("LOOPSTER_SANDBOX_IMAGE", "ghcr.io/acme/worker:4.0", "ghcr.io/acme/worker:4.0")
+        self.bad("LOOPSTER_SANDBOX_ENGINE", "lxc")
+        self.bad("LOOPSTER_SANDBOX_FIREWALL", "yes")
 
 
 class BuildTests(unittest.TestCase):
@@ -83,13 +83,13 @@ class BuildTests(unittest.TestCase):
                              "wrap": [], "env": {}, "files": {}})
 
     def test_repo(self):
-        r = build("repo", LOOP_SANDBOX_NET="github.com *.github.com", LOOP_SANDBOX_WRITE="/srv/cache",
-                  LOOP_SANDBOX_DENY="~/secret", LOOP_SANDBOX_READ="/srv/data", LOOP_WORKER_MCP="docs")
+        r = build("repo", LOOPSTER_SANDBOX_NET="github.com *.github.com", LOOPSTER_SANDBOX_WRITE="/srv/cache",
+                  LOOPSTER_SANDBOX_DENY="~/secret", LOOPSTER_SANDBOX_READ="/srv/data", LOOPSTER_WORKER_MCP="docs")
         self.assertTrue(r["ok"], r["reason"])
         self.assertEqual(r["drop"], ["--dangerously-skip-permissions"])
         self.assertEqual(r["add"], ["--permission-mode", "dontAsk"])
         self.assertEqual(r["wrap"], [])
-        self.assertEqual(r["env"], {"LOOP_SANDBOX": "repo"})
+        self.assertEqual(r["env"], {"LOOPSTER_SANDBOX": "repo"})
         sb, perm = r["settings"]["sandbox"], r["settings"]["permissions"]
         self.assertEqual((sb["enabled"], sb["autoAllowBashIfSandboxed"], sb["allowUnsandboxedCommands"],
                           sb["failIfUnavailable"], sb["excludedCommands"]), (True, True, False, True, []))
@@ -116,13 +116,13 @@ class BuildTests(unittest.TestCase):
         r = build("repo")
         self.assertEqual(r["settings"]["sandbox"]["network"]["allowedDomains"], [])
         self.assertFalse(any(a.startswith("WebFetch") for a in r["settings"]["permissions"]["allow"]))
-        r = build("repo", LOOP_SANDBOX_NET="*")
+        r = build("repo", LOOPSTER_SANDBOX_NET="*")
         self.assertIn("WebFetch", r["settings"]["permissions"]["allow"])
         self.assertEqual(r["settings"]["sandbox"]["network"]["allowedDomains"], ["*"])
 
     def test_other_platforms_denied(self):
         vals = {k: "" for k in sandbox.KEYS}
-        r = sandbox.build("repo", LOOP, REPO, dict(vals, LOOP_SANDBOX_READ="/srv/acme-api/docs"), home=HOME,
+        r = sandbox.build("repo", LOOP, REPO, dict(vals, LOOPSTER_SANDBOX_READ="/srv/acme-api/docs"), home=HOME,
                           kit_home=KITH, plat="linux", which=lambda n: n, ids=(1, 1),
                           other_platforms=["/srv/acme-api", REPO, "/srv/acme-web"])
         deny = r["settings"]["sandbox"]["filesystem"]["denyRead"]
@@ -143,7 +143,7 @@ class BuildTests(unittest.TestCase):
         self.assertNotIn(REPO + "/.git", r["settings"]["sandbox"]["filesystem"]["allowWrite"])
 
     def test_strict(self):
-        r = build("strict", LOOP_SANDBOX_NET="github.com", LOOP_SANDBOX_READ="/srv/data", LOOP_WORKER_MCP="docs")
+        r = build("strict", LOOPSTER_SANDBOX_NET="github.com", LOOPSTER_SANDBOX_READ="/srv/data", LOOPSTER_WORKER_MCP="docs")
         self.assertTrue(r["ok"])
         perm, fs = r["settings"]["permissions"], r["settings"]["sandbox"]["filesystem"]
         self.assertTrue(perm["blockReadsOutsideWorkingDirectories"])
@@ -160,12 +160,12 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(r["add"], ["--permission-mode", "dontAsk", "--strict-mcp-config", "--mcp-config", empty,
                                     "--setting-sources", ""])
         self.assertEqual(json.loads(r["files"][empty]), {"mcpServers": {}})
-        r = build("strict", LOOP_SANDBOX_NET="*")
+        r = build("strict", LOOPSTER_SANDBOX_NET="*")
         self.assertIn("WebSearch", r["settings"]["permissions"]["allow"])
         self.assertNotIn("WebSearch", r["settings"]["permissions"]["deny"])
 
     def test_process(self):
-        r = build("process", LOOP_SANDBOX_NET="pypi.org", LOOP_SANDBOX_WRITE="/srv/cache")
+        r = build("process", LOOPSTER_SANDBOX_NET="pypi.org", LOOPSTER_SANDBOX_WRITE="/srv/cache")
         self.assertTrue(r["ok"])
         srt = LOOP + "/.state/srt-settings.json"
         self.assertEqual(r["drop"], [])
@@ -187,21 +187,21 @@ class BuildTests(unittest.TestCase):
         self.assertIn("/private/tmp", json.loads(build("process", plat="darwin")["files"][srt])["filesystem"]["allowWrite"])
 
     def test_container(self):
-        r = build("container", LOOP_SANDBOX_NET="github.com", LOOP_SANDBOX_ENGINE="podman")
+        r = build("container", LOOPSTER_SANDBOX_NET="github.com", LOOPSTER_SANDBOX_ENGINE="podman")
         self.assertTrue(r["ok"], r["reason"])
         self.assertEqual(r["drop"], [])
         self.assertEqual(r["wrap"][:13], ["/usr/bin/podman", "run", "--rm", "-i", "--init", "--user", "1000:1000",
                                           "--mount", f"type=bind,source={REPO},target={REPO}", "-w", REPO,
                                           "--env-file", LOOP + "/.state/container.env"])
-        self.assertEqual(r["wrap"][-1], "loop-kit-worker:4")     # read-only machinery mounts between (S035a)
+        self.assertEqual(r["wrap"][-1], "loopster-worker:4")     # read-only machinery mounts between (S035a)
         self.assertEqual(r["bin"], "claude")
         self.assertEqual(r["path_map"], {REPO: REPO})
         sb = r["settings"]["sandbox"]
         self.assertTrue(sb["enableWeakerNestedSandbox"])
         self.assertEqual(sb["network"]["allowedDomains"], ["github.com"])
-        fw = build("container", LOOP_SANDBOX_FIREWALL="1")["wrap"]
+        fw = build("container", LOOPSTER_SANDBOX_FIREWALL="1")["wrap"]
         self.assertIn("NET_ADMIN", fw)
-        self.assertIn("LOOP_SANDBOX_FIREWALL=1", fw)
+        self.assertIn("LOOPSTER_SANDBOX_FIREWALL=1", fw)
         self.assertEqual(build("container")["wrap"][0], "/usr/bin/docker")      # auto: docker first
 
     def test_container_windows(self):
@@ -221,7 +221,7 @@ class BuildTests(unittest.TestCase):
 
     def test_container_no_engine(self):
         vals = {k: "" for k in sandbox.KEYS}
-        vals.update(LOOP_SANDBOX_ENGINE="auto", LOOP_SANDBOX_IMAGE="i:1", LOOP_SANDBOX_FIREWALL="0")
+        vals.update(LOOPSTER_SANDBOX_ENGINE="auto", LOOPSTER_SANDBOX_IMAGE="i:1", LOOPSTER_SANDBOX_FIREWALL="0")
         r = sandbox.build("container", LOOP, REPO, vals, home=HOME, kit_home=KITH, plat="linux",
                           which=lambda n: None, ids=(1, 1))
         self.assertFalse(r["ok"])
@@ -240,14 +240,14 @@ class BuildTests(unittest.TestCase):
 
 
 
-GUARD_FILES = ["run_loop.sh", "start.sh", "status.py", "controls.py", "start.ps1", "TASKS.md", "PROGRESS.md",
+GUARD_FILES = ["runner.sh", "start.sh", "status.py", "controls.py", "start.ps1", "TASKS.md", "PROGRESS.md",
                "OWNER_QUEUE.md", "models.conf", "selftest.log", "selftest.pid", "README.md"]
 
 
 def gbuild(mode, workdir=REPO, plat="linux", exists=lambda p: True, **values):
     vals = {k: "" for k in sandbox.KEYS}
-    vals.update(LOOP_SANDBOX=mode, LOOP_SANDBOX_IMAGE="loop-kit-worker:4", LOOP_SANDBOX_ENGINE="auto",
-                LOOP_SANDBOX_FIREWALL="0")
+    vals.update(LOOPSTER_SANDBOX=mode, LOOPSTER_SANDBOX_IMAGE="loopster-worker:4", LOOPSTER_SANDBOX_ENGINE="auto",
+                LOOPSTER_SANDBOX_FIREWALL="0")
     vals.update(values)
     return sandbox.build(mode, LOOP, workdir, vals, home=HOME, kit_home=KITH, plat=plat,
                          which=lambda n: f"/usr/bin/{n}", ids=(1000, 1000), repo_root=REPO,
@@ -257,7 +257,7 @@ def gbuild(mode, workdir=REPO, plat="linux", exists=lambda p: True, **values):
 def guarded_paths(base, git=REPO):
     """The machinery under one loop directory that a confined worker must not write (S035a)."""
     return [base + "/" + n for n in ("models.conf", ".state/controls.json", ".state/requests", "PROMPT.md",
-                                     "VERIFY_PROMPT.md", "verify.conf", "engine", "__pycache__", "run_loop.sh",
+                                     "VERIFY_PROMPT.md", "verify.conf", "engine", "__pycache__", "runner.sh",
                                      "start.sh", "status.py", "controls.py", "start.ps1")] + \
         ([git + "/.git/hooks", git + "/.git/config"] if git else [])
 
@@ -271,11 +271,11 @@ class MachineryDenyTests(unittest.TestCase):
 
     def _perm_rules(self, deny):
         for tool in ("Edit", "Write"):
-            for r in ("//srv/acme-shop/loop/models.conf", "//srv/acme-shop/loop/.state/controls.json",
-                      "//srv/acme-shop/loop/.state/requests/**", "//srv/acme-shop/loop/engine/**",
-                      "//srv/acme-shop/loop/*.sh", "//srv/acme-shop/loop/*.py", "//srv/acme-shop/loop/*.ps1",
-                      "//srv/acme-shop/loop/PROMPT.md", "//srv/acme-shop/loop/VERIFY_PROMPT.md",
-                      "//srv/acme-shop/loop/verify.conf", "//srv/acme-shop/.git/hooks/**",
+            for r in ("//srv/acme-shop/loopster/models.conf", "//srv/acme-shop/loopster/.state/controls.json",
+                      "//srv/acme-shop/loopster/.state/requests/**", "//srv/acme-shop/loopster/engine/**",
+                      "//srv/acme-shop/loopster/*.sh", "//srv/acme-shop/loopster/*.py", "//srv/acme-shop/loopster/*.ps1",
+                      "//srv/acme-shop/loopster/PROMPT.md", "//srv/acme-shop/loopster/VERIFY_PROMPT.md",
+                      "//srv/acme-shop/loopster/verify.conf", "//srv/acme-shop/.git/hooks/**",
                       "//srv/acme-shop/.git/config"):
                 self.assertIn(f"{tool}({r})", deny)
         self.assertFalse(any("TASKS.md" in d or "PROGRESS.md" in d or "OWNER_QUEUE" in d for d in deny))
@@ -305,7 +305,7 @@ class MachineryDenyTests(unittest.TestCase):
     def test_container_readonly_mounts(self):
         r = gbuild("container")
         w = r["wrap"]
-        self.assertEqual(w[-1], "loop-kit-worker:4")
+        self.assertEqual(w[-1], "loopster-worker:4")
         for p in guarded_paths(LOOP):
             self.assertIn(f"type=bind,source={p},target={p},readonly", w)
         self.assertFalse(any(("TASKS.md" in x or "PROGRESS.md" in x) for x in w))
@@ -329,22 +329,22 @@ class MachineryDenyTests(unittest.TestCase):
 
     def test_container_windows_targets(self):
         r = gbuild("container", plat="windows")
-        self.assertIn(f"type=bind,source={LOOP}/models.conf,target=/workspace/acme-shop/loop/models.conf,readonly",
+        self.assertIn(f"type=bind,source={LOOP}/models.conf,target=/workspace/acme-shop/loopster/models.conf,readonly",
                       r["wrap"])
 
     def test_worktree_same_paths(self):
         wt = LOOP + "/.worktrees/S005"
         r = gbuild("repo", workdir=wt)
         dw = r["settings"]["sandbox"]["filesystem"]["denyWrite"]
-        for p in guarded_paths(LOOP) + guarded_paths(wt + "/loop", git=None):
+        for p in guarded_paths(LOOP) + guarded_paths(wt + "/loopster", git=None):
             self.assertIn(p, dw)
-        self.assertNotIn(wt + "/loop/TASKS.md", dw)
+        self.assertNotIn(wt + "/loopster/TASKS.md", dw)
         self.assertIn(REPO + "/.git", r["settings"]["sandbox"]["filesystem"]["allowWrite"])
-        self.assertIn("Edit(//srv/acme-shop/loop/.worktrees/S005/loop/*.py)", r["settings"]["permissions"]["deny"])
+        self.assertIn("Edit(//srv/acme-shop/loopster/.worktrees/S005/loopster/*.py)", r["settings"]["permissions"]["deny"])
         s = json.loads(gbuild("process", workdir=wt)["files"][LOOP + "/.state/srt-settings.json"])
-        self.assertIn(wt + "/loop/run_loop.sh", s["filesystem"]["denyWrite"])
+        self.assertIn(wt + "/loopster/runner.sh", s["filesystem"]["denyWrite"])
         c = gbuild("container", workdir=wt)["wrap"]
-        self.assertIn(f"type=bind,source={wt}/loop/engine,target={wt}/loop/engine,readonly", c)
+        self.assertIn(f"type=bind,source={wt}/loopster/engine,target={wt}/loopster/engine,readonly", c)
 
     def test_off_untouched(self):
         self.assertEqual(gbuild("off"), {"mode": "off", "ok": True, "reason": "", "drop": [], "add": [],
@@ -352,15 +352,15 @@ class MachineryDenyTests(unittest.TestCase):
 
     def test_real_listing(self):
         with tempfile.TemporaryDirectory() as d:
-            loop = Path(d) / "loop"
+            loop = Path(d) / "loopster"
             (loop / "engine").mkdir(parents=True)
-            for n in ("run_loop.sh", "status.py", "TASKS.md", "x.log"):
+            for n in ("runner.sh", "status.py", "TASKS.md", "x.log"):
                 (loop / n).write_text("x\n", encoding="utf-8")
             vals = {k: "" for k in sandbox.KEYS}
             r = sandbox.build("repo", loop.as_posix(), d, vals, home=HOME, kit_home=KITH, plat="linux",
                               which=lambda n: n, ids=(1, 1))
             dw = r["settings"]["sandbox"]["filesystem"]["denyWrite"]
-            self.assertIn(f"{loop.as_posix()}/run_loop.sh", dw)
+            self.assertIn(f"{loop.as_posix()}/runner.sh", dw)
             self.assertIn(f"{loop.as_posix()}/status.py", dw)
             self.assertNotIn(f"{loop.as_posix()}/TASKS.md", dw)
             self.assertNotIn(f"{loop.as_posix()}/x.log", dw)
@@ -372,11 +372,11 @@ class CheckTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.cfg = self.tmp / "claude"
         self.cfg.mkdir()
-        # the runner's self-test exports LOOP_CLAUDE_BIN (a stand-in path): check() must look up plain `claude`
+        # the runner's self-test exports LOOPSTER_CLAUDE_BIN (a stand-in path): check() must look up plain `claude`
         env = mock.patch.dict(os.environ)
         env.start()
         self.addCleanup(env.stop)
-        os.environ.pop("LOOP_CLAUDE_BIN", None)
+        os.environ.pop("LOOPSTER_CLAUDE_BIN", None)
 
     def check(self, mode, have=("claude", "bwrap", "socat", "srt", "rg", "docker", "podman", "sh", "unshare"), plat="linux",
               runs=None, **values):
@@ -393,7 +393,7 @@ class CheckTests(unittest.TestCase):
             return 0, ""
 
         vals = {k: "" for k in sandbox.KEYS}
-        vals.update(LOOP_SANDBOX_ENGINE="auto", LOOP_SANDBOX_IMAGE="loop-kit-worker:4", LOOP_SANDBOX_FIREWALL="0")
+        vals.update(LOOPSTER_SANDBOX_ENGINE="auto", LOOPSTER_SANDBOX_IMAGE="loopster-worker:4", LOOPSTER_SANDBOX_FIREWALL="0")
         vals.update(values)
         r = sandbox.check(mode, vals, plat=plat, which=lambda n: f"/usr/bin/{n}" if n in have else None, run=run,
                           claude_config=str(self.cfg))
@@ -414,15 +414,15 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(self.check("repo", have=("claude",), plat="darwin")[0]["ok"])   # Seatbelt built in
 
     def test_verify_needs_srt_in_repo_and_strict(self):
-        # FEATURES § 2.3 (S029): verify commands run under srt, so LOOP_VERIFY != off needs it in repo/strict
+        # FEATURES § 2.3 (S029): verify commands run under srt, so LOOPSTER_VERIFY != off needs it in repo/strict
         have = ("claude", "bwrap", "socat", "sh", "unshare")
         self.assertTrue(self.check("repo", have=have)[0]["ok"])
-        self.assertTrue(self.check("repo", have=have, LOOP_VERIFY="off")[0]["ok"])
+        self.assertTrue(self.check("repo", have=have, LOOPSTER_VERIFY="off")[0]["ok"])
         for mode in ("repo", "strict"):
-            r = self.check(mode, have=have, LOOP_VERIFY="commands")[0]
+            r = self.check(mode, have=have, LOOPSTER_VERIFY="commands")[0]
             self.assertFalse(r["ok"])
             self.assertIn("srt", r["reason"])
-        self.assertTrue(self.check("strict", have=have + ("srt",), LOOP_VERIFY="full")[0]["ok"])
+        self.assertTrue(self.check("strict", have=have + ("srt",), LOOPSTER_VERIFY="full")[0]["ok"])
 
     def test_old_claude_and_bwrap_probe(self):
         r, _ = self.check("repo", runs={"/usr/bin/claude --version": (0, "2.1.300 (Claude Code)")})
@@ -470,19 +470,19 @@ class CheckTests(unittest.TestCase):
         r, _ = self.check("container", runs={"/usr/bin/docker info": (1, "Cannot connect")})
         self.assertIn("docker is not running", r["reason"])
         r, _ = self.check("container", runs={"/usr/bin/docker image inspect": (1, "No such image")})
-        self.assertIn("loop-kit-worker:4", r["reason"])
+        self.assertIn("loopster-worker:4", r["reason"])
 
 
 class CliTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="sbxcli."))
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.loop = self.tmp / "loop"
+        self.loop = self.tmp / "loopster"
         (self.loop / ".state").mkdir(parents=True)
 
     def cli(self, *args, **env):
         e = {k: v for k, v in os.environ.items() if k not in controls.CATALOGUE}
-        e.update(LOOP_CONFIG="", HOME=str(self.tmp), **env)
+        e.update(LOOPSTER_CONFIG="", HOME=str(self.tmp), **env)
         return subprocess.run([sys.executable, "-B", str(KIT / "engine" / "sandbox.py"), *args],
                               capture_output=True, text=True, env=e)
 
@@ -499,7 +499,7 @@ class CliTests(unittest.TestCase):
         out = self.loop / ".state" / "worker-settings.json"
         out.write_text(json.dumps({"hooks": {"Stop": []}}), encoding="utf-8")
         r = self.cli("argv", "--mode", "strict", "--loop-dir", str(self.loop), "--workdir", str(self.tmp), "--json",
-                     "--settings-out", str(out), LOOP_SANDBOX_NET="github.com")
+                     "--settings-out", str(out), LOOPSTER_SANDBOX_NET="github.com")
         self.assertEqual(r.returncode, 0, r.stderr)
         d = json.loads(r.stdout)
         self.assertEqual(d["settings"]["sandbox"]["network"]["allowedDomains"], ["github.com"])
@@ -510,10 +510,10 @@ class CliTests(unittest.TestCase):
                          {"mcpServers": {}})
 
     def test_argv_bad_value_from_env(self):
-        r = self.cli("argv", "--mode", "repo", "--loop-dir", str(self.loop), "--json", LOOP_SANDBOX_NET="a b$c")
+        r = self.cli("argv", "--mode", "repo", "--loop-dir", str(self.loop), "--json", LOOPSTER_SANDBOX_NET="a b$c")
         d = json.loads(r.stdout)                       # fail closed: a bad value never widens the sandbox
         self.assertEqual((r.returncode, d["ok"]), (1, False))
-        self.assertIn("LOOP_SANDBOX_NET", d["reason"])
+        self.assertIn("LOOPSTER_SANDBOX_NET", d["reason"])
 
     def test_check_json_exit(self):
         r = self.cli("check", "--mode", "off", "--loop-dir", str(self.loop), "--json")
@@ -558,8 +558,8 @@ class ImageTokenTests(unittest.TestCase):
 
     def cli(self, *args, stdin="", **env):
         e = {k: v for k, v in os.environ.items() if k not in controls.CATALOGUE}
-        e.update(LOOP_CONFIG="", HOME=str(self.tmp), PATH=str(self.bin), FAKE_LOG=str(self.log),
-                 LOOP_KIT_HOME=str(self.kith))
+        e.update(LOOPSTER_CONFIG="", HOME=str(self.tmp), PATH=str(self.bin), FAKE_LOG=str(self.log),
+                 LOOPSTER_HOME=str(self.kith))
         e.update(env)
         return subprocess.run([sys.executable, "-B", str(KIT / "engine" / "sandbox.py"), *args],
                               input=stdin, capture_output=True, text=True, env=e)
@@ -576,11 +576,11 @@ class ImageTokenTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         d = json.loads(r.stdout)
         self.assertTrue(d["ok"])
-        self.assertEqual(self.calls(), [["docker", "build", "-t", "loop-kit-worker:4", "--build-arg",
+        self.assertEqual(self.calls(), [["docker", "build", "-t", "loopster-worker:4", "--build-arg",
                                          "CLAUDE_CODE_VERSION=latest", "-f", ctx + "/Dockerfile", ctx]])
         self.log.unlink()
-        r = self.cli("image", "build", "--claude-version", "2.1.334", LOOP_SANDBOX_ENGINE="podman",
-                     LOOP_SANDBOX_IMAGE="acme/worker:7")
+        r = self.cli("image", "build", "--claude-version", "2.1.334", LOOPSTER_SANDBOX_ENGINE="podman",
+                     LOOPSTER_SANDBOX_IMAGE="acme/worker:7")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.calls()[0][:6], ["podman", "build", "-t", "acme/worker:7", "--build-arg",
                                                "CLAUDE_CODE_VERSION=2.1.334"])
@@ -596,8 +596,8 @@ class ImageTokenTests(unittest.TestCase):
         r = self.cli("image", "check", "--json")
         d = json.loads(r.stdout)
         self.assertEqual((r.returncode, d["ok"], d["version"]), (0, True, "2.1.334"), r.stderr)
-        self.assertEqual(self.calls(), [["docker", "image", "inspect", "loop-kit-worker:4"],
-                                        ["docker", "run", "--rm", "loop-kit-worker:4", "claude", "--version"]])
+        self.assertEqual(self.calls(), [["docker", "image", "inspect", "loopster-worker:4"],
+                                        ["docker", "run", "--rm", "loopster-worker:4", "claude", "--version"]])
         r = self.cli("image", "check", "--json", FAKE_INSPECT_RC="1")
         d = json.loads(r.stdout)
         self.assertEqual((r.returncode, d["ok"]), (1, False))
@@ -610,9 +610,9 @@ class ImageTokenTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "the fake engine is a shebang script")
     def test_loop_dir_values(self):
-        loop = self.tmp / "loop"
+        loop = self.tmp / "loopster"
         (loop / ".state").mkdir(parents=True)
-        (loop / "models.conf").write_text("LOOP_SANDBOX_ENGINE=podman\n", encoding="utf-8")
+        (loop / "models.conf").write_text("LOOPSTER_SANDBOX_ENGINE=podman\n", encoding="utf-8")
         r = self.cli("image", "check", "--loop-dir", str(loop))
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertEqual(self.calls()[0][0], "podman")
@@ -649,23 +649,23 @@ class ImageTokenTests(unittest.TestCase):
         self.assertRegex(text, r"(?m)^USER (?!root)")
         self.assertIn("@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}", text)
         ep = (d / "entrypoint.sh").read_text(encoding="utf-8")
-        self.assertIn('"${LOOP_SANDBOX_FIREWALL:-0}" = "1"', ep)    # the firewall runs only when asked for
+        self.assertIn('"${LOOPSTER_SANDBOX_FIREWALL:-0}" = "1"', ep)    # the firewall runs only when asked for
         self.assertTrue((d / "init-firewall.sh").exists())
         if shutil.which("bash") and os.name != "nt":  # Windows runners' bash may be the WSL launcher
             for n in ("entrypoint.sh", "init-firewall.sh"):
                 self.assertEqual(subprocess.run(["bash", "-n", str(d / n)]).returncode, 0, n)
 
     def test_firewall_argv(self):
-        r = build("container", LOOP_SANDBOX_NET="github.com", LOOP_SANDBOX_FIREWALL="1")
+        r = build("container", LOOPSTER_SANDBOX_NET="github.com", LOOPSTER_SANDBOX_FIREWALL="1")
         w = r["wrap"]
         self.assertEqual(w[w.index("--user") + 1], "0:0")  # root for iptables; the entrypoint drops to the ids
-        self.assertIn("LOOP_UID=1000", w)
-        self.assertIn("LOOP_GID=1000", w)
-        allow = next(x for x in w if x.startswith("LOOP_FIREWALL_ALLOW="))
+        self.assertIn("LOOPSTER_UID=1000", w)
+        self.assertIn("LOOPSTER_GID=1000", w)
+        allow = next(x for x in w if x.startswith("LOOPSTER_FIREWALL_ALLOW="))
         self.assertEqual(allow.split("=", 1)[1].split(), list(sandbox.ANTHROPIC_HOSTS) + ["github.com"])
-        w = build("container", plat="windows", LOOP_SANDBOX_FIREWALL="1")["wrap"]
+        w = build("container", plat="windows", LOOPSTER_SANDBOX_FIREWALL="1")["wrap"]
         self.assertEqual(w[w.index("--user") + 1], "0:0")
-        self.assertNotIn("LOOP_UID=1000", w)
+        self.assertNotIn("LOOPSTER_UID=1000", w)
 
 
 if __name__ == "__main__":

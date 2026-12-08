@@ -2,34 +2,34 @@
 
 This page answers the common problems by symptom. Each answer gives the cause, a command that checks it on Linux / macOS and on Windows, and the fix. Run the commands from the project's root folder.
 
-Before you start: the first place to look is always the project's log, `loop/loop.log`, and the status view. Words in bold are defined in the [Glossary](glossary.md).
+Before you start: the first place to look is always the project's log, `loopster/loopster.log`, and the status view. Words in bold are defined in the [Glossary](glossary.md).
 
 **Linux / macOS (bash)**
 
 ```bash
-loop/start.sh --status
-tail -n 40 loop/loop.log
+loopster/start.sh --status
+tail -n 40 loopster/loopster.log
 ```
 
 **Windows (PowerShell 7)**
 
 ```powershell
-.\loop\start.ps1 -Status
-Get-Content loop\loop.log -Tail 40
+.\loopster\start.ps1 -Status
+Get-Content loopster\loopster.log -Tail 40
 ```
 
-Contents: [The runner does not start](#the-runner-does-not-start) · [A step is stuck or keeps failing](#a-step-is-stuck-or-keeps-failing) · [The loop waits for a usage limit](#the-loop-waits-for-a-usage-limit) · [The loop waits for an environment fault](#the-loop-waits-for-an-environment-fault) · [The web page does not load](#the-web-page-does-not-load) · [No write controls on the web page](#no-write-controls-on-the-web-page) · [Windows: scripts are blocked](#windows-scripts-are-blocked) · [Windows: Python opens the Microsoft Store](#windows-python-opens-the-microsoft-store) · [Line endings (CRLF)](#line-endings-crlf) · [macOS: bash 3.2 errors](#macos-bash-32-errors) · [The runner stopped after a reboot](#the-runner-stopped-after-a-reboot) · [The sandbox cannot start](#the-sandbox-cannot-start)
+Contents: [The runner does not start](#the-runner-does-not-start) · [A step is stuck or keeps failing](#a-step-is-stuck-or-keeps-failing) · [A step shows Looping](#a-step-shows-looping) · [Reading and working show n/a](#reading-and-working-show-na) · [Loopster waits for a usage limit](#loopster-waits-for-a-usage-limit) · [Loopster waits for an environment fault](#loopster-waits-for-an-environment-fault) · [The web page does not load](#the-web-page-does-not-load) · [No write controls on the web page](#no-write-controls-on-the-web-page) · [Windows: scripts are blocked](#windows-scripts-are-blocked) · [Windows: Python opens the Microsoft Store](#windows-python-opens-the-microsoft-store) · [Line endings (CRLF)](#line-endings-crlf) · [macOS: bash 3.2 errors](#macos-bash-32-errors) · [The runner stopped after a reboot](#the-runner-stopped-after-a-reboot) · [The sandbox cannot start](#the-sandbox-cannot-start)
 
 ## The runner does not start
 
-**Cause.** One of: the stop flag is set (`loop/start.sh --stop` was run), there is no unchecked step and no queued **phase**, another runner of the same project already runs, `claude` is not on `PATH` or not logged in, or (Linux, macOS) `tmux` is missing.
+**Cause.** One of: the stop flag is set (`loopster/start.sh --stop` was run), there is no unchecked step and no queued **phase**, another runner of the same project already runs, `claude` is not on `PATH` or not logged in, or (Linux, macOS) `tmux` is missing.
 
 **Check.** The status line says `stop flag: set`, `no runner`, or names the active runner; the log's last lines give the reason.
 
 **Linux / macOS (bash)**
 
 ```bash
-loop/start.sh --status
+loopster/start.sh --status
 command -v claude tmux git python3 flock
 claude -p "say ok" --max-turns 1
 ```
@@ -37,36 +37,78 @@ claude -p "say ok" --max-turns 1
 **Windows (PowerShell 7)**
 
 ```powershell
-.\loop\start.ps1 -Status
+.\loopster\start.ps1 -Status
 Get-Command claude, git, py
 claude -p "say ok" --max-turns 1
 ```
 
-**Fix.** A plain `loop/start.sh` (`.\loop\start.ps1`) clears the stop flag and starts the runner. Install what is missing ([Install](install.md)). Log in to Claude Code once in an interactive session. Without `tmux`, the runner starts as a detached background process instead.
+**Fix.** A plain `loopster/start.sh` (`.\loopster\start.ps1`) clears the stop flag and starts the runner. Install what is missing ([Install](install.md)). Log in to Claude Code once in an interactive session. Without `tmux`, the runner starts as a detached background process instead.
 
 ## A step is stuck or keeps failing
 
-**Cause.** A failed attempt is retried one **rung** stronger. After three failed attempts the runner inserts a diagnose step (`<id>dx`) that looks for the cause and buys one more attempt; a step that still fails is **deferred**: skipped, with a line in the **owner queue** (`loop/OWNER_QUEUE.md`) saying what it needs from you. The runner goes on with the next step.
+**Cause.** A failed attempt is retried one **rung** stronger. After three failed attempts the runner inserts a diagnose step (`<id>dx`) that looks for the cause and buys one more attempt; a step that still fails is **deferred**: skipped, with a line in the **owner queue** (`loopster/OWNER_QUEUE.md`) saying what it needs from you. The runner goes on with the next step.
 
-**Check.** The entries for the step in `loop/PROGRESS.md` say what each attempt did and what is left.
+**Check.** The entries for the step in `loopster/PROGRESS.md` say what each attempt did and what is left.
 
 **Linux / macOS (bash)**
 
 ```bash
-grep -n -A6 'S012' loop/PROGRESS.md | tail -n 40
-cat loop/OWNER_QUEUE.md
+grep -n -A6 'S012' loopster/PROGRESS.md | tail -n 40
+cat loopster/OWNER_QUEUE.md
 ```
 
 **Windows (PowerShell 7)**
 
 ```powershell
-Select-String -Path loop\PROGRESS.md -Pattern 'S012' -Context 0,6 | Select-Object -Last 6
-Get-Content loop\OWNER_QUEUE.md
+Select-String -Path loopster\PROGRESS.md -Pattern 'S012' -Context 0,6 | Select-Object -Last 6
+Get-Content loopster\OWNER_QUEUE.md
 ```
 
-**Fix.** Do what the owner-queue line asks (decide, fix the environment, give a credential), or correct the step: add an indented `  - Note from you: …` line under it in `loop/TASKS.md` (a note wins over the step's wording), then requeue it from the web dashboard's Controls drawer or with `loop/controls.py`. See [Concepts](concepts.md#diagnose-steps-deferral-and-the-owner-queue) and [Controls](controls.md).
+**Fix.** Do what the owner-queue line asks (decide, fix the environment, give a credential), or correct the step: add an indented `  - Note from you: …` line under it in `loopster/TASKS.md` (a note wins over the step's wording), then requeue it from the web dashboard's Controls drawer or with `loopster/controls.py`. See [Concepts](concepts.md#diagnose-steps-deferral-and-the-owner-queue) and [Controls](controls.md).
 
-## The loop waits for a usage limit
+## A step shows Looping
+
+**Cause.** The **repeat guard** saw the worker go round in circles inside one attempt. It saw the same command failing the same way, a file edited back and forth, or many failed calls in a row. It gave the worker a note, and the pattern came back. By default the worker goes on; the next attempt is told that this one was repeating.
+
+**Check.** The runner's log has a line starting with `repeat guard:` that names the pattern and how often it happened.
+
+**Linux / macOS (bash)**
+
+```bash
+grep -n 'repeat guard:' loopster/loopster.log | tail -n 5
+loopster problems
+```
+
+**Windows (PowerShell 7)**
+
+```powershell
+Select-String -Path loopster\loopster.log -Pattern 'repeat guard:' | Select-Object -Last 5
+loopster problems
+```
+
+**Fix.** Usually nothing: the next attempt runs one rung stronger and takes another way. If the step repeats itself again, add a `  - Note from you: …` line under it in `loopster/TASKS.md` that says what to do instead. To end looping attempts early rather than at the safety cap, set `LOOPSTER_GUARD_STOP` to `on`. If the same mistake shows up across many steps, look at the [learned pitfalls](briefs-and-knowledge.md#learned-pitfalls). See [The repeat guard](concepts.md#the-repeat-guard).
+
+## Reading and working show n/a
+
+**Cause.** Loopster counts reading and working time from the session files Claude Code keeps on your machine. Claude Code deletes old session files after a while, and attempts on another machine have none here. Such an attempt shows "n/a", and a sum that misses some attempts ends in `*`.
+
+**Check.** Fill in what can still be filled; it prints how many attempts had no session file left.
+
+**Linux / macOS (bash)**
+
+```bash
+python3 loopster/metrics.py rw-backfill
+```
+
+**Windows (PowerShell 7)**
+
+```powershell
+py -3 loopster\metrics.py rw-backfill
+```
+
+**Fix.** None is needed: the other figures are complete, and new attempts are counted as they end. A missing session file cannot be brought back. See [Reading and working time](concepts.md#reading-and-working-time).
+
+## Loopster waits for a usage limit
 
 **Cause.** Your Claude plan's 5-hour or weekly limit was reached. The runner does not fail the step: it waits until the limit resets and runs the same step again on the same rung.
 
@@ -75,34 +117,34 @@ Get-Content loop\OWNER_QUEUE.md
 **Linux / macOS (bash)**
 
 ```bash
-loop/start.sh --status | grep -i wait
+loopster/start.sh --status | grep -i wait
 ```
 
 **Windows (PowerShell 7)**
 
 ```powershell
-.\loop\start.ps1 -Status | Select-String -Pattern wait
+.\loopster\start.ps1 -Status | Select-String -Pattern wait
 ```
 
 **Fix.** Nothing; it resumes by itself. To use fewer tokens, move routine steps to cheaper rungs ([Writing phases](writing-programs.md#choosing-a-rung)).
 
-## The loop waits for an environment fault
+## Loopster waits for an environment fault
 
-**Cause.** A worker found the environment broken (a database down, a full disk, no network) and recorded an `ENV_FAULT` entry, often with a probe command. The runner waits with back-off (1, 2, 4 … minutes), runs the probe after each wait, and retries the step once it passes. A disk with less than 2 GB free (`LOOP_MIN_FREE_MB`) counts too.
+**Cause.** A worker found the environment broken (a database down, a full disk, no network) and recorded an `ENV_FAULT` entry, often with a probe command. The runner waits with back-off (1, 2, 4 … minutes), runs the probe after each wait, and retries the step once it passes. A disk with less than 2 GB free (`LOOPSTER_MIN_FREE_MB`) counts too.
 
-**Check.** The last `ENV_FAULT` entry in `loop/PROGRESS.md` names the error and the probe.
+**Check.** The last `ENV_FAULT` entry in `loopster/PROGRESS.md` names the error and the probe.
 
 **Linux / macOS (bash)**
 
 ```bash
-grep -n -A6 'ENV_FAULT' loop/PROGRESS.md | tail -n 8
+grep -n -A6 'ENV_FAULT' loopster/PROGRESS.md | tail -n 8
 df -h .
 ```
 
 **Windows (PowerShell 7)**
 
 ```powershell
-Select-String -Path loop\PROGRESS.md -Pattern 'ENV_FAULT' -Context 0,6 | Select-Object -Last 1
+Select-String -Path loopster\PROGRESS.md -Pattern 'ENV_FAULT' -Context 0,6 | Select-Object -Last 1
 Get-PSDrive -PSProvider FileSystem
 ```
 
@@ -117,13 +159,13 @@ Get-PSDrive -PSProvider FileSystem
 **Linux / macOS (bash)**
 
 ```bash
-python3 ~/.claude/loop-kit/web/loop_web.py --status
+python3 ~/.claude/loopster/web/server.py --status
 ```
 
 **Windows (PowerShell 7)**
 
 ```powershell
-python "$HOME\.claude\loop-kit\web\loop_web.py" --status
+python "$HOME\.claude\loopster\web\server.py" --status
 ```
 
 **Fix.** Start it with `--start` and open the address it prints. From another computer use a tunnel with the **same** local port (the server accepts only `127.0.0.1:<its port>` and `localhost:<its port>`). See [Web dashboard, troubleshooting](web-dashboard.md#troubleshooting).
@@ -137,13 +179,13 @@ python "$HOME\.claude\loop-kit\web\loop_web.py" --status
 **Linux / macOS (bash)**
 
 ```bash
-python3 ~/.claude/loop-kit/web/loop_web.py --token
+python3 ~/.claude/loopster/web/server.py --token
 ```
 
 **Windows (PowerShell 7)**
 
 ```powershell
-python "$HOME\.claude\loop-kit\web\loop_web.py" --token
+python "$HOME\.claude\loopster\web\server.py" --token
 ```
 
 **Fix.** Open the printed address (it carries the token), or paste the token into the unlock dialog. Restart without `--read-only` to get write routes. Each tab unlocks on its own. See [The write token](web-dashboard.md#the-write-token).
@@ -158,7 +200,7 @@ python "$HOME\.claude\loop-kit\web\loop_web.py" --token
 
 ```powershell
 Get-ExecutionPolicy -List
-Get-Item .\loop\start.ps1 -Stream Zone.Identifier -ErrorAction SilentlyContinue
+Get-Item .\loopster\start.ps1 -Stream Zone.Identifier -ErrorAction SilentlyContinue
 ```
 
 **Fix.** Run scripts with `pwsh -NoProfile -ExecutionPolicy Bypass -File …` (that process only), or clear the mark: `Get-ChildItem -Recurse <folder> | Unblock-File`. This section is only on Windows; Linux and macOS have no execution policy.
@@ -176,11 +218,11 @@ Get-Command python -All | Select-Object Source
 py -3 --version
 ```
 
-**Fix.** Install Python with `winget install --id Python.Python.3.12 -e`, turn off the `python.exe` "App execution alias" (Settings → Apps → Advanced app settings), or set `LOOP_PYTHON` to the real `python.exe` in `<kit home>\config.env`. This section is only on Windows.
+**Fix.** Install Python with `winget install --id Python.Python.3.12 -e`, turn off the `python.exe` "App execution alias" (Settings → Apps → Advanced app settings), or set `LOOPSTER_PYTHON` to the real `python.exe` in `<kit home>\config.env`. This section is only on Windows.
 
 ## Line endings (CRLF)
 
-**Cause.** Git for Windows with `core.autocrlf=true` checks text files out with CRLF line endings. Bash scripts then fail with `$'\r': command not found`, and loop files can show changes on every line.
+**Cause.** Git for Windows with `core.autocrlf=true` checks text files out with CRLF line endings. Bash scripts then fail with `$'\r': command not found`, and Loopster's files can show changes on every line.
 
 **Check.**
 
@@ -188,17 +230,17 @@ py -3 --version
 
 ```bash
 git config --get core.autocrlf
-file loop/run_loop.sh            # "with CRLF line terminators" means wrong
+file loopster/runner.sh            # "with CRLF line terminators" means wrong
 ```
 
 **Windows (PowerShell 7)**
 
 ```powershell
 git config --get core.autocrlf
-git ls-files --eol loop/ | Select-String 'w/crlf'
+git ls-files --eol loopster/ | Select-String 'w/crlf'
 ```
 
-**Fix.** The install adds `.gitattributes` lines that keep the loop's files LF on every system. For an older checkout: `git add --renormalize loop/` and commit, or set `git config core.autocrlf input` in that repository.
+**Fix.** The install adds `.gitattributes` lines that keep Loopster's files LF on every system. For an older checkout: `git add --renormalize loopster/` and commit, or set `git config core.autocrlf input` in that repository.
 
 ## macOS: bash 3.2 errors
 
@@ -224,37 +266,37 @@ command -v flock setsid timeout
 **Linux / macOS (bash)**
 
 ```bash
-loop/autostart.sh status
-grep watchdog loop/loop.log | tail -n 5
+loopster/autostart.sh status
+grep watchdog loopster/loopster.log | tail -n 5
 ```
 
 **Windows (PowerShell 7)**
 
 ```powershell
-.\loop\autostart.ps1 status
-Select-String -Path loop\loop.log -Pattern watchdog | Select-Object -Last 5
+.\loopster\autostart.ps1 status
+Select-String -Path loopster\loopster.log -Pattern watchdog | Select-Object -Last 5
 ```
 
-**Fix.** `loop/autostart.sh enable` (`.\loop\autostart.ps1 enable`); see [Start loops at boot](autostart.md).
+**Fix.** `loopster/autostart.sh enable` (`.\loopster\autostart.ps1 enable`); see [Start Loopster at boot](autostart.md).
 
 ## The sandbox cannot start
 
-**Cause.** With `LOOP_SANDBOX` on, the runner checks the sandbox before each attempt and waits when it cannot start (it never runs a worker unconfined). Common reasons: bubblewrap missing, Ubuntu's AppArmor restriction on user namespaces, `srt` missing for `process`, Docker or Podman missing for `container`, or a sandbox mode other than `container` on native Windows.
+**Cause.** With `LOOPSTER_SANDBOX` on, the runner checks the sandbox at start, after a mode change and after each wait, and waits when it cannot start (it never runs a worker unconfined). Common reasons: bubblewrap missing, Ubuntu's AppArmor restriction on user namespaces, `srt` missing for `process`, Docker or Podman missing for `container`, or a sandbox mode other than `container` on native Windows.
 
 **Check.**
 
 **Linux / macOS (bash)**
 
 ```bash
-python3 -B loop/engine/sandbox.py check
+python3 -B loopster/engine/sandbox.py check
 ```
 
 **Windows (PowerShell 7)**
 
 ```powershell
-py -3 -B loop\engine\sandbox.py check
+py -3 -B loopster\engine\sandbox.py check
 ```
 
-**Fix.** Install what the check names, or switch the mode: `python3 loop/controls.py set LOOP_SANDBOX off` (`py -3 loop\controls.py set LOOP_SANDBOX off`). See [Sandboxed workers](sandbox.md).
+**Fix.** Install what the check names, or switch the mode: `python3 loopster/controls.py set LOOPSTER_SANDBOX off` (`py -3 loopster\controls.py set LOOPSTER_SANDBOX off`). See [Sandboxed workers](sandbox.md).
 
 Next: [Concepts](concepts.md) · [Command line](cli.md) · [Security](security.md) · [Glossary](glossary.md)

@@ -3,7 +3,7 @@
    sessions through the preview channel only while it is on), the sent messages and the sessions' replies.
    Reads GET /api/chat?p= (token-only: the log holds message text) and sends POST /api/chat through app.js's
    post() (token header, 401 forgets the token). app.js forwards the `/events` `chat` event (no text) as the
-   document event "loopweb:chat" and a token change as "loopweb:token"; the panel then reads /api/chat again.
+   document event "loopster:chat" and a token change as "loopster:token"; the panel then reads /api/chat again.
    Message text, labels and replies are untrusted: textContent only; the one link is a checked claude.ai/code one.
    Plain script, no library, no build step. Browser: window.LoopChat; Node tests: module.exports.
    Tests: tests/chat.test.mjs, tests/test_chat_web.py. */
@@ -14,7 +14,7 @@
 })(typeof window !== "undefined" ? window : this, function (win) {
   "use strict";
   var ORDER = ["note", "bg", "cloud", "channel"];
-  var GROUP = { note: "Loop step notes", bg: "Background sessions", cloud: "Cloud sessions",
+  var GROUP = { note: "Step notes", bg: "Background sessions", cloud: "Cloud sessions",
     channel: "Terminal sessions (preview)" };
   var NOTE_MAX = 1000, MSG_MAX = 4000;
   var CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/;
@@ -240,8 +240,8 @@
 
   api.attach = function (c) { // app.js: {pid, token, post, readOnly, running, when}
     P.ctx = c || {};
-    doc.addEventListener("loopweb:chat", schedule);
-    doc.addEventListener("loopweb:token", function () { P.msg = null; schedule(); render(); });
+    doc.addEventListener("loopster:chat", schedule);
+    doc.addEventListener("loopster:token", function () { P.msg = null; schedule(); render(); });
     api.project(ctx("pid") ? ctx("pid")() : null);
   };
   api.project = function (pid) { // a project switch: nothing typed or picked for the old project survives

@@ -156,7 +156,7 @@ class Check(unittest.TestCase):
 class Classify(unittest.TestCase):
     def test_patterns_match_runners(self):
         lib = (KIT / "lib.sh").read_text(encoding="utf-8")
-        ps = (KIT / "win" / "run_loop.ps1").read_text(encoding="utf-8")
+        ps = (KIT / "win" / "runner.ps1").read_text(encoding="utf-8")
         sh_re = re.search(r"^ENV_FAULT_RE='([^']*)'", lib, re.M).group(1)
         ps_re = re.search(r"^\$script:ENV_FAULT_RE = '([^']*)'", ps, re.M).group(1)
         self.assertEqual(cn.CLI_ERROR_PATTERN, sh_re)
@@ -200,7 +200,7 @@ PROGRESS = """# Loop progress log
 """
 
 HANDOFF = """status: ENV_FAULT
-marker: LOOP_ENV_FAULT
+marker: LOOPSTER_ENV_FAULT
 --- progress
 ### S9 — ENV_FAULT — 2026-12-06 12:00 UTC
 - Did: no network
@@ -273,7 +273,7 @@ class FaultKind(unittest.TestCase):
 
     def test_owner_without_text_and_owner_action_line(self):
         self.assertEqual(cn.fault_kind(OWNER_FAULTS, "S6"),
-                         ("owner", "see the ENV_FAULT entry of S6 in loop/PROGRESS.md", ""))
+                         ("owner", "see the ENV_FAULT entry of S6 in loopster/PROGRESS.md", ""))
         self.assertEqual(cn.fault_kind(OWNER_FAULTS, "S8"), ("owner", "sign in again with `claude setup-token`", ""))
 
     def test_machine_scope_wins(self):

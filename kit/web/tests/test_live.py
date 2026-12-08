@@ -1,7 +1,7 @@
 """Live updates tests (S008): platform discovery (tmux, crontab, scan), the per-platform change watcher and the
 SSE stream /events?p=<id> (snapshot, log, tree, heartbeat, dead clients dropped, no recompute when idle).
 
-Runs loop_web's server on a free port of 127.0.0.1 against a fixture platform in a temp git repository."""
+Runs the web server (server.py) on a free port of 127.0.0.1 against a fixture platform in a temp git repository."""
 import hashlib
 import http.client
 import json
@@ -20,7 +20,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 from test_model import ALPHA, BETA, GAMMA, rec, write  # noqa: E402
 from test_server import git  # noqa: E402
 
@@ -30,19 +30,19 @@ from slowmark import slow  # noqa: E402  (run.py skips it unless --all or --slow
 
 
 def make_platform(root):
-    lp = os.path.join(root, "loop")
-    write(os.path.join(lp, "run_loop.sh"), "#!/bin/bash\n")
+    lp = os.path.join(root, "loopster")
+    write(os.path.join(lp, "runner.sh"), "#!/bin/bash\n")
     write(os.path.join(lp, "archive", "20261101-1000-x-alpha", "TASKS.md"), ALPHA)
     write(os.path.join(lp, "TASKS.md"), BETA)
     write(os.path.join(lp, "metrics.jsonl"), json.dumps(rec("x-beta", "S001", "done", 120, 50, "haiku-low")) + "\n")
     write(os.path.join(lp, "PROGRESS.md"), "# Loop progress log\n\n---\n\n"
           "### S001 — DONE — 2026-11-02 10:00 UTC\n- Did: beta one.\n- Commit: this commit\n")
     write(os.path.join(lp, "queue", "20261102110000-x-gamma.md"), GAMMA)
-    write(os.path.join(lp, "loop.log"), "[2026-11-02 09:00:00 UTC] --- iteration 1 [x-beta]: step S001\n"
+    write(os.path.join(lp, "loopster.log"), "[2026-11-02 09:00:00 UTC] --- iteration 1 [x-beta]: step S001\n"
           "[2026-11-02 10:00:00 UTC] step done: S001 [x-beta]\n")
     git(root, "init", "-q")
-    git(root, "add", "loop")
-    git(root, "commit", "-q", "-m", "chore(loop): start program x-beta")
+    git(root, "add", "loopster")
+    git(root, "commit", "-q", "-m", "chore(loopster): start program x-beta")
 
 
 def listing(root):
@@ -125,20 +125,20 @@ class LiveTest(unittest.TestCase):
         cls.root = os.path.join(cls.tmp, "plat")
         make_platform(cls.root)
         cls.plan = os.path.join(cls.tmp, "plan-usage.json")  # never the machine's real file (it may change)
-        cls._plan, loop_web.D.PLAN_FILE = loop_web.D.PLAN_FILE, cls.plan
-        cls._hb, loop_web.HEARTBEAT = loop_web.HEARTBEAT, 0.3
+        cls._plan, web_server.D.PLAN_FILE = web_server.D.PLAN_FILE, cls.plan
+        cls._hb, web_server.HEARTBEAT = web_server.HEARTBEAT, 0.3
         cls.before = listing(cls.root)
-        cls.httpd = loop_web.make_server(0, roots=[cls.root])
+        cls.httpd = web_server.make_server(0, roots=[cls.root])
         cls.port = cls.httpd.server_address[1]
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
-        cls.pid = loop_web.platform_id(os.path.realpath(cls.root))
+        cls.pid = web_server.platform_id(os.path.realpath(cls.root))
         cls.plat = cls.httpd.registry.get(cls.pid)
 
     @classmethod
     def tearDownClass(cls):
         cls.httpd.shutdown()
         cls.httpd.server_close()
-        loop_web.D.PLAN_FILE, loop_web.HEARTBEAT = cls._plan, cls._hb
+        web_server.D.PLAN_FILE, web_server.HEARTBEAT = cls._plan, cls._hb
         shutil.rmtree(cls.tmp, ignore_errors=os.name == "nt")  # read-only git objects on Windows
 
     def wait_for(self, cond, timeout):
@@ -168,7 +168,7 @@ class LiveTest(unittest.TestCase):
             items = c.drain()
             self.assertEqual([e for e, _ in items if e != "ping"], [])
             self.assertTrue(any(e == "ping" for e, _ in items))  # heartbeats arrived (named events, S058)
-            os.utime(os.path.join(self.root, "loop", "TASKS.md"), ns=(time.time_ns(), time.time_ns() + 10 ** 9))
+            os.utime(os.path.join(self.root, "loopster", "TASKS.md"), ns=(time.time_ns(), time.time_ns() + 10 ** 9))
             t0 = time.monotonic()
             snap = c.next("snapshot", 3)
             self.assertIsNotNone(snap, "no snapshot within 3 s of a touched file")
@@ -186,19 +186,19 @@ class LiveTest(unittest.TestCase):
         c = SSE(self.port, self.pid)
         try:
             self.assertIsNotNone(c.next("snapshot", 5))
-            with open(os.path.join(self.root, "loop", "loop.log"), "a", encoding="utf-8") as f:
+            with open(os.path.join(self.root, "loopster", "loopster.log"), "a", encoding="utf-8") as f:
                 f.write("[2026-11-02 10:05:00 UTC] --- iteration 2 [x-beta]: step S002\n"
                         "[2026-13-02 10:05:00 UTC] step done: S099 [x-beta]\n")  # impossible month: no crash
             log = c.next("log", 4)
             self.assertIsNotNone(log, "no log event")
             self.assertEqual([e["type"] for e in log["events"]], ["iteration_start"])  # bad line skipped
-            with open(os.path.join(self.root, "loop", "loop.log"), "a", encoding="utf-8") as f:
+            with open(os.path.join(self.root, "loopster", "loopster.log"), "a", encoding="utf-8") as f:
                 f.write("[2026-11-02 10:20:00 UTC] step done: S002 [x-beta]\n")
             log = c.next("log", 4)
             self.assertIsNotNone(log, "watcher died after a bad line")
             self.assertEqual([e["type"] for e in log["events"]], ["step_done"])
             self.assertEqual(log["events"][0]["step"], "S002")
-            self.assertEqual(log["offset"], os.path.getsize(os.path.join(self.root, "loop", "loop.log")))
+            self.assertEqual(log["offset"], os.path.getsize(os.path.join(self.root, "loopster", "loopster.log")))
         finally:
             c.close()
 
@@ -269,36 +269,38 @@ class DiscoveryTest(unittest.TestCase):
         self.b = os.path.join(self.tmp, "elsewhere", "beta")
         self.c = os.path.join(self.tmp, "elsewhere", "gamma")
         for r in (self.a, self.b, self.c):
-            write(os.path.join(r, "loop", "run_loop.sh"), "#!/bin/bash\n")
-        self._run = loop_web._run
-        self._env = os.environ.get("LOOP_WEB_ROOTS")
+            write(os.path.join(r, "loopster", "runner.sh"), "#!/bin/bash\n")
+        self._run = web_server._run
+        self._env = os.environ.get("LOOPSTER_WEB_ROOTS")
 
     def tearDown(self):
-        loop_web._run = self._run
+        web_server._run = self._run
         if self._env is None:
-            os.environ.pop("LOOP_WEB_ROOTS", None)
+            os.environ.pop("LOOPSTER_WEB_ROOTS", None)
         else:
-            os.environ["LOOP_WEB_ROOTS"] = self._env
+            os.environ["LOOPSTER_WEB_ROOTS"] = self._env
         shutil.rmtree(self.tmp)
 
     @unittest.skipIf(os.name == "nt", "tmux/crontab discovery is POSIX (Windows: Task Scheduler, kit/win/tests)")
     def test_parsers(self):
         h = hashlib.sha1(self.b.encode()).hexdigest()[:6]
         tmux = ("loop-beta-%s\t%s\nloop-web\t/tmp\nwork\t/home\nloop-x-zzzzzz\t/nope\n" % (h, self.b))
-        self.assertEqual(loop_web.tmux_roots(tmux), [self.b])
+        self.assertEqual(web_server.tmux_roots(tmux), [self.b])
+        tmux = ("loopster-beta-%s\t%s\nloopster-web\t/tmp\nwork\t/home\nloopster-x-zzzzzz\t/nope\n" % (h, self.b))
+        self.assertEqual(web_server.tmux_roots(tmux), [self.b])   # 4.9 session names
         cron = ("@reboot /x/start.sh # loop-kit %s %s\n*/5 * * * * other\n"
                 "@reboot y # loop-kit 000000 %s\n" % (h, self.b, self.c))
-        self.assertEqual(loop_web.cron_roots(cron), [self.b])  # wrong hash: not ours
+        self.assertEqual(web_server.cron_roots(cron), [self.b])  # wrong hash: not ours
 
     @unittest.skipIf(os.name == "nt", "tmux/crontab discovery is POSIX (Windows: Task Scheduler, kit/win/tests)")
     def test_discover_merges_sources(self):
         hb = hashlib.sha1(self.b.encode()).hexdigest()[:6]
         hc = hashlib.sha1(self.c.encode()).hexdigest()[:6]
-        os.environ["LOOP_WEB_ROOTS"] = os.path.join(self.tmp, "scan")
+        os.environ["LOOPSTER_WEB_ROOTS"] = os.path.join(self.tmp, "scan")
         fake = {"tmux": "loop-beta-%s\t%s\n" % (hb, self.b),
                 "crontab": "@reboot s # loop-kit %s %s\n@reboot s # loop-kit %s %s\n" % (hb, self.b, hc, self.c)}
-        loop_web._run = lambda cmd: fake.get(cmd[0], "")
-        found = loop_web.Registry().discover()
+        web_server._run = lambda cmd: fake.get(cmd[0], "")
+        found = web_server.Registry().discover()
         self.assertEqual(found, {os.path.realpath(self.a): ["scan"], os.path.realpath(self.b): ["cron", "tmux"],
                                  os.path.realpath(self.c): ["cron"]})
 

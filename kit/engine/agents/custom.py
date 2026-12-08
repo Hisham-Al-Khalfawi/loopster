@@ -3,7 +3,7 @@ file `<kit home>/agents.conf` (never a repository file).
 
     [local]
     type    = custom
-    command = opencode run -m ollama/{model} --file {prompt_file} --auto "Follow the loop worker instructions in the attached file."
+    command = opencode run -m ollama/{model} --file {prompt_file} --auto "Follow the Loopster worker instructions in the attached file."
     stdin   = none                        # none | prompt (the prompt file on standard input)
     output  = text                        # text | jsonl | json
     tokens  = regex:(?P<total>[0-9]+) tokens        # or jsonpath:$.usage.total_tokens

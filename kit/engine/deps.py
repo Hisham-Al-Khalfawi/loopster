@@ -3,7 +3,7 @@
 "A depends on B" = B must be done before A may start. Only earlier steps in the file can be dependencies, so the
 graph never has a cycle. A step without `par`/`after:` is a barrier (it depends on every earlier step and every
 later step depends on it); a `par` step depends on the nearest earlier barrier; an `after:S1,S2` step on the named
-steps plus that barrier; a step marked serial (loop/.state/serial/<id>) is a barrier. A runner-inserted `<id>dx`
+steps plus that barrier; a step marked serial (loopster/.state/serial/<id>) is a barrier. A runner-inserted `<id>dx`
 without its own `par`/`after:` takes `<id>`'s kind and `after:` list, and `<id>` also depends on `<id>dx`
 (no `<id>` in the file: the dx step is a barrier). An old `  - Dependents: <ids>|none` line under `<id>` adds the
 edge "<named later step> depends on <id>". Unknown or later ids are ignored (plan_lint E6 reports them).
@@ -13,9 +13,9 @@ is never a barrier itself; every step its questions affect (`affects:`) also dep
 For skip-ahead a deferred dependency is undone: a step with a deferred or blocked dependency is never ready.
 schedule.py takes its dependency sets from `direct()` and keeps its own parallel rules (deferred = resolved).
 
-    python3 -B loop/engine/deps.py graph      --tasks <file> [--blocked S1,S2] [--running S3] [--serial-dir DIR] [--json]
-    python3 -B loop/engine/deps.py dependents --tasks <file> --step <id> [--json]
-    python3 -B loop/engine/deps.py ready      --tasks <file> [--blocked S1,S2] [--held S4] [--running S3] [--json]
+    python3 -B loopster/engine/deps.py graph      --tasks <file> [--blocked S1,S2] [--running S3] [--serial-dir DIR] [--json]
+    python3 -B loopster/engine/deps.py dependents --tasks <file> --step <id> [--json]
+    python3 -B loopster/engine/deps.py ready      --tasks <file> [--blocked S1,S2] [--held S4] [--running S3] [--json]
 
 `--held` (open `continue` stage gates, gates.py held) has the readiness effect of `--blocked`: the gate and every
 step that depends on it are not ready. It is a separate flag so blocked.py, the block clock and parking never
@@ -293,7 +293,7 @@ def cmd_ready(a):
     return common.OK
 
 
-# ------------------------------------------------------------------------------ `loop-kit deps` (§ 14.7)
+# ------------------------------------------------------------------------------ `loopster deps` (§ 14.7)
 
 def _program_tasks(loop_dir, slug):
     """(text, origin) of the program: active (no slug or the active slug), queued, archived; raises _Usage."""
@@ -319,7 +319,7 @@ def _program_tasks(loop_dir, slug):
             p = os.path.join(p, "TASKS.md") if os.path.isdir(p) else p
             with open(p, encoding="utf-8") as f:
                 return f.read(), origin
-    raise _Usage(f"--program: no program {slug} (active, loop/queue/ or loop/archive/)")
+    raise _Usage(f"--program: no program {slug} (active, loopster/queue/ or loopster/archive/)")
 
 
 def view_model(loop_dir, slug=None, now=None):
@@ -469,7 +469,7 @@ def view_step_text(g, states, prob, facts, sid, depth):
     if not every:
         lines.append("  nothing")
     elif len(shown) < len(every):
-        lines.append(f"  … and {len(every) - len(shown)} more (loop-kit deps --step {sid} --depth 9)")
+        lines.append(f"  … and {len(every) - len(shown)} more (loopster deps --step {sid} --depth 9)")
     return "\n".join(lines)
 
 
@@ -486,9 +486,9 @@ def view_json(g, states, facts, sid=None):
 
 
 def cmd_view(a):
-    loop_dir = a.loop_dir or os.path.join(a.repo or ".", "loop")
+    loop_dir = a.loop_dir or os.path.join(a.repo or ".", "loopster")
     if not os.path.isdir(loop_dir):
-        sys.stderr.write(f"deps.py: cannot read the loop directory {loop_dir}\n")
+        sys.stderr.write(f"deps.py: cannot read the Loopster directory {loop_dir}\n")
         return common.INTERNAL
     g, states, prob, facts = view_model(loop_dir, a.program)
     if a.step and g.kind(a.step) is None:
@@ -517,7 +517,7 @@ def main(argv=None):
             r.add_argument("--running", default="", help="comma-separated ids of the running steps")
             if name == "ready":
                 r.add_argument("--held", default="", help="comma-separated ids of the open `continue` stage gates")
-    v = sub.add_parser("view", help="`loop-kit deps`: the program's steps with their states, or one step's trees")
+    v = sub.add_parser("view", help="`loopster deps`: the program's steps with their states, or one step's trees")
     v.add_argument("--repo", default=None)
     v.add_argument("--loop-dir", default=None)
     v.add_argument("--step", default=None)

@@ -1,7 +1,7 @@
 /* Loopster web dashboard: the Warnings list (OWNER-UX § 6k.2, 4.5 S009l). One render function for the left
    panel's Warnings dialog, its pinned section and the hub page's list of every project. Records come from
    GET /api/warnings (already ordered by the server; the page re-orders with its selected project first) plus
-   the page-built R4. "Seen" is per browser: localStorage loop.warnings.seen = {id: sig}; a warning stays
+   the page-built R4. "Seen" is per browser: localStorage loopster.warnings.seen = {id: sig}; a warning stays
    hidden until its id or sig changes (sig leaves out the live figures). Filters: project, kind, severity and
    Show seen (filters.js set "warnings": wproj, wkind, wsev, wseen). Text goes in through textContent only.
    Plain script, no library, no build step. Browser: window.LoopWarnings. Node tests: module.exports. */
@@ -12,14 +12,14 @@
 })(typeof window !== "undefined" ? window : null, function () {
   "use strict";
 
-  var SEEN_KEY = "loop.warnings.seen", MACHINE = "-";
+  var SEEN_KEY = "loopster.warnings.seen", MACHINE = "-";
   // ⓘ tip (tips.js, OWNER-UX § 6b) appended into `box`; nothing when the page has no LoopTips (Node tests).
   function tip(box, label, key) {
     var LT = typeof window !== "undefined" && window.LoopTips;
     if (LT && LT.attach) LT.attach(null, label, function () { return LT.lookup(key); }, { into: box, id: key });
   }
-  var TIP = "Warnings: things to keep an eye on or act on before they stop a loop: plan usage near its limit, " +
-    "paused or unmonitored projects, long or costly steps, stale records. Problems lists what stops or blocks a loop now.";
+  var TIP = "Warnings: things to keep an eye on or act on before they stop Loopster: plan usage near its limit, " +
+    "paused or unmonitored projects, long or costly steps, stale records. Problems lists what stops or blocks Loopster now.";
   var SEV_OPTIONS = [["warn", "warn: act or watch closely"], ["info", "info: keep an eye on it"]];
   var LINK_LABELS = { step: "Step details", brief: "Brief", owner_queue: "Owner queue", usage: "Usage",
     controls: "Controls", monitor: "Monitoring switch", hub: "Hub page", editor: "Program editor" };
@@ -196,7 +196,7 @@
       li.setAttribute("data-id", String(w.id || ""));
       var head = mk("div", "wn-head");
       var sev = mk("span", "wn-sev", w.severity === "warn" ? "⚠ warn" : "ⓘ info");
-      sev.title = w.severity === "warn" ? "Act, or watch closely: it may stop a loop soon" : "Keep an eye on it";
+      sev.title = w.severity === "warn" ? "Act, or watch closely: it may stop Loopster soon" : "Keep an eye on it";
       head.appendChild(sev);
       head.appendChild(mk("strong", "wn-label", w.label || w.kind));
       head.appendChild(mk("span", "wn-where", whereText(w)));

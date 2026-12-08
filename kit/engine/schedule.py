@@ -3,19 +3,19 @@
 Tag keys: `par` (the step may run beside other steps) and `after:S005,S006` (depends on exactly these steps,
 implies `par`). A step with neither is a barrier: it depends on every earlier step, every later step depends on
 it, and it runs alone. A `par` step depends on the nearest earlier barrier; an `after:` step on the steps it
-names plus that barrier. A step marked serial (loop/.state/serial/<id>, set after a merge conflict) is a barrier.
+names plus that barrier. A step marked serial (loopster/.state/serial/<id>, set after a merge conflict) is a barrier.
 
-`ready` gives the steps that may start now, in file order, at most SLOTS of them. SLOTS = LOOP_PARALLEL minus
+`ready` gives the steps that may start now, in file order, at most SLOTS of them. SLOTS = LOOPSTER_PARALLEL minus
 running workers, capped by the machine policy's free max_active_workers slots.
 
 A stage gate (`{gate}`, kind `gate`, OWNER-UX § 6.4) is returned like a `par` step so the runner can open it;
 the runner never dispatches it. HELD (`--held`, the open `continue` gates) leaves the gate and every step that
 depends on it out, as BLOCKED does.
 
-At LOOP_PARALLEL=1 the runner does not call this module: it picks the first unchecked step as 3.x does.
+At LOOPSTER_PARALLEL=1 the runner does not call this module: it picks the first unchecked step as 3.x does.
 `next_steps(parallel=1)` gives exactly that step, so the in-process path keeps the same guarantee.
 
-    python3 -B loop/engine/schedule.py ready --tasks loop/TASKS.md [--running S040,S041] [--blocked S039] [--held S020]
+    python3 -B loopster/engine/schedule.py ready --tasks loopster/TASKS.md [--running S040,S041] [--blocked S039] [--held S020]
         [--slots N | --parallel N [--policy-max M --policy-busy B]] [--serial-dir DIR] [--json]
 
 Exit codes as every engine module (common.py): 0 ok, 2 usage error, 4 internal error."""
@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common  # noqa: E402
 import deps  # noqa: E402
 
-MAX_PARALLEL = 8                    # LOOP_PARALLEL is an int 1–8 (FEATURES § 5.8)
+MAX_PARALLEL = 8                    # LOOPSTER_PARALLEL is an int 1–8 (FEATURES § 5.8)
 ID_RE = re.compile(r"^S[0-9a-z]+\Z")
 RESOLVED = ("x", "~")               # done or deferred: a dependency that no longer blocks (§ 5.2)
 
@@ -185,7 +185,7 @@ def main(argv=None):
     r.add_argument("--blocked", default="", help="comma-separated ids of the blocked steps (FEATURES § 14.5)")
     r.add_argument("--held", default="", help="comma-separated ids of the open `continue` stage gates (OWNER-UX § 6.4)")
     r.add_argument("--slots", default=None, help="free worker slots (overrides --parallel and the policy)")
-    r.add_argument("--parallel", default="1", help="LOOP_PARALLEL (1–8)")
+    r.add_argument("--parallel", default="1", help="LOOPSTER_PARALLEL (1–8)")
     r.add_argument("--policy-max", default="0", help="the policy's max_active_workers (0 = no limit)")
     r.add_argument("--policy-busy", default="0", help="machine slots held now (this runner's workers included)")
     r.add_argument("--serial-dir", default=None, help="default: <tasks dir>/.state/serial")

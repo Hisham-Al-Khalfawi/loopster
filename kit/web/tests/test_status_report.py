@@ -17,12 +17,12 @@ sys.path.insert(0, str(HERE))
 from test_step_report import PROG, RULES, case_handoff_escalation, case_limit_then_tests  # noqa: E402
 
 STATUS = str(KIT / "status.py")
-SKILL = KIT.parent / "skills" / "loop-status" / "SKILL.md"
+SKILL = KIT.parent / "skills" / "status" / "SKILL.md"
 
 
 def make_loop(d):
     cases = [case_limit_then_tests(), case_handoff_escalation()]
-    loop = Path(d) / "loop"
+    loop = Path(d) / "loopster"
     loop.mkdir()
     (loop / "TASKS.md").write_text(
         "<!-- program: %s -->\n# Loop tasks\n\n## T1 — Gates\n\n"
@@ -30,7 +30,7 @@ def make_loop(d):
         "- [x] **S005** {rung:opus-xhigh est:13m tok:6.4M} Plan parser: y.\n"
         "- [ ] **S006** {rung:opus-medium est:10m tok:2M} Next one: z.\n" % PROG, encoding="utf-8")
     (loop / "metrics.jsonl").write_text("".join(json.dumps(x) + "\n" for c in cases for x in c["records"]))
-    (loop / "loop.log").write_text("\n".join(ln for c in cases for ln in c["log_lines"]) + "\n")
+    (loop / "loopster.log").write_text("\n".join(ln for c in cases for ln in c["log_lines"]) + "\n")
     (loop / "PROGRESS.md").write_text("".join(c["progress_text"] for c in cases), encoding="utf-8")
     (loop / "RULES.md").write_text(RULES, encoding="utf-8")
     return loop
@@ -115,7 +115,7 @@ class GuardMarks(unittest.TestCase):
 
     def test_done_row_mark_and_looping_label(self):
         with tempfile.TemporaryDirectory() as d:
-            loop = Path(d) / "loop"
+            loop = Path(d) / "loopster"
             loop.mkdir()
             (loop / "TASKS.md").write_text(
                 "<!-- program: %s -->\n# Loop tasks\n\n## T1 — Guard\n\n"
@@ -128,7 +128,7 @@ class GuardMarks(unittest.TestCase):
                     dict(base, step="S002", attempt=1, outcome="incomplete", guard_nudges=1, guard_trigger="repeat",
                          guard_looping=1)]
             (loop / "metrics.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
-            (loop / "loop.log").write_text("[2026-12-06 08:00:00 UTC] active program: %s\n" % PROG)
+            (loop / "loopster.log").write_text("[2026-12-06 08:00:00 UTC] active program: %s\n" % PROG)
             (loop / "PROGRESS.md").write_text("# Loop progress log\n", encoding="utf-8")
             p = run(loop, "--json")
             self.assertEqual(p.returncode, 0, p.stderr)

@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""In-session loop guard (FEATURES § 18.2): a worker hook on PostToolUse and PostToolUseFailure that notices a
+"""In-session repeat guard (FEATURES § 18.2): a worker hook on PostToolUse and PostToolUseFailure that notices a
 worker going round in circles inside one attempt and tells it once to stop and think.
 
-Triggers (rule-based, R = LOOP_GUARD_REPEATS): `repeat` (the same command failed with the same normalized error
+Triggers (rule-based, R = LOOPSTER_GUARD_REPEATS): `repeat` (the same command failed with the same normalized error
 line R times with no file change in between), `flip` (the same file edited back and forth R times), `errors`
 (2 × R failed calls in a row; failed read-only calls are not counted). A fired pattern nudges while
-LOOP_GUARD_NUDGES are left, then marks the attempt looping; with LOOP_GUARD_STOP=on a stop note follows and the
+LOOPSTER_GUARD_NUDGES are left, then marks the attempt looping; with LOOPSTER_GUARD_STOP=on a stop note follows and the
 session ends 8 tool calls later (or at once when the pattern fires again) through {"continue": false}.
 
-The state (LOOP_GUARD_STATE, one attempt) holds counters and 12-hex signatures only, never command lines, tool
+The state (LOOPSTER_GUARD_STATE, one attempt) holds counters and 12-hex signatures only, never command lines, tool
 output or file contents. Not a safety feature: any problem → exit 0 with no output.
 
-    python3 -B loop/engine/guard.py hook                       (hook input on stdin; env as below)
-    python3 -B loop/engine/guard.py summary --state <file> [--json] [--since <epoch>]   (metrics fields, when it fired)
-    python3 -B loop/engine/guard.py line --state <file> --step <id> looping|ended   (the runner's log line)
-    python3 -B loop/engine/guard.py prompt --state <file> --metrics <file> --program <slug> --step <id>
+    python3 -B loopster/engine/guard.py hook                       (hook input on stdin; env as below)
+    python3 -B loopster/engine/guard.py summary --state <file> [--json] [--since <epoch>]   (metrics fields, when it fired)
+    python3 -B loopster/engine/guard.py line --state <file> --step <id> looping|ended   (the runner's log line)
+    python3 -B loopster/engine/guard.py prompt --state <file> --metrics <file> --program <slug> --step <id>
 
-Env of `hook` (set by the runner): LOOP_GUARD_STATE, LOOP_GUARD_REPEATS (3), LOOP_GUARD_NUDGES (1),
-LOOP_GUARD_STOP (off), LOOP_STEP_ID.
+Env of `hook` (set by the runner): LOOPSTER_GUARD_STATE, LOOPSTER_GUARD_REPEATS (3), LOOPSTER_GUARD_NUDGES (1),
+LOOPSTER_GUARD_STOP (off), LOOPSTER_STEP_ID.
 """
 import hashlib
 import json
@@ -46,9 +46,9 @@ def _int(name, default, lo, hi):
 
 
 def settings():
-    return {"R": _int("LOOP_GUARD_REPEATS", 3, 2, 20), "nudges": _int("LOOP_GUARD_NUDGES", 1, 0, 5),
-            "stop": (os.environ.get("LOOP_GUARD_STOP") or "off").strip().lower() == "on",
-            "step": os.environ.get("LOOP_STEP_ID") or ""}
+    return {"R": _int("LOOPSTER_GUARD_REPEATS", 3, 2, 20), "nudges": _int("LOOPSTER_GUARD_NUDGES", 1, 0, 5),
+            "stop": (os.environ.get("LOOPSTER_GUARD_STOP") or "off").strip().lower() == "on",
+            "step": os.environ.get("LOOPSTER_STEP_ID") or ""}
 
 
 def empty(step=""):
@@ -234,22 +234,22 @@ class Guard:
             return
         if st["nudges"] < conf["nudges"]:
             st["nudges"] += 1
-            self.out = ("note", "LOOP GUARD: you are repeating yourself: %s (%d times). Stop. Re-read the last error "
+            self.out = ("note", "REPEAT GUARD: you are repeating yourself: %s (%d times). Stop. Re-read the last error "
                         "and what you changed. Try a different approach, or, if the step cannot be done this way, "
-                        "record INCOMPLETE (loop/PROMPT.md \"Handoff without finishing\") and exit." % (note_what, n))
+                        "record INCOMPLETE (loopster/PROMPT.md \"Handoff without finishing\") and exit." % (note_what, n))
             return
         st["looping"] = True
         if conf["stop"]:
             step = conf["step"] or "<step id>"
             st["stop"], st["stop_at"] = "note", st["calls"] + STOP_AFTER
-            self.out = ("note", "LOOP GUARD STOP: you are still repeating yourself: %s. Do not try again. Record "
-                        "INCOMPLETE now (`- Why: loop guard: %s`), commit only loop/PROGRESS.md (`chore(loop): handoff "
+            self.out = ("note", "REPEAT GUARD STOP: you are still repeating yourself: %s. Do not try again. Record "
+                        "INCOMPLETE now (`- Why: repeat guard: %s`), commit only loopster/PROGRESS.md (`chore(loopster): handoff "
                         "%s`), print `STEP_INCOMPLETE %s` on its own line and exit. The session ends after %d more "
                         "tool calls." % (note_what, st["trigger"], step, step, STOP_AFTER))
 
     def end(self):
         self.st["stop"] = "ended"
-        self.out = ("stop", "loop guard: %s" % self.st["trigger"])
+        self.out = ("stop", "repeat guard: %s" % self.st["trigger"])
 
 
 # ---------------------------------------------------------------------------------------------- transcript fallback
@@ -336,7 +336,7 @@ def run_hook(data, state_path, conf):
 
 def hook():
     try:
-        path = os.environ.get("LOOP_GUARD_STATE") or ""
+        path = os.environ.get("LOOPSTER_GUARD_STATE") or ""
         if not path:
             return 0
         data = json.loads(sys.stdin.read() or "null")
@@ -362,9 +362,9 @@ def summary(st):
 
 def log_line(st, step, kind):
     if kind == "ended":
-        return "loop guard: %s ending the attempt (%s)" % (step, st.get("trigger") or "?")
+        return "repeat guard: %s ending the attempt (%s)" % (step, st.get("trigger") or "?")
     k = int(st.get("nudges") or 0)
-    return "loop guard: %s looping (%s: %s, %d times; %d redirect%s)" % (
+    return "repeat guard: %s repeating (%s: %s, %d times; %d redirect%s)" % (
         step, st.get("trigger") or "?", st.get("what") or "?", int(st.get("n") or 0), k, "" if k == 1 else "s")
 
 
@@ -390,7 +390,7 @@ def prompt_line(state_path, metrics_path, program, step):
     on = ""
     if st.get("step") == step and st.get("looping") and st.get("what"):
         on = " on %s" % st["what"]
-    return ("The previous attempt of this step was looping (loop guard: %s%s): do not repeat it; read its PROGRESS "
+    return ("The previous attempt of this step was repeating (repeat guard: %s%s): do not repeat it; read its PROGRESS "
             "entry and take a different approach." % (trig, on))
 
 

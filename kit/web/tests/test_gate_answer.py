@@ -33,7 +33,7 @@ GATE_STEPS = """<!-- program: demo -->
 
 ## Context loading
 
-- `cat loop/RULES.md`.
+- `cat loopster/RULES.md`.
 
 ## T1 — Setup
 
@@ -58,10 +58,10 @@ class GateFixture(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.repo = self.tmp / "plat"
         shutil.copytree(installed_platform(), self.repo, symlinks=True)
-        self.loop = self.repo / "loop"
+        self.loop = self.repo / "loopster"
         self.tasks = self.loop / "TASKS.md"
         self.tasks.write_text(GATE_STEPS, encoding="utf-8")
-        git(self.repo, "add", "loop/TASKS.md")
+        git(self.repo, "add", "loopster/TASKS.md")
         git(self.repo, "commit", "-qm", "gate program")
         self.state = self.loop / ".state"
 
@@ -90,9 +90,9 @@ class GateAnswerRequestTests(GateFixture):
         self.assertIn("- [x] **S020**", t)
         self.assertIn("  - Note from owner (gate S020): Which database? = PostgreSQL", t)
         self.assertIn("  - Note from owner (gate S020): Keep the old export format? = Yes", t)
-        self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "chore(loop): gate S020 answered")
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%s"), "chore(loopster): gate S020 answered")
         self.assertEqual(git(self.repo, "status", "--short"), "")
-        self.assertIn("gate answered: S020", (self.loop / "loop.log").read_text(encoding="utf-8"))
+        self.assertIn("gate answered: S020", (self.loop / "loopster.log").read_text(encoding="utf-8"))
 
     def test_partial_answer_records_only(self):
         self.open_gate()
@@ -154,6 +154,12 @@ class GateCliTests(GateFixture):
         code, out, _ = self.ctl("gate", "list")
         self.assertEqual(code, 0)
         self.assertIn("S020  open  2 questions  default in", out)
+        # OWNER-UX § 6l Terminal (S006): the line keeps its state mark; colour only with --color always
+        line = next(ln for ln in out.splitlines() if ln.startswith("S020"))
+        self.assertTrue(line.endswith(" [halt]"), line)
+        self.assertNotIn("\x1b[", out)
+        code, out, _ = self.ctl("gate", "list", "--color", "always")
+        self.assertRegex(out, r"\x1b\[[0-9;]+mS020  open .* \[halt\]\x1b\[0m")
         code, out, _ = self.ctl("gate", "show", "S020")
         self.assertIn("1. SQLite (recommended)", out)
         code, out, _ = self.ctl("gate", "list", "--json")

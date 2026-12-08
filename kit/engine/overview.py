@@ -29,7 +29,7 @@ for _p in (HERE, os.path.dirname(HERE)):
 import attempts  # noqa: E402
 import people  # noqa: E402
 import prices  # noqa: E402
-import loop_metrics as lm  # noqa: E402
+import metrics as lm  # noqa: E402
 
 VERSION = 1
 CACHE_VERSION = 1
@@ -447,7 +447,7 @@ FACT_KEYS = ("id", "name", "runner_active", "step", "steps_done", "steps_total",
 def project_state(p):
     """brand.js projectState (§ 6c.2 B, first match wins) -> {state, reason} or {state: "none"}. The page paints
     from `facts` with brand.js itself; this is the same rule for readers without the page."""
-    name = str(p.get("name") or p.get("id") or "a loop")
+    name = str(p.get("name") or p.get("id") or "a project")
     try:
         pend = max(int(p.get("steps_total") or 0) - int(p.get("steps_done") or 0), 0)
     except (TypeError, ValueError):
@@ -541,7 +541,7 @@ def pace_series(entries, buckets, unit, tz, f):
 
 
 def finishes_of(loop_dir):
-    """{(program, step): finish time} of the finished attempts in LOOP_DIR's metrics (the pace series)."""
+    """{(program, step): finish time} of the finished attempts in LOOPSTER_DIR's metrics (the pace series)."""
     out = {}
     for r in lm.load_records(lm.history_files(loop_dir)):
         if isinstance(r, dict) and r.get("outcome") in DONE and _num(r.get("ended")):

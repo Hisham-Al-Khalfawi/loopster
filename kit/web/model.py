@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Loop web dashboard: the tree model of one platform loop (PLAN § 3).
+"""Loopster web dashboard: the tree model of one platform (PLAN § 3).
 
 build_tree(loop_dir) -> {"prefix", "programs": [program…]}; programs in run order: archived (archive/ dir names
 sorted), the active one (TASKS.md), queued (queue/*.md sorted). Each program: key (unique within the platform:
@@ -12,7 +12,7 @@ Steps are parsed by status.py parse_tasks + annotate (no parallel parser). Read-
 
 Logs and commits (S004): git_commits / program_windows / map_commits (commit subjects "[Sxxx]" -> step keys, by
 program time window), progress_entries (PROGRESS.md entries per step id), owner_queue (owner-queue "- " lines),
-read_log / LogTail / last_events (loop.log runner lines -> typed events, PLAN § 5).
+read_log / LogTail / last_events (loopster.log runner lines -> typed events, PLAN § 5).
 
 Aggregates (S005, PLAN § 9): aggregates(tree, loop_dir) -> running program and build averages (overall, per phase,
 per model · effort: mean/median actual vs expected secs, ratio) and chart series.
@@ -28,9 +28,9 @@ sys.dont_write_bytecode = True  # never leave __pycache__ in a kit or platform f
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if KIT not in sys.path:
     sys.path.insert(0, KIT)
-import loop_metrics as lm  # noqa: E402
+import metrics as lm  # noqa: E402
 from engine.common import split_log_suffixes, rung_agent  # noqa: E402
-from engine import attempts as ATT, nesting, worktime  # noqa: E402
+from engine import aliases, attempts as ATT, nesting, worktime  # noqa: E402
 import status as S  # noqa: E402
 from dashboard import title_of  # noqa: E402
 
@@ -62,8 +62,9 @@ def phases_of(path):
     return [tuple(p) for p in out if p is not None]
 
 
-def _step_row(key, st, recs, running, times=None, run_started=None):
+def _step_row(key, st, recs, running, times=None, run_started=None, prov=None):
     rs = [r for r in recs if r.get("step") == st["id"]]
+    prov = (prov or {}).get(st["id"]) or {"provider": None, "providers": []}   # FEATURES § 23.6 (4.10)
     tag = st["tag"]
     if st["done"]:
         state = "done"
@@ -94,6 +95,7 @@ def _step_row(key, st, recs, running, times=None, run_started=None):
                  ([[run_started, None]] if running and run_started else []),
         "rw": st.get("rw"),
         "tests": st.get("tests"), "tests_from": st.get("tests_from"), "tests_default": st.get("tests_default"),
+        "provider": prov["provider"], "providers": prov["providers"],
     }
 
 
@@ -115,6 +117,9 @@ def _program(loop_dir, key, slug, state, tasks_path, recs, cal, drung, prefix, c
         for st in steps:
             if rung and st["id"] == sid and rung not in st["rungs_tried"]:
                 st["rungs_tried"].append(rung)
+    # FEATURES § 23.6: the finishing attempt's provider and every attempt's identity per step (status.py's helper)
+    prov = S.provider_fields(loop_dir, recs, (), {sid: {"rung": rung, "agent": rung_agent(rung)} for sid, rung in
+                                                  (c[:2] for c in runs) if sid})["steps"] if hasattr(S, "provider_fields") else {}
     phases = [{"key": "%s#%d" % (key, i), "name": n, "context": c, "steps": []} for i, (n, c) in enumerate(phases_of(tasks_path))]
     loose = None  # steps above the first phase heading
     i = 0
@@ -124,11 +129,11 @@ def _program(loop_dir, key, slug, state, tasks_path, recs, cal, drung, prefix, c
         if j is None:
             if loose is None:
                 loose = {"key": "%s#-" % key, "name": st["section"] or "", "context": None, "steps": []}
-            loose["steps"].append(_step_row(key, st, recs, False, (times or {}).get((slug, st["id"]))))
+            loose["steps"].append(_step_row(key, st, recs, False, (times or {}).get((slug, st["id"])), prov=prov))
             continue
         i = j
         phases[j]["steps"].append(_step_row(key, st, recs, st["id"] in run_ids and not st["done"],
-                                            (times or {}).get((slug, st["id"])), run_start.get(st["id"])))
+                                            (times or {}).get((slug, st["id"])), run_start.get(st["id"]), prov))
     phases = ([loose] if loose else []) + [p for p in phases if p["steps"]]
     par = nesting.parents(st["id"] for st in steps)   # OWNER-UX § 6h: display nesting, same rule as nest.js
     for ph in phases:
@@ -165,7 +170,7 @@ def _program(loop_dir, key, slug, state, tasks_path, recs, cal, drung, prefix, c
 
 def _has_brief(loop_dir, slug, state, tasks_path):
     """A program's brief exists: the active program's `Brief:` line (its file present), a queued program's
-    loop/queue/briefs/<slug>.md, an archived program's brief.md (FEATURES § 15.1). No brief: no key at all."""
+    loopster/queue/briefs/<slug>.md, an archived program's brief.md (FEATURES § 15.1). No brief: no key at all."""
     if state == "queued":
         return bool(slug) and os.path.isfile(os.path.join(loop_dir, "queue", "briefs", slug + ".md"))
     if state != "active":
@@ -193,7 +198,7 @@ def _program_records(path, slug):
 def build_tree(loop_dir, runner_active=None, now=None, rw=None):
     """The whole tree of the loop in `loop_dir` (read-only). `runner_active` (bool) skips the lib.sh probe;
     `now` is accepted for symmetry with status.collect (the tree has no time-dependent field yet); `rw` = the
-    reading and working fields by attempt key (loop_web Platform.readwork; None = metrics lines and sidecar)."""
+    reading and working fields by attempt key (server.py Platform.readwork; None = metrics lines and sidecar)."""
     all_hist = lm.load_records(lm.history_files(loop_dir))
     cal = lm.calibration(loop_dir, all_hist)
     drung = S.default_rung(loop_dir)
@@ -202,7 +207,7 @@ def build_tree(loop_dir, runner_active=None, now=None, rw=None):
     has_active = bool(active_steps)
     prefix = active_slug.split("-", 1)[0] + "-" if has_active and active_slug and "-" in active_slug else ""
     programs = []
-    times = step_times(loop_dir)   # OWNER-UX § 2: finish and run-start times from loop.log
+    times = step_times(loop_dir)   # OWNER-UX § 2: finish and run-start times from loopster.log
 
     arch = os.path.join(loop_dir, "archive")
     for name in sorted(os.listdir(arch)) if os.path.isdir(arch) else []:
@@ -237,17 +242,17 @@ def count_build(tree, prefix=None):
     """Programs and steps of the build as status.py `build` counts them: archived programs whose slug starts
     with `prefix` (default: the tree's), plus the active and every queued program."""
     prefix = tree["prefix"] if prefix is None else prefix
-    progs = [p for p in tree["programs"] if p["state"] != "done" or (prefix and p["slug"].startswith(prefix))]
+    progs = [p for p in tree["programs"] if p["state"] != "done" or S.in_build(p["slug"], prefix)]
     return {"programs_total": len(progs), "steps_total": sum(p["figures"]["steps_total"] for p in progs)}
 
 
 # ---------------------------------------------------------------- commits (PLAN § 3, "Commits -> programs")
 
 _GIT_CACHE = {}  # realpath(repo) -> (HEAD id, commits)
-_START_RE = re.compile(r"^chore\(loop\): start program (\S+)\s*$")
-_ARCHIVE_RE = re.compile(r"^chore\(loop\): archive (?:finished )?program (\S+)")
+_START_RE = re.compile(r"^chore\((?:loopster|loop)\): start program (\S+)\s*$")  # names: old (4.x commit scope read until 5.0)
+_ARCHIVE_RE = re.compile(r"^chore\((?:loopster|loop)\): archive (?:finished )?program (\S+)")  # names: old (4.x commit scope read until 5.0)
 _STEP_SUBJ_RE = (re.compile(r"\[(S\d+[0-9a-z]*)\]\s*$"),
-                 re.compile(r"^chore\(loop\): (?:continue|handoff) (S\d+[0-9a-z]*)\b"))
+                 re.compile(r"^chore\((?:loopster|loop)\): (?:continue|handoff) (S\d+[0-9a-z]*)\b"))  # names: old
 ARCHIVE_SLACK = 3600  # an archived program with no end commit ends at its archive dir time + 1 h
 
 
@@ -381,7 +386,7 @@ def progress_entries(path):
 
 
 def program_progress(loop_dir, program):
-    """PROGRESS entries of one program, keyed by step key: active -> loop/PROGRESS.md, archived ->
+    """PROGRESS entries of one program, keyed by step key: active -> loopster/PROGRESS.md, archived ->
     archive/<dir>/PROGRESS.md, queued -> none."""
     key = program["key"]
     if key.startswith("a:"):
@@ -394,11 +399,11 @@ def program_progress(loop_dir, program):
 
 
 def owner_queue_path(loop_dir):
-    """The owner-queue file: LOOP_OWNER_QUEUE of loop/models.conf (relative to the repository root), default
-    loop/OWNER_QUEUE.md. The server's own environment is never used: it belongs to another repository."""
-    rel = S._conf(loop_dir, "LOOP_OWNER_QUEUE") or ""
-    if not rel or "$" in rel:
-        rel = "loop/OWNER_QUEUE.md"
+    """The owner-queue file: LOOPSTER_OWNER_QUEUE of loopster/models.conf (relative to the repository root), default
+    loopster/OWNER_QUEUE.md. The server's own environment is never used: it belongs to another repository."""
+    rel = S._conf(loop_dir, "LOOPSTER_OWNER_QUEUE") or S._conf(loop_dir, aliases.setting_old("LOOPSTER_OWNER_QUEUE")) or ""
+    if not rel or "$" in rel:  # the platform's own folder: loopster/, or a 4.x loop/ until it migrates (RENAME.md § 5)  names: old
+        rel = os.path.basename(os.path.normpath(loop_dir)) + "/OWNER_QUEUE.md"
     root = os.path.dirname(os.path.abspath(loop_dir))
     return rel if os.path.isabs(rel) else os.path.join(root, rel)
 
@@ -408,7 +413,7 @@ def owner_queue(loop_dir):
     return [l for l in _read_lines(owner_queue_path(loop_dir)) if l.startswith("- ")]
 
 
-# ---------------------------------------------------------------- loop.log events (PLAN § 5)
+# ---------------------------------------------------------------- loopster.log events (PLAN § 5)
 
 _LINE_RE = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC\] (.*)$")
 _SID = r"(S\d+[0-9a-z]*)"
@@ -423,9 +428,9 @@ _EVENTS = [
     ("env_fault", r"^environment (?:fault|probe passed)(?: \((?P<step>" + _SID + r")?)?"),
     ("stuck", r"^step (?P<step>\S+) stuck \("),
     ("deferred", r"^deferred: (?P<step>\S+)"),
-    ("stop", r"^(?:stop requested|=== loop end|Stalled |No unchecked steps and no queued program|MAX_ITERATIONS="
-             r"|usage limit still in force|ERROR: |Worker reported LOOP_BLOCKED)"),
-    ("loop_start", r"^=== loop start"),
+    ("stop", r"^(?:stop requested|=== (?:Loopster|loop) end|Stalled |No unchecked steps and no queued program|MAX_ITERATIONS="  # names: old (4.x `=== loop end` read until 5.0)
+             r"|usage limit still in force|ERROR: |Worker reported LOOPSTER_BLOCKED)"),
+    ("loop_start", r"^=== (?:Loopster|loop) start"),  # S020 log words; names: old until 5.0
     ("program_started", r"^started program (?P<program>\S+)"),
     ("program_archived", r"^archived program (?P<program>\S+)"),
     ("program_queued", r"^queued program (?P<program>\S+)"),
@@ -442,9 +447,9 @@ _EVENTS = [
     ("park_failed", r"^park failed: (?P<step>" + _SID + r")"),
     ("same_fault", r"^same fault: (?P<step>" + _SID + r")"),
     ("connection", r"^connection: (?:down|back)"),
-    # FEATURES § 18.3 (kit 4.7): the loop guard and learned pitfalls; `pitfalls: …; skipped` and
-    # `loop guard: …; off` stay plain lines
-    ("looping", r"^loop guard: (?P<step>" + _SID + r") (?:looping|ending the attempt) \("),
+    # FEATURES § 18.3 (kit 4.7): the repeat guard and learned pitfalls; `pitfalls: …; skipped` and
+    # `repeat guard: …; off` stay plain lines (the log said `loop guard` before 4.9; names: old until 5.0)
+    ("looping", r"^(?:repeat|loop) guard: (?P<step>" + _SID + r") (?:looping|repeating|ending the attempt) \("),  # names: old (4.x `loop guard:` read until 5.0)
     ("pitfall_learned", r"^pitfall learned: k-pit-"),
     ("pitfall_dropped", r"^pitfall dropped: k-pit-"),
 ]
@@ -486,7 +491,7 @@ def parse_log_line(line, program=None):
 
 
 class LogTail:
-    """Offset-based tail of a loop.log: poll() returns the typed events of the complete lines added since the
+    """Offset-based tail of a loopster.log: poll() returns the typed events of the complete lines added since the
     last poll. A partial last line waits for its newline; a shrunk file (rotated, rewritten) starts again at 0.
     Worker output blocks are skipped; the program carries over from earlier lines."""
 
@@ -532,7 +537,7 @@ class LogTail:
 
 
 def read_log(path, offset=0):
-    """(events, new offset) of a loop.log from byte `offset` to its last complete line."""
+    """(events, new offset) of a loopster.log from byte `offset` to its last complete line."""
     t = LogTail(path, offset)
     ev = t.poll()
     return ev, t.offset
@@ -543,11 +548,11 @@ _TIMES_CACHE = {}
 
 
 def step_times(loop_dir):
-    """OWNER-UX § 2: {(program, step id): {"finished", "reset"}} from loop/loop.log. `finished` = the time of
+    """OWNER-UX § 2: {(program, step id): {"finished", "reset"}} from loopster/loopster.log. `finished` = the time of
     the step's last `step done:` line (a runner-ticked gate step: `gate answered:` / `gate default taken:`);
     `reset` = where the step's current run begins: its last `unblocked:` line or an earlier `step done:` (the step
     was done, then undone), whichever is later; None when neither. Cached by the log's size and mtime."""
-    path = os.path.join(loop_dir, "loop.log")
+    path = aliases.log_path(loop_dir)
     try:
         st = os.stat(path)
     except OSError:
@@ -594,7 +599,7 @@ def run_times(times, done, starts):
 
 
 def last_events(path, n, chunk=256 << 10, keep=None, since=None):
-    """The last `n` typed events of a loop.log, reading back from its end in chunks (never the whole 2 MB file
+    """The last `n` typed events of a loopster.log, reading back from its end in chunks (never the whole 2 MB file
     unless it needs to). Events whose program is named only earlier in the file than the chunk read keep None.
     `keep(event)` keeps only matching events; with `since` (epoch s) reading stops once a chunk starts before it."""
     try:
@@ -675,7 +680,7 @@ def running_program(tree):
 def build_programs(tree, prefix=None):
     """The build's programs as status.py counts them (archived with the prefix, the active, every queued)."""
     prefix = tree["prefix"] if prefix is None else prefix
-    return [p for p in tree["programs"] if p["state"] != "done" or (prefix and p["slug"].startswith(prefix))]
+    return [p for p in tree["programs"] if p["state"] != "done" or S.in_build(p["slug"], prefix)]
 
 
 def _hour_buckets(now, hours):
@@ -971,7 +976,7 @@ def _stats(steps):
 
 
 def _quartiles(steps):
-    """(p25, p75) of the per-step paces est ÷ secs (loop_metrics._p75's method), None under BAND_MIN steps."""
+    """(p25, p75) of the per-step paces est ÷ secs (metrics._p75's method), None under BAND_MIN steps."""
     r = [s["est_secs"] / s["secs"] for s in _timed(steps) if s["secs"] and s["est_secs"]]
     if len(r) < BAND_MIN:
         return None
@@ -1207,7 +1212,7 @@ def decimate_payload(payload, n, lo=None, hi=None):
 
 # ---------------------------------------------------------------- waits (CHARTS § 4.8)
 
-# 3.7 gate lines (run_loop.sh pre_attempt_gate) are untyped "other" events; their kinds come from the text
+# 3.7 gate lines (runner.sh pre_attempt_gate) are untyped "other" events; their kinds come from the text
 _GATE = [("hold", re.compile(r"^owner hold(?! expired)")), ("window", re.compile(r"^outside run window")),
          ("slot", re.compile(r"^waiting for a machine slot")), ("guard", re.compile(r"^guard: .*; waiting until"))]
 _UNTIL_FULL = re.compile(r"(?:until|next start) (\d{4}-\d\d-\d\d \d\d:\d\d) UTC")
@@ -1243,7 +1248,7 @@ def _wait_kind(ev):
 
 
 def waits(events, now=None, lo=None, hi=None):
-    """Wait intervals [{"from", "to", "kind", "text", "until", "open"}] from typed loop.log events, in time
+    """Wait intervals [{"from", "to", "kind", "text", "until", "open"}] from typed loopster.log events, in time
     order. Kinds: usage_wait, env_fault, hold, window, slot, guard (3.7 gate lines), blocked (waiting on blocked
     steps, 4.2) and stopped (a stop or loop end until the next loop start). A wait ends at the next event that
     shows work again (iteration start, step done, loop start, unblocked, probe passed, hold expired, slot taken, guard cleared), at another wait, or at the
@@ -1298,7 +1303,7 @@ def timeline_payload(loop_dir, tree, key, events=None, now=None, lo=None, hi=Non
     (, worker: parallel mode, FEATURES § 5.7)] from the metrics records (started, ended), plus the running attempt (end None, outcome "running"),
     sorted by start; those overlapping [lo, hi]; at most `cap`, newest kept (`capped`); `workers` = the worker
     ids seen (the Gantt's sub-lanes; [] when serial). `events` = the typed
-    loop.log events (None: read loop/loop.log). KeyError on an unknown key."""
+    loopster.log events (None: read loopster/loopster.log). KeyError on an unknown key."""
     now = int(time.time()) if now is None else int(now)
     if key == "build":
         progs = build_programs(tree)
@@ -1331,7 +1336,7 @@ def timeline_payload(loop_dir, tree, key, events=None, now=None, lo=None, hi=Non
     if capped:
         rows = rows[-cap:]
     if events is None:
-        events = read_log(os.path.join(loop_dir, "loop.log"))[0]
+        events = read_log(aliases.log_path(loop_dir))[0]
     return {"key": key, "now": now, "lanes": lanes, "attempts": rows, "capped": capped,
             "workers": sorted({a[7] for a in rows if len(a) > 7}, key=lambda w: (len(w), w)),
             "waits": waits(events, now, lo, hi)}

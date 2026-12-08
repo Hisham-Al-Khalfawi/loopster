@@ -66,3 +66,38 @@ def children(par):
         if p:
             out.setdefault(p, []).append(sid)
     return out
+
+
+def tree_order(ids, par):
+    """[(id, depth)] for a SUBSET of a program's ids (a list as shown: done, pending …): each id follows its
+    nearest ancestor that is in the same subset, indented one level per such ancestor; ids without one keep
+    their place. Order inside each level is the subset's own order. `par` comes from `parents` (all ids)."""
+    ids = list(dict.fromkeys(ids))
+    have = set(ids)
+
+    def up(sid):   # nearest ancestor inside the subset
+        seen, p = {sid}, par.get(sid)
+        while p and p not in have and p not in seen:
+            seen.add(p)
+            p = par.get(p)
+        return p if p in have else None
+
+    kids, roots = {}, []
+    for sid in ids:
+        p = up(sid)
+        (kids.setdefault(p, []) if p else roots).append(sid)
+    out, done = [], set()
+
+    def walk(sid, d):
+        if sid in done:
+            return
+        done.add(sid)
+        out.append((sid, d))
+        for k in kids.get(sid, []):
+            walk(k, d + 1)
+
+    for sid in roots:
+        walk(sid, 0)
+    for sid in ids:   # a cycle cannot happen with prefix ids; keep every id anyway
+        walk(sid, 0)
+    return out

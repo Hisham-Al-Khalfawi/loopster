@@ -11,7 +11,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(HERE, "..", ".."))
-import loop_metrics as lm  # noqa: E402
+import metrics as lm  # noqa: E402
 import model  # noqa: E402
 import status as S  # noqa: E402
 from test_model import tasks, write  # noqa: E402
@@ -44,7 +44,7 @@ class RwViews(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="loop-rw-views-")
         self.root = self.tmp
-        lp = self.loop = os.path.join(self.tmp, "loop")
+        lp = self.loop = os.path.join(self.tmp, "loopster")
         write(os.path.join(lp, "TASKS.md"), BETA)
         self.recs = [
             rec("S001", "a", 1000, "opus-high", outcome="no_progress", **rw(30, 70, 100, 300)),   # metrics line
@@ -56,8 +56,8 @@ class RwViews(unittest.TestCase):
         write(os.path.join(lp, "readwork.jsonl"), json.dumps(dict(
             {"v": 1, "session_id": "b", "started": 2000, "program": "x-beta", "step": "S001"},
             **rw(20, 80, 200, 400, turns=(2, 5), orient=(5, 20)))) + "\n")
-        self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "LOOP_WEB_STATE")}
-        os.environ.update(CLAUDE_CONFIG_DIR=os.path.join(self.tmp, "cfg"), LOOP_WEB_STATE=os.path.join(self.tmp, "state"))
+        self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "LOOPSTER_WEB_STATE")}
+        os.environ.update(CLAUDE_CONFIG_DIR=os.path.join(self.tmp, "cfg"), LOOPSTER_WEB_STATE=os.path.join(self.tmp, "state"))
 
     def tearDown(self):
         for k, v in self.env.items():
@@ -134,8 +134,8 @@ class RwViews(unittest.TestCase):
         self.assertAlmostEqual(att[0]["read_pct_time"], 0.3)
 
     def test_api_tree_and_step(self):
-        import loop_web
-        plat = loop_web.Platform(self.root, ["arg"])
+        import server as web_server
+        plat = web_server.Platform(self.root, ["arg"])
         _, _, body = plat.tree()
         wire = json.loads(body)
         f = wire["step_fields"]

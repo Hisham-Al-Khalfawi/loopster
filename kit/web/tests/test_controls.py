@@ -41,7 +41,7 @@ class TypeTests(unittest.TestCase):
     def test_duration(self):
         for v in ("15m", "1m", "24h", "60"):
             self.ok("SOFT_LIMIT", v)
-        # S008: normalised to what run_loop.sh to_seconds reads (no d suffix, no leading zero = octal)
+        # S008: normalised to what runner.sh to_seconds reads (no d suffix, no leading zero = octal)
         self.ok("SOFT_LIMIT", "1d", "24h")
         self.ok("SOFT_LIMIT", "08m", "8m")
         self.ok("FABLE_FALLBACK_WAIT", "2d", "48h")
@@ -56,106 +56,106 @@ class TypeTests(unittest.TestCase):
         self.ok("PAUSE_SECONDS", "0")
         self.ok("PAUSE_SECONDS", "3600")
         self.ok("PAUSE_SECONDS", "08", "8")          # S008: bash arithmetic reads 08 as bad octal
-        self.ok("LOOP_GUARD_WEEKLY", "085", "85")
-        self.ok("LOOP_DAY_TOKEN_CAP", "020M", "20M")
+        self.ok("LOOPSTER_GUARD_WEEKLY", "085", "85")
+        self.ok("LOOPSTER_DAY_TOKEN_CAP", "020M", "20M")
         for v in ("3601", "-1", "1.0", "", "1e3", "0x10"):
             self.bad("PAUSE_SECONDS", v)
-        self.ok("LOOP_TURN_BUDGET", "0")      # 0 allowed outside the range
-        self.ok("LOOP_TURN_BUDGET", "10")
-        self.bad("LOOP_TURN_BUDGET", "9")
-        self.bad("LOOP_TURN_BUDGET", "1001")
+        self.ok("LOOPSTER_TURN_BUDGET", "0")      # 0 allowed outside the range
+        self.ok("LOOPSTER_TURN_BUDGET", "10")
+        self.bad("LOOPSTER_TURN_BUDGET", "9")
+        self.bad("LOOPSTER_TURN_BUDGET", "1001")
         self.bad("STALL_LIMIT", "0")
-        self.ok("LOOP_ESCALATE_BY", "2")
-        self.bad("LOOP_ESCALATE_BY", "3")
+        self.ok("LOOPSTER_ESCALATE_BY", "2")
+        self.bad("LOOPSTER_ESCALATE_BY", "3")
 
     def test_ratio(self):
         for v in ("0", "1.0", "1", "20", "2.5"):
-            self.ok("LOOP_RELATIVE_CAP", v)
+            self.ok("LOOPSTER_RELATIVE_CAP", v)
         for v in ("0.5", "20.1", "1.25", "100", "-1", ".5"):
-            self.bad("LOOP_RELATIVE_CAP", v)
-        self.ok("LOOP_STEP_TOKEN_CAP", "50")
+            self.bad("LOOPSTER_RELATIVE_CAP", v)
+        self.ok("LOOPSTER_STEP_TOKEN_CAP", "50")
 
     def test_count(self):
         for v in ("0", "200M", "10G", "5000k", "123456789"):
-            self.ok("LOOP_PROGRAM_TOKEN_BUDGET", v)
+            self.ok("LOOPSTER_PROGRAM_TOKEN_BUDGET", v)
         for v in ("11G", "200m", "1.5M", "M", "1234567890"):
-            self.bad("LOOP_PROGRAM_TOKEN_BUDGET", v)
+            self.bad("LOOPSTER_PROGRAM_TOKEN_BUDGET", v)
 
     def test_money(self):
         for v in ("0", "12.5", "12.50", "1000000"):
-            self.ok("LOOP_DAY_COST_CAP", v)
+            self.ok("LOOPSTER_DAY_COST_CAP", v)
         for v in ("12.555", "1000000.01", "$5", "-1", "1,000"):
-            self.bad("LOOP_DAY_COST_CAP", v)
+            self.bad("LOOPSTER_DAY_COST_CAP", v)
 
     def test_percent(self):
-        self.ok("LOOP_GUARD_WEEKLY", "0")
-        self.ok("LOOP_GUARD_WEEKLY", "100")
-        self.bad("LOOP_GUARD_WEEKLY", "101")
-        self.bad("LOOP_GUARD_WEEKLY", "50%")
+        self.ok("LOOPSTER_GUARD_WEEKLY", "0")
+        self.ok("LOOPSTER_GUARD_WEEKLY", "100")
+        self.bad("LOOPSTER_GUARD_WEEKLY", "101")
+        self.bad("LOOPSTER_GUARD_WEEKLY", "50%")
 
     def test_bool_enum(self):
-        self.ok("LOOP_ESCALATE", "0")
-        self.ok("LOOP_ESCALATE", "1")
+        self.ok("LOOPSTER_ESCALATE", "0")
+        self.ok("LOOPSTER_ESCALATE", "1")
         for v in ("true", "yes", "2", ""):
-            self.bad("LOOP_ESCALATE", v)
-        self.ok("LOOP_RUNG_TRIAL", "alternate")
-        self.bad("LOOP_RUNG_TRIAL", "on")
+            self.bad("LOOPSTER_ESCALATE", v)
+        self.ok("LOOPSTER_RUNG_TRIAL", "alternate")
+        self.bad("LOOPSTER_RUNG_TRIAL", "on")
 
     def test_rung_and_rungs(self):
-        self.ok("LOOP_DEFAULT_RUNG", "opus-high")
-        self.bad("LOOP_DEFAULT_RUNG", "opus-max")
-        self.bad("LOOP_DEFAULT_RUNG", "")          # empty not allowed here
-        self.ok("LOOP_FLOOR_RUNG", "")             # empty = none
+        self.ok("LOOPSTER_DEFAULT_RUNG", "opus-high")
+        self.bad("LOOPSTER_DEFAULT_RUNG", "opus-max")
+        self.bad("LOOPSTER_DEFAULT_RUNG", "")          # empty not allowed here
+        self.ok("LOOPSTER_FLOOR_RUNG", "")             # empty = none
         with self.assertRaises(controls.ControlError):
-            check("LOOP_DEFAULT_RUNG", "haiku-low", ladder=["sonnet-high", "opus-high"])
-        self.ok("LOOP_ALLOWED_RUNGS", "opus-high sonnet-high", "sonnet-high opus-high")
-        self.ok("LOOP_ALLOWED_RUNGS", "")
-        self.bad("LOOP_ALLOWED_RUNGS", "opus-high opus-high")
-        self.bad("LOOP_ALLOWED_RUNGS", "opus-high nope-low")
+            check("LOOPSTER_DEFAULT_RUNG", "haiku-low", ladder=["sonnet-high", "opus-high"])
+        self.ok("LOOPSTER_ALLOWED_RUNGS", "opus-high sonnet-high", "sonnet-high opus-high")
+        self.ok("LOOPSTER_ALLOWED_RUNGS", "")
+        self.bad("LOOPSTER_ALLOWED_RUNGS", "opus-high opus-high")
+        self.bad("LOOPSTER_ALLOWED_RUNGS", "opus-high nope-low")
 
     def test_ladder(self):
-        self.ok("LOOP_LADDER", "sonnet-high opus-high")
+        self.ok("LOOPSTER_LADDER", "sonnet-high opus-high")
         for v in ("", "opus-max", "opus-high opus-high", "Opus-high", " ".join(["a-low"] * 1 + [f"m{i}-low" for i in range(12)])):
-            self.bad("LOOP_LADDER", v)
+            self.bad("LOOPSTER_LADDER", v)
 
     def test_windows(self):
         for v in ("daily 22:00-07:00", "mon-fri 09:00-17:00", "sat,sun 00:00-24:00",
                   "mon 08:00-12:00;tue 13:00-18:30", ""):
-            self.ok("LOOP_RUN_WINDOWS", v)
+            self.ok("LOOPSTER_RUN_WINDOWS", v)
         for v in ("daily 25:00-07:00", "daily 22:00", "funday 01:00-02:00", "mon 09:60-10:00",
                   "daily 10:00-10:00", "mon-xyz 01:00-02:00", ";".join(["daily 01:00-02:00"] * 15),
                   "daily 24:00-02:00"):
-            self.bad("LOOP_RUN_WINDOWS", v)
+            self.bad("LOOPSTER_RUN_WINDOWS", v)
 
     def test_tz(self):
-        self.ok("LOOP_RUN_TZ", "UTC")
+        self.ok("LOOPSTER_RUN_TZ", "UTC")
         if os.name != "nt":  # no tzdata on Windows without the tzdata package
-            self.ok("LOOP_RUN_TZ", "Europe/Istanbul")
-        self.ok("LOOP_RUN_TZ", "")
+            self.ok("LOOPSTER_RUN_TZ", "Europe/Istanbul")
+        self.ok("LOOPSTER_RUN_TZ", "")
         for v in ("Mars/Olympus", "../etc/passwd", "utc+3"):
-            self.bad("LOOP_RUN_TZ", v)
+            self.bad("LOOPSTER_RUN_TZ", v)
 
     def test_names(self):
-        self.ok("LOOP_WORKER_MCP", "github, linear", "github linear")
-        self.ok("LOOP_WORKER_PLUGINS_DROP", "caveman superpowers")
-        self.bad("LOOP_WORKER_MCP", "bad name!")
-        self.bad("LOOP_WORKER_MCP", " ".join(f"n{i}" for i in range(33)))
+        self.ok("LOOPSTER_WORKER_MCP", "github, linear", "github linear")
+        self.ok("LOOPSTER_WORKER_PLUGINS_DROP", "caveman superpowers")
+        self.bad("LOOPSTER_WORKER_MCP", "bad name!")
+        self.bad("LOOPSTER_WORKER_MCP", " ".join(f"n{i}" for i in range(33)))
 
     def test_ere(self):
-        self.ok("LOOP_RUNG_TRIAL_PIN_RE", r"(^|[^a-z])(recon|plan)\b")
-        self.bad("LOOP_RUNG_TRIAL_PIN_RE", "(unclosed")
-        self.bad("LOOP_RUNG_TRIAL_PIN_RE", "a'b")
-        self.bad("LOOP_RUNG_TRIAL_PIN_RE", "x" * 401)
+        self.ok("LOOPSTER_RUNG_TRIAL_PIN_RE", r"(^|[^a-z])(recon|plan)\b")
+        self.bad("LOOPSTER_RUNG_TRIAL_PIN_RE", "(unclosed")
+        self.bad("LOOPSTER_RUNG_TRIAL_PIN_RE", "a'b")
+        self.bad("LOOPSTER_RUNG_TRIAL_PIN_RE", "x" * 401)
 
     def test_forbidden_characters(self):
         for v in ("15m\n", "a$b", 'a"b', "a`b", "a\\b", "a\x00b"):
-            self.bad("LOOP_WORKER_MCP", v)
-        self.bad("LOOP_RUNG_TRIAL_PIN_RE", "a\nb")
-        self.bad("LOOP_RUNG_TRIAL_PIN_RE", "a$(id)")
+            self.bad("LOOPSTER_WORKER_MCP", v)
+        self.bad("LOOPSTER_RUNG_TRIAL_PIN_RE", "a\nb")
+        self.bad("LOOPSTER_RUNG_TRIAL_PIN_RE", "a$(id)")
 
     def test_unknown_key(self):
         with self.assertRaises(controls.ControlError):
-            check("LOOP_OWNER_QUEUE", "x")
+            check("LOOPSTER_OWNER_QUEUE", "x")
         with self.assertRaises(controls.ControlError):
             check("NOPE", "1")
 
@@ -167,10 +167,10 @@ class TypeTests(unittest.TestCase):
 class PlatformCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="loopctl."))
-        self.loop = self.tmp / "loop"
+        self.loop = self.tmp / "loopster"
         (self.loop / ".state").mkdir(parents=True)
         self.env = {}
-        p = mock.patch.dict(os.environ, {"LOOP_CONFIG": ""})   # never the machine's config.env (kit 4.0)
+        p = mock.patch.dict(os.environ, {"LOOPSTER_CONFIG": ""})   # never the machine's config.env (kit 4.0)
         p.start()
         self.addCleanup(p.stop)
 
@@ -186,20 +186,20 @@ class PlatformCase(unittest.TestCase):
 
 class CrossKeyTests(PlatformCase):
     def test_ceiling_below_floor(self):
-        controls.set_value(self.loop, "LOOP_FLOOR_RUNG", "opus-high", environ=self.env)
+        controls.set_value(self.loop, "LOOPSTER_FLOOR_RUNG", "opus-high", environ=self.env)
         with self.assertRaisesRegex(controls.ControlError, "ceiling below floor"):
-            controls.set_value(self.loop, "LOOP_CEILING_RUNG", "sonnet-high", environ=self.env)
-        controls.set_value(self.loop, "LOOP_CEILING_RUNG", "opus-high", environ=self.env)
+            controls.set_value(self.loop, "LOOPSTER_CEILING_RUNG", "sonnet-high", environ=self.env)
+        controls.set_value(self.loop, "LOOPSTER_CEILING_RUNG", "opus-high", environ=self.env)
 
     def test_allowed_between_floor_and_ceiling(self):
-        controls.set_value(self.loop, "LOOP_FLOOR_RUNG", "opus-medium", environ=self.env)
+        controls.set_value(self.loop, "LOOPSTER_FLOOR_RUNG", "opus-medium", environ=self.env)
         with self.assertRaises(controls.ControlError):
-            controls.set_value(self.loop, "LOOP_ALLOWED_RUNGS", "haiku-low sonnet-high", environ=self.env)
-        controls.set_value(self.loop, "LOOP_ALLOWED_RUNGS", "haiku-low opus-high", environ=self.env)
+            controls.set_value(self.loop, "LOOPSTER_ALLOWED_RUNGS", "haiku-low sonnet-high", environ=self.env)
+        controls.set_value(self.loop, "LOOPSTER_ALLOWED_RUNGS", "haiku-low opus-high", environ=self.env)
 
     def test_ladder_change_refused_when_key_outside(self):
         with self.assertRaises(controls.ControlError):   # default rung opus-medium not in it
-            controls.set_value(self.loop, "LOOP_LADDER", "sonnet-high opus-high", environ=self.env)
+            controls.set_value(self.loop, "LOOPSTER_LADDER", "sonnet-high opus-high", environ=self.env)
 
     def test_soft_limit_below_timeout(self):
         with self.assertRaises(controls.ControlError):
@@ -207,7 +207,7 @@ class CrossKeyTests(PlatformCase):
         controls.set_value(self.loop, "ITERATION_TIMEOUT", "2h", environ=self.env)
         controls.set_value(self.loop, "SOFT_LIMIT", "60m", environ=self.env)
         with self.assertRaises(controls.ControlError):
-            controls.set_value(self.loop, "LOOP_RELATIVE_CAP_FLOOR", "3h", environ=self.env)
+            controls.set_value(self.loop, "LOOPSTER_RELATIVE_CAP_FLOOR", "3h", environ=self.env)
 
     def test_unset_checks_rules(self):
         controls.set_value(self.loop, "ITERATION_TIMEOUT", "2h", environ=self.env)
@@ -224,10 +224,10 @@ class PrecedenceTests(PlatformCase):
         self.assertEqual(e["SOFT_LIMIT"], ("15m", "default"))
         self.env["SOFT_LIMIT"] = "20m"
         self.assertEqual(self.eff()["SOFT_LIMIT"], ("20m", "env"))
-        self.conf('SOFT_LIMIT="25m"\nLOOP_WORKER_MCP="a\nb"\n')
+        self.conf('SOFT_LIMIT="25m"\nLOOPSTER_WORKER_MCP="a\nb"\n')
         self.assertEqual(self.eff()["SOFT_LIMIT"], ("25m", "models.conf"))
         if os.name != "nt":  # multi-line quoted values need bash (Windows reader: one line per key)
-            self.assertEqual(self.eff()["LOOP_WORKER_MCP"], ("a b", "models.conf"))
+            self.assertEqual(self.eff()["LOOPSTER_WORKER_MCP"], ("a b", "models.conf"))
         controls.set_value(self.loop, "SOFT_LIMIT", "30m", environ=self.env)
         self.assertEqual(self.eff()["SOFT_LIMIT"], ("30m", "overlay"))
         self.assertEqual(controls.get_value(self.loop, "SOFT_LIMIT", environ=self.env), "30m")
@@ -267,11 +267,11 @@ class PrecedenceTests(PlatformCase):
 
     def test_invalid_overlay_key_dropped(self):
         (self.loop / ".state" / "controls.json").write_text(json.dumps(
-            {"version": 1, "values": {"LOOP_DEFAULT_RUNG": "nope-low", "PAUSE_SECONDS": "9"}}), encoding="utf-8")
+            {"version": 1, "values": {"LOOPSTER_DEFAULT_RUNG": "nope-low", "PAUSE_SECONDS": "9"}}), encoding="utf-8")
         e, errors = controls.effective(self.loop, environ=self.env, with_errors=True)
         self.assertEqual(e["PAUSE_SECONDS"], ("9", "overlay"))
-        self.assertEqual(e["LOOP_DEFAULT_RUNG"][1], "default")
-        self.assertTrue(any("LOOP_DEFAULT_RUNG" in m for m in errors))
+        self.assertEqual(e["LOOPSTER_DEFAULT_RUNG"][1], "default")
+        self.assertTrue(any("LOOPSTER_DEFAULT_RUNG" in m for m in errors))
 
 
 class OverlayWriteTests(PlatformCase):
@@ -311,7 +311,7 @@ class OverlayWriteTests(PlatformCase):
 
     def test_unknown_key_refused(self):
         with self.assertRaises(controls.ControlError):
-            controls.set_value(self.loop, "LOOP_OWNER_QUEUE", "x", environ=self.env)
+            controls.set_value(self.loop, "LOOPSTER_OWNER_QUEUE", "x", environ=self.env)
         self.assertFalse((self.loop / ".state" / "controls.json").exists())
 
 
@@ -350,15 +350,15 @@ class CliTests(PlatformCase):
         self.assertEqual(run_cli(self.loop, "get", "PAUSE_SECONDS").stdout.strip(), "2")
 
     def test_env_prints_only_whitelisted_raw(self):
-        self.conf('LOOP_OWNER_QUEUE="x.md"\nLOOP_RUN_WINDOWS="daily 22:00-07:00"\n')
-        r = run_cli(self.loop, "env", env={"LOOP_CLAUDE_BIN": "/bin/true"})
+        self.conf('LOOPSTER_OWNER_QUEUE="x.md"\nLOOPSTER_RUN_WINDOWS="daily 22:00-07:00"\n')
+        r = run_cli(self.loop, "env", env={"LOOPSTER_CLAUDE_BIN": "/bin/true"})
         self.assertEqual(r.returncode, 0, r.stderr)
         lines = r.stdout.splitlines()
         keys = [ln.split("=", 1)[0] for ln in lines]
         self.assertEqual(sorted(keys), sorted(controls.CATALOGUE))
-        self.assertIn("LOOP_RUN_WINDOWS=daily 22:00-07:00", lines)   # raw, not shell-quoted
-        self.assertNotIn("LOOP_OWNER_QUEUE", keys)
-        self.assertNotIn("LOOP_CLAUDE_BIN", keys)
+        self.assertIn("LOOPSTER_RUN_WINDOWS=daily 22:00-07:00", lines)   # raw, not shell-quoted
+        self.assertNotIn("LOOPSTER_OWNER_QUEUE", keys)
+        self.assertNotIn("LOOPSTER_CLAUDE_BIN", keys)
 
 
 def log_lines(loop):
@@ -410,10 +410,10 @@ class AuditUndoTests(PlatformCase):
         self.assertEqual(ov["values"], {"PAUSE_SECONDS": "5", "STALL_LIMIT": "4"})
 
     def test_undo_refused_when_old_value_now_invalid(self):
-        controls.set_value(self.loop, "LOOP_FLOOR_RUNG", "sonnet-high", environ=self.env)
-        controls.set_value(self.loop, "LOOP_FLOOR_RUNG", "opus-high", environ=self.env)
-        self.conf('LOOP_LADDER="haiku-low opus-medium opus-high opus-xhigh fable-high"\n')
-        with self.assertRaisesRegex(controls.ControlError, "LOOP_FLOOR_RUNG"):
+        controls.set_value(self.loop, "LOOPSTER_FLOOR_RUNG", "sonnet-high", environ=self.env)
+        controls.set_value(self.loop, "LOOPSTER_FLOOR_RUNG", "opus-high", environ=self.env)
+        self.conf('LOOPSTER_LADDER="haiku-low opus-medium opus-high opus-xhigh fable-high"\n')
+        with self.assertRaisesRegex(controls.ControlError, "LOOPSTER_FLOOR_RUNG"):
             controls.undo(self.loop, environ=self.env)
 
     def test_long_text_cut(self):
@@ -453,7 +453,7 @@ class PresetTests(PlatformCase):
     def setUp(self):
         super().setUp()
         self.pfile = self.tmp / "presets.json"
-        self.patch = mock.patch.dict(os.environ, {"LOOP_PRESETS": str(self.pfile)})
+        self.patch = mock.patch.dict(os.environ, {"LOOPSTER_PRESETS": str(self.pfile)})
         self.patch.start()
 
     def tearDown(self):
@@ -481,21 +481,21 @@ class PresetTests(PlatformCase):
 
     def test_null_unsets_others_kept_overrides_untouched(self):
         ov, _ = controls.read_overlay(self.loop)
-        controls.set_value(self.loop, "LOOP_CEILING_RUNG", "opus-xhigh", environ=self.env)
+        controls.set_value(self.loop, "LOOPSTER_CEILING_RUNG", "opus-xhigh", environ=self.env)
         controls.set_value(self.loop, "PAUSE_SECONDS", "5", environ=self.env)
         ov, _ = controls.read_overlay(self.loop)
         ov["overrides"] = {"p": {"S001": "opus-high"}}
         controls._atomic_write(controls.overlay_path(self.loop), ov)
         controls.apply_preset(self.loop, "Quality", environ=self.env)
         v = self.values()
-        self.assertNotIn("LOOP_CEILING_RUNG", v)
+        self.assertNotIn("LOOPSTER_CEILING_RUNG", v)
         self.assertEqual(v["PAUSE_SECONDS"], "5")
-        self.assertEqual(v["LOOP_FLOOR_RUNG"], "opus-medium")
+        self.assertEqual(v["LOOPSTER_FLOOR_RUNG"], "opus-medium")
         self.assertEqual(controls.read_overlay(self.loop)[0]["overrides"], {"p": {"S001": "opus-high"}})
         e = log_lines(self.loop)[-1]
         self.assertEqual((e["kind"], e["key"]), ("preset", "Quality"))
         controls.undo(self.loop, environ=self.env)
-        self.assertEqual(self.values(), {"LOOP_CEILING_RUNG": "opus-xhigh", "PAUSE_SECONDS": "5"})
+        self.assertEqual(self.values(), {"LOOPSTER_CEILING_RUNG": "opus-xhigh", "PAUSE_SECONDS": "5"})
 
     def test_balanced_clears(self):
         controls.apply_preset(self.loop, "Economy", environ=self.env)
@@ -503,7 +503,7 @@ class PresetTests(PlatformCase):
         self.assertEqual(self.values(), {})
 
     def test_refused_on_ladder_without_rung(self):
-        self.conf('LOOP_LADDER="haiku-low sonnet-high opus-medium opus-xhigh fable-high"\n')
+        self.conf('LOOPSTER_LADDER="haiku-low sonnet-high opus-medium opus-xhigh fable-high"\n')
         with self.assertRaises(controls.ControlError):
             controls.apply_preset(self.loop, "Economy", environ=self.env)
         self.assertEqual(self.values(), {})
@@ -538,16 +538,16 @@ class PresetTests(PlatformCase):
         self.assertFalse(self.pfile.exists())
 
     def test_cli_preset(self):
-        r = run_cli(self.loop, "preset", "list", env={"LOOP_PRESETS": str(self.pfile)})
+        r = run_cli(self.loop, "preset", "list", env={"LOOPSTER_PRESETS": str(self.pfile)})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Night only", r.stdout)
-        r = run_cli(self.loop, "preset", "apply", "Night only", env={"LOOP_PRESETS": str(self.pfile)})
+        r = run_cli(self.loop, "preset", "apply", "Night only", env={"LOOPSTER_PRESETS": str(self.pfile)})
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(run_cli(self.loop, "get", "LOOP_RUN_WINDOWS").stdout.strip(), "daily 22:00-07:00")
-        r = run_cli(self.loop, "preset", "save", "N2", env={"LOOP_PRESETS": str(self.pfile)})
+        self.assertEqual(run_cli(self.loop, "get", "LOOPSTER_RUN_WINDOWS").stdout.strip(), "daily 22:00-07:00")
+        r = run_cli(self.loop, "preset", "save", "N2", env={"LOOPSTER_PRESETS": str(self.pfile)})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("N2", json.loads(self.pfile.read_text(encoding="utf-8"))["presets"])
-        r = run_cli(self.loop, "preset", "delete", "N2", env={"LOOP_PRESETS": str(self.pfile)})
+        r = run_cli(self.loop, "preset", "delete", "N2", env={"LOOPSTER_PRESETS": str(self.pfile)})
         self.assertEqual(r.returncode, 0, r.stderr)
 
 

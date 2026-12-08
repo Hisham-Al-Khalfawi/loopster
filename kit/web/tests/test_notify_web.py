@@ -1,6 +1,6 @@
 """Notifications in the web (S015, FEATURES §§ 7.7, 7.10): GET /api/notify shows each channel configured or not
 configured and never a value; POST /api/action notify-test needs the token, a known channel and sends one message
-through the platform's own loop/engine/notify.py (a local fake ntfy server here)."""
+through the platform's own loopster/engine/notify.py (a local fake ntfy server here)."""
 import http.server
 import json
 import os
@@ -43,7 +43,7 @@ class NotifyWebTest(T.ControlsApiBase):
         env.write_text("NOTIFY_NTFY_URL=http://127.0.0.1:%d/%s\nNOTIFY_NTFY_TOKEN=%s\n"
                        % (cls.fake.server_address[1], TOPIC, NTFY_TOKEN), encoding="utf-8")
         env.chmod(0o600)
-        os.environ["LOOP_KIT_HOME"] = str(kh)   # restored by the base class's env patch
+        os.environ["LOOPSTER_HOME"] = str(kh)   # restored by the base class's env patch
 
     @classmethod
     def tearDownClass(cls):

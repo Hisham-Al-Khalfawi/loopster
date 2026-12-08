@@ -2,12 +2,16 @@
 # Shared helpers for the PowerShell runner and scripts (kit 4.0). Dot-source, do not run.
 # The PowerShell counterpart of kit/lib.sh: same globals (as $script: variables), same function names, same
 # file formats and log lines (WINDOWS.md 4). ASCII only. Values read from loop files are data, never code.
-# Dot-sourcing initialises the globals from $env:LOOP_DIR or this file's folder; Initialize-LoopLib -LoopDir
+# Dot-sourcing initialises the globals from $env:LOOPSTER_DIR or this file's folder; Initialize-LoopLib -LoopDir
 # re-points them (tests, other loops).
 
 $script:Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 $script:LoopLibDir = $PSScriptRoot
-if (-not (Get-Variable -Name LOOP_LOG_QUIET -Scope Script -ErrorAction SilentlyContinue)) { $script:LOOP_LOG_QUIET = $false }
+# Old names (RENAME.md 5): aliases.ps1 beside this file holds the alias tables; an old LOOP_* environment variable
+# is copied to its LOOPSTER_* name (new wins) at the end of this file, with the once-per-day notice.
+$script:AliasesPs1 = [System.IO.Path]::Combine($PSScriptRoot, 'aliases.ps1')
+if ([System.IO.File]::Exists($script:AliasesPs1)) { . $script:AliasesPs1 }
+if (-not (Get-Variable -Name LOOPSTER_LOG_QUIET -Scope Script -ErrorAction SilentlyContinue)) { $script:LOOPSTER_LOG_QUIET = $false }
 
 # ---- native commands (WINDOWS.md 3.12) ---------------------------------------------------------
 # Invoke-Native <exe> <args[]>: arguments through ArgumentList (one element each, no re-parsing), stdout and
@@ -45,15 +49,15 @@ function Invoke-Native {
 # git in the repository root.
 function Invoke-Git { param([string[]]$GitArgs) Invoke-Native 'git' (@('-C', $script:REPO_ROOT) + $GitArgs) }
 
-# Python by the resolved command, never the bare name (WINDOWS.md 5.9): LOOP_PYTHON, python3, python (the
+# Python by the resolved command, never the bare name (WINDOWS.md 5.9): LOOPSTER_PYTHON, python3, python (the
 # Microsoft Store alias skipped), the py launcher with -3. Returns the command as an array (exe, args...), or
 # an empty array when none is found.
 function Get-LoopPython {
-    # WINDOWS.md 1: LOOP_PYTHON (environment, else the machine config; a path, or a launcher and its version
+    # WINDOWS.md 1: LOOPSTER_PYTHON (environment, else the machine config; a path, or a launcher and its version
     # switch such as "py -3"); then on Windows py -3, python, python3, elsewhere python3, python, py -3.
     # Candidates under ...\WindowsApps\ are skipped (the Store alias stub opens the Store instead of running).
-    $v = [string]$env:LOOP_PYTHON
-    if (-not $v) { $v = [string](loop_config_file_get 'LOOP_PYTHON') }
+    $v = [string]$env:LOOPSTER_PYTHON
+    if (-not $v) { $v = [string](loop_config_file_get 'LOOPSTER_PYTHON') }
     $v = $v.Trim()
     if ($v) {
         if (-not [System.IO.File]::Exists($v) -and $v -cmatch '^(\S+)\s+(-[0-9][0-9.]*)$') { return , @($Matches[1], $Matches[2]) }
@@ -73,21 +77,25 @@ function Get-LoopPython {
 # ---- paths (lib.sh globals) ---------------------------------------------------------------------
 function Initialize-LoopLib {
     param([string]$LoopDir = '')
-    if (-not $LoopDir) { $LoopDir = if ($env:LOOP_DIR) { $env:LOOP_DIR } else { $script:LoopLibDir } }
-    $script:LOOP_DIR = [System.IO.Path]::GetFullPath($LoopDir)
+    if (-not $LoopDir) { $LoopDir = if ($env:LOOPSTER_DIR) { $env:LOOPSTER_DIR } else { $script:LoopLibDir } }
+    $script:LOOPSTER_DIR = [System.IO.Path]::GetFullPath($LoopDir)
+    # Started through the 4.x link loop -> loopster (junction on Windows, symlink elsewhere; RENAME.md 6.1, until  # names: old
+    # 5.0): use the real folder, so git paths never cross the link.
+    $li = [System.IO.DirectoryInfo]::new($script:LOOPSTER_DIR.TrimEnd('\', '/'))
+    if ($li.Exists -and $li.LinkTarget) { $script:LOOPSTER_DIR = [System.IO.Path]::GetFullPath($li.LinkTarget, [System.IO.Path]::GetDirectoryName($li.FullName)) }
     if ($env:REPO_ROOT) { $script:REPO_ROOT = $env:REPO_ROOT }
     else {
-        $r = Invoke-Native 'git' @('-C', $script:LOOP_DIR, 'rev-parse', '--show-toplevel')
-        $script:REPO_ROOT = if ($r.Code -eq 0 -and $r.Out.Trim()) { $r.Out.TrimEnd("`r", "`n") } else { Split-Path -Parent $script:LOOP_DIR }
+        $r = Invoke-Native 'git' @('-C', $script:LOOPSTER_DIR, 'rev-parse', '--show-toplevel')
+        $script:REPO_ROOT = if ($r.Code -eq 0 -and $r.Out.Trim()) { $r.Out.TrimEnd("`r", "`n") } else { Split-Path -Parent $script:LOOPSTER_DIR }
     }
-    $L = $script:LOOP_DIR
+    $L = $script:LOOPSTER_DIR
     $script:TASKS_FILE = [System.IO.Path]::Combine($L, 'TASKS.md')
     $script:PROGRESS_FILE = [System.IO.Path]::Combine($L, 'PROGRESS.md')
     $script:PROGRESS_TEMPLATE = [System.IO.Path]::Combine($L, 'PROGRESS.template.md')
     $script:QUEUE_DIR = [System.IO.Path]::Combine($L, 'queue')
     $script:ARCHIVE_DIR = [System.IO.Path]::Combine($L, 'archive')
     $script:LOCK_FILE = [System.IO.Path]::Combine($L, '.lock')
-    $script:LOG_FILE = [System.IO.Path]::Combine($L, 'loop.log')
+    $script:LOG_FILE = [System.IO.Path]::Combine($L, 'loopster.log')
     $script:STATE_DIR = [System.IO.Path]::Combine($L, '.state')
     $script:METRICS_FILE = [System.IO.Path]::Combine($L, 'metrics.jsonl')
     $script:PROMPT_FILE = [System.IO.Path]::Combine($L, 'PROMPT.md')
@@ -96,13 +104,13 @@ function Initialize-LoopLib {
     $script:RUNNER_PID_FILE = [System.IO.Path]::Combine($script:STATE_DIR, 'runner.pid')
     $script:UPGRADE_PENDING = [System.IO.Path]::Combine($script:STATE_DIR, 'upgrade-pending')
     $script:RUNNER_COMMIT_FILE = [System.IO.Path]::Combine($script:STATE_DIR, 'runner-commit')
-    $script:LOOP_OWNER_QUEUE = if ($env:LOOP_OWNER_QUEUE) { $env:LOOP_OWNER_QUEUE } else { 'loop/OWNER_QUEUE.md' }
+    $script:LOOPSTER_OWNER_QUEUE = if ($env:LOOPSTER_OWNER_QUEUE) { $env:LOOPSTER_OWNER_QUEUE } else { 'loopster/OWNER_QUEUE.md' }
     # Graceful-stop flag inside .git (never shows in `git status`).
     $g = Invoke-Native 'git' @('-C', $script:REPO_ROOT, 'rev-parse', '--absolute-git-dir')
     $gd = if ($g.Code -eq 0 -and $g.Out.Trim()) { $g.Out.TrimEnd("`r", "`n") } else { $L }
-    $script:STOP_FILE = [System.IO.Path]::Combine($gd, 'loop-stop')
-    if (-not (Get-Variable -Name LOOP_LADDER -Scope Script -ErrorAction SilentlyContinue)) {
-        $script:LOOP_LADDER = 'haiku-low sonnet-medium sonnet-high sonnet-xhigh opus-medium opus-high opus-xhigh fable-high'
+    $script:STOP_FILE = [System.IO.Path]::Combine($gd, 'loop-stop')  # names: old
+    if (-not (Get-Variable -Name LOOPSTER_LADDER -Scope Script -ErrorAction SilentlyContinue)) {
+        $script:LOOPSTER_LADDER = 'haiku-low sonnet-medium sonnet-high sonnet-xhigh opus-medium opus-high opus-xhigh fable-high'
     }
 }
 
@@ -139,16 +147,20 @@ function Write-LoopFile {
     }
 }
 
-# ---- machine config (GENERALIZE 2; same grammar as lib.sh and loop_config.py) ----------------------
-# loop_kit_home: LOOP_KIT_HOME, else ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/loop-kit.
+# ---- machine config (GENERALIZE 2; same grammar as lib.sh and config.py) ----------------------
+# loop_kit_home: LOOPSTER_HOME (or its old name), else ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/loopster; the old folder
+# <claude home>/loop-kit only while setup has not moved it (RENAME.md 2; engine/aliases.py kit_home).  # names: old
 function loop_kit_home {
-    if ($env:LOOP_KIT_HOME) { return $env:LOOP_KIT_HOME }
+    if ($env:LOOPSTER_HOME) { return $env:LOOPSTER_HOME }
+    if ($env:LOOP_KIT_HOME) { return $env:LOOP_KIT_HOME }  # names: old
     $base = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
-    return (Join-Path $base 'loop-kit')
+    $old = Join-Path $base 'loop-kit'  # names: old
+    if (-not (Test-Path -LiteralPath (Join-Path $base 'loopster')) -and (Test-Path -LiteralPath $old -PathType Container)) { return $old }
+    return (Join-Path $base 'loopster')
 }
-# loop_config_path: LOOP_CONFIG when set (empty = no file), else <kit home>/config.env.
+# loop_config_path: LOOPSTER_CONFIG when set (empty = no file), else <kit home>/config.env.
 function loop_config_path {
-    $v = [Environment]::GetEnvironmentVariable('LOOP_CONFIG')
+    $v = [Environment]::GetEnvironmentVariable('LOOPSTER_CONFIG')
     if ($null -ne $v) { return $v }
     return (Join-Path (loop_kit_home) 'config.env')
 }
@@ -157,17 +169,20 @@ function loop_config_file_get {
     param([string]$Key)
     $f = loop_config_path
     if (-not $f -or -not [System.IO.File]::Exists($f)) { return $null }
-    $out = $null
+    $out = $null; $oldOut = $null
+    $oldKey = if (Get-Command Get-LoopsterSettingOld -ErrorAction SilentlyContinue) { Get-LoopsterSettingOld $Key } else { $null }
     foreach ($line in (Read-LoopLines $f)) {
         $line = $line.Trim()
         if ($line -eq '' -or $line.StartsWith('#')) { continue }
         $i = $line.IndexOf('=')
         if ($i -lt 0) { continue }
-        if ($line.Substring(0, $i).TrimEnd() -cne $Key) { continue }
+        $k = $line.Substring(0, $i).TrimEnd()
+        if ($k -cne $Key -and (-not $oldKey -or $k -cne $oldKey)) { continue }
         $v = $line.Substring($i + 1).TrimStart()
         if ($v.Length -ge 2 -and $v[0] -eq $v[-1] -and ($v[0] -eq '"' -or $v[0] -eq "'")) { $v = $v.Substring(1, $v.Length - 2) }
-        $out = $v
+        if ($k -ceq $Key) { $out = $v } else { $oldOut = $v }
     }
+    if ($null -eq $out) { return $oldOut }   # an old LOOP_* key is read as its new name; the new key wins (RENAME 5)
     return $out
 }
 # loop_config_get KEY [default]: environment (non-empty) > config file > DEFAULT; a leading '~/' becomes $HOME/.
@@ -183,13 +198,13 @@ function loop_config_get {
 
 # ---- log writer (WINDOWS.md 4.2) ---------------------------------------------------------------------
 # loop_log <message>: "[yyyy-MM-dd HH:mm:ss UTC] <message>\n" appended in one write; echoed to the host unless
-# $script:LOOP_LOG_QUIET (bash: tee).
+# $script:LOOPSTER_LOG_QUIET (bash: tee).
 function loop_log {
     param([Parameter(ValueFromRemainingArguments)][string[]]$Message)
     $t = [DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture)
     $line = "[$t UTC] $($Message -join ' ')"
     Add-LoopText $script:LOG_FILE "$line`n"
-    if (-not $script:LOOP_LOG_QUIET) { Write-Host $line }
+    if (-not $script:LOOPSTER_LOG_QUIET) { Write-Host $line }
 }
 
 # ---- TASKS.md facts ------------------------------------------------------------------------------
@@ -240,9 +255,9 @@ function env_backoff_secs {
     if ($s -gt $Cap) { $s = $Cap }
     return $s
 }
-# boot_id: LOOP_BOOT_ID, else this boot's id (Windows: last boot time as UTC ticks; Linux: kernel boot id).
+# boot_id: LOOPSTER_BOOT_ID, else this boot's id (Windows: last boot time as UTC ticks; Linux: kernel boot id).
 function boot_id {
-    if ($env:LOOP_BOOT_ID) { return $env:LOOP_BOOT_ID }
+    if ($env:LOOPSTER_BOOT_ID) { return $env:LOOPSTER_BOOT_ID }
     if ($IsWindows) {
         try { return [string](Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToUniversalTime().Ticks } catch { return '' }
     }
@@ -254,7 +269,7 @@ function boot_id {
 # Lock-LoopFile <path> <wait seconds>: the open, locked FileStream, or $null when still held after the wait
 # (0 = one try). Windows: LockFile on byte 0 (the lock Python takes with msvcrt.locking); the share mode lets
 # readers open the file. Linux/macOS: an open with FileShare.None, which .NET takes with flock(LOCK_EX), the
-# lock flock(1), lib.sh and loop_os take. Release: Dispose (the OS releases it when the process dies).
+# lock flock(1), lib.sh and os_compat take. Release: Dispose (the OS releases it when the process dies).
 function Lock-LoopFile {
     param([string]$Path, [double]$WaitSeconds = 0)
     $dir = Split-Path -Parent $Path
@@ -303,7 +318,7 @@ function start_unlock {
 }
 
 # Runner side: the per-repo lock for the rest of this process (3 s wait: a status probe may hold it for an
-# instant). Then loop/.state/runner.pid (pid=, created= FILETIME ticks, kit=ps1), the web server's read-only
+# instant). Then loopster/.state/runner.pid (pid=, created= FILETIME ticks, kit=ps1), the web server's read-only
 # runner hint (WINDOWS.md 4.5). $false when held elsewhere.
 function loop_lock_acquire {
     $h = Lock-LoopFile $script:LOCK_FILE 3
@@ -323,7 +338,7 @@ function loop_lock_release {
 # loop_runner_active: $true when a runner (bash or PowerShell) holds this repository's lock.
 function loop_runner_active { return (Lock-LoopProbe $script:LOCK_FILE) }
 
-# upgrade_pending_fresh: $true while loop/.state/upgrade-pending is younger than 15 min; an older one is removed.
+# upgrade_pending_fresh: $true while loopster/.state/upgrade-pending is younger than 15 min; an older one is removed.
 function upgrade_pending_fresh {
     if (-not [System.IO.File]::Exists($script:UPGRADE_PENDING)) { return $false }
     $t = 0
@@ -344,13 +359,13 @@ function stop_check {
     param([string]$Why = '')
     if (-not (stop_requested)) { return $false }
     $w = if ($Why) { " ($Why)" } else { '' }
-    loop_log "stop requested by stop flag: stopping after the finished step$w; loop/start.sh clears the flag."
-    loop_log '=== loop end ==='
+    loop_log "stop requested by stop flag: stopping after the finished step$w; loopster/start.sh clears the flag."
+    loop_log '=== Loopster end ==='
     return $true
 }
 
 # ---- push guard (WINDOWS.md 3.13) ----------------------------------------------------------------
-# block_push: records each remote's pushurl in loop/.pushguard ("<remote>\t<url or __unset__>") and sets it to
+# block_push: records each remote's pushurl in loopster/.pushguard ("<remote>\t<url or __unset__>") and sets it to
 # no_push. restore_push puts them back and removes the file (also at the next start after a crash).
 function restore_push {
     if (-not [System.IO.File]::Exists($script:PUSHGUARD_FILE)) { return }
@@ -382,10 +397,14 @@ function block_push {
 # word up to whitespace (a following # comment ignored). Lines that are not plain assignments are skipped.
 function Read-ModelsConf {
     param([string]$Path, [string[]]$Allowed)
-    $out = [ordered]@{}
+    $out = [ordered]@{}; $fromOld = [ordered]@{}
     foreach ($line in (Read-LoopLines $Path)) {
         if ($line -cnotmatch '^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { continue }
-        $name = $Matches[1]; $rest = $Matches[2]
+        $name = $Matches[1]; $rest = $Matches[2]; $isOld = $false
+        if ($Allowed -cnotcontains $name -and $name -cmatch '^LOOP_' -and (Get-Command Get-LoopsterSettingNew -ErrorAction SilentlyContinue)) {
+            $nn = Get-LoopsterSettingNew $name   # an old LOOP_* key is read as its new name (RENAME 5)
+            if ($nn -and $Allowed -ccontains $nn) { $name = $nn; $isOld = $true }
+        }
         if ($Allowed -cnotcontains $name) { continue }
         $v = [System.Text.StringBuilder]::new(); $i = 0; $ok = $true
         while ($i -lt $rest.Length) {
@@ -413,19 +432,20 @@ function Read-ModelsConf {
             if ('$`;&|<>()'.Contains($c)) { $ok = $false; break }
             [void]$v.Append($c); $i++
         }
-        if ($ok) { $out[$name] = $v.ToString() }
+        if ($ok) { if ($isOld) { $fromOld[$name] = $v.ToString() } else { $out[$name] = $v.ToString() } }
     }
+    foreach ($k in $fromOld.Keys) { if (-not $out.Contains($k)) { $out[$k] = $fromOld[$k] } }   # the new key wins
     return $out
 }
 
 # ---- step tags and the ladder ------------------------------------------------------------------
-# step_tag_rung <step line>: the rung of its `{... rung:<model>-<effort> ...}` tag, '' when none (run_loop.sh).
+# step_tag_rung <step line>: the rung of its `{... rung:<model>-<effort> ...}` tag, '' when none (runner.sh).
 function step_tag_rung {
     param([string]$Line)
     if ($Line -cmatch '\{[^}]*rung:\s*([a-z]+-[a-z]+|[a-z][a-z0-9_-]*:[A-Za-z0-9._:/@+-]+)[^}]*\}') { return $Matches[1] }
     return ''
 }
-# parse_tag <text>: the first {...} block holding rung/est/tok pairs -> hashtable (loop_metrics.parse_tag).
+# parse_tag <text>: the first {...} block holding rung/est/tok pairs -> hashtable (metrics.parse_tag).
 function parse_tag {
     param([string]$Text)
     $out = [ordered]@{}
@@ -438,7 +458,7 @@ function parse_tag {
     }
     return $out
 }
-function Get-LadderRungs { return @("$($script:LOOP_LADDER)" -split '\s+' | Where-Object { $_ }) }
+function Get-LadderRungs { return @("$($script:LOOPSTER_LADDER)" -split '\s+' | Where-Object { $_ }) }
 function rung_index {
     param([string]$Rung)
     $l = Get-LadderRungs
@@ -465,17 +485,17 @@ function rung_max {
 }
 
 # ---- metrics (WINDOWS.md 4.3) -------------------------------------------------------------------
-# metrics_record <info file or -> <ordered fields> [<extra k=v>...]: one line in loop/metrics.jsonl through
-# `loop_metrics.py record` (the same Python as bash, so the JSON is identical). $false when Python or
-# loop_metrics.py is missing or the call fails (bash ignores that too).
+# metrics_record <info file or -> <ordered fields> [<extra k=v>...]: one line in loopster/metrics.jsonl through
+# `metrics.py record` (the same Python as bash, so the JSON is identical). $false when Python or
+# metrics.py is missing or the call fails (bash ignores that too).
 function metrics_record {
     param([string]$Info = '-', [System.Collections.IDictionary]$Fields, [string[]]$Extra = @())
     $py = Get-LoopPython
-    $lm = [System.IO.Path]::Combine($script:LOOP_DIR, 'loop_metrics.py')
+    $lm = [System.IO.Path]::Combine($script:LOOPSTER_DIR, 'metrics.py')
     if (-not $py.Count -or -not [System.IO.File]::Exists($lm)) { return $false }
     $a = [System.Collections.Generic.List[string]]::new()
     foreach ($x in @($py | Select-Object -Skip 1)) { $a.Add($x) }
-    $a.Add($lm); $a.Add('record'); $a.Add($script:LOOP_DIR); $a.Add($(if ($Info) { $Info } else { '-' }))
+    $a.Add($lm); $a.Add('record'); $a.Add($script:LOOPSTER_DIR); $a.Add($(if ($Info) { $Info } else { '-' }))
     foreach ($k in $Fields.Keys) { $a.Add("$k=$($Fields[$k])") }
     foreach ($x in $Extra) { $a.Add($x) }
     $r = Invoke-Native $py[0] $a.ToArray()
@@ -561,9 +581,10 @@ function Close-WorkerJob {
 }
 
 
-# ---- programs: archive and install (lib.sh archive_active_program / install_program; shared by run_loop.ps1
+# ---- programs: archive and install (lib.sh archive_active_program / install_program; shared by runner.ps1
 # and new_program.ps1) ------------------------------------------------------------------------------
-$script:S000_STEP = '- [ ] **S000** {rung:sonnet-high est:15m tok:3M} Fill the "Project specifics" section of `loop/RULES.md` from the repository itself: stack; install; exact commands to build, run all unit tests, run one test, run integration/e2e tests, lint and type-check (give each a short name for Verify lines); how to start the app and check it works; required services/containers; slow or flaky areas; paths not to touch. Then delete the PROJECT-SPECIFICS-PENDING line. Verify: each command written there was run once and behaved as described (results in the PROGRESS entry); `grep -c PROJECT-SPECIFICS-PENDING loop/RULES.md` prints 0.'
+$script:S000_STEP = '- [ ] **S000** {rung:sonnet-high est:15m tok:3M} Fill the "Project specifics" section of `loopster/RULES.md` from the repository itself: stack; install; exact commands to build, run all unit tests, run one test, run integration/e2e tests, lint and type-check (give each a short name for Verify lines); how to start the app and check it works; required services/containers; slow or flaky areas; paths not to touch. Then delete the PROJECT-SPECIFICS-PENDING line. Verify: each command written there was run once and behaved as described (results in the PROGRESS entry); `grep -c PROJECT-SPECIFICS-PENDING loopster/RULES.md` prints 0.'
+$script:ADOPT_OQ = ''   # kit 4.10: set by adopt_program (runner.ps1) when it wrote an owner-queue line
 function Get-Python { $x = Get-LoopPython; return , @($x) }
 function Invoke-Py {
     # Invoke-Py <script path> <args[]>: the resolved Python with -B; [pscustomobject] Code/Out/Err.
@@ -597,61 +618,63 @@ function deferred_ids {
 function archive_active_program {
     if (-not [System.IO.File]::Exists($script:TASKS_FILE)) { return }
     $slug = program_slug $script:TASKS_FILE
-    $msg = "chore(loop): archive finished program $slug"
+    $msg = "chore(loopster): archive finished program $slug"
     $deferred = deferred_ids $script:TASKS_FILE
-    if ($deferred) { $msg = "chore(loop): archive program $slug (deferred: $deferred)" }
+    if ($deferred) { $msg = "chore(loopster): archive program $slug (deferred: $deferred)" }
     $stamp = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmm', [System.Globalization.CultureInfo]::InvariantCulture)
-    $relDest = "loop/archive/$stamp-$slug"
+    $relDest = "loopster/archive/$stamp-$slug"
     $dest = [System.IO.Path]::Combine($script:ARCHIVE_DIR, "$stamp-$slug")
     # Kit 4.2 (FEATURES 15.3): the program's brief moves with it (no brief: nothing changes).
-    $bpath = @(); if ([System.IO.File]::Exists([System.IO.Path]::Combine($script:LOOP_DIR, 'briefs', "$slug.md"))) { $bpath = @("loop/briefs/$slug.md") }
-    runner_commit_begin $msg (@('loop/TASKS.md', 'loop/PROGRESS.md', $relDest) + $bpath)
+    $bpath = @(); if ([System.IO.File]::Exists([System.IO.Path]::Combine($script:LOOPSTER_DIR, 'briefs', "$slug.md"))) { $bpath = @("loopster/briefs/$slug.md") }
+    runner_commit_begin $msg (@('loopster/TASKS.md', 'loopster/PROGRESS.md', $relDest) + $bpath)
     if ($deferred -and [System.IO.File]::Exists($script:PROGRESS_FILE)) {
         $now = [DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
-        Add-LoopText $script:PROGRESS_FILE ("`n### $slug " + [char]0x2014 + " ARCHIVED WITH DEFERRED STEPS " + [char]0x2014 + " $now UTC`n- Deferred: $deferred (marked ``- [~]`` in TASKS.md, each with its reason)`n- Owner queue: $($script:LOOP_OWNER_QUEUE) (one line per deferred step)`n- Done: $(progress_of $script:TASKS_FILE)`n")
+        Add-LoopText $script:PROGRESS_FILE ("`n### $slug " + [char]0x2014 + " ARCHIVED WITH DEFERRED STEPS " + [char]0x2014 + " $now UTC`n- Deferred: $deferred (marked ``- [~]`` in TASKS.md, each with its reason)`n- Owner queue: $($script:LOOPSTER_OWNER_QUEUE) (one line per deferred step)`n- Done: $(progress_of $script:TASKS_FILE)`n")
     }
     [void][System.IO.Directory]::CreateDirectory($dest)
-    [void](Invoke-Git @('mv', '-f', 'loop/TASKS.md', "$relDest/TASKS.md"))
-    if ([System.IO.File]::Exists($script:PROGRESS_FILE)) { [void](Invoke-Git @('mv', '-f', 'loop/PROGRESS.md', "$relDest/PROGRESS.md")) }
+    [void](Invoke-Git @('mv', '-f', 'loopster/TASKS.md', "$relDest/TASKS.md"))
+    if ([System.IO.File]::Exists($script:PROGRESS_FILE)) { [void](Invoke-Git @('mv', '-f', 'loopster/PROGRESS.md', "$relDest/PROGRESS.md")) }
     if ($bpath.Count) {
-        if ((Invoke-Git @('mv', '-f', "loop/briefs/$slug.md", "$relDest/brief.md")).Code -ne 0) {
-            [System.IO.File]::Move([System.IO.Path]::Combine($script:LOOP_DIR, 'briefs', "$slug.md"), [System.IO.Path]::Combine($dest, 'brief.md'), $true)
+        if ((Invoke-Git @('mv', '-f', "loopster/briefs/$slug.md", "$relDest/brief.md")).Code -ne 0) {
+            [System.IO.File]::Move([System.IO.Path]::Combine($script:LOOPSTER_DIR, 'briefs', "$slug.md"), [System.IO.Path]::Combine($dest, 'brief.md'), $true)
             [void](Invoke-Git @('add', '--', "$relDest/brief.md"))
         }
         Remove-Item -LiteralPath ([System.IO.Path]::Combine($script:STATE_DIR, 'brief-snap', $slug)) -Recurse -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath ([System.IO.Path]::Combine($script:STATE_DIR, 'brief-stale')) -Force -ErrorAction SilentlyContinue
     }
-    $lm = [System.IO.Path]::Combine($script:LOOP_DIR, 'loop_metrics.py')
+    $lm = [System.IO.Path]::Combine($script:LOOPSTER_DIR, 'metrics.py')
     if ((Get-Python).Count -and [System.IO.File]::Exists($lm) -and [System.IO.File]::Exists($script:METRICS_FILE)) {
-        $r = Invoke-Py $lm @('archive', $script:LOOP_DIR, $slug, $dest)
+        $r = Invoke-Py $lm @('archive', $script:LOOPSTER_DIR, $slug, $dest)
         if ($r.Out.Trim() -eq '1') { [void](Invoke-Git @('add', '--', "$relDest/metrics.jsonl")) }
     }
     # Kit 4.5 (OWNER-UX 6f): a small summary per kept attempt stream travels with it; the raw streams stay local.
-    $act = [System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'activity.py')
+    $act = [System.IO.Path]::Combine($script:LOOPSTER_DIR, 'engine', 'activity.py')
     if ((Get-Python).Count -and [System.IO.File]::Exists($act) -and [System.IO.Directory]::Exists([System.IO.Path]::Combine($script:STATE_DIR, 'activity', $slug))) {
-        $r = Invoke-Py $act @('archive', '--loop', $script:LOOP_DIR, '--program', $slug, '--dest', $dest)
+        $r = Invoke-Py $act @('archive', '--loop', $script:LOOPSTER_DIR, '--program', $slug, '--dest', $dest)
         if ($r.Out.Trim() -eq '1') { [void](Invoke-Git @('add', '--', "$relDest/activity.json")) }
     }
-    $ok = (Invoke-Git (@('commit', '-q', '-m', $msg, '--', 'loop/TASKS.md', 'loop/PROGRESS.md', $relDest) + $bpath)).Code -eq 0
-    if (-not $ok) { $ok = (Invoke-Git (@('commit', '-q', '-m', $msg, '--', 'loop/TASKS.md', $relDest) + $bpath)).Code -eq 0 }
+    $ok = (Invoke-Git (@('commit', '-q', '-m', $msg, '--', 'loopster/TASKS.md', 'loopster/PROGRESS.md', $relDest) + $bpath)).Code -eq 0
+    if (-not $ok) { $ok = (Invoke-Git (@('commit', '-q', '-m', $msg, '--', 'loopster/TASKS.md', $relDest) + $bpath)).Code -eq 0 }
     if ($ok) { runner_commit_end }
-    else { loop_log "could not commit the archive of $slug; the next start completes it (loop/.state/runner-commit)" }
+    else { loop_log "could not commit the archive of $slug; the next start completes it (loopster/.state/runner-commit)" }
     loop_log "archived program $slug -> $relDest$(if ($deferred) { " (deferred: $deferred)" })"
 }
-# install_program <src> [<brief file>]: kit 4.2 (FEATURES 15.3): with a brief it becomes loop/briefs/<slug>.md in
+# install_program <src> [<brief file>]: kit 4.2 (FEATURES 15.3): with a brief it becomes loopster/briefs/<slug>.md in
 # the same start commit and its source snapshots are written; without it nothing changes.
 function install_program {
     param([string]$Src, [string]$Brief = '')
     $slug = program_slug $Src
-    $bpath = @(); if ($Brief -and [System.IO.File]::Exists($Brief)) { $bpath = @("loop/briefs/$slug.md") }
-    runner_commit_begin "chore(loop): start program $slug" (@('loop/TASKS.md', 'loop/PROGRESS.md') + $bpath)
+    $bpath = @(); if ($Brief -and [System.IO.File]::Exists($Brief)) { $bpath = @("loopster/briefs/$slug.md") }
+    # kit 4.10: adoption's owner-queue line goes into the start commit (FEATURES 22.2)
+    $opath = @(); if ($script:ADOPT_OQ) { $opath = @($script:LOOPSTER_OWNER_QUEUE) }; $script:ADOPT_OQ = ''
+    runner_commit_begin "chore(loopster): start program $slug" (@('loopster/TASKS.md', 'loopster/PROGRESS.md') + $bpath + $opath)
     Copy-Item -LiteralPath $Src -Destination $script:TASKS_FILE -Force
-    $bdest = [System.IO.Path]::Combine($script:LOOP_DIR, 'briefs', "$slug.md")
+    $bdest = [System.IO.Path]::Combine($script:LOOPSTER_DIR, 'briefs', "$slug.md")
     if ($bpath.Count) {
-        [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::Combine($script:LOOP_DIR, 'briefs'))
+        [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::Combine($script:LOOPSTER_DIR, 'briefs'))
         if ([System.IO.Path]::GetFullPath($Brief) -ne [System.IO.Path]::GetFullPath($bdest)) { Copy-Item -LiteralPath $Brief -Destination $bdest -Force }
     }
-    $rules = [System.IO.Path]::Combine($script:LOOP_DIR, 'RULES.md')
+    $rules = [System.IO.Path]::Combine($script:LOOPSTER_DIR, 'RULES.md')
     $lines = @(Read-LoopLines $script:TASKS_FILE)
     if ([System.IO.File]::Exists($rules) -and [System.IO.File]::ReadAllText($rules).Contains('PROJECT-SPECIFICS-PENDING') -and
         -not @($lines | Where-Object { $_ -cmatch '^- \[[ x~]\] \*\*S000\*\*' }).Count) {
@@ -663,8 +686,8 @@ function install_program {
         Write-LoopFile $script:TASKS_FILE $sb.ToString()
     }
     Copy-Item -LiteralPath $script:PROGRESS_TEMPLATE -Destination $script:PROGRESS_FILE -Force
-    if (loop_commit "chore(loop): start program $slug" (@('loop/TASKS.md', 'loop/PROGRESS.md') + $bpath)) { runner_commit_end }
-    else { loop_log "could not commit the start of program $slug; the next start completes it (loop/.state/runner-commit)" }
+    if (loop_commit "chore(loopster): start program $slug" (@('loopster/TASKS.md', 'loopster/PROGRESS.md') + $bpath + $opath)) { runner_commit_end }
+    else { loop_log "could not commit the start of program $slug; the next start completes it (loopster/.state/runner-commit)" }
     if ($bpath.Count) { brief_snapshot $bdest }
     loop_log "started program $slug ($(unchecked_in $script:TASKS_FILE) steps)"
     return $true
@@ -684,7 +707,7 @@ function brief_of {
 # `# ` title line, else first; an existing `Brief:` line of the header is replaced.
 function brief_line_set {
     param([string]$Path, [string]$Brief)
-    $line = 'Brief: `' + $Brief + '` (compiled view; loop/RULES.md, CLAUDE.md and the spec stay the source of truth)'
+    $line = 'Brief: `' + $Brief + '` (compiled view; loopster/RULES.md, CLAUDE.md and the spec stay the source of truth)'
     $a = [System.Collections.Generic.List[string]]::new(); $hdr = $true; $spec = 0; $title = 0
     foreach ($l in (Read-LoopLines $Path)) {
         if ($hdr -and $l.StartsWith('## ')) { $hdr = $false }
@@ -698,17 +721,17 @@ function brief_line_set {
     for ($i = 0; $i -lt $a.Count; $i++) { [void]$sb.Append("$($a[$i])`n"); if ($i + 1 -eq $at) { [void]$sb.Append("$line`n") } }
     Write-LoopFile $Path $sb.ToString()
 }
-# brief_snapshot <brief file>: the snapshots of its sources (loop/.state/brief-snap/<slug>/); a failure only costs
+# brief_snapshot <brief file>: the snapshots of its sources (loopster/.state/brief-snap/<slug>/); a failure only costs
 # the old text of the stale report.
 function brief_snapshot {
     param([string]$Path)
-    $bp = [System.IO.Path]::Combine($script:LOOP_DIR, 'engine', 'brief.py')
+    $bp = [System.IO.Path]::Combine($script:LOOPSTER_DIR, 'engine', 'brief.py')
     if (-not (Get-Python).Count -or -not [System.IO.File]::Exists($bp)) { return }
     try { [void](Invoke-Py $bp @('snapshot', $Path, '--repo', $script:REPO_ROOT)) } catch { }
 }
 
 
-# ---- detached processes and status facts (start.ps1, detach.ps1, run_loop.ps1) ---------------------
+# ---- detached processes and status facts (start.ps1, detach.ps1, runner.ps1) ---------------------
 # ConvertTo-WinArgument <arg>: one element of a Windows command line, quoted so that CommandLineToArgvW and the
 # MSVC runtime read it back unchanged (backslashes doubled only before a quote or the closing quote; an empty
 # argument becomes ""). Used where an argument array must become one CommandLine string (CIM Win32_Process).
@@ -734,13 +757,13 @@ function Start-Detached {
         $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cl; CurrentDirectory = $script:REPO_ROOT }
         return ($r.ReturnValue -eq 0)
     }
-    $sh = 'exec "$@" </dev/null >>"$LOOP_DETACH_LOG" 2>&1'
+    $sh = 'exec "$@" </dev/null >>"$LOOPSTER_DETACH_LOG" 2>&1'
     $psi = [System.Diagnostics.ProcessStartInfo]::new('/bin/sh')
     $setsid = Get-Command setsid -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($setsid) { $psi.FileName = $setsid.Source; foreach ($x in '/bin/sh', '-c', $sh, 'sh') { $psi.ArgumentList.Add($x) } }
     else { foreach ($x in '-c', $sh, 'sh') { $psi.ArgumentList.Add($x) } }
     $psi.ArgumentList.Add($Exe); foreach ($x in $Arguments) { $psi.ArgumentList.Add($x) }
-    $psi.Environment['LOOP_DETACH_LOG'] = $Log
+    $psi.Environment['LOOPSTER_DETACH_LOG'] = $Log
     $psi.UseShellExecute = $false; $psi.WorkingDirectory = $script:REPO_ROOT
     try { $p = [System.Diagnostics.Process]::Start($psi); $p.Dispose(); return $true } catch { return $false }
 }
@@ -770,7 +793,7 @@ function current_wait {
     foreach ($l in @($lines | Select-Object -Last 200)) {
         if ($l -cnotmatch '^\[[^\]]*\] (.*)$') { continue }
         $msg = $Matches[1]
-        if ($msg -cmatch '^(--- iteration|step done:|=== loop (start|end))') { $w = ''; continue }
+        if ($msg -cmatch '^(--- iteration|step done:|=== (Loopster|loop) (start|end))') { $w = ''; continue }  # names: old (4.x log words read until 5.0)
         if ($msg -cmatch '^(account usage limit reached;|environment fault \().*waiting [0-9]+ min \(until ([^)]*)\)') {
             $u = $Matches[2]
             if ($msg.StartsWith('account')) { $w = "usage limit until $u" }
@@ -785,7 +808,7 @@ function current_wait {
 function status_facts {
     if (stop_requested) { 'stop flag: set' } else { 'stop flag: not set' }
     $a = ''
-    $as = if ($IsWindows) { [System.IO.Path]::Combine($script:LOOP_DIR, 'autostart.ps1') } else { [System.IO.Path]::Combine($script:LOOP_DIR, 'autostart.sh') }
+    $as = if ($IsWindows) { [System.IO.Path]::Combine($script:LOOPSTER_DIR, 'autostart.ps1') } else { [System.IO.Path]::Combine($script:LOOPSTER_DIR, 'autostart.sh') }
     if ([System.IO.File]::Exists($as)) {
         $r = if ($as.EndsWith('.ps1')) { Invoke-Native ((Get-Process -Id $PID).Path) @('-NoProfile', '-NonInteractive', '-File', $as, 'status') } else { Invoke-Native 'bash' @($as, 'status') }
         $first = @("$($r.Out)" -split "`n")[0].TrimEnd("`r")
@@ -797,9 +820,9 @@ function status_facts {
     "deferred: $n$(if ($ids) { " ($ids)" })"
     $w = current_wait
     if ($w) { "waiting: $w" }
-    $q = $script:LOOP_OWNER_QUEUE
-    $mc = Read-ModelsConf ([System.IO.Path]::Combine($script:LOOP_DIR, 'models.conf')) @('LOOP_OWNER_QUEUE')
-    if ($mc.Contains('LOOP_OWNER_QUEUE')) { $q = $mc['LOOP_OWNER_QUEUE'] }
+    $q = $script:LOOPSTER_OWNER_QUEUE
+    $mc = Read-ModelsConf ([System.IO.Path]::Combine($script:LOOPSTER_DIR, 'models.conf')) @('LOOPSTER_OWNER_QUEUE')
+    if ($mc.Contains('LOOPSTER_OWNER_QUEUE')) { $q = $mc['LOOPSTER_OWNER_QUEUE'] }
     $k = @(Read-LoopLines ([System.IO.Path]::Combine($script:REPO_ROOT, $q)) | Where-Object { $_.StartsWith('- ') }).Count
     "owner queue: $k line(s)"
     $cur = [System.IO.Path]::Combine($script:STATE_DIR, 'current')
@@ -811,8 +834,8 @@ function status_facts {
 }
 
 
-# ---- queue, owner queue (shared by run_loop.ps1, watchdog.ps1, upgrade_helper.ps1) ----------------
-# next_queued: full path of the first queued program (loop/queue/*.md, by name), '' when none.
+# ---- queue, owner queue (shared by runner.ps1, watchdog.ps1, upgrade_helper.ps1) ----------------
+# next_queued: full path of the first queued program (loopster/queue/*.md, by name), '' when none.
 function next_queued {
     $q = @(Get-ChildItem -LiteralPath $script:QUEUE_DIR -Filter '*.md' -File -ErrorAction SilentlyContinue | Sort-Object { $_.Name } -Culture ([System.Globalization.CultureInfo]::InvariantCulture))
     if ($q.Count) { return $q[0].FullName }
@@ -823,9 +846,9 @@ function next_queued {
 function owner_queue_add {
     param([string]$Line)
     try {
-        $f = [System.IO.Path]::Combine($script:REPO_ROOT, $script:LOOP_OWNER_QUEUE)
+        $f = [System.IO.Path]::Combine($script:REPO_ROOT, $script:LOOPSTER_OWNER_QUEUE)
         [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($f))
-        if (-not [System.IO.File]::Exists($f)) { Write-LoopFile $f "# Owner queue`nItems the loop could not settle. The loop only appends; delete or edit lines once handled.`n" }
+        if (-not [System.IO.File]::Exists($f)) { Write-LoopFile $f "# Owner queue`nItems Loopster could not settle. Loopster only appends; delete or edit lines once handled.`n" }
         Add-LoopText $f "$Line`n"
         return $true
     } catch { return $false }
@@ -833,20 +856,23 @@ function owner_queue_add {
 
 # runner_name: loop-<basename>-<path hash>, the runner and scheduled-task name (WINDOWS.md 3.1, 3.7).
 function runner_name {
-    return "loop-$((Split-Path -Leaf $script:REPO_ROOT) -replace '[^A-Za-z0-9_-]', '-' -replace '-*$', '')-$(path_hash $script:REPO_ROOT)"
+    return "loopster-$((Split-Path -Leaf $script:REPO_ROOT) -replace '[^A-Za-z0-9_-]', '-' -replace '-*$', '')-$(path_hash $script:REPO_ROOT)"
 }
 
 # ---- Task Scheduler seam (WINDOWS.md 3.7) ------------------------------------------------------------
 # Invoke-LoopTask get|register|unregister -Name <n> [-Spec <hashtable>]: every scheduled-task call of the kit.
-# A task is described by a plain object: Name, Path ('\loop-kit\'), Description, Execute, Arguments,
+# A task is described by a plain object: Name, Path ('\loopster\'), Description, Execute, Arguments,
 # WorkingDirectory, Triggers (strings 'logon:<delay>' and 'repeat:<interval>', ISO 8601 durations).
 # get returns that object or $null; register replaces the task; unregister removes it ($true when it was there).
-# LOOP_SCHTASKS_FAKE=<dir>: the tasks are JSON files <dir>/<name>.json instead (tests; any OS).
-$script:LOOP_TASK_PATH = '\loop-kit\'
+# LOOPSTER_SCHTASKS_FAKE=<dir>: the tasks are JSON files <dir>/<name>.json instead (tests; any OS).
+# -TaskPath: the 4.x folder $LOOPSTER_OLD_TASK_PATH is read and removed until 5.0 (autostart.ps1).
+$script:LOOPSTER_TASK_PATH = '\loopster\'
+$script:LOOPSTER_OLD_TASK_PATH = '\loop-kit\'  # names: old
 function Invoke-LoopTask {
     param([Parameter(Mandatory)][ValidateSet('get', 'register', 'unregister')][string]$Op, [Parameter(Mandatory)][string]$Name,
-        [hashtable]$Spec = @{})
-    $fake = $env:LOOP_SCHTASKS_FAKE
+        [hashtable]$Spec = @{}, [string]$TaskPath = '')
+    if (-not $TaskPath) { $TaskPath = $script:LOOPSTER_TASK_PATH }
+    $fake = $env:LOOPSTER_SCHTASKS_FAKE
     if ($fake) {
         $f = [System.IO.Path]::Combine($fake, "$Name.json")
         switch ($Op) {
@@ -858,7 +884,7 @@ function Invoke-LoopTask {
             }
             'register' {
                 [void][System.IO.Directory]::CreateDirectory($fake)
-                $o = [ordered]@{ Name = $Name; Path = $script:LOOP_TASK_PATH }
+                $o = [ordered]@{ Name = $Name; Path = $TaskPath }
                 foreach ($k in 'Description', 'Execute', 'Arguments', 'WorkingDirectory') { $o[$k] = [string]$Spec[$k] }
                 $o['Triggers'] = @($Spec['Triggers'])
                 Write-LoopFile $f (($o | ConvertTo-Json -Depth 4) + "`n")
@@ -870,9 +896,9 @@ function Invoke-LoopTask {
             }
         }
     }
-    if (-not $IsWindows) { throw 'Task Scheduler exists only on Windows (set LOOP_SCHTASKS_FAKE to test)' }
+    if (-not $IsWindows) { throw 'Task Scheduler exists only on Windows (set LOOPSTER_SCHTASKS_FAKE to test)' }
     Import-Module ScheduledTasks -ErrorAction Stop
-    $t = Get-ScheduledTask -TaskPath $script:LOOP_TASK_PATH -TaskName $Name -ErrorAction SilentlyContinue
+    $t = Get-ScheduledTask -TaskPath $TaskPath -TaskName $Name -ErrorAction SilentlyContinue
     switch ($Op) {
         'get' {
             if (-not $t) { return $null }
@@ -897,27 +923,27 @@ function Invoke-LoopTask {
             }
             $set = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
             $pr = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-            [void](Register-ScheduledTask -TaskPath $script:LOOP_TASK_PATH -TaskName $Name -Description $Spec['Description'] -Action $act -Trigger @($trs) -Settings $set -Principal $pr -Force -ErrorAction Stop)
+            [void](Register-ScheduledTask -TaskPath $TaskPath -TaskName $Name -Description $Spec['Description'] -Action $act -Trigger @($trs) -Settings $set -Principal $pr -Force -ErrorAction Stop)
             return $true
         }
         'unregister' {
             if (-not $t) { return $false }
-            Unregister-ScheduledTask -TaskPath $script:LOOP_TASK_PATH -TaskName $Name -Confirm:$false -ErrorAction Stop
+            Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $Name -Confirm:$false -ErrorAction Stop
             return $true
         }
     }
 }
 
 # ---- start environment (WINDOWS.md 3.1) --------------------------------------------------------------
-# Write-StartEnv: loop/.state/start-env = PATH and every loop setting of this environment (KEY=value lines;
-# start.ps1, autostart.ps1 enable). run_loop.ps1 and watchdog.ps1 import it before dot-sourcing this file (a
+# Write-StartEnv: loopster/.state/start-env = PATH and every loop setting of this environment (KEY=value lines;
+# start.ps1, autostart.ps1 enable). runner.ps1 and watchdog.ps1 import it before dot-sourcing this file (a
 # process started by CIM or Task Scheduler does not inherit the caller's environment). Nothing is evaluated.
 function Write-StartEnv {
     [void][System.IO.Directory]::CreateDirectory($script:STATE_DIR)
     $sb = [System.Text.StringBuilder]::new()
     foreach ($k in @([Environment]::GetEnvironmentVariables().Keys | Sort-Object)) {
-        if ($k -cnotmatch '^(PATH|Path|SOFT_LIMIT|ITERATION_TIMEOUT|PAUSE_SECONDS|MAX_ITERATIONS|STALL_LIMIT|LIMIT_.*|FABLE_FALLBACK_WAIT|ENV_BACKOFF_MAX|LOOP_.*|CLAUDE_CONFIG_DIR|CLAUDE_CODE_GIT_BASH_PATH|PYTHONUTF8)$') { continue }
-        if ($k -ceq 'LOOP_DIR' -or $k -ceq 'LOOP_FROM_WATCHDOG') { continue }
+        if ($k -cnotmatch '^(PATH|Path|SOFT_LIMIT|ITERATION_TIMEOUT|PAUSE_SECONDS|MAX_ITERATIONS|STALL_LIMIT|LIMIT_.*|FABLE_FALLBACK_WAIT|ENV_BACKOFF_MAX|LOOPSTER_.*|CLAUDE_CONFIG_DIR|CLAUDE_CODE_GIT_BASH_PATH|PYTHONUTF8)$') { continue }
+        if ($k -ceq 'LOOPSTER_DIR' -or $k -ceq 'LOOPSTER_FROM_WATCHDOG') { continue }
         $v = [Environment]::GetEnvironmentVariable($k)
         if ($v -match "[`r`n]") { continue }
         [void]$sb.Append("$k=$v`n")
@@ -925,4 +951,8 @@ function Write-StartEnv {
     Write-LoopFile ([System.IO.Path]::Combine($script:STATE_DIR, 'start-env')) $sb.ToString()
 }
 
+if (Get-Command Invoke-LoopsterEnvCompat -ErrorAction SilentlyContinue) {
+    $aliasLog = if (Get-Variable -Name LOOPSTER_ALIAS_LOG -Scope Script -ErrorAction SilentlyContinue) { $script:LOOPSTER_ALIAS_LOG } else { '' }
+    Invoke-LoopsterEnvCompat -Log $aliasLog -PythonOf { Get-LoopPython }
+}
 Initialize-LoopLib

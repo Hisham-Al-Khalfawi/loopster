@@ -2,6 +2,40 @@
 
 All notable changes to Loopster are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 4.10.0 — unreleased
+
+Older projects now get knowledge files and briefs by themselves, each step says which AI did it when a project uses more than one, and new text Loopster writes is plainer. This is the first public release since 4.8.0: it also carries the changes of 4.9.0 below.
+
+### Added
+
+- **Older projects are adopted automatically.** At a program start, a project without knowledge files first runs a generated program `knowledge-files`. A program with no brief and 10 or more open steps gets a first step `S000b` that writes its brief. A running program is never changed. Three Worker settings: `LOOPSTER_ADOPT` (`on` by default; `off` behaves exactly as 4.9), `LOOPSTER_ADOPT_BRIEF_MIN` (default 10; 0 = every program) and `LOOPSTER_ADOPT_TIER` (default `t5`). `loopster adopt plan` shows what the next program start would add; the installers print it on an upgrade and `loopster doctor` has a row for it. See [Concepts](docs/concepts.md#older-projects-are-adopted-automatically).
+- **Which AI did each step.** In a project whose steps ran on more than one provider, every step listed one by one carries a provider badge: the step tree, Finished steps (with a provider filter), the Timeline (colour by provider) and `status.py --steps`, `--step` and the status table. `LOOPSTER_PROVIDER_BADGES` is `auto` (only when more than one provider was used), `always` or `never`. A Claude-only project looks as before.
+- **Plain step titles.** The plan checker warns (W14) when a new step's first sentence, its title on the page and in `status --steps`, is over 70 characters or holds a step id, `§`, backticks or a file path. The templates and the planner write plain titles.
+- **Plain worker reports.** Workers open each `Did:` line, handoff, decision and owner-queue line with one plain sentence, then the technical details. Markers and field names do not change.
+- **Human setting names.** A setting with a label shows the label first and its key after it, on the page and in `controls.py show` and `explain`. Scripts should match the key, not the start of the row.
+- **Text checks for contributors.** `tools/check_ui_text.py` checks new page and terminal help text; `tools/check_docs.py` also checks that every command, setting and permission is documented, and flags technical wording.
+
+## 4.9.0 — installed, never released on its own
+
+4.9.0 was installed on the maintainer's machine but never published as a release of its own; its changes ship with 4.10.0. The product has one name now, Loopster, and the terminal shows more of what the web page shows.
+
+### Changed
+
+- **One name: Loopster.** The `loop-kit` command is now `loopster`, the kit home `~/.claude/loopster/`, a project's folder `loopster/`, the settings `LOOPSTER_*` and the skills `loopster-program` and `loopster-status`. The old names keep working as aliases with a notice until 5.0. `install.sh` and `install.ps1` move a project's `loop/` folder while its runner is stopped and leave a `loop` link, so old paths keep working. The HTTP API, its routes and the `X-Loop-Token` header do not change.
+
+### Added
+
+- **Coloured step lines in the terminal.** `loopster status --steps`, the terminal dashboard and `controls.py gate list` end each step line with its state (`[done]`, `[run]`, `[retry]`, `[halt]`, `[todo]`) in the state colour. `--color auto|always|never`, `--theme light`, `NO_COLOR` and `LOOPSTER_STATUS_COLORS` change it.
+- **Plan usage and finish times in the terminal.** `loopster status` and the terminal dashboard show the plan usage block and each finished step's finish time; `LOOPSTER_CLOCK` picks a 24- or 12-hour clock.
+- **Nested steps and live work time.** Inserted steps are indented under their parent, and a parent shows the work time of its whole family, the running attempt included.
+- **A step's work in the terminal.** `loopster status --step <id>` shows what a step did or is doing; `--follow` is its live feed. In Claude Code, ask "what did `S027` do".
+- **Terminal dashboard help.** The `?` key lists every key; `--theme dark|light|auto`.
+- **Runner settings form** on the web page (Settings › This project), with the Live screen, partial messages and stage gate settings.
+
+### Fixed
+
+- **Web token check.** The dashboard, Overview and Sessions pages store a write token only when it has a shape the server issues (an admin token or a scoped `lt1.…` token), after trimming spaces. Anything else, such as the `…` of an example `#token=…` address or a smart quote, keeps the page Locked with "Not a token: it holds characters a token never has (paste only the part after #token=)" instead of showing Unlocked while every change failed in the browser. A stored token with a wrong shape is dropped when the page loads. The pasted text is never shown or logged.
+
 ## 4.8.0 — 2026-12-07
 
 One Overview page now shows everything your dashboard watches: projects, servers, accounts, models, AI providers and people, with statistics and graphs. Loopster also stops assuming Claude. Every step attempt records which agent, provider, model, account and person it belongs to, costs come from one price table, and a step can name a tier instead of a Claude model, so any installed agent can run it. Without new settings a Claude-only machine runs exactly as in 4.7.

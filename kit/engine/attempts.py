@@ -4,10 +4,12 @@ provider, model and effort, and fills the seven provider-neutral fields of a met
 Pure: no file is read here. Callers pass the agents.conf object (`agents.load_conf()`) when they have it; without
 it a custom agent has no effort words and the provider `custom`.
 
-- identity(rung, agent_conf=None) -> {agent, provider, model, effort}: `loop_metrics.py record` for new lines.
+- identity(rung, agent_conf=None) -> {agent, provider, model, effort}: `metrics.py record` for new lines.
 - normalise(rec, agent_conf=None) -> a copy of a metrics line with agent, provider, model, model_id, effort, account
   and actor filled (an older line without them reads as § 20.1 says). Old lines are never rewritten.
-- PROVIDERS (id, name), provider_of(agent, agent_conf), provider_name(id), model_id_of(per_model)."""
+- PROVIDERS (id, name), provider_of(agent, agent_conf), provider_name(id), model_id_of(per_model).
+- § 23 (4.10): PROVIDER_SHORT, provider_slot(id), provider_names(ids), step_providers(records, conf, running),
+  multi_provider(record_lists, conf), show_provider_badges(mode, multi)."""
 import os
 import re
 import sys
@@ -68,6 +70,69 @@ def provider_of(agent, agent_conf=None):
 
 def provider_name(pid):
     return dict(PROVIDERS).get(pid, pid)
+
+
+# FEATURES § 23.2, § 23.3 (kit 4.10): the badge's short name and the palette slot of each provider id
+PROVIDER_SHORT = {"claude": "Claude", "openai": "OpenAI", "google": "Google", "qwen": "Qwen", "deepseek": "DeepSeek",
+                  "openrouter": "OpenRouter", "local": "Local"}
+PROVIDER_SLOT = {"claude": 0, "openrouter": 1, "qwen": 2, "google": 4, "deepseek": 5, "openai": 6, "local": 7}
+BADGE_MODES = ("auto", "always", "never")
+
+
+def provider_short(pid):
+    return PROVIDER_SHORT.get(pid, pid)
+
+
+def provider_slot(pid):
+    """The § 23.3 palette slot (0–7) of provider id PID: fixed for the seven known ids, else FNV-1a 32 mod 8."""
+    pid = str(pid or "")
+    if pid in PROVIDER_SLOT:
+        return PROVIDER_SLOT[pid]
+    h = 0x811C9DC5
+    for b in pid.encode("utf-8"):
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    return h % 8
+
+
+def provider_names(pids):
+    """{id: {short, name, slot}} for the provider ids PIDS (§ 23.6 `provider_names`)."""
+    return {p: {"short": provider_short(p), "name": provider_name(p), "slot": provider_slot(p)}
+            for p in sorted(set(x for x in pids if x))}
+
+
+def step_providers(records, agent_conf=None, running=None):
+    """FEATURES § 23.6: {step id: {"provider", "providers"}} over the attempt records of one program, in file order
+    (`kind` lines, the verifier session, never count). `provider` = the finishing attempt's provider (the last
+    record; while a step runs, the running attempt); `providers` = one {n, provider, agent, model, effort,
+    account, outcome} per attempt. RUNNING: {step id: {rung, agent, account}} of the running attempts."""
+    out = {}
+    rows = [(r.get("step"), r) for r in records or () if isinstance(r, dict) and not r.get("kind") and r.get("step")]
+    rows += [(sid, dict(kv or {}, outcome="running")) for sid, kv in (running or {}).items() if sid]
+    for sid, r in rows:
+        n = normalise(r, agent_conf)
+        e = out.setdefault(sid, {"provider": None, "providers": []})
+        e["providers"].append({"n": len(e["providers"]) + 1, "provider": n["provider"], "agent": n["agent"],
+                               "model": n["model"], "effort": n["effort"], "account": n["account"],
+                               "outcome": r.get("outcome")})
+        e["provider"] = n["provider"]
+    return out
+
+
+def record_providers(record_lists, agent_conf=None):
+    """The distinct provider ids of the attempt records in RECORD_LISTS (`kind` lines left out)."""
+    return {normalise(r, agent_conf)["provider"] for recs in record_lists or () for r in recs or ()
+            if isinstance(r, dict) and not r.get("kind")}
+
+
+def multi_provider(record_lists, agent_conf=None):
+    """FEATURES § 23.1: True when the project's attempt records (active and archived lists) hold 2+ providers."""
+    return len(record_providers(record_lists, agent_conf)) > 1
+
+
+def show_provider_badges(mode, multi):
+    """§ 23.1: whether badges show under LOOPSTER_PROVIDER_BADGES MODE (an unknown value reads as auto)."""
+    mode = str(mode or "auto").strip().lower()
+    return mode == "always" or (mode not in ("never", "always") and bool(multi))
 
 
 def identity(rung, agent_conf=None):

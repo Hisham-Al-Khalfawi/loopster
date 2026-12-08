@@ -18,7 +18,7 @@ one failed, 2 for a usage error.
   -v                 print every module's unittest output, not only the failing ones
 
 `python3 -B -m unittest discover -s kit/web/tests` still finds and runs every test, slow ones included.
-A slow test carries the `@slow` decorator from `slowmark.py`; the runner skips it by setting LOOP_TESTS_SKIP_SLOW=1.
+A slow test carries the `@slow` decorator from `slowmark.py`; the runner skips it by setting LOOPSTER_TESTS_SKIP_SLOW=1.
 """
 import fnmatch
 import json
@@ -178,7 +178,7 @@ class TimedResult(unittest.TextTestResult):
 
 def _init_worker(skip_slow):
     sys.path.insert(0, HERE)
-    os.environ["LOOP_TESTS_SKIP_SLOW"] = "1" if skip_slow else "0"
+    os.environ["LOOPSTER_TESTS_SKIP_SLOW"] = "1" if skip_slow else "0"
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     sys.dont_write_bytecode = True
 

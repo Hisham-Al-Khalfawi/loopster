@@ -1,9 +1,9 @@
-"""Blocked steps: the block clock and loop/.state/blocked.json (FEATURES §§ 14.2, 14.5; S007).
+"""Blocked steps: the block clock and loopster/.state/blocked.json (FEATURES §§ 14.2, 14.5; S007).
 
-The runner calls this module only when LOOP_BLOCK_AFTER > 0 (0 = off: no call, no file, the 4.1 waits). It is the
+The runner calls this module only when LOOPSTER_BLOCK_AFTER > 0 (0 = off: no call, no file, the 4.1 waits). It is the
 only writer of blocked.json (the runner, or controls.py under the loop lock, runs it); every write is an atomic
 replace. Words: a step's *clock* adds the seconds the runner spends in step-scope waits for it (§ 14.2); when the
-clock reaches LOOP_BLOCK_AFTER the runner parks the step and calls `mark`; the step is then *blocked* until `clear`.
+clock reaches LOOPSTER_BLOCK_AFTER the runner parks the step and calls `mark`; the step is then *blocked* until `clear`.
 
     blocked.py tick    --step <id> --kind <k> [--fault <key>] --secs <n> --after <secs|5m> [--reason <text>]
                        prints counting | blocked | paused (paused = off, or the same fault as a blocked step: rule 4)
@@ -20,7 +20,7 @@ clock reaches LOOP_BLOCK_AFTER the runner parks the step and calls `mark`; the s
                                                     first drops the steps that are no longer open ([x]/[~]; JSON "dropped")
     blocked.py ids                                  blocked ids, comma-separated (for deps.py / schedule.py --blocked)
     blocked.py list                                 one line per blocked step and clock
-  every command: --state loop/.state/blocked.json [--program <slug>] [--json] [--now <epoch>]
+  every command: --state loopster/.state/blocked.json [--program <slug>] [--json] [--now <epoch>]
 
 With --program, a file of another program (or one that cannot be read) is moved aside as blocked.json.bad-<epoch>
 and the log line is printed on stderr (the runner logs it). Exit codes as every engine module (common.py): 0 ok,
@@ -404,7 +404,7 @@ def main(argv=None):
 
     def cmd(name, help_):
         c = sub.add_parser(name, help=help_)
-        c.add_argument("--state", default="loop/.state/blocked.json")
+        c.add_argument("--state", default="loopster/.state/blocked.json")
         c.add_argument("--program", default="", help="active program slug; a file of another program is moved aside")
         c.add_argument("--json", action="store_true")
         c.add_argument("--now", type=int, default=None, help=argparse.SUPPRESS)
@@ -415,7 +415,7 @@ def main(argv=None):
     c.add_argument("--kind", required=True)
     c.add_argument("--fault", default="", help="same-fault key, e.g. probe:<command>")
     c.add_argument("--secs", required=True)
-    c.add_argument("--after", required=True, help="LOOP_BLOCK_AFTER (seconds or 5m); 0 = off")
+    c.add_argument("--after", required=True, help="LOOPSTER_BLOCK_AFTER (seconds or 5m); 0 = off")
     c.add_argument("--reason", default="")
     c = cmd("reset", "drop a step's clock")
     c.add_argument("--step", default="")

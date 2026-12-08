@@ -41,8 +41,8 @@ class Base(unittest.TestCase):
         for d in ("work", "play", "broken"):
             (self.home / (".claude-" + d)).mkdir()
         self.conf = self.kit / "accounts.conf"
-        self.env = {"HOME": str(self.home), "PATH": os.environ.get("PATH", ""), "LOOP_KIT_HOME": str(self.kit),
-                    "LOOP_CONFIG": str(self.tmp / "none.env"), "LOOP_TZ": "+03:00"}
+        self.env = {"HOME": str(self.home), "PATH": os.environ.get("PATH", ""), "LOOPSTER_HOME": str(self.kit),
+                    "LOOPSTER_CONFIG": str(self.tmp / "none.env"), "LOOPSTER_TZ": "+03:00"}
 
     def write(self, text, mode=0o600):
         self.conf.write_text(text)
@@ -213,7 +213,7 @@ class StatuslineTest(Base):
             "model": {"display_name": "M"}}
 
     def run_sl(self, config_dir=None):
-        env = dict(self.env, LOOP_PLAN_USAGE=str(self.tmp / "pu" / "plan-usage.json"))
+        env = dict(self.env, LOOPSTER_PLAN_USAGE=str(self.tmp / "pu" / "plan-usage.json"))
         if config_dir is not None:
             env["CLAUDE_CONFIG_DIR"] = config_dir
         r = subprocess.run([sys.executable, "-B", str(KIT / "statusline.py")], input=json.dumps(self.DATA),
@@ -267,10 +267,10 @@ class AgentAccountsTest(Base):
         (self.kit / "agents.conf").write_text("[deepseek]\ntype = custom\ncommand = ds {prompt_file}\n")
         (self.home / ".codex-team").mkdir()
         (self.home / ".gem-b").mkdir()
-        old = os.environ.get("LOOP_KIT_HOME")
-        os.environ["LOOP_KIT_HOME"] = str(self.kit)      # agents.conf is read through the agents registry
-        self.addCleanup(lambda: os.environ.__setitem__("LOOP_KIT_HOME", old) if old is not None
-                        else os.environ.pop("LOOP_KIT_HOME", None))
+        old = os.environ.get("LOOPSTER_HOME")
+        os.environ["LOOPSTER_HOME"] = str(self.kit)      # agents.conf is read through the agents registry
+        self.addCleanup(lambda: os.environ.__setitem__("LOOPSTER_HOME", old) if old is not None
+                        else os.environ.pop("LOOPSTER_HOME", None))
         self.write("[default]\nconfig_dir = ~/.claude\n[work]\nconfig_dir = ~/.claude-work\n"
                    "[codex-team]\nagent = codex\nconfig_dir = ~/.codex-team\n"
                    "[gem-key]\nagent = gemini\nkey_env = GEMINI_KEY_B\nnote = second key\n")
@@ -378,28 +378,28 @@ class AgentAccountsTest(Base):
 
 
 class LoopAccountsSettingTest(Base):
-    """FEATURES § 20.3: LOOP_ACCOUNTS in the controls catalogue; `set` refuses unknown labels and other agents'."""
+    """FEATURES § 20.3: LOOPSTER_ACCOUNTS in the controls catalogue; `set` refuses unknown labels and other agents'."""
 
     def test_syntax_and_existence(self):
         import controls
-        self.assertEqual(controls.validate_value("LOOP_ACCOUNTS", ""), "")
-        self.assertEqual(controls.validate_value("LOOP_ACCOUNTS", " claude=work  codex=team "), "claude=work codex=team")
+        self.assertEqual(controls.validate_value("LOOPSTER_ACCOUNTS", ""), "")
+        self.assertEqual(controls.validate_value("LOOPSTER_ACCOUNTS", " claude=work  codex=team "), "claude=work codex=team")
         for bad in ("work", "claude=Work", "claude=a claude=b", "Claude=work"):
             with self.assertRaises(controls.ControlError):
-                controls.validate_value("LOOP_ACCOUNTS", bad)
+                controls.validate_value("LOOPSTER_ACCOUNTS", bad)
         (self.home / ".codex-team").mkdir()
         self.write("[work]\nconfig_dir = %s\n[codex-team]\nagent = codex\nconfig_dir = %s\n"
                    % (self.home / ".claude-work", self.home / ".codex-team"))
-        old = os.environ.get("LOOP_KIT_HOME")
-        os.environ["LOOP_KIT_HOME"] = str(self.kit)
-        self.addCleanup(lambda: os.environ.__setitem__("LOOP_KIT_HOME", old) if old is not None
-                        else os.environ.pop("LOOP_KIT_HOME", None))
+        old = os.environ.get("LOOPSTER_HOME")
+        os.environ["LOOPSTER_HOME"] = str(self.kit)
+        self.addCleanup(lambda: os.environ.__setitem__("LOOPSTER_HOME", old) if old is not None
+                        else os.environ.pop("LOOPSTER_HOME", None))
         controls._check_accounts_exist("claude=work codex=codex-team")
         with self.assertRaisesRegex(controls.ControlError, "no account 'gone'"):
             controls._check_accounts_exist("claude=gone")
         with self.assertRaisesRegex(controls.ControlError, "belongs to agent codex"):
             controls._check_accounts_exist("claude=codex-team")
-        self.assertEqual(controls.CATALOGUE["LOOP_ACCOUNTS"]["default"], "")
+        self.assertEqual(controls.CATALOGUE["LOOPSTER_ACCOUNTS"]["default"], "")
 
 
 if __name__ == "__main__":

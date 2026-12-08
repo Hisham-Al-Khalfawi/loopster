@@ -2,13 +2,13 @@
 
 Turns a platform's loop files into the list of its current problems: blocked, waiting on blocked steps, connection
 lost, environment fault, usage-limit wait, stuck, being diagnosed, deferred, killed or crashed, merge conflict,
-escalated, looping (the loop guard, FEATURES § 18.3). status.py, `loop-kit problems`, the terminal dashboard, the web server and the alert code all read this
+escalated, repeating (the repeat guard, FEATURES § 18.3). status.py, `loopster problems`, the terminal dashboard, the web server and the alert code all read this
 list. It only reads: no lock, no write, no network; the one subprocess is a read-only
-`git for-each-ref refs/heads/loop/parked/` (only when a problem's step has no blocked.json row). Inputs are cached
+`git for-each-ref refs/heads/loopster/parked/` (only when a problem's step has no blocked.json row). Inputs are cached
 by path, size and mtime, so a long-lived reader (the web server) pays the parse once per change.
 
-    python3 -B loop/engine/problems.py --repo <path> [--json]
-    python3 -B loop/engine/problems.py --loop-dir <dir> [--json]
+    python3 -B loopster/engine/problems.py --repo <path> [--json]
+    python3 -B loopster/engine/problems.py --loop-dir <dir> [--json]
 
 Exit codes (§ 0.2): 0 with or without problems, 2 usage error, 4 the loop directory cannot be read."""
 import argparse
@@ -75,9 +75,9 @@ INTERRUPT_RE = re.compile(r"^(?:step (" + ID + r") interrupted (?:by signal|[0-9
                           + r") \(interrupted at )")
 CONN_RE = re.compile(r"^connection: (down|back)(?: \((.*?)\))?")
 SAME_FAULT_RE = re.compile(r"^same fault: (" + ID + r") — \S+ as blocked (" + ID + r")")
-# FEATURES § 18.3 (4.7 S018): the loop guard's runner lines
-GUARD_LOOP_RE = re.compile(r"^loop guard: (" + ID + r") looping \((\w+): (.*), ([0-9]+) times; ([0-9]+) redirects?\)")
-GUARD_END_RE = re.compile(r"^loop guard: (" + ID + r") ending the attempt \((\w+)\)")
+# FEATURES § 18.3 (4.7 S018): the repeat guard's runner lines; names: old (4.x `loop guard: … looping` read until 5.0)
+GUARD_LOOP_RE = re.compile(r"^(?:repeat|loop) guard: (" + ID + r") (?:repeating|looping) \((\w+): (.*), ([0-9]+) times; ([0-9]+) redirects?\)")
+GUARD_END_RE = re.compile(r"^(?:repeat|loop) guard: (" + ID + r") ending the attempt \((\w+)\)")
 USAGE_RE = re.compile(r"^account usage limit reached; .*retrying step (" + ID + r"|\?)")
 ENTRY_RE = re.compile(r"^### (" + ID + r") [—-] ([A-Z_]+) [—-] ")
 ENTRY_END_RE = re.compile(r"^(### |---)")
@@ -155,7 +155,7 @@ def _int(v):
 
 
 def _conf(loop_dir, key, env=None):
-    """KEY as the runner reads it: the environment, then loop/models.conf."""
+    """KEY as the runner reads it: the environment, then loopster/models.conf."""
     v = (env if env is not None else os.environ).get(key)
     if v not in (None, ""):
         return v.strip()
@@ -192,7 +192,7 @@ MORE_SECRETS = (
 
 
 def _mask(text, env):
-    """sessions.mask where the kit has it (kit/engine); an installed loop/engine has no sessions.py, so the same
+    """sessions.mask where the kit has it (kit/engine); an installed loopster/engine has no sessions.py, so the same
     rules run here: secret-named environment values and token-shaped strings become ***."""
     try:
         import sessions
@@ -215,7 +215,7 @@ def one_line(text, env, limit=REASON_MAX):
 # ---------------------------------------------------------------------------------------------- the log
 
 class LogFacts:
-    """What the runner lines of loop.log (after the active program's start line, last 512 KB) say per step."""
+    """What the runner lines of loopster.log (after the active program's start line, last 512 KB) say per step."""
 
     def __init__(self):
         self.ev = {}             # step -> {kind: (epoch, data, attempt index)}
@@ -390,7 +390,7 @@ def _entry_field(lines, rx):
 # ---------------------------------------------------------------------------------------------- the rest
 
 def _owner_queue(loop_dir, env):
-    q = _conf(loop_dir, "LOOP_OWNER_QUEUE", env) or "loop/OWNER_QUEUE.md"
+    q = _conf(loop_dir, "LOOPSTER_OWNER_QUEUE", env) or "loopster/OWNER_QUEUE.md"
     path = q if os.path.isabs(q) else os.path.join(os.path.dirname(os.path.abspath(loop_dir)), q)
     return _read(path).split("\n")[-QUEUE_LINES:]
 
@@ -499,7 +499,8 @@ def _blocked_state(loop_dir, program):
 
 def _parked_refs(repo):
     try:
-        r = subprocess.run(["git", "-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/loop/parked/"],
+        r = subprocess.run(["git", "-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/loopster/parked/",
+                            "refs/heads/loop/parked/"],  # names: old
                            capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return {}
@@ -522,7 +523,7 @@ def _clock(epoch, tz):
 # ---------------------------------------------------------------------------------------------- the model
 
 def build(loop_dir, now=None, env=None):
-    """The § 14.6 problems dict of the loop in LOOP_DIR."""
+    """The § 14.6 problems dict of the loop in LOOPSTER_DIR."""
     env = dict(os.environ if env is None else env)
     now = int(time.time() if now is None else now)
     loop_dir = os.path.abspath(loop_dir)
@@ -542,17 +543,17 @@ def build(loop_dir, now=None, env=None):
         _CACHE[gkey] = (tasks, g)
     steps = {s.id: s for s in g.steps}
     pos = {s.id: i for i, s in enumerate(g.steps)}
-    tz = _conf(loop_dir, "LOOP_TZ", env) or ""
+    tz = _conf(loop_dir, "LOOPSTER_TZ", env) or ""
     bst = _blocked_state(loop_dir, program)
     blocked_ids = [e["step"] for e in bst["blocked"] if e["step"] in steps and steps[e["step"]].mark == " "]
     running = _running(loop_dir)
     wait = _kv(os.path.join(loop_dir, ".state", "wait"))
-    log = _parsed("log", os.path.join(loop_dir, "loop.log"), LOG_TAIL, lambda t: _log_facts(t, program), program)
+    log = _parsed("log", os.path.join(loop_dir, "loopster.log"), LOG_TAIL, lambda t: _log_facts(t, program), program)
     prog = _parsed("progress", os.path.join(loop_dir, "PROGRESS.md"), PROGRESS_TAIL, _entries)
     queue = _owner_queue(loop_dir, env)
     attempts = _attempts(loop_dir, program)
     metrics = _metrics(loop_dir, program)
-    block_after = _secs(_conf(loop_dir, "LOOP_BLOCK_AFTER", env), 300)
+    block_after = _secs(_conf(loop_dir, "LOOPSTER_BLOCK_AFTER", env), 300)
     cap = _int(_conf(loop_dir, "STALL_LIMIT", env)) or 3
     problems = []
 
@@ -601,7 +602,7 @@ def build(loop_dir, now=None, env=None):
             det["needs"] = one_line(re.sub(r"^needs:\s*", "", e.get("reason") or ""), env)
         pk = e.get("parked")
         if isinstance(pk, dict):
-            det["parked"] = {"ref": pk.get("ref") or f"loop/parked/{sid}",
+            det["parked"] = {"ref": pk.get("ref") or f"loopster/parked/{sid}",
                              "files": [_mask(str(x), env) for x in pk.get("files") or []]}
             if pk.get("worktree"):
                 det["parked"]["worktree"] = pk["worktree"]
@@ -725,7 +726,7 @@ def build(loop_dir, now=None, env=None):
         if mc:
             unpark = mc[1]["which"] == "unpark"
             add("merge_conflict", sid, mc[0], mc[1]["files"], "log",
-                f"ran it from a clean tree; its parked work is kept on loop/parked/{sid}" if unpark
+                f"ran it from a clean tree; its parked work is kept on loopster/parked/{sid}" if unpark
                 else "runs it again alone on the main tree", detail={"conflict": mc[1]["which"]})
         es = evs.get("escalation")
         if es:
@@ -733,7 +734,7 @@ def build(loop_dir, now=None, env=None):
                 f"retries it on {es[1]['next']}", detail={"rung": es[1]["rung"], "next_rung": es[1]["next"]})
     # looping (FEATURES § 18.3): live from the running attempt's guard state, ended from the metrics field
     live = _guard_live(loop_dir)
-    stop_on = (_conf(loop_dir, "LOOP_GUARD_STOP", env) or "off").strip().lower() == "on"
+    stop_on = (_conf(loop_dir, "LOOPSTER_GUARD_STOP", env) or "off").strip().lower() == "on"
     for sid in sorted(set(live) | set(metrics), key=lambda x: pos.get(x, -1)):
         if not is_open(sid):
             continue
@@ -744,7 +745,7 @@ def build(loop_dir, now=None, env=None):
             add("looping", sid, ev[0] if ev else st.get("_mtime"),
                 looping_reason(st.get("trigger"), st.get("what"), st.get("n"), st.get("nudges")), "guard",
                 "ends the attempt; the next attempt runs one rung stronger" if stop
-                else "the worker goes on (LOOP_GUARD_STOP is off)",
+                else "the worker goes on (LOOPSTER_GUARD_STOP is off)",
                 detail={"trigger": st.get("trigger"), "nudges": _int(st.get("nudges")) or 0, "live": True,
                         "stop": st.get("stop")})
             continue
@@ -811,12 +812,12 @@ def _age(secs):
 
 def command(verb, step):
     if verb == "answer":
-        return f"loop-kit gate answer {step} Q1=<n> …"
+        return f"loopster gate answer {step} Q1=<n> …"
     if verb == "note":
-        return f'loop-kit controls request note --step {step} --text "…"'
+        return f'loopster controls request note --step {step} --text "…"'
     if verb in ("defer", "undefer"):
-        return f"loop-kit controls request {verb} --step {step}"
-    return f"loop-kit controls request {verb}" + (f" --step {step}" if step else "")
+        return f"loopster controls request {verb} --step {step}"
+    return f"loopster controls request {verb}" + (f" --step {step}" if step else "")
 
 
 def render(data, tz="", now=None):
@@ -837,7 +838,7 @@ def render(data, tz="", now=None):
             lines.append(f"    since {_clock(p['since'], tz)} ({_age(now - p['since'])} ago)")
         if p["reason"]:
             lines.append(f"    reason: {p['reason']} ({p['reason_source']})")
-        lines.append(f"    the loop {p['now']}")
+        lines.append(f"    Loopster {p['now']}")
         if p.get("action"):
             lines.append(f"    owner: {p['action']}" + (f" — run `{p['command']}`" if p.get("command") else ""))
         if p["next_check"]:
@@ -935,7 +936,7 @@ def step_labels(data, short=False):
 
 def _short_action(verb, step, first):
     c = command(verb, step)
-    return c if first else c.replace("loop-kit controls request ", "")
+    return c if first else c.replace("loopster controls request ", "")
 
 
 def section_lines(data, tz="", now=None, colour=False):
@@ -954,13 +955,13 @@ def section_lines(data, tz="", now=None, colour=False):
                 head += f" {_age(now - p['since'])}"
             if reason:
                 head += f" · {reason}"
-            rest = [f"the loop {p['now']}"] if p["now"] else []
+            rest = [f"Loopster {p['now']}"] if p["now"] else []
         else:
             head = f" {mark} {p['label'].lower()}" + (f" since {_clock(p['since'], tz)}" if p["since"] else "")
             if reason:
                 head += f" · {reason}"
             if p["now"]:
-                head += f" · the loop {p['now']}"
+                head += f" · Loopster {p['now']}"
             rest = []
         if p["next_check"]:
             rest.append(f"next check {_clock(p['next_check'], tz)}")
@@ -976,7 +977,7 @@ def section_lines(data, tz="", now=None, colour=False):
             lines = [COLOURS[p["severity"]] + ln + "\033[0m" for ln in lines]
         out += lines
     if len(ps) > SECTION_MAX:
-        out.append(f" … and {len(ps) - SECTION_MAX} more: loop-kit problems")
+        out.append(f" … and {len(ps) - SECTION_MAX} more: loopster problems")
     return out
 
 
@@ -1016,24 +1017,24 @@ class _Parser(argparse.ArgumentParser):
 
 def main(argv=None):
     common.utf8_stdio()
-    p = _Parser(prog="problems.py", description="The current problems of a platform's loop (FEATURES § 14.6).")
-    p.add_argument("--repo", default=None, help="the platform's repository (its loop/ is read)")
-    p.add_argument("--loop-dir", default=None, help="the loop directory itself")
+    p = _Parser(prog="problems.py", description="The current problems of a platform's Loopster (FEATURES § 14.6).")
+    p.add_argument("--repo", default=None, help="the platform's repository (its loopster/ is read)")
+    p.add_argument("--loop-dir", default=None, help="the Loopster directory itself")
     p.add_argument("--json", action="store_true")
     p.add_argument("--now", type=int, default=None, help=argparse.SUPPRESS)
     try:
         a = p.parse_args(argv)
         if a.repo and a.loop_dir:
             raise _Usage("--repo and --loop-dir exclude each other")
-        loop_dir = a.loop_dir or os.path.join(a.repo or ".", "loop")
+        loop_dir = a.loop_dir or os.path.join(a.repo or ".", "loopster")
         if not os.path.isdir(loop_dir) or not os.access(loop_dir, os.R_OK | os.X_OK):
-            sys.stderr.write(f"problems.py: cannot read the loop directory {loop_dir}\n")
+            sys.stderr.write(f"problems.py: cannot read the Loopster directory {loop_dir}\n")
             return common.INTERNAL
         data = build(loop_dir, now=a.now)
         if a.json:
             sys.stdout.write(json.dumps(data, ensure_ascii=False) + "\n")
         else:
-            sys.stdout.write(render(data, _conf(loop_dir, "LOOP_TZ") or "", a.now))
+            sys.stdout.write(render(data, _conf(loop_dir, "LOOPSTER_TZ") or "", a.now))
         return common.OK
     except _Usage as e:
         sys.stderr.write(f"problems.py: {e}\n")

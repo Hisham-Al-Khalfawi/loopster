@@ -16,25 +16,25 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
-import loop_web  # noqa: E402
+import server as web_server  # noqa: E402
 from test_model import ALPHA, BETA, GAMMA, rec, write  # noqa: E402
 from test_server import git  # noqa: E402
 
 
 def make_platform(root, n_done):
-    lp = os.path.join(root, "loop")
-    write(os.path.join(lp, "run_loop.sh"), "#!/bin/bash\n")
+    lp = os.path.join(root, "loopster")
+    write(os.path.join(lp, "runner.sh"), "#!/bin/bash\n")
     write(os.path.join(lp, "archive", "20261101-1000-x-alpha", "TASKS.md"), ALPHA)
     write(os.path.join(lp, "TASKS.md"), BETA)
     rows = [rec("x-beta", "S00%d" % (i + 1), "done", 120, 50, "haiku-low", started=1000 + 500 * i) for i in range(n_done)]
     write(os.path.join(lp, "metrics.jsonl"), "".join(json.dumps(r) + "\n" for r in rows))
     write(os.path.join(lp, "PROGRESS.md"), "# Loop progress log\n\n---\n")
     write(os.path.join(lp, "queue", "20261102110000-x-gamma.md"), GAMMA)
-    write(os.path.join(lp, "loop.log"), "[2026-11-02 09:00:00 UTC] --- iteration 1 [x-beta]: step S001\n"
+    write(os.path.join(lp, "loopster.log"), "[2026-11-02 09:00:00 UTC] --- iteration 1 [x-beta]: step S001\n"
           "[2026-11-02 10:00:00 UTC] step done: S001 [x-beta]\n")
     git(root, "init", "-q")
-    git(root, "add", "loop")
-    git(root, "commit", "-q", "-m", "chore(loop): start program x-beta")
+    git(root, "add", "loopster")
+    git(root, "commit", "-q", "-m", "chore(loopster): start program x-beta")
 
 
 class SeriesApiTest(unittest.TestCase):
@@ -44,10 +44,10 @@ class SeriesApiTest(unittest.TestCase):
         cls.roots = [os.path.join(cls.tmp, "one"), os.path.join(cls.tmp, "two")]
         make_platform(cls.roots[0], 1)
         make_platform(cls.roots[1], 2)
-        cls.httpd = loop_web.make_server(0, roots=cls.roots)
+        cls.httpd = web_server.make_server(0, roots=cls.roots)
         cls.port = cls.httpd.server_address[1]
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
-        cls.pid = loop_web.platform_id(os.path.realpath(cls.roots[0]))
+        cls.pid = web_server.platform_id(os.path.realpath(cls.roots[0]))
 
     @classmethod
     def tearDownClass(cls):
@@ -132,7 +132,7 @@ class SeriesApiTest(unittest.TestCase):
     def test_gzip_over_8k(self):
         r, body = self.req("/api/series?p=%s&level=phase" % self.pid, {"Accept-Encoding": "gzip"})
         self.assertEqual(r.status, 200)
-        if len(body) > loop_web.GZIP_MIN:
+        if len(body) > web_server.GZIP_MIN:
             self.assertEqual(r.getheader("Content-Encoding"), "gzip")
         else:
             self.assertIsNone(r.getheader("Content-Encoding"))
@@ -156,15 +156,15 @@ class SeriesApiTest(unittest.TestCase):
         self.ok("/api/timeline?p=%s" % self.pid)  # key defaults to build
 
     def test_new_wait_changes_etag(self):
-        # loop.log is not in the tree version: a wait band that starts while the tree stays the same must
+        # loopster.log is not in the tree version: a wait band that starts while the tree stays the same must
         # still reach the page (S007: no 304 and no cached body without it)
-        pid = loop_web.platform_id(os.path.realpath(self.roots[1]))
+        pid = web_server.platform_id(os.path.realpath(self.roots[1]))
         for path in ("/api/series?p=%s&level=phase" % pid, "/api/timeline?p=%s" % pid):
             self.ok(path)  # warm the cache
         r1, d1 = self.ok("/api/series?p=%s&level=phase" % pid)
         t1, e1 = self.ok("/api/timeline?p=%s" % pid)
         self.assertEqual([w for w in d1["waits"] if w["kind"] == "usage_wait"], [])
-        with open(os.path.join(self.roots[1], "loop", "loop.log"), "a", encoding="utf-8") as f:
+        with open(os.path.join(self.roots[1], "loopster", "loopster.log"), "a", encoding="utf-8") as f:
             f.write("[2026-11-02 10:01:00 UTC] account usage limit reached; waiting 5 min (until 10:06 UTC), "
                     "then retrying step S002 (wait 1).\n")
         r2, d2 = self.req("/api/series?p=%s&level=phase" % pid, {"If-None-Match": r1.getheader("ETag")})

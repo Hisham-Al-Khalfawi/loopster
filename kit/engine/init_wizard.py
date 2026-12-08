@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""`loop-kit init`: set up a repository for the loop (FEATURES § 8.3).
+"""`loopster init`: set up a repository for Loopster (FEATURES § 8.3).
 
-Asks, in order: the repository (offers `git init`), installing the loop, sandbox mode, runner verification,
+Asks, in order: the repository (offers `git init`), installing Loopster, sandbox mode, runner verification,
 notifications, autostart at boot, the time zone for displayed times, the plan review step, parallel workers,
 when Claude asks the planning questions (all up front, or at stage gates with a strategy and a timeout) and the
-scheduled full test step of new programs (LOOP_TESTS_FINAL).
+scheduled full test step of new programs (LOOPSTER_TESTS_FINAL).
 Every question has a flag; `--yes` takes the recommended answer for each question no flag answers, so scripts
 need no terminal. Without a terminal and without `--yes` (or `--interactive`, which reads the answers line by
 line from stdin) it exits 2 and lists the flags. Re-running shows the current values as the defaults.
 
-Where answers go: LOOP_TZ to the machine config `<kit home>/config.env` (only that line is changed);
-the platform keys become the committed baseline in `loop/models.conf` through the loop's own `controls.py`
+Where answers go: LOOPSTER_TZ to the machine config `<kit home>/config.env` (only that line is changed);
+the platform keys become the committed baseline in `loopster/models.conf` through Loopster's own `controls.py`
 (`set`, then `request save-defaults`: the same validation and audit as "save defaults" in the page);
-autostart through `loop/autostart.sh enable|disable` (`autostart.ps1` on Windows). Only changed values are
+autostart through `loopster/autostart.sh enable|disable` (`autostart.ps1` on Windows). Only changed values are
 written, so a re-run with the same answers changes nothing.
 """
 import argparse
@@ -37,8 +37,8 @@ ONOFF = ("off", "on")
 QUESTIONS = ("upfront", "gates")
 GATE_STRATEGY = ("wait-then-default", "wait", "continue")
 TESTS_FINAL = ("off", "program", "build")
-PLATFORM_KEYS = ("LOOP_SANDBOX", "LOOP_VERIFY", "LOOP_NOTIFY", "LOOP_NOTIFY_CHANNELS", "LOOP_PLAN_REVIEW",
-                 "LOOP_PARALLEL", "LOOP_QUESTIONS", "LOOP_GATE_STRATEGY", "LOOP_GATE_TIMEOUT", "LOOP_TESTS_FINAL")
+PLATFORM_KEYS = ("LOOPSTER_SANDBOX", "LOOPSTER_VERIFY", "LOOPSTER_NOTIFY", "LOOPSTER_NOTIFY_CHANNELS", "LOOPSTER_PLAN_REVIEW",
+                 "LOOPSTER_PARALLEL", "LOOPSTER_QUESTIONS", "LOOPSTER_GATE_STRATEGY", "LOOPSTER_GATE_TIMEOUT", "LOOPSTER_TESTS_FINAL")
 
 FLAGS = """flags (each answers one question; --yes takes the recommended answer for the rest):
   --repo <path>                 1 repository (a git repository; --git-init/--no-git-init when it is not one)
@@ -155,7 +155,7 @@ def parallel(v):
 
 
 def gate_timeout(v):
-    """A duration as LOOP_GATE_TIMEOUT takes it (`12h`, `30m`, `1d`; 1 minute to 30 days)."""
+    """A duration as LOOPSTER_GATE_TIMEOUT takes it (`12h`, `30m`, `1d`; 1 minute to 30 days)."""
     if str(HERE) not in sys.path:
         sys.path.insert(0, str(HERE))
     import gates
@@ -171,28 +171,28 @@ def tz(v):
     v = str(v).strip()
     if v.lower() == "local":
         return "local"
-    import loop_config
-    if loop_config.tz_spec(v, warn=False)[0] == "local":
+    import config
+    if config.tz_spec(v, warn=False)[0] == "local":
         raise ValueError("local, a zone name such as Europe/Berlin, or an offset such as +03:00")
     return v
 
 
 # --- machine config --------------------------------------------------------------------------------------
 def config_file():
-    import loop_config
-    return loop_config.config_path()
+    import config
+    return config.config_path()
 
 
 def current_tz():
-    import loop_config
-    return (loop_config.raw_get("LOOP_TZ", warn=False) or "local").strip() or "local"
+    import config
+    return (config.raw_get("LOOPSTER_TZ", warn=False) or "local").strip() or "local"
 
 
 def write_machine_key(key, value):
     """Change KEY's line in config.env (or append it); every other line stays as it is."""
     p = config_file()
     if p is None:
-        raise Abort("LOOP_CONFIG is set to an empty value: no machine config to write")
+        raise Abort("LOOPSTER_CONFIG is set to an empty value: no machine config to write")
     text = p.read_text(encoding="utf-8") if p.is_file() else ""
     lines, done = text.splitlines(keepends=True), False
     for i, line in enumerate(lines):
@@ -208,8 +208,8 @@ def write_machine_key(key, value):
     tmp.write_text("".join(lines), encoding="utf-8")
     os.replace(tmp, p)
     try:
-        import loop_config
-        loop_config.clear_cache()
+        import config
+        config.clear_cache()
     except (ImportError, AttributeError):
         pass
 
@@ -221,7 +221,7 @@ def controls_argv(loop):
 
 
 def platform_values(loop):
-    """{key: (value, source)} of the effective platform settings, or None when the loop has no controls."""
+    """{key: (value, source)} of the effective platform settings, or None when Loopster has no controls."""
     argv = controls_argv(loop)
     if argv is None:
         return None
@@ -252,7 +252,7 @@ def recommend_sandbox(loop):
 
 def autostart_argv(loop, cmd):
     if _windows():
-        return [os.environ.get("LOOP_PWSH") or "pwsh", "-NoProfile", "-File", str(loop / "autostart.ps1"), cmd]
+        return [os.environ.get("LOOPSTER_PWSH") or "pwsh", "-NoProfile", "-File", str(loop / "autostart.ps1"), cmd]
     return ["bash", str(loop / "autostart.sh"), cmd]
 
 
@@ -263,14 +263,14 @@ def autostart_on(loop):
 
 def install(repo):
     if _windows():
-        argv = [os.environ.get("LOOP_PWSH") or "pwsh", "-NoProfile", "-File",
+        argv = [os.environ.get("LOOPSTER_PWSH") or "pwsh", "-NoProfile", "-File",
                 str(next((p for p in (KIT / "install.ps1", KIT / "win" / "install.ps1") if p.is_file()),
                          KIT / "install.ps1")), str(repo)]
     else:
         argv = ["bash", str(KIT / "install.sh"), str(repo)]
     rc, out = _run(argv, timeout=600)
     if rc != 0:
-        raise Abort(f"installing the loop failed (exit {rc}): {out.strip()[-400:]}")
+        raise Abort(f"installing Loopster failed (exit {rc}): {out.strip()[-400:]}")
 
 
 def save_platform(loop, changes, a):
@@ -287,7 +287,7 @@ def save_platform(loop, changes, a):
 
 # --- the wizard ------------------------------------------------------------------------------------------
 def parse_args(argv):
-    ap = argparse.ArgumentParser(prog="loop-kit init", description=__doc__.split("\n\n")[0],
+    ap = argparse.ArgumentParser(prog="loopster init", description=__doc__.split("\n\n")[0],
                                  epilog=FLAGS, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("path", nargs="?", help="the repository (same as --repo)")
     ap.add_argument("--repo")
@@ -335,24 +335,24 @@ def wizard(args, a):
         a.say(f"   git init: {repo}")
         found = str(repo)
     repo = Path(found).resolve()
-    loop = repo / "loop"
+    loop = repo / "loopster"
 
     # 2 install
-    if (loop / "run_loop.sh").is_file() or (loop / "run_loop.ps1").is_file():
-        a.say(f"2. The loop is installed in {repo} already.")
+    if (loop / "runner.sh").is_file() or (loop / "runner.ps1").is_file():
+        a.say(f"2. Loopster is installed in {repo} already.")
         if args.install:
-            a.say("   (to upgrade it, run: loop-kit update)")
-    elif a.question(2, f"Install the loop into {repo}?", "yes", yesno, args.install):
+            a.say("   (to upgrade it, run: loopster update)")
+    elif a.question(2, f"Install Loopster into {repo}?", "yes", yesno, args.install):
         install(repo)
         a.say(f"   installed: {loop}")
     else:
-        a.say("   The loop is not installed: questions 3, 4, 5, 6, 8 and 9 are skipped (they set the loop).")
+        a.say("   Loopster is not installed: questions 3, 4, 5, 6, 8 and 9 are skipped (they set Loopster).")
         loop = None
 
     changes, autostart, notify_off = {}, None, False
     vals = platform_values(loop) if loop else None
     if loop and vals is None:
-        a.say("   This loop's kit has no controls.py: run `loop-kit update`, then init again for its settings.")
+        a.say("   This project's Loopster has no controls.py: run `loopster update`, then init again for its settings.")
     if vals:
         def cur(key, recommended):
             v, src = vals.get(key, (recommended, "default"))
@@ -360,15 +360,15 @@ def wizard(args, a):
 
         # 3 sandbox
         rec, why = recommend_sandbox(loop)
-        default = cur("LOOP_SANDBOX", rec)
+        default = cur("LOOPSTER_SANDBOX", rec)
         sandbox = a.question(3, "Sandbox mode for workers", default, choice(SANDBOX), args.sandbox,
                              hint=f"recommended {rec}: {why}")
         # 4 verify
-        verify = a.question(4, "Runner verification after each step", cur("LOOP_VERIFY", "commands"),
+        verify = a.question(4, "Runner verification after each step", cur("LOOPSTER_VERIFY", "commands"),
                             choice(VERIFY), args.verify, hint="recommended commands")
         # 5 notifications
-        chans = (vals.get("LOOP_NOTIFY_CHANNELS", ("", ""))[0] or "").split()
-        cur_notify = chans[0] if vals.get("LOOP_NOTIFY", ("off", ""))[0] == "on" and chans else "none"
+        chans = (vals.get("LOOPSTER_NOTIFY_CHANNELS", ("", ""))[0] or "").split()
+        cur_notify = chans[0] if vals.get("LOOPSTER_NOTIFY", ("off", ""))[0] == "on" and chans else "none"
         # OWNER-UX § 6d.3 (4.7 S007): recommend one channel (the default stays none: earlier behaviour)
         notify = a.question(5, "Notification channel", cur_notify, choice(NOTIFY), args.notify,
                             hint="none, " + ", ".join(NOTIFY[1:])
@@ -378,55 +378,55 @@ def wizard(args, a):
         # 6 autostart
         was_on = autostart_on(loop)
         autostart = a.question(6, "Start the runner at boot", yn(was_on), yesno, args.autostart)
-        want = {"LOOP_SANDBOX": sandbox, "LOOP_VERIFY": verify}
+        want = {"LOOPSTER_SANDBOX": sandbox, "LOOPSTER_VERIFY": verify}
         if notify != cur_notify:
-            want["LOOP_NOTIFY"] = "off" if notify == "none" else "on"
+            want["LOOPSTER_NOTIFY"] = "off" if notify == "none" else "on"
             if notify != "none":
-                want["LOOP_NOTIFY_CHANNELS"] = notify
+                want["LOOPSTER_NOTIFY_CHANNELS"] = notify
     # 7 time zone (machine-wide)
     old_tz = current_tz()
     new_tz = a.question(7, "Time zone for displayed times", old_tz, tz, args.tz,
                         hint="local, a zone such as Europe/Berlin, or +03:00")
     if vals:
         # 8 plan review, parallel workers
-        want["LOOP_PLAN_REVIEW"] = a.question(8, "Plan review step for new programs", cur("LOOP_PLAN_REVIEW", "off"),
+        want["LOOPSTER_PLAN_REVIEW"] = a.question(8, "Plan review step for new programs", cur("LOOPSTER_PLAN_REVIEW", "off"),
                                               choice(ONOFF), args.plan_review)
-        want["LOOP_PARALLEL"] = a.question(8, "Parallel workers", cur("LOOP_PARALLEL", "1"), parallel,
+        want["LOOPSTER_PARALLEL"] = a.question(8, "Parallel workers", cur("LOOPSTER_PARALLEL", "1"), parallel,
                                            args.parallel, hint="1 to 8")
         # 9 planning questions: all up front, or at stage gates (a loop older than 4.7 has no such keys)
-        if "LOOP_QUESTIONS" in vals:
-            want["LOOP_QUESTIONS"] = mode = a.question(
-                9, "When Claude asks a new program's planning questions", cur("LOOP_QUESTIONS", "upfront"),
+        if "LOOPSTER_QUESTIONS" in vals:
+            want["LOOPSTER_QUESTIONS"] = mode = a.question(
+                9, "When Claude asks a new program's planning questions", cur("LOOPSTER_QUESTIONS", "upfront"),
                 choice(QUESTIONS), args.questions,
-                hint="upfront: all before it starts; gates: each stage's questions when the loop reaches it")
+                hint="upfront: all before it starts; gates: each stage's questions when Loopster reaches it")
             if mode == "gates":
-                want["LOOP_GATE_STRATEGY"] = strategy = a.question(
-                    9, "When a stage's questions are open, the loop should", cur("LOOP_GATE_STRATEGY",
+                want["LOOPSTER_GATE_STRATEGY"] = strategy = a.question(
+                    9, "When a stage's questions are open, Loopster should", cur("LOOPSTER_GATE_STRATEGY",
                                                                               "wait-then-default"),
                     choice(GATE_STRATEGY), args.gate_strategy,
                     hint="wait-then-default: wait, then take the recommended answers; wait: as long as it takes; "
                          "continue: run the steps that do not need the answers")
                 if strategy != "wait":       # continue takes the defaults too, once nothing else can run
-                    want["LOOP_GATE_TIMEOUT"] = a.question(
-                        9, "Take the recommended answers after", cur("LOOP_GATE_TIMEOUT", "12h"), gate_timeout,
+                    want["LOOPSTER_GATE_TIMEOUT"] = a.question(
+                        9, "Take the recommended answers after", cur("LOOPSTER_GATE_TIMEOUT", "12h"), gate_timeout,
                         args.gate_timeout, hint="1m to 30d, such as 12h")
         # 10 scheduled full test (OWNER-UX § 6n.1 item 5, 4.7 S008b; a loop older than 4.7 has no such key)
-        if "LOOP_TESTS_FINAL" in vals:
-            want["LOOP_TESTS_FINAL"] = a.question(
+        if "LOOPSTER_TESTS_FINAL" in vals:
+            want["LOOPSTER_TESTS_FINAL"] = a.question(
                 10, "A \"Full test\" step that runs every test suite at the end of new programs",
-                cur("LOOP_TESTS_FINAL", "off"), choice(TESTS_FINAL), args.tests_final,
+                cur("LOOPSTER_TESTS_FINAL", "off"), choice(TESTS_FINAL), args.tests_final,
                 hint="off; program: in every program; build: only in a program queued while no other waits. Pairs "
-                     "with LOOP_TESTS=changed: changed tests per step, a full test at the end")
+                     "with LOOPSTER_TESTS=changed: changed tests per step, a full test at the end")
         changes = {k: v for k, v in want.items() if vals.get(k, (None,))[0] != v}
 
     # --- write ---
     a.say("")
     if new_tz != old_tz:
-        write_machine_key("LOOP_TZ", new_tz)
-        a.say(f"config: LOOP_TZ={new_tz} in {config_file()}")
+        write_machine_key("LOOPSTER_TZ", new_tz)
+        a.say(f"config: LOOPSTER_TZ={new_tz} in {config_file()}")
     if changes:
         save_platform(loop, changes, a)
-        a.say("loop/models.conf: " + " ".join(f"{k}={v}" for k, v in changes.items()))
+        a.say("loopster/models.conf: " + " ".join(f"{k}={v}" for k, v in changes.items()))
     if vals and autostart != was_on:
         rc, out = _run(autostart_argv(loop, "enable" if autostart else "disable"), timeout=120)
         if rc != 0:
@@ -437,15 +437,15 @@ def wizard(args, a):
 
     a.say("")
     a.say("Next:")
-    if vals and changes.get("LOOP_NOTIFY") == "on":
-        a.say(f"  loop-kit notify setup {changes['LOOP_NOTIFY_CHANNELS']}   (enter the channel's secrets)")
+    if vals and changes.get("LOOPSTER_NOTIFY") == "on":
+        a.say(f"  loopster notify setup {changes['LOOPSTER_NOTIFY_CHANNELS']}   (enter the channel's secrets)")
     if notify_off:
         a.say("  Recommended: turn on one notification channel, so owner actions, stuck or deferred steps and an")
-        a.say(f"  expiring Claude Code sign-in reach you: loop-kit init --notify ntfy --repo {repo}"
+        a.say(f"  expiring Claude Code sign-in reach you: loopster init --notify ntfy --repo {repo}"
               "   (ntfy needs no account)")
-    a.say(f"  loop-kit new --template feature --repo {repo}   (write a program from a template)")
-    a.say("  or, in Claude Code in that repository, ask for the work: the loop-program skill splits it into steps")
-    a.say("  and hands them to the loop.")
+    a.say(f"  loopster new --template feature --repo {repo}   (write a program from a template)")
+    a.say("  or, in Claude Code in that repository, ask for the work: the loopster-program skill splits it into steps")
+    a.say("  and hands them to Loopster.")
     return 0
 
 
@@ -457,7 +457,7 @@ def main(argv=None, stdin=None, stdout=None):
     except SystemExit as e:
         return e.code if isinstance(e.code, int) else 2
     if args.repo and args.path and Path(args.repo).expanduser().resolve() != Path(args.path).expanduser().resolve():
-        print("loop-kit init: give the repository once (a path or --repo)", file=sys.stderr)
+        print("loopster init: give the repository once (a path or --repo)", file=sys.stderr)
         return 2
     tty = False
     try:
@@ -465,7 +465,7 @@ def main(argv=None, stdin=None, stdout=None):
     except (AttributeError, ValueError):
         pass
     if not args.yes and not args.interactive and not tty:
-        print("loop-kit init: no terminal to ask in. Pass --yes (recommended answers) and flags for the "
+        print("loopster init: no terminal to ask in. Pass --yes (recommended answers) and flags for the "
               "answers you want, or --interactive to read the answers from stdin.\n" + FLAGS, file=sys.stderr)
         return 2
     for flag, check in (("--tz", tz), ("--parallel", parallel)):     # refuse bad flags before changing anything
@@ -474,16 +474,16 @@ def main(argv=None, stdin=None, stdout=None):
             try:
                 check(val)
             except ValueError as e:
-                print(f"loop-kit init: {flag} {val!r}: {e}", file=sys.stderr)
+                print(f"loopster init: {flag} {val!r}: {e}", file=sys.stderr)
                 return 2
     a = Asker(ask=not args.yes, inp=stdin, out=stdout)
     try:
         return wizard(args, a)
     except Abort as e:
-        print(f"loop-kit init: {e}", file=sys.stderr)
+        print(f"loopster init: {e}", file=sys.stderr)
         return e.code
     except KeyboardInterrupt:
-        print("\nloop-kit init: stopped; nothing more was changed", file=sys.stderr)
+        print("\nloopster init: stopped; nothing more was changed", file=sys.stderr)
         return 130
 
 

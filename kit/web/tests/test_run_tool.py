@@ -74,15 +74,15 @@ class UnitTests(unittest.TestCase):
     @slow
     def test_marked_slow(self):
         # run.py skips this one unless --all or --slow; `unittest discover` runs it
-        self.assertNotEqual(os.environ.get("LOOP_TESTS_SKIP_SLOW"), "1")
+        self.assertNotEqual(os.environ.get("LOOPSTER_TESTS_SKIP_SLOW"), "1")
 
 
-@unittest.skipIf(os.environ.get("LOOP_RUN_TOOL_INNER") == "1", "inside a run.py started by these tests")
+@unittest.skipIf(os.environ.get("LOOPSTER_RUN_TOOL_INNER") == "1", "inside a run.py started by these tests")
 class CliTests(unittest.TestCase):
     """Runs run.py on small modules (never on this one: no recursion)."""
 
     def cli(self, *args):
-        env = dict(os.environ, LOOP_RUN_TOOL_INNER="1")
+        env = dict(os.environ, LOOPSTER_RUN_TOOL_INNER="1")
         return subprocess.run([sys.executable, "-B", os.path.join(HERE, "run.py"), *args], capture_output=True,
                               text=True, cwd=ROOT, env=env, timeout=120)
 
