@@ -829,7 +829,6 @@
     var p = ((S.tree && S.tree.programs) || []).filter(function (x) { return x.state === "active" && (!S.snap || !S.snap.program || x.slug === S.snap.program); })[0];
     return p ? stepPath(p, id) : id;
   }
-  function cdlProject() { var p = (S.platforms || []).filter(function (x) { return x.id === S.pid; })[0]; return p ? p.name : S.pid; }
   function cdlStamp() {
     return window.LoopCardDialog.asOf(S.snap && num(S.snap.generated) ? S.snap.generated : now(), function (t) { return at(t, true); });
   }
@@ -838,7 +837,7 @@
     var D = window.LoopCardDialog; if (!D) return null;
     return { key: key,
       title: function () {
-        return D.title(CDL.names[key] || key, { project: cdlProject(), scope: S.snap && S.snap.program ? "phase " + S.snap.program : "" });
+        return D.title(CDL.names[key] || key);
       },
       stamp: cdlStamp,
       render: function (body) {
@@ -1179,7 +1178,7 @@
   function hostPark() { Object.keys(HOST).forEach(function (id) { hostEl(id); }); }
   function hostSpec(key, id, label, extra) { // the dialog object of a hosted section; the same render fills its pin
     var D = window.LoopCardDialog; if (!D) return null;
-    return { key: key, title: function () { return D.title(label, { project: cdlProject() }); }, stamp: cdlStamp,
+    return { key: key, title: function () { return D.title(label); }, stamp: cdlStamp,
       render: function (body) { var n = hostEl(id, label); body.appendChild(n); if (extra) extra(body, n); } };
   }
   function secRefresh(key) { // a section's dialog and its pinned section follow a live change
@@ -1924,7 +1923,7 @@
   function finishedSpec() {
     var D = window.LoopCardDialog; if (!D) return null;
     return { key: "finished", dlg: function () { return fltDlg("finished", { dlg: "finished" }); },
-      title: function () { return D.title("Finished steps", { project: cdlProject() }); },
+      title: function () { return D.title("Finished steps"); },
       stamp: cdlStamp,
       render: function (body) { cdlLiveReset(); renderFinished(body); },
       refocus: function () { return $("fin-open"); } };
@@ -2691,7 +2690,7 @@
 
     // Average step time of the running program (S005): overall, per phase, per model · effort
     var run = S.tree && S.tree.aggregates && S.tree.aggregates.running;
-    p = panel(root, "avg", "Average step time" + (run ? " · " + (run.slug || "") : ""), "g-time");
+    p = panel(root, "avg", "Average step time", "g-time");
     if (!run) note(p, "No phase with finished steps yet.");
     else {
       grid(p, AVG_HEADS, avgRows([run.overall], function () { return "Overall"; }), AVG_CLS);
@@ -3822,7 +3821,7 @@
   function logsSpec() {
     var D = window.LoopCardDialog; if (!D) return null;
     return { key: "logs", dlg: function () { return fltDlg("logs", { dlg: "logs" }); },
-      title: function () { return D.title("Logs", { project: cdlProject() }); },
+      title: function () { return D.title("Logs"); },
       stamp: cdlStamp,
       render: function (body) { cdlLiveReset(); renderLogs(body); },
       refocus: function () { return lpBtn("logs"); } };
@@ -3983,7 +3982,7 @@
         var pk = st.pick || stepPinPick(q);
         var t = q.current ? "Current step" + (pk ? " — " + pk.step + (pk.name ? " " + pk.name : "") : "")
           : "Step " + (pk ? pk.step + (pk.name ? " — " + pk.name : "") : q.step);
-        return D.title(t, { project: cdlProject(), scope: pk && pk.program ? "phase " + pk.program : "" });
+        return D.title(t);
       },
       stamp: cdlStamp,
       render: function (body) {
@@ -4008,7 +4007,7 @@
     STEP.pick = pk; STEP.data = null; STEP.error = null;
     var o = { key: k,
       dlg: function () { return fltDlg("step", { dlg: "step", prog: pk.program_key, step: pk.step, tab: STEP.tab !== "overview" ? STEP.tab : null }); },
-      title: function () { return D.title("Step " + stepNest(pk).path + (pk.name ? " — " + pk.name : ""), { project: cdlProject(), scope: "phase " + pk.program }); },
+      title: function () { return D.title("Step " + stepNest(pk).path + (pk.name ? " — " + pk.name : "")); },
       stamp: cdlStamp,
       render: function (body) {
         if (STEP.pick !== pk) { STEP.pick = pk; STEP.data = null; STEP.error = null; T.sel = pk.key; loadStep(); } // ← Back to an earlier step
@@ -7980,7 +7979,7 @@
   function warningsSpec() {
     var D = window.LoopCardDialog; if (!D) return null;
     return { key: "warnings", dlg: function () { return fltDlg("warnings", { dlg: "warnings" }); },
-      title: function () { return D.title("Warnings", {}); },
+      title: function () { return D.title("Warnings"); },
       stamp: function () { return D.asOf(WN.data && num(WN.data.generated) ? WN.data.generated : now(), function (t) { return at(t, true); }); },
       render: function (body) { renderWarnings(body); },
       refocus: function () { return lpBtn("warnings"); } };
@@ -8104,7 +8103,7 @@
   function syncSections() { if (window.LoopPanel) window.LoopPanel.setSections(panelSections()); }
   function docsSpec() { // until the docs viewer (OWNER-UX § 6g) is built: where the guides are
     var D = window.LoopCardDialog; if (!D) return null;
-    return { key: "docs", title: function () { return D.title("Docs", {}); },
+    return { key: "docs", title: function () { return D.title("Docs"); },
       render: function (body) {
         body.appendChild(el("p", null, "The guides will open inside this dashboard in a later version."));
         body.appendChild(el("p", null, "Until then they are in the docs folder of the Loopster download. Good places to start:"));

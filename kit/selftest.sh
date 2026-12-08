@@ -1271,7 +1271,28 @@ check "migrate fixture: a 4.8 platform (loop/, run_loop.sh, S000 done, queued pr
 printf '%s\n' '0 3 * * * /usr/bin/backup  # a user line' "*/5 * * * * '$M/loop/watchdog.sh' >/dev/null 2>&1 # loop-kit $(WH "$M") $M" >"$FAKE_CRONTAB"  # names: old
 flock -n loop/.lock -c "PATH='$CP' '$KIT/install.sh' '$M'" >"$T/mig.out" 2>&1; rc=$?  # names: old
 check "migrate refuses while the runner holds the lock: exit 4, stop the runner first, nothing moved (rc=$rc)" bash -c "[ $rc -eq 4 ] && grep -q 'stop the runner first' '$T/mig.out' && [ -d loop ] && [ ! -L loop ] && [ ! -e loopster ]"  # names: old
+# A leftover tmux window blocks install only while a runner still runs in it (4.10.1): a stand-in tmux whose one
+# session's pane is a given pid. Live: the pane's child is run_loop.sh. Finished: the pane only names it and waits.
+mkdir -p "$T/tmuxpane"; printf '#!/usr/bin/env bash\nsleep 60\n' >"$T/tmuxpane/run_loop.sh"; chmod +x "$T/tmuxpane/run_loop.sh"  # names: old
+cat >"$T/tmuxpane/tmux" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in has-session) [ -s "$TP_PANE" ] ;; list-panes) [ -s "$TP_PANE" ] && cat "$TP_PANE" ;; kill-session) : >"$TP_PANE" ;; *) exit 1 ;; esac
+EOF
+chmod +x "$T/tmuxpane/tmux"
+bash -c "'$T/tmuxpane/run_loop.sh'; echo; echo 'Loopster exited — press Enter to close'; read -r _" </dev/null >/dev/null 2>&1 & tp_live=$!  # names: old
+bash -c "true '$T/tmuxpane/run_loop.sh'; echo; echo 'Loopster exited — press Enter to close'; sleep 60 # read -r _" </dev/null >/dev/null 2>&1 & tp_idle=$!  # names: old
+waitfor 10 bash -c "ps -A -o ppid=,args= | grep -q '^ *$tp_live .*run_loop.sh'"  # names: old
+echo "$tp_live" >"$T/tmuxpane/pane"
+TP_PANE="$T/tmuxpane/pane" PATH="$T/tmuxpane:$CP" "$KIT/install.sh" "$M" >"$T/mig.out" 2>&1; rc=$?
+check "migrate refuses while a runner still runs in its tmux session: exit 4, nothing moved (rc=$rc)" bash -c "[ $rc -eq 4 ] && grep -q 'stop the runner first' '$T/mig.out' && [ -d loop ] && [ ! -L loop ] && [ ! -e loopster ]"  # names: old
+check "tmux_close_idle leaves a session with a live runner alone" bash -c "! TP_PANE='$T/tmuxpane/pane' PATH=\"$T/tmuxpane:\$PATH\" bash -c '. \"$KIT/lib.sh\" >/dev/null 2>&1; tmux_close_idle x' && [ -s '$T/tmuxpane/pane' ]"
+echo "$tp_idle" >"$T/tmuxpane/pane"
 echo '# changed' >>loop/RULES.md  # names: old
+TP_PANE="$T/tmuxpane/pane" PATH="$T/tmuxpane:$CP" "$KIT/install.sh" "$M" >"$T/mig.out" 2>&1; rc=$?
+check "migrate: a finished runner's leftover tmux window does not block install (exit 5 for the changed file, not 4; rc=$rc)" bash -c "[ $rc -eq 5 ] && ! grep -q 'stop the runner first' '$T/mig.out'"
+check "tmux_close_idle closes the finished runner's leftover session" bash -c "TP_PANE='$T/tmuxpane/pane' PATH=\"$T/tmuxpane:\$PATH\" bash -c '. \"$KIT/lib.sh\" >/dev/null 2>&1; tmux_close_idle x' && [ ! -s '$T/tmuxpane/pane' ]"
+kill "$tp_live" "$tp_idle" 2>/dev/null; pkill -f "$T/tmuxpane/run_loop.sh" 2>/dev/null || true  # names: old
+git checkout -q -- loop/OWNER_QUEUE.md 2>/dev/null || rm -f loop/OWNER_QUEUE.md  # names: old
 PATH="$CP" "$KIT/install.sh" "$M" >"$T/mig.out" 2>&1; rc=$?
 check "migrate refuses changes in a moved file: exit 5, owner-queue line, nothing moved (rc=$rc)" bash -c "[ $rc -eq 5 ] && grep -q 'loop/RULES.md' loop/OWNER_QUEUE.md && [ ! -e loopster ]"  # names: old
 git checkout -q -- loop/RULES.md; git checkout -q -- loop/OWNER_QUEUE.md 2>/dev/null || rm -f loop/OWNER_QUEUE.md  # names: old

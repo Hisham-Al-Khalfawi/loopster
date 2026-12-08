@@ -154,3 +154,20 @@ test("a title or phase holding markup is exported as text", () => {
   assert.ok(!/<img/.test(svg));
   assert.ok(svg.indexOf("&lt;img src=x onerror=alert(1)&gt;") >= 0);
 });
+
+test("export titles and the list caption name the scope, never the phase or project (4.10.1 S003)", () => {
+  const data = { program: "4.4-layout" };
+  assert.equal(M.scopeTitle({ scope: "phase", key: "4.4-layout", data }), "");
+  assert.equal(M.scopeTitle({ scope: "project", key: "4.4-layout", data }), "");
+  assert.equal(M.scopeTitle({ scope: "topic", key: "4.4-layout", data, topic: "T1" }), "topic T1");
+  assert.equal(M.scopeTitle({ scope: "step", key: "4.4-layout", data, focus: "S003" }), "step S003");
+  assert.equal(M.exportTitle({ scope: "phase", key: "4.4-layout", data }), "Dependencies");
+  assert.equal(M.exportTitle({ scope: "topic", key: "4.4-layout", data, topic: "T1" }), "Dependencies — topic T1");
+  assert.equal(M.listCaption({ scope: "phase", key: "4.4-layout", data }), "Steps of this phase in file order");
+  assert.equal(M.listCaption({ scope: "project", key: "4.4-layout", data }), "Steps of this project in file order");
+  assert.equal(M.listCaption({ scope: "step", key: "4.4-layout", data, focus: "S003" }), "Steps of step S003 in file order");
+  for (const sc of ["phase", "project", "topic", "step"]) {
+    const d = { scope: sc, key: "4.4-layout", data, topic: "T1", focus: "S003" };
+    assert.doesNotMatch(M.exportTitle(d) + M.listCaption(d), /4\.4-layout|acme/);
+  }
+});

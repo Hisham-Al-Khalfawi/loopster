@@ -585,6 +585,7 @@
     NODE_W: NW, NODE_H: NH, STATES: STATES, LIGHT: LIGHT, graph: graph, closure: closure, chain: chain, layout: layout,
     related: related, neighbor: neighbor, search: search, fitScale: fitScale, listRows: listRows, csvRows: csvRows,
     fileName: fileName, parseHash: parseHash, withHash: withHash, scene: scene, legend: legend, svgText: svgText,
+    scopeTitle: scopeTitle, exportTitle: exportTitle, listCaption: listCaption,
     sectionShort: sectionShort, idLevel: idLevel, INSERTED: INSERTED, TOPIC_PAL: TOPIC_PAL, greedyColours: greedyColours,
     topicColours: topicColours, topicLegend: topicLegend, topicColour: topicColour, isDark: isDark };
   if (!root || !root.document) return api;
@@ -719,7 +720,7 @@
     xSvg.addEventListener("click", function () {
       if (!d.data) return;
       var full = d.scope === "project" ? d.lay : limitNodes(layout(d.data, { hideDone: false }));
-      download(svgText(full, palette(), "Dependencies — " + scopeTitle(d)), "image/svg+xml", exportName(d, "svg"));
+      download(svgText(full, palette(), exportTitle(d)), "image/svg+xml", exportName(d, "svg"));
     });
     xCsv.addEventListener("click", function () {
       if (!d.data) return;
@@ -820,9 +821,14 @@
     if (v !== "step" && d.sel && d.sel.indexOf("|") >= 0) d.sel = bare(d.sel);
     remember(d); scopeBar(); load();
   }
+  // The scope part of a title without the phase or project name (the page already shows them; 4.10.1 S003):
+  // "" for the whole phase or project, else "topic <id>" / "step <id>". The export file name keeps the phase.
   function scopeTitle(d) {
-    var prog = (d.data && d.data.program) || d.key;
-    return d.scope === "project" ? "project" : d.scope === "topic" ? prog + " · " + d.topic : d.scope === "step" ? prog + " · " + d.focus : prog;
+    return d.scope === "topic" ? "topic " + d.topic : d.scope === "step" ? "step " + d.focus : "";
+  }
+  function exportTitle(d) { var s = scopeTitle(d); return "Dependencies" + (s ? " — " + s : ""); }
+  function listCaption(d) {
+    return "Steps of " + (scopeTitle(d) || (d.scope === "project" ? "this project" : "this phase")) + " in file order";
   }
   function exportName(d, ext) {
     return fileName((d.data && d.data.program) || d.key, ext, d.scope, d.scope === "topic" ? d.topic : d.focus);
@@ -1077,7 +1083,7 @@
     var q = d.parts.q.value.trim().toLowerCase();
     var rows = listRows(listData(d)).filter(function (r) { return !q || r.step.toLowerCase().indexOf(q) >= 0 || r.title.toLowerCase().indexOf(q) >= 0; });
     if (d.hideDone) rows = rows.filter(function (r) { return r.state !== "done"; });
-    var t = el("table", "dm-table"), cap = el("caption", "sr-only", "Steps of " + scopeTitle(d) + " in file order");
+    var t = el("table", "dm-table"), cap = el("caption", "sr-only", listCaption(d));
     t.appendChild(cap);
     var th = el("thead"), hr = el("tr");
     ["Step", "Title", "Topic", "State", "Depends on", "Holds up", "Problem"].forEach(function (x) { var c = el("th", null, x); c.scope = "col"; hr.appendChild(c); });

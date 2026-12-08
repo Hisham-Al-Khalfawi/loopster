@@ -129,16 +129,16 @@ test("Tokens, Models and Quality texts adapt to zoom, zone, hidden tokens and sc
   }
   const ph = view({ scope: { level: "phase", name: "4.4-layout" } });
   for (const slot of ["ov-cost", "det-rungs", "ov-mix", "det-quality", "det-trial", "det-verify", "det-tokens"])
-    assert.match(X.explain(slot, ph, CASES[slot][0]).now, /phase 4\.4-layout/, slot);
+    assert.match(X.explain(slot, ph, CASES[slot][0]).now, /this phase/, slot);
   assert.match(X.explain("det-trial", view(), { rows: [{ arm: "A", done: 3 }] }).now, /Only arm “A” has finished steps \(3\): nothing to compare yet/);
   assert.match(X.explain("det-quality", view(), { rows: [{ rung: "opus-high", done: 2, retry_rate: 0 }] }).now, /^No retries in 1 rung; no review defects recorded\.$/);
 });
 
 test("the text changes with the scope", () => {
   const b = X.explain("det-done", view(), { points: [] }), p = X.explain("det-done", view({ scope: { level: "phase", name: "4.4-layout" } }), { points: [] });
-  assert.match(b.now, /the whole build/); assert.match(p.now, /phase 4\.4-layout/);
-  assert.match(b.context, /^acme-shop · the whole build · times in UTC, 24 h clock$/);
-  assert.match(p.context, /acme-shop · phase 4\.4-layout/);
+  assert.match(b.now, /the whole build/); assert.match(p.now, /this phase/); assert.doesNotMatch(p.now, /4\.4-layout/);
+  assert.match(b.context, /^times in UTC, 24 h clock$/);
+  assert.doesNotMatch(p.context, /acme-shop|phase|4\.4-layout/);
   assert.match(X.explain("pg", view({ scope: { level: "project" } }), { series: [] }).now, /all projects/);
 });
 
@@ -196,7 +196,7 @@ test("Timeline: lanes, retries, running, parallel workers and waits; follows zoo
   assert.match(r({ zoom: [NOW - 9 * 3600, NOW - 8 * 3600] }), /^No attempt ran between 03:00 and 04:00; 4 attempts in all\.$/);
   const ph = X.CHART_TEXT.timeline.rightNow(view({ scope: { level: "phase", name: "4.4-layout" } }), Object.assign({}, TL, { key: "p2" }));
   assert.match(ph, / in 2 of 2 topics;/);
-  assert.match(X.CHART_TEXT.timeline.rightNow(view({ scope: { level: "phase", name: "4.4-layout" } }), { attempts: [] }), /phase 4\.4-layout/);
+  assert.match(X.CHART_TEXT.timeline.rightNow(view({ scope: { level: "phase", name: "4.4-layout" } }), { attempts: [] }), /this phase/);
   assert.match(X.explain("timeline", view({ zoom: [NOW - 3600, NOW] }), TL).context, /zoomed to 11:00–12:00 · times in UTC/);
 });
 

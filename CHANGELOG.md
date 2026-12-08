@@ -2,6 +2,19 @@
 
 All notable changes to Loopster are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 4.10.1 — 2026-12-08
+
+The web page no longer repeats the project and phase name in titles and chart text, and upgrading a project whose runner has already finished works again.
+
+### Changed
+
+- **Shorter titles on the web page.** Card, step, Logs and Finished steps dialogs show only what they are about, without the project name or "phase <name>". The line under a chart's explanation keeps the zoom, time zone, clock and hidden views but no longer names the project or phase, and chart sentences say "this phase", "this topic" or "this step". A saved dependency map's title is "Dependencies" (or "Dependencies — topic T1" / "— step S003"); its file name still names the phase. Alerts, schedule and stop pickers, the Runner row "stops after phase …" and terminal reports still name the phase they mean.
+
+### Fixed
+
+- **Upgrading after a runner finished.** A finished runner leaves its terminal window open ("press Enter to close"). The installer and the automatic upgrade at a phase boundary counted that window as a running runner and refused with "stop the runner first". Now a tmux session counts as active only while the runner still runs in it; the automatic upgrade closes the leftover window first, so the restarted runner gets a fresh one. A machine that was restarted (no tmux at all) counts as idle. Windows checks the lock and the runner's process only and was not affected.
+- **Release archives.** `.gitattributes` marks every file under a project's `loopster/` folder as `export-ignore`, so `git archive` leaves the project's own Loopster files out.
+
 ## 4.10.0 — 2026-12-08
 
 Older projects now get knowledge files and briefs by themselves, each step says which AI did it when a project uses more than one, and new text Loopster writes is plainer. This is the first public release since 4.8.0: it also carries the changes of 4.9.0 below.

@@ -39,10 +39,9 @@ if { [ -d "$old" ] && [ ! -L "$old" ]; } || [ -f "$loop/.state/migration.json" ]
       LOOPSTER_DIR="$old"; REPO_ROOT="$repo"
       # shellcheck source=/dev/null
       . "$KIT/lib.sh"
-      loop_runner_active || pid_runs "$(cat "$LOOPSTER_DIR/.lock.d/pid" 2>/dev/null || true)" run_loop.sh || {  # names: old
-        command -v tmux >/dev/null 2>&1 &&
-          tmux has-session -t "=loop-$(basename "$repo" | tr -c 'A-Za-z0-9_-' '-' | sed 's/-*$//')-$(path_hash "$repo")" 2>/dev/null  # names: old
-      }
+      # A leftover tmux window of a runner that already finished does not count (tmux_runner_live).
+      loop_runner_active || pid_runs "$(cat "$LOOPSTER_DIR/.lock.d/pid" 2>/dev/null || true)" run_loop.sh ||  # names: old
+        tmux_runner_live "$(runner_session "$repo" loop)"  # names: old
     ); then
       echo "Loopster: stop the runner first (loop/start.sh --stop), then run install again." >&2; exit 4  # names: old
     fi

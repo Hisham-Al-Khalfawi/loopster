@@ -2,7 +2,7 @@
    Every status card and detail card is a control: a click on it (not on a link, button, ⓘ tip or chart control
    inside it), Enter or Space opens ONE shared modal <dialog> with everything the card summarises. The dialog is
    about 720 px wide and up to 85 % of the viewport high (full screen at 480 px and narrower, app.css .card-dlg),
-   its title names the card, the project and the scope, its body scrolls inside, ✕ and Escape close it and focus
+   its title names the card alone, its body scrolls inside, ✕ and Escape close it and focus
    returns to the card (found again by its key, since live updates rebuild the cards), Tab stays inside while it
    is open, and refresh() re-renders it on a live update without moving its scroll position; "as of <time>".
    Pure helpers (opens, inner, trapNext, title, asOf, runnerRows, currentRows, stepLog, cardInfo, phaseRows,
@@ -50,10 +50,8 @@
     if (cur < 0 || cur >= n) return back ? n - 1 : 0;
     return back ? (cur === 0 ? n - 1 : cur - 1) : (cur === n - 1 ? 0 : cur + 1);
   }
-  function title(name, ctx) {
-    ctx = ctx || {};
-    return [name, ctx.project, ctx.scope].filter(function (x) { return x; }).join(" · ");
-  }
+  // The dialog's name alone: the page already shows which project and phase it is on (4.10.1).
+  function title(name) { return name ? String(name) : ""; }
   function asOf(t, at) { return num(t) ? "as of " + at(t) : ""; }
   function words(k) { return String(k || "wait").replace(/_/g, " "); }
 

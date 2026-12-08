@@ -72,12 +72,21 @@ test("the focus trap wraps at both ends", () => {
   assert.equal(D.trapNext(0, 0, false), -1, "nothing to focus");
 });
 
-test("title names the card, the project and the scope; as of uses the formatter", () => {
-  assert.equal(D.title("Runner", { project: "acme-shop", scope: "4.4-layout" }), "Runner · acme-shop · 4.4-layout");
-  assert.equal(D.title("Runner", {}), "Runner");
-  assert.equal(D.title("Runner", { project: "acme-shop", scope: "" }), "Runner · acme-shop");
+test("title is the dialog's name alone, without project or phase; as of uses the formatter", () => {
+  assert.equal(D.title("Runner"), "Runner");
+  assert.equal(D.title("Runner", { project: "acme-shop", scope: "phase 4.4-layout" }), "Runner", "project and phase are not labels");
+  assert.equal(D.title(""), "");
+  assert.equal(D.title(null), "");
   assert.equal(D.asOf(NOW - 60, fmt.at), "as of @-60");
   assert.equal(D.asOf(null, fmt.at), "");
+});
+
+test("detail panels outside D.title do not add the running phase to their title (Average step time)", () => {
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  const avg = app.split("\n").filter((l) => /panel\(root, "avg",/.test(l));
+  assert.equal(avg.length, 1, "one Average step time panel");
+  assert.match(avg[0], /panel\(root, "avg", "Average step time", "g-time"\)/, "title is the name alone");
+  assert.doesNotMatch(app, /panel\(root, "[^"]+", "[^"]*" \+ \(run \? " · "/, "no panel title appends the running phase");
 });
 
 const SNAP = {

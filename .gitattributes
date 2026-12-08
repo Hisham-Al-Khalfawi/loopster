@@ -5,7 +5,6 @@
 *.ps1 text eol=lf
 *.py text eol=lf
 *.md text eol=lf
-loop/** text eol=lf
 loopster/** text eol=lf
 
 # Binary files
@@ -25,3 +24,4 @@ commands/ export-ignore
 # This repository's own loop (tasks, progress, archive, briefs, knowledge) never goes into a bundle (FEATURES § 15.4, § 16.5).
 loop/ export-ignore
 loopster/ export-ignore
+loopster/** export-ignore

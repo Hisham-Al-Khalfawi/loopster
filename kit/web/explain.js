@@ -66,7 +66,7 @@
   // ---------- the view in words ----------
   function scopeText(view) {
     var s = (view && view.scope) || {}, lv = s.level || "build";
-    return lv === "build" || lv === "project" ? (lv === "project" ? "all projects" : "the whole build") : (lv + (s.name ? " " + s.name : ""));
+    return lv === "build" || lv === "project" ? (lv === "project" ? "all projects" : "the whole build") : "this " + lv;
   }
   function hiddenText(view, uses) { // "tokens hidden — turn on the Tokens view to compare"
     var off = (view && view.hidden) || [];
@@ -74,11 +74,9 @@
       return c + " hidden — turn on the " + (CHIP_NAMES[c] || c) + " view to compare";
     });
   }
-  function context(view, uses) { // one line naming project, scope, zoom, zone and clock, and what is hidden
+  function context(view, uses) { // one line naming zoom, zone and clock, and what is hidden
     view = view || {};
     var parts = [];
-    if (view.project) parts.push(view.project);
-    parts.push(scopeText(view));
     if (view.zoom && num(view.zoom[0]) && num(view.zoom[1])) parts.push("zoomed to " + when(view.zoom[0], view) + "–" + when(view.zoom[1], view));
     parts.push("times in " + tzName(view.tz) + ", " + (String(view.clock) === "12" ? "12 h" : "24 h") + " clock");
     return parts.concat(hiddenText(view, uses)).join(" · ");
@@ -183,7 +181,7 @@
       ],
       rightNow: function (view, data) {
         var rows = ((data && data.rows) || []).filter(function (r) { return num(r.mean_secs); });
-        if (!rows.length) return "No topic of " + (data && data.phase ? "phase " + data.phase : "the running phase") + " has finished steps yet.";
+        if (!rows.length) return "No topic of " + (data && data.phase ? "this phase" : "the running phase") + " has finished steps yet.";
         var worst = null;
         rows.forEach(function (r) { if (num(r.mean_est_secs) && r.mean_est_secs > 0) { var v = r.mean_secs / r.mean_est_secs; if (!worst || v > worst[1]) worst = [r, v]; } });
         var over = rows.filter(function (r) { return num(r.mean_est_secs) && r.mean_secs > r.mean_est_secs; }).length;
@@ -261,7 +259,7 @@
       ],
       rightNow: function (view, data) {
         var rows = ((data && data.rows) || []).filter(function (r) { return r.n > 0; });
-        if (!rows.length) return "No topic of " + (data && data.phase ? "phase " + data.phase : "the running phase") + " has timed steps yet.";
+        if (!rows.length) return "No topic of " + (data && data.phase ? "this phase" : "the running phase") + " has timed steps yet.";
         var worst = rows.reduce(function (a, r) { var d = (r.actual_secs || 0) - (r.expected_secs || 0); return !a || d > a[1] ? [r, d] : a; }, null);
         return worst[1] > 0 ? "Biggest overrun: " + (worst[0].name || worst[0].key) + ", " + dur(worst[0].actual_secs) + " actual against " + dur(worst[0].expected_secs) + " expected." :
           "Every topic is within its expected time; closest to it is " + (worst[0].name || worst[0].key) + ".";

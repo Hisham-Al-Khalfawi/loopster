@@ -11,7 +11,7 @@
 #      no runner holds the loop lock. On timeout (the owner started one meanwhile): one owner-queue line,
 #      remove upgrade-pending, exit 1; nothing is installed or restarted.
 #   2. Version check: <kit home>/VERSION against loopster/KIT_VERSION (sort -V). Not newer: no install.
-#   3. Install: <kit home>/install.sh <repo> (it stages every file first, so a failure leaves the old
+#   3. Install: closes the finished runner's leftover tmux window (tmux_close_idle), then <kit home>/install.sh <repo> (it stages every file first, so a failure leaves the old
 #      kit whole). Failure: its last 20 lines in the log, one owner-queue line, committed alone.
 #   4. Restart: remove upgrade-pending, then LOOPSTER_FROM_WATCHDOG=1 loopster/start.sh (never clears an owner's
 #      stop flag). Every line goes to loopster/loopster.log as `upgrade: …`.
@@ -58,6 +58,12 @@ else newer=1; fi
 
 # 3. install
 if [ "$newer" = 1 ]; then
+  # The finished runner's leftover tmux window ("press Enter to close", either session name) goes first, so the
+  # restarted runner gets a fresh session; a session whose pane still runs a runner is left alone.
+  for s in "$(runner_session "$REPO_ROOT")" "$(runner_session "$REPO_ROOT" loop)"; do  # names: old
+    tmux has-session -t "=$s" 2>/dev/null || continue
+    if tmux_close_idle "$s"; then ulog "closed the finished runner's leftover tmux session $s"; fi
+  done
   out="$STATE_DIR/upgrade-install.out"
   ulog "installing kit $to: $KIT_HOME/install.sh $REPO_ROOT"
   bash "$KIT_HOME/install.sh" "$REPO_ROOT" </dev/null >"$out" 2>&1 6>&- 7>&- 8>&- 9>&-; rc=$?

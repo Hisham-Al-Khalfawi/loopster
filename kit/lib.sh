@@ -157,6 +157,42 @@ loop_runner_active() { # true when a runner.sh holds this repo's lock
   pid_runs "$(cat "$LOCK_DIR/pid" 2>/dev/null || true)" runner.sh
 }
 
+# runner_session <repo root> [prefix]: the runner's tmux session name, <prefix>-<name>-<hash> (prefix loopster;
+# kits before 4.9 used loop).
+runner_session() { printf '%s-%s-%s' "${2:-loopster}" "$(basename "$1" | tr -c 'A-Za-z0-9_-' '-' | sed 's/-*$//')" "$(path_hash "$1")"; }
+# tmux_runner_live <session>: true only while a runner (runner.sh, or the old run_loop.sh) still runs in one of  # names: old
+# the session's panes. start.sh's session outlives its runner ("press Enter to close"): that leftover window,
+# a missing session and a missing tmux server (after a reboot) are all idle. The pane's own command
+# (bash -c "'…/runner.sh'; echo …; read -r _") names the runner too, so the pane process counts only when it
+# is the runner itself (no `read -r _`); otherwise one of its descendants must be.
+tmux_runner_live() {
+  command -v tmux >/dev/null 2>&1 || return 1
+  local panes
+  panes="$(tmux list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null)" || return 1
+  [ -n "$panes" ] || return 1
+  ps -A -o pid= -o ppid= -o args= 2>/dev/null | awk -v panes="$panes" '
+    BEGIN { n = split(panes, p, "\n"); for (i = 1; i <= n; i++) if (p[i] != "") root[p[i]] = 1 }
+    { pid = $1; par[pid] = $2; $1 = ""; $2 = ""; args[pid] = $0 }
+    END {
+      for (pid in args) {
+        if (args[pid] !~ /(^|[ \/])(runner|run_loop)\.sh/) continue  # names: old
+        if (pid in root) { if (args[pid] !~ /read -r _/) found = 1; continue }
+        q = par[pid]
+        for (d = 0; d < 64 && q != "" && q > 1; d++) { if (q in root) { found = 1; break }; q = par[q] }
+      }
+      exit found ? 0 : 1
+    }'
+}
+# tmux_close_idle <session>: closes the session when it exists and no runner runs in it (a finished runner's
+# leftover window), so the next start gets a fresh session. A live runner's session is never touched.
+tmux_close_idle() {
+  command -v tmux >/dev/null 2>&1 || return 0
+  tmux has-session -t "=$1" 2>/dev/null || return 0
+  tmux_runner_live "$1" && return 1
+  tmux kill-session -t "=$1" 2>/dev/null || true
+  return 0
+}
+
 # Kit upgrade at a boundary (kit 3.7, CONTROLS § 4): loopster/.state/upgrade-pending (from, to, t) exists from the
 # runner's hand-over until loopster/upgrade_helper.sh restarts it. upgrade_pending_fresh: true while it is younger
 # than 15 min (the watchdog and start.sh from the watchdog start nothing then, so the old runner cannot take

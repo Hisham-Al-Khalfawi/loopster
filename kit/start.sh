@@ -30,7 +30,7 @@ LOOPSTER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$LOOPSTER_DIR/lib.sh"
 # One tmux session per platform, unique per repository path (two repos with the same folder name
 # never share or kill each other's session). Always address it with an exact "=name" target.
-SESSION="loopster-$(basename "$REPO_ROOT" | tr -c 'A-Za-z0-9_-' '-' | sed 's/-*$//')-$(path_hash "$REPO_ROOT")"
+SESSION="$(runner_session "$REPO_ROOT")"
 
 # The turn budget as the runner reads it (load_worker_conf): environment, then loopster/models.conf.
 turn_budget_line() (
