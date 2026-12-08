@@ -2,7 +2,7 @@
 
 All notable changes to Loopster are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## 4.10.0 — unreleased
+## 4.10.0 — 2026-12-08
 
 Older projects now get knowledge files and briefs by themselves, each step says which AI did it when a project uses more than one, and new text Loopster writes is plainer. This is the first public release since 4.8.0: it also carries the changes of 4.9.0 below.
 
