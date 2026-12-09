@@ -1,7 +1,7 @@
 # Loopster
 
 [![CI](https://github.com/halkhalfawi-cpu/loopster/actions/workflows/ci.yml/badge.svg)](https://github.com/halkhalfawi-cpu/loopster/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: All Rights reserved](LICENSE)
 
 **Plan, run and watch long coding work, one small checked step at a time, on Claude Code or other coding agents.**
 
