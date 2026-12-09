@@ -11,7 +11,8 @@
   beyond the user and SYSTEM, as accounts.conf): `<provider>:<model> = <in>/<out>[/<cache read>[/<cache write>]]
   [@<YYYY-MM-DD>]`. A bad line is reported with its number and skipped.
 - LOOPSTER_AGENT_PRICES (§ 6.8): `<agent>:<model>=<in>/<out>[/<cached>] …`, keys mapped to the agent's provider.
-- Order: LOOPSTER_AGENT_PRICES > prices.conf > built-in.
+- Order: LOOPSTER_AGENT_PRICES > prices.conf > built-in; then, for an OpenRouter slug `<maker>/<model>`, the
+  maker's built-in row (4.11; cost_of adds price_basis "<Maker> list price").
 - cost_of(rec) on a metrics line -> {usd, source: reported|priced|local|none, price_date}; sum_costs(recs) for
   the views (the `*` / "n of m attempts priced" rule).
 """
@@ -229,14 +230,54 @@ def _dated(entries, day):
     return fit[-1] if fit else ordered[0]
 
 
+# 4.11: an OpenRouter slug `<maker>/<model>` with no row of its own is priced from the maker's built-in row.
+# MAKER_PROVIDER maps the slug prefix to the built-in provider; MODEL_ALIASES maps OpenRouter names the plain
+# dot-to-dash rule (claude-sonnet-4.5 -> claude-sonnet-4-5) does not cover.
+MAKER_PROVIDER = {"anthropic": "claude", "openai": "openai", "google": "google", "qwen": "qwen",
+                  "deepseek": "deepseek"}
+MODEL_ALIASES = {
+    "claude-opus-4": "claude-opus-4-0",
+    "claude-opus-4.1": "claude-opus-4-1",
+    "deepseek-chat-v3.1": "deepseek-chat",
+    "deepseek-chat-v3-0324": "deepseek-chat",
+    "deepseek-v3.1-terminus": "deepseek-chat",
+    "deepseek-r1": "deepseek-reasoner",
+    "deepseek-r1-0528": "deepseek-reasoner",
+}
+
+
+def maker_key(model):
+    """'anthropic/claude-sonnet-4.5' -> ('claude', 'claude-sonnet-4-5'): the built-in provider and model name of
+    an OpenRouter slug; None when the maker has no built-in rows."""
+    prefix, slash, rest = str(model or "").partition("/")
+    pid = MAKER_PROVIDER.get(prefix.lower()) if slash and rest else None
+    if not pid:
+        return None
+    rest = rest.split(":", 1)[0]                      # OpenRouter variants such as `:free`, `:thinking`
+    if rest in MODEL_ALIASES:
+        return pid, MODEL_ALIASES[rest]
+    if pid == "claude":
+        rest = rest.replace(".", "-")                 # Anthropic ids write versions with dashes
+    return pid, rest
+
+
 def lookup(provider, model, day=None, tbl=None, agent=None):
-    """The price entry for (provider, model) on DAY ('YYYY-MM-DD'), strongest layer first; None when unknown."""
+    """The price entry for (provider, model) on DAY ('YYYY-MM-DD'), strongest layer first; None when unknown.
+    For provider `openrouter` with no row of its own: the maker's built-in row, as a copy whose `source` says it
+    is the maker's list price (`maker` = the maker's name)."""
     if not model:
         return None
-    for layer in (tbl if tbl is not None else default_table()):
+    layers = tbl if tbl is not None else default_table()
+    for layer in layers:
         e = _dated(_match(layer, provider, model, agent), day)
         if e:
             return e
+    if provider == "openrouter" and layers:
+        mk = maker_key(model)
+        e = _dated(_match(layers[-1], mk[0], mk[1]), day) if mk else None
+        if e:
+            maker = attempts.maker_of("openrouter", model)
+            return dict(e, maker=maker, source="%s list price (built-in, %s), via OpenRouter" % (maker, e["source"]))
     return None
 
 
@@ -293,7 +334,10 @@ def cost_of(rec, tbl=None, agent_conf=None):
             break
     if not e:
         return {"usd": None, "source": "none", "price_date": None}
-    return {"usd": price_tokens(tokens, e), "source": "priced", "price_date": e.get("date")}
+    out = {"usd": price_tokens(tokens, e), "source": "priced", "price_date": e.get("date")}
+    if e.get("maker"):
+        out["price_basis"] = "%s list price" % e["maker"]   # an OpenRouter model at its maker's built-in price
+    return out
 
 
 def usd(rec, tbl=None):

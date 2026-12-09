@@ -80,6 +80,16 @@ class FromHelpRecords(unittest.TestCase):
             if rec["caution"]:
                 self.assertIn(G.cell(rec["caution"]), cells[2])
 
+    def test_machine_load_levels_in_policy_table(self):
+        # 4.11 S027: the five machine-load warning levels are policy keys; the generated Machine policy table
+        # lists each with its range and default from controls.HEALTH_LEVELS and its help record.
+        gen = G.generate()
+        for key, (label, default, lo, hi) in C.HEALTH_LEVELS.items():
+            cells = row(gen, "`%s` (%s)" % (key, label))
+            self.assertIn("%s–%s" % (lo, hi), cells[2], key)
+            self.assertEqual(cells[3], "`%s`" % default, key)
+            self.assertTrue(cells[4].startswith(G.cell(C.ACTION_HELP[key]["what"])), (key, cells[4]))
+
     def test_check_names_a_key_without_record(self):
         spec = {k: v for k, v in C.CATALOGUE["LOOPSTER_SANDBOX"].items() if k != "help"}
         err = io.StringIO()

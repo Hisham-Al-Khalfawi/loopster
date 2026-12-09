@@ -80,6 +80,30 @@ python3 loopster/controls.py show
 python loopster\controls.py show
 ```
 
+## Machine-load warning levels
+
+Loopster warns when this computer is very busy ([Troubleshooting](troubleshooting.md#the-computer-is-very-busy)). These five levels decide when. They are part of the machine policy (`policy.json`), so one value holds for every project on this computer. They only warn: they never stop a step or send a message.
+
+| Key | Name | Default | Allowed | Warns when |
+|---|---|---|---|---|
+| `warn_load_per_cpu` | Busy load level | `1.5` | 0.5–10, one decimal | The load per processor reaches the level (Linux, macOS). |
+| `warn_cpu_pressure_pct` | CPU pressure level | `40` | 5–95 | Tasks wait for a processor this share of the time or more (Linux). |
+| `warn_cpu_busy_pct` | Processor busy level | `90` | 50–100 | The processors are this busy or more (Windows). |
+| `warn_free_memory_pct` | Low memory level | `10` | 1–50 | Less than this share of memory is free. |
+| `warn_free_disk_gb` | Low disk level | `5` | 1–1000 | A disk that holds a project or Loopster has fewer GB free. |
+
+A missing or wrong value uses the default. To change one:
+
+```bash
+python3 loopster/controls.py policy set warn_free_disk_gb 20
+```
+
+```powershell
+python loopster\controls.py policy set warn_free_disk_gb 20
+```
+
+What you see: `controls.py policy show` lists the new value. The warning uses it from the next reading, within a minute. Changing a level needs the `policy.warn-health` permission on a scoped token ([Tokens and permissions](tokens.md#every-permission)).
+
 ## Environment variables
 
 Every key of `config.env` and every [Controls](controls.md#settings) setting can also be set as an environment variable (for one command, or in the environment of the runner's service). Besides those:

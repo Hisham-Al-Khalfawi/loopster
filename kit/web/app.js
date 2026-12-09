@@ -469,21 +469,13 @@
     renderLogo();
   }
   // ---------- header logo state (OWNER-UX § 6c, § 6c.2; brand.js logoState) ----------
-  // The body shows the selected project, the claws the other monitored projects: the /api/platforms rows, with the
-  // selected loop's live snapshot (runner, stop flag, hold, stop after program, wait kind) over its row; plan usage
+  // The upper claw shows the selected project, the lower claw the other monitored projects, the body health: the
+  // /api/platforms rows (brand.js logoRows), with the selected loop's live snapshot (runner, stop flag, hold, stop after program, wait kind) over its row; plan usage
   // from the snapshot, else /api/config; "lost" when the stream or the watchdog says so; the View menu's switches.
   function logoView() {
-    var snap = S.snap, c = (snap && snap.controls) || {};
-    var plats = (S.platforms || []).map(function (p) {
-      if (!snap || p.id !== S.pid || p.monitored === false) return p;
-      var alive = !!snap.runner_active, o = { runner_active: alive, stop_flag: !!snap.stop_flag, hold: !!c.hold,
-        stop_after: !!c.stop_after_program,
-        wait: alive && c.wait && c.wait.kind ? { kind: c.wait.kind } : (alive ? p.wait : null) };
-      // the live step counts too: the row is up to 20 s old, so a loop that just finished its last step and
-      // stopped would show red "crashed" until the next re-read (an archived snapshot counts the old program)
-      if (!snap.archived && num(snap.steps_total) && num(snap.steps_done)) { o.steps_total = snap.steps_total; o.steps_done = snap.steps_done; }
-      return Object.assign({}, p, o);
-    });
+    var snap = S.snap, B = window.LoopBrand;
+    // the rows keep the Warnings worker's health facts (runner_stopped, machine_health) for the body (LOGO-HEALTH.md § 2)
+    var plats = B && B.logoRows ? B.logoRows(S.platforms, S.pid, snap) : (S.platforms || []);
     var lost = S.conn === "lost" || (S.conn !== "off" && SW && SW.view().state === "lost");
     var LV = window.LoopView, vw = LV && LV.get ? LV.get() : null;
     return { platforms: plats, plan: snap && snap.plan ? snap.plan : (S.cfgPlan || null), conn: lost ? "lost" : (S.conn && S.conn !== "off" ? S.conn : "live"),
@@ -4401,7 +4393,8 @@
       grid(root, ["#", "Agent", "Provider", "Model · effort", "Model id", "Account", "Person", "Outcome", "Started", "Time", "Tokens", "Cost",
                   "Reading", "Working", "Read % (time · tokens)", "Orientation", "Turns (read · work)", "Source"],
         d.attempts.map(function (a) {
-          return [String(a.attempt), (a.agent || "claude") + (a.fallback ? " (limit fallback)" : ""), a.provider || "–",
+          return [String(a.attempt), (a.agent || "claude") + (a.fallback ? " (limit fallback)" : ""),
+            a.provider ? (a.maker ? window.LoopCharts.provInfo(a.provider, provNames(), a.maker).name : a.provider) : "–",
             a.rung ? rungText(a.rung) : a.model ? a.model + (a.effort ? " · " + a.effort : "") : "–", a.model_id || "–",
             a.account || "–", a.actor || "–",
             a.outcome || "–", num(a.started) ? at(a.started) : "–", num(a.secs) ? span(a.secs) : "–",
@@ -7956,7 +7949,9 @@
     }).then(function (d) {
       if (seq !== WN.seq) return;
       WN.data = d && typeof d === "object" ? d : null; WN.err = null;
-      var W = wnL(); if (W) wnSeenSave(W.pruneSeen(wnSeen(), wnList())); // ids that are gone leave the seen set
+      var part = !!(WN.data && WN.data.loading); // the server is still working them out (4.11 S006): not the whole list
+      var W = wnL(); if (W && !part) wnSeenSave(W.pruneSeen(wnSeen(), wnList())); // ids that are gone leave the seen set
+      if (part) setTimeout(wnFetch, 2000);
     }).catch(function (e) { if (seq === WN.seq) WN.err = e.message || "network error"; }).then(function () {
       WN.busy = false; renderWarnings();
       if (WN.again) { WN.again = false; wnFetch(); }
@@ -7995,7 +7990,7 @@
       return;
     }
     W.render(document, root, { list: wnList(), seen: wnSeen(), filters: fltGet("warnings"), selected: S.pid, now: now(),
-      fmtFull: function (t) { return at(t, true); }, idPrefix: "wn", error: WN.err, loading: !WN.data,
+      fmtFull: function (t) { return at(t, true); }, idPrefix: "wn", error: WN.err, loading: !WN.data || WN.data.loading === true,
       onFilter: function (f) { FLT.warnings = f; fltSave("warnings"); renderWarnings(); },
       onSeen: function (w) {
         wnSeenSave(W.markSeen(wnSeen(), w));

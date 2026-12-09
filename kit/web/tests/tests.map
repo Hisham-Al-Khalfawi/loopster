@@ -58,7 +58,7 @@ kit/watchdog.sh                 -
 kit/turn_budget.sh              -
 kit/upgrade_helper.sh           -
 kit/lean_settings.py            test_guard
-kit/engine/agents/*             test_tiers,test_vendor_next,test_agents,test_agents_codex_gemini,test_agents_qwen,test_agents_custom,test_plan_lint,test_fallback
+kit/engine/agents/*             test_tiers,test_vendor_next,test_agents,test_agents_codex_gemini,test_agents_qwen,test_agents_custom,test_plan_lint,test_fallback,test_billing
 kit/engine/fallback.py          test_fallback
 kit/engine/notify.py            test_notify,test_notify_web,test_loop_kit_cli
 kit/engine/sandbox.py           test_sandbox,test_loop_kit_cli
@@ -71,6 +71,7 @@ kit/engine/termcolor.py         test_termcolor,test_status_controls,test_dashboa
 kit/engine/activity.py          test_activity,test_step_report,test_live_screen
 kit/engine/step_report.py       test_step_report,test_step_report_web,test_status_report
 kit/engine/warns.py             test_warnings,test_warnings_api,test_warnings_cli
+kit/engine/health.py            test_health
 kit/engine/deps.py              test_deps,test_schedule,test_problems_cli,test_problems_web,test_gates
 kit/engine/gates.py             @inst,test_gates,test_plan_lint,test_templates,test_deps,test_schedule,test_problems_cli,test_problems_web,test_gate_answer
 kit/engine/connectivity.py      test_connectivity

@@ -161,6 +161,12 @@ POLICY = [
      "Plan usage (% of a session or weekly window) at which the logo turns amber, the Usage rows turn amber "
      "and the Warnings list warns that the plan is near its limit. One value for the machine (plan usage "
      "belongs to the account). Shown only; Loopster waits at 100 %."),
+] + [
+    # 4.11 (HEALTH.md § 5): the machine-load warning levels; range, default and meaning from controls.py.
+    (k, "number" if k == "warn_load_per_cpu" else "int",
+     "%s–%s" % (lo, hi) + (", one decimal" if k == "warn_load_per_cpu" else ""), "`%s`" % default,
+     C.ACTION_HELP[k]["what"])
+    for k, (_label, default, lo, hi) in C.HEALTH_LEVELS.items()
 ]
 
 
@@ -300,7 +306,8 @@ def generate():
     out.append("| Key | Type | Range | Default | Meaning |")
     out.append("|---|---|---|---|---|")
     for k, t, r, d, m in POLICY:
-        out.append("| `%s` | %s | %s | %s | %s |" % (k, t, cell(r), d, cell(m)))
+        name = "`%s` (%s)" % (k, C.HEALTH_LEVELS[k][0]) if k in C.HEALTH_LEVELS else "`%s`" % k
+        out.append("| %s | %s | %s | %s | %s |" % (name, t, cell(r), d, cell(m)))
     out.append("")
     cmds = commands(parser())
     by = {w: (h, sp) for w, h, sp in cmds}

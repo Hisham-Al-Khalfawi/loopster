@@ -197,7 +197,7 @@ The logo is a lobster. Its colour tells you, at a glance, how your projects are 
 
 - The **upper claw** shows the project on screen.
 - The **lower claw** shows the worst state of your other monitored projects.
-- The body and the moustache keep their colour.
+- The **body** (with the moustache) shows the health of this computer and of Loopster. It is teal and does not glow while all is well. It turns **amber** and glows when the computer is very busy or a disk is low on space. It turns **red** and glows when the project on screen stopped unexpectedly (Loopster was killed, crashed or the computer restarted) or waits for a problem on this computer to clear; then the upper claw is red too, and both glow together. Red wins over amber. On the sessions page, red comes from any monitored project; the hub's logo does not show health. Plan usage, pauses, stops you asked for and limits show only on the claws.
 - In the word "Loopster", the left **o** follows the upper claw and the right **o** follows the lower claw.
 - The two claws glow in turn, half a cycle apart.
 
@@ -220,6 +220,7 @@ The hub and the sessions page show the worst state of every monitored project on
 - **Fade in** and **Fade out** in seconds (0.5 to 10, in steps of 0.5). Unequal times make the glow rise and fall at different speeds.
 - **Same timing for every state**: every state uses the Running times.
 - **Show on the upper claw** and **Show on the lower claw**: which states each claw shows.
+- **Show on the body**: Amber and Red (both on by default). Turn a colour off to keep the body teal for it. Turning red off also stops the body from turning the upper claw red.
 - **Glow width** (0.5 to 3×), **Glow intensity** (0.25 to 2×) and **Logo size** (0.5 to 1.5×; phones at most 1×).
 - A live preview shows the result.
 - **Reset logo** puts the logo back to the defaults and keeps your other settings.
@@ -536,8 +537,8 @@ Every filter on the page works the same way:
 
 | Kind | Warnings |
 |---|---|
-| Account and machine | Plan usage approaching its limit; plan usage unknown; another account near its limit; a hub host unreachable; a web token expiring; disk space low; a machine policy holding a project back. |
-| Project | Project paused; project not monitored; project idle; autostart off with steps pending; a kit upgrade waiting; a scheduled control pending; uncommitted changes Loopster did not make; budget nearly used. |
+| Account and machine | Plan usage approaching its limit; plan usage unknown; another account near its limit; a hub host unreachable; a web token expiring; disk space low; a machine policy holding a project back; the machine overloaded (very busy); the web dashboard had stopped (shown for 24 hours after it started again, for your information). |
+| Project | A runner stopped unexpectedly (the computer restarted, it crashed or was killed, and nobody asked it to stop); project paused; project not monitored; project idle; autostart off with steps pending; a kit upgrade waiting; a scheduled control pending; uncommitted changes Loopster did not make; budget nearly used. |
 | Step | A step running long; a step using many tokens; a step retried or upgraded. |
 | Records | Brief or knowledge files out of date; plan checker warnings; owner queue lines not seen. |
 
@@ -548,6 +549,20 @@ The levels:
 - **Usage warning level**: **Settings › Warnings**, 90 % by default (50–99). The logo, the Usage card and the plan usage warning use it.
 - **Running long**: a step past 150 % of its expected time (`LOOPSTER_WARN_TIME_PCT`).
 - **Many tokens**: a step past 150 % of its expected tokens (`LOOPSTER_WARN_TOKENS_PCT`).
+- **Machine overloaded**: a figure of this computer past its warning level, such as less than 10 % of memory free ([Machine-load warning levels](configuration.md#machine-load-warning-levels)).
+
+**Runner stopped unexpectedly** says when Loopster last worked on the project and why it stopped, and goes away once the runner starts again ([Troubleshooting](troubleshooting.md#the-runner-stopped-after-a-reboot)). **Machine overloaded** lists every figure past its level; a disk already in the "disk space low" warning is not repeated there. Both change when the facts change, so a warning you marked Seen comes back only when something new happens.
+
+### The machine load line
+
+The **This machine** card on the [Overview page](overview.md) has a **Machine** line: how busy this computer is right now. It shows only the figures this system provides:
+
+- **Load per processor**: how many tasks wait for each processor; 1 means fully used (Linux, macOS).
+- **CPU pressure**: the share of time tasks waited for a processor (Linux).
+- **Processors busy**: how busy the processors are (Windows).
+- **Memory** and **disk**: how much is still free.
+
+The server reads these figures in the background, at most every 30 seconds, so the page never waits for them. When a figure passes its warning level, the Warnings list says so. The same figures are in `loopster doctor` (the `machine` line).
 
 The same list is in the terminal: the Warnings section of `status.py`, one line in `status.py --steps`, and `status.py --json` ([Command line](cli.md)). A project with monitoring off is never read for warnings.
 

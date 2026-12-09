@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 
 const require = createRequire(import.meta.url);
 const V = require("../view.js");
@@ -116,4 +117,23 @@ test("Reset this tab on Display puts back the display choices and status colours
   assert.equal(r.logo.running.claw, "#000000");
   const t = V.resetView(V.merge(V.defaults(), { clock: "12", theme: "dark" }), "time");
   assert.equal(t.clock, "24"); assert.equal(t.theme, "dark", "Time resets only the clock");
+});
+
+// 4.11 logo body health: Settings › Logo has a "Show on the body" row with Amber
+// and Red, its hint, a body in the live preview, and the Settings search finds it by "body" and "health".
+test("Settings › Logo: the Show on the body row, its hint, the body preview and its search words", () => {
+  const src = readFileSync(new URL("../view.js", import.meta.url), "utf8");
+  assert.match(src, /"Show on the body"/);
+  assert.match(src, /view-logo-watch-health/);
+  assert.equal(V.HEALTH_HINT, "The body shows the health of this computer and of Loopster. Turn a colour off to keep the body teal " +
+    "for it. Turning red off also stops the body from turning the upper claw red.", "hint words of spec § 5");
+  assert.match(src, /"view-hint muted", HEALTH_HINT\)/);
+  assert.match(src, /"loopster\.view logo\.watch\.health"/);
+  assert.match(src, /logo-glow logo-glow-body/, "the preview body sits in the glow wrapper");
+  const items = [{ tab: "logo", label: "Show on the body", key: "loopster.view logo.watch.health",
+    tip: V.HEALTH_SEARCH }, { tab: "logo", label: "Show on the upper claw", key: "loopster.view logo.watch.upper", tip: "Which states" }];
+  assert.equal(typeof V.HEALTH_SEARCH, "string");
+  for (const q of ["body", "health", "show on the body"]) {
+    assert.deepEqual(V.searchSettings(items, q).matches.map((x) => x.label), ["Show on the body"], q);
+  }
 });

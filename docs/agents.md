@@ -4,7 +4,7 @@ Loopster runs every step with Claude Code unless you tell it otherwise. This pag
 
 Before you start: Loopster installed and one project running ([Install](install.md)). Words such as [rung](glossary.md), [tier](glossary.md) and [provider](glossary.md) are in the glossary.
 
-Contents: [Chat apps cannot run steps](#chat-apps-cannot-run-steps) · [Agents and providers](#agents-and-providers) · [Install a built-in agent](#install-a-built-in-agent) · [Define your own agents](#define-your-own-agents) · [The sandbox must be off](#the-sandbox-must-be-off) · [Tiers](#tiers) · [The effort scale](#the-effort-scale) · [Where a retry goes](#where-a-retry-goes) · [Rung trials across vendors](#rung-trials-across-vendors) · [When Claude hits a usage limit](#when-claude-hits-a-usage-limit) · [Accounts and keys](#accounts-and-keys) · [What loopster doctor checks](#what-loopster-doctor-checks) · [If something goes wrong](#if-something-goes-wrong)
+Contents: [Chat apps cannot run steps](#chat-apps-cannot-run-steps) · [Agents and providers](#agents-and-providers) · [Install a built-in agent](#install-a-built-in-agent) · [Define your own agents](#define-your-own-agents) · [Use OpenRouter](#use-openrouter) · [The sandbox must be off](#the-sandbox-must-be-off) · [Tiers](#tiers) · [The effort scale](#the-effort-scale) · [Where a retry goes](#where-a-retry-goes) · [Rung trials across vendors](#rung-trials-across-vendors) · [When Claude hits a usage limit](#when-claude-hits-a-usage-limit) · [When an API-key agent runs out of credits](#when-an-api-key-agent-runs-out-of-credits) · [Accounts and keys](#accounts-and-keys) · [What loopster doctor checks](#what-loopster-doctor-checks) · [If something goes wrong](#if-something-goes-wrong)
 
 ## Chat apps cannot run steps
 
@@ -92,6 +92,41 @@ key_env  = DEEPSEEK_API_KEY
 
 For a local model, start the server and fetch the model first, for example `ollama pull qwen3-coder:30b`. LM Studio listens on `http://localhost:1234/v1`.
 
+## Use OpenRouter
+
+OpenRouter is a paid service that sells many companies' models behind one account and one key. Loopster reaches it through Qwen Code, a command-line agent that can talk to any OpenAI-compatible server. Use it when you want models from several companies but only one bill.
+
+1. Install Qwen Code as the user that runs Loopster.
+
+   ```bash
+   npm install -g @qwen-code/qwen-code
+   ```
+
+   ```powershell
+   npm install -g @qwen-code/qwen-code
+   ```
+
+2. Copy the `[openrouter]` section from the example file into `agents.conf` in the kit home (see [Define your own agents](#define-your-own-agents)).
+3. Put your OpenRouter key in the variable `OPENROUTER_API_KEY`, where the runner starts (your shell profile or service settings). Never write the key into `agents.conf`.
+4. If you want your own prices, add a line for each model to `prices.conf` (see [Prices for OpenRouter models](costs.md#prices-for-openrouter-models)).
+5. Run `loopster doctor`. Then try one small step on a rung such as `openrouter:qwen/qwen3-coder`.
+
+What you see: `loopster doctor` says Qwen Code answers, the address is right and `OPENROUTER_API_KEY` is "set". The trial step finishes like any other step.
+
+### Who made the model
+
+Every OpenRouter model name starts with its maker, such as `anthropic/` or `openai/`. Loopster shows both names, for example "OpenRouter · Anthropic", in the status table, the provider badges and the step details. Costs and accounts still add up under OpenRouter, because OpenRouter sends the bill. Known makers are Anthropic, OpenAI, Google, Qwen, DeepSeek, Meta and Mistral. Any other maker shows as written in the model name.
+
+### Claude models through OpenRouter
+
+You can pick a Claude model through OpenRouter, such as `openrouter:anthropic/claude-sonnet-4.5`. It then runs inside Qwen Code, not inside Claude Code. That means:
+
+- it works with Qwen Code's tools, not Claude Code's;
+- Loopster does not see Claude plan usage windows for it;
+- your Claude Code MCP servers and settings are not used.
+
+For Claude models, the built-in `claude` agent is the better choice. Use OpenRouter for other companies' models.
+
 ## The sandbox must be off
 
 Only `LOOPSTER_SANDBOX=off` runs agents other than Claude. In every other [sandbox](sandbox.md) mode, a step planned for another agent stops with an environment fault that says the sandbox cannot run it yet.
@@ -161,6 +196,26 @@ Your Claude plan has usage limits. When one is reached, Loopster normally waits 
 
 Guards keep this safe. A step runs on another vendor only when its `Verify:` clause has at least one command to check. The fallback agent runs only steps planned at or below `LOOPSTER_LIMIT_FALLBACK_MAX_RUNG`. It never runs pinned steps or diagnose steps, and it gets one try per step. Under `pinned`, the runner always waits and ignores the fallback. Another vendor's usage may cost money.
 
+## When an API-key agent runs out of credits
+
+Agents that use an API key, such as OpenRouter, OpenAI, DeepSeek, DashScope or Gemini, are paid in advance or by card. When the account has no credits left, or billing is off, the agent stops with an error. Loopster recognises that error and does not treat it as a failed try.
+
+What happens:
+
+1. The step is set aside at once. It is not retried, not moved to a stronger model and not waited out like a rate limit.
+2. You get one alert ("top up credits for <agent>") and one line in the owner queue. The alert uses the `owner_action` event (see [Notifications](notifications.md)).
+3. Loopster carries on with the steps that do not depend on that step.
+
+How to go on:
+
+1. Top up the credits, or turn billing back on, on the provider's website.
+2. Run `loopster problems` to see the step.
+3. Retry it: `python3 loopster/controls.py request retry-now --step <id>`, or the **Retry now** button in the web page's Problems panel. If the check cannot tell, use `resolve` or **Mark resolved** instead (see [What you can do](dependencies.md#what-you-can-do)).
+
+If skipping ahead is off (`LOOPSTER_BLOCK_AFTER=0`), the runner waits and checks again from time to time instead. A step that ran on the agent only because Claude hit its usage limit waits for Claude instead.
+
+Loopster knows each provider's published wording for these errors. When an agent fails with a message it does not recognise, the first such message is kept once in `loopster/.state/agent-errors/`. Keys, tokens, account ids and e-mail addresses are masked in it.
+
 ## Accounts and keys
 
 Each agent can use a named account: a sign-in folder, or for API agents a key variable. The command `loopster accounts add <label> <folder> --agent <agent> --key-env <NAME>` adds one. `LOOPSTER_ACCOUNTS` picks one per agent in a project, for example `codex=work`. An unknown label stops the step as an environment fault; Loopster never uses another account instead. Key values are only passed to the worker, never shown or stored by Loopster. See [loopster accounts](loopster-cli.md#accounts).
@@ -181,6 +236,7 @@ Each agent can use a named account: a sign-in folder, or for API agents a key va
 - **`loopster doctor` says an agent is not installed or not signed in.** Install it with npm and sign in as the user that runs Loopster. Then run `loopster doctor` again.
 - **A step is set aside and the owner queue says no agent fits.** Its `vendors:`, `local-only` or `caps:` words allow no agent of its tier. Change the tag, or add an agent to the tier with `loopster tiers set`.
 - **The log says `effort: … not applied (a system settings file exists)`.** Your computer has its own Gemini CLI or Qwen Code system settings. Remove that file if you want Loopster's effort to apply.
+- **A step is set aside with "top up credits".** The agent's account is out of credits. Top up, then retry the step (see [When an API-key agent runs out of credits](#when-an-api-key-agent-runs-out-of-credits)).
 - **The key is not found.** `key_env` must be the variable's name, and the variable must be set where the runner starts, not only in your terminal.
 
 Next: [Costs and prices](costs.md) · [Writing phases](writing-programs.md) · [Documentation home](README.md)

@@ -204,6 +204,7 @@ class MonitorTest(unittest.TestCase):
 
     def test_off_reads_nothing_of_its_loop(self):
         self.assertEqual(self.monitor(self.pb, False)[0], 200)
+        self.assertTrue(self.httpd.registry.warnings.idle())  # a warnings pass begun before the switch (4.11 S006)
         p = self.pb
         gets = ["/api/snapshot?p=%s" % p, "/api/tree?p=%s" % p, "/api/log?p=%s" % p, "/api/deps?p=%s" % p,
                 "/api/problems?p=%s" % p, "/api/brief?p=%s" % p, "/api/step?p=%s&program=x-beta&id=S001" % p,

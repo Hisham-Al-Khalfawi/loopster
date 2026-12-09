@@ -81,6 +81,7 @@ LOOPSTER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOOPSTER_ALIAS_LOG="$LOOPSTER_DIR/loopster.log"   # old-name notices (RENAME.md § 5) go to the runner's log
 # shellcheck source=loopster/lib.sh
 . "$LOOPSTER_DIR/lib.sh"
+ALIVE_LOG_MTIME="$(file_mtime "$LOG_FILE")"   # before this run writes the log: "last seen" of a left marker
 PROMPT_FILE="$LOOPSTER_DIR/PROMPT.md"
 PUSHGUARD_FILE="$LOOPSTER_DIR/.pushguard"
 
@@ -239,7 +240,38 @@ block_push() {
   done
 }
 block_push
-trap 'restore_push; loop_lock_release' EXIT   # loopster/.state/current stays: a leftover one means "interrupted"
+
+# ---- runner marker (kit 4.11) ----------------------------------------------------------------------------------------
+# A marker left from before (we hold the lock, so its runner is gone) means the last run stopped unexpectedly: the
+# start log line and the stopped_unexpectedly event come once the log and notify are ready (alive_report), unless
+# a doctor run already sent it (notified=). The new marker replaces it, which clears the alert.
+ALIVE_PREV_SEEN=""; ALIVE_PREV_CAUSE=""; ALIVE_PREV_NOTIFIED=""
+if [ -f "$ALIVE_FILE" ]; then
+  ALIVE_PREV_SEEN="$(alive_seen "$ALIVE_FILE" "$ALIVE_LOG_MTIME")"; ALIVE_PREV_CAUSE="$(alive_cause "$ALIVE_FILE")"
+  grep -q '^notified=' "$ALIVE_FILE" 2>/dev/null && ALIVE_PREV_NOTIFIED=1
+fi
+printf 'pid=%s\nboot=%s\nstarted=%s\nkit=%s\n' "$$" "$(boot_id)" "$(date +%s)" \
+  "$(head -n 1 "$LOOPSTER_DIR/KIT_VERSION" 2>/dev/null | tr -d '[:space:]')" >"$ALIVE_FILE.tmp" \
+  && mv -f "$ALIVE_FILE.tmp" "$ALIVE_FILE"
+# alive_exit <rc>: first in every EXIT trap. Asked-for exits remove the marker: nothing left (0), MAX_ITERATIONS (3),
+# the stop flag or an owner stop (7), the upgrade hand-over (9). Any other exit, and a signal without the stop flag
+# (a shutdown sends the same TERM a person would), appends ended/exit/why and leaves it. SIGKILL runs no trap.
+alive_exit() {
+  local rc="$1" why=""
+  [ -f "$ALIVE_FILE" ] && [ "$(sed -n 's/^pid=//p' "$ALIVE_FILE" 2>/dev/null | head -n 1)" = "$$" ] || return 0
+  case "$rc" in
+    0|7) if [ "$stop_signal" -eq 1 ] && [ ! -f "$STOP_FILE" ]; then why=signal
+         elif [ "$rc" = 0 ] && [ "${NOTIFY_FINAL:-0}" != 1 ] && [ ! -f "$STOP_FILE" ]; then why=error; fi ;;
+    3|9) ;;
+    6) why=limit ;;
+    129|130|143) why=signal ;;
+    *) why=error ;;
+  esac
+  if [ -z "$why" ]; then rm -f "$ALIVE_FILE"
+  else printf 'ended=%s\nexit=%s\nwhy=%s\n' "$(date +%s)" "$rc" "$why" >>"$ALIVE_FILE"; fi
+  return 0
+}
+trap 'alive_exit $?; restore_push; loop_lock_release' EXIT   # loopster/.state/current stays: a leftover one means "interrupted"
 
 # ---- timeout implementation ----------------------------------------------------------------
 TIMEOUT_BIN=""
@@ -1271,12 +1303,22 @@ agent_launch_prep() {
 }
 
 # agent_limit <txt> <rc>: the attempt of another agent ended on that agent's usage limit (cli.py limit);
-# AL_SECS = seconds to its reset (empty: unknown).
+# AL_SECS = seconds to its reset (empty: unknown). AL_BILLING (kit 4.11): the provider whose credit or billing
+# error ended the attempt (then the answer is never a limit hit: the step waits for the owner, not for a reset).
 agent_limit() {
-  local j; AL_SECS=""
+  local j; AL_SECS=""; AL_BILLING=""
   j="$(python3 -B "$LOOPSTER_DIR/engine/agents/cli.py" limit --agent "$R_AGENT" --txt "$1" --rc "$2" 2>/dev/null)" || return 1
   AL_SECS="$(printf '%s' "$j" | sed -n 's/.*"reset_secs": *\([0-9][0-9]*\).*/\1/p')"
+  AL_BILLING="$(printf '%s' "$j" | sed -n 's/.*"billing": *"\([a-z0-9_-]*\)".*/\1/p')"
   printf '%s' "$j" | grep -q '"hit": *true'
+}
+# agent_sample <txt> <rc>: kit 4.11: keep the first failure of this API-key agent that matched no known pattern
+# (masked, loopster/.state/agent-errors/<agent>.txt, never overwritten; cli.py sample skips limits and billing itself).
+agent_sample() {
+  local j
+  j="$(python3 -B "$LOOPSTER_DIR/engine/agents/cli.py" sample --agent "$R_AGENT" --txt "$1" --loop "$LOOPSTER_DIR" --rc "$2" --json 2>/dev/null)" || return 0
+  case "$j" in *'"kept": "'*) loop_log "agent error kept: $R_AGENT failed with text Loopster does not recognise; a masked copy is in loopster/.state/agent-errors/$R_AGENT.txt" ;; esac
+  return 0
 }
 
 # ---- limit fallback (kit 4.1, FEATURES § 6.5) ----------------------------------------------------------------
@@ -1861,7 +1903,7 @@ slot_take() {
   GATE_LINE="$GATE_REASON; rank $POL_RANK in the machine policy"
   return 1
 }
-trap 'notify_exit; restore_push; slot_release >/dev/null 2>&1; slot_unwait; loop_lock_release' EXIT
+trap 'alive_exit $?; notify_exit; restore_push; slot_release >/dev/null 2>&1; slot_unwait; loop_lock_release' EXIT
 # notify_exit: once the main loop has started, any exit other than "nothing left" is `runner_stopped`.
 notify_exit() { [ "${NOTIFY_ARMED:-0}" = 1 ] && [ "${NOTIFY_FINAL:-0}" != 1 ] && notify_event runner_stopped "${next_step:-}"; return 0; }
 
@@ -2186,7 +2228,8 @@ block_step() {
     printf '\n### %s — BLOCKED — %s\n' "$id" "$(date -u '+%Y-%m-%d %H:%M UTC')"
     if [ "$BLOCK_KIND" = owner ]; then printf -- '- Did: owner set the step aside (skip, by %s): %s\n' "${BLOCK_BY:-owner}" "$BLOCK_REASON"
     elif [ "$BLOCK_KIND" = owner_action ]; then
-      printf -- '- Did: runner set the step aside at once: the worker reported an action only the owner can take (Kind: owner): %s\n' "${BLOCK_REASON#owner:}"
+      if [ -n "${OWNER_SRC:-}" ]; then printf -- '- Did: runner set the step aside at once: %s; only the owner can fix it: %s\n' "$OWNER_SRC" "${BLOCK_REASON#owner:}"
+      else printf -- '- Did: runner set the step aside at once: the worker reported an action only the owner can take (Kind: owner): %s\n' "${BLOCK_REASON#owner:}"; fi
     elif [ "$BLOCK_KIND" = needs ]; then
       printf -- '- Did: runner set the step aside before starting it: its needs: prerequisites are missing: %s\n' "${BLOCK_REASON#needs:}"
     else printf -- '- Did: runner set the step aside after waiting %s min (LOOPSTER_BLOCK_AFTER=%s): %s: %s\n' "$mins" "$LOOPSTER_BLOCK_AFTER" "$BLOCK_KIND" "$BLOCK_REASON"; fi
@@ -2218,7 +2261,7 @@ block_step() {
   if loop_commit "chore(loopster): blocked $id" "${oq[@]}"; then runner_commit_end
   else loop_log "could not commit the BLOCKED entry of $id; it stays in the working tree (the next start commits it)"; fi
   if [ "$BLOCK_KIND" = owner ]; then loop_log "blocked: $id — owner: $BLOCK_REASON; set aside by ${BLOCK_BY:-owner} (skip); $parked_txt"
-  elif [ "$BLOCK_KIND" = owner_action ]; then loop_log "blocked: $id — owner action: ${BLOCK_REASON#owner:}; set aside at once (Kind: owner); $parked_txt"
+  elif [ "$BLOCK_KIND" = owner_action ]; then loop_log "blocked: $id — owner action: ${BLOCK_REASON#owner:}; set aside at once ($([ -n "${OWNER_SRC:-}" ] && echo 'out of credits' || echo 'Kind: owner')); $parked_txt"
   elif [ "$BLOCK_KIND" = needs ]; then loop_log "blocked: $id — needs: ${BLOCK_REASON#needs:}; set aside before any session; $parked_txt"
   else loop_log "blocked: $id — $BLOCK_KIND: $BLOCK_REASON; waited $mins min (LOOPSTER_BLOCK_AFTER=$LOOPSTER_BLOCK_AFTER); $parked_txt"; fi
   if [ "$BLOCK_KIND" = owner_action ] || [ "$BLOCK_KIND" = needs ]; then
@@ -3289,6 +3332,10 @@ program=""
 FORCE_RUNG=""; RESUME_SID=""
 wait_state_clear
 NOTIFY_OQ_LINES="$(owner_queue_lines)"; NOTIFY_ARMED=1
+if [ -n "$ALIVE_PREV_CAUSE" ]; then   # HEALTH.md § 1/§ 6: the earlier run stopped unexpectedly
+  loop_log "health: the runner stopped unexpectedly (last seen $ALIVE_PREV_SEEN; $ALIVE_PREV_CAUSE); started again"
+  [ -n "$ALIVE_PREV_NOTIFIED" ] || notify_event stopped_unexpectedly "" "" "runner stopped at $ALIVE_PREV_SEEN: $ALIVE_PREV_CAUSE; started again"
+fi
 while :; do
   apply_owner_requests
   schedule_due
@@ -3536,7 +3583,7 @@ while :; do
 
   # Another agent's usage limit (FEATURES § 6.5): a fallback attempt marks the agent waiting and the step waits
   # for Claude (no fallback-skip: not the step's fault); a ladder rung of that agent waits as in 3.x below.
-  limit_now=0; AL_SECS=""
+  limit_now=0; AL_SECS=""; AL_BILLING=""
   if [ -z "$kill_outcome" ] && [ "$failed" = 1 ]; then
     case "$RUNG" in *:*) agent_limit "$txt" "$rc" && limit_now=1 ;; *) usage_limit_hit "$txt" && limit_now=1 ;; esac
   fi
@@ -3594,6 +3641,9 @@ while :; do
     if grep -qE '^[[:space:]]*LOOP(STER)?_ENV_FAULT[[:space:]]*$' "$txt"; then  # names: old (marker alias until 5.0)
       ENV_KIND=worker; ENV_DETAIL="worker reported LOOPSTER_ENV_FAULT, see loopster/PROGRESS.md"
       ENV_PROBE="$(env_probe_of "$next_step")"; ENV_PROBE_STEP="$next_step"
+    elif [ -n "$AL_BILLING" ]; then   # kit 4.11: an API-key agent out of credits: only the owner can top them up
+      ENV_KIND=billing; ENV_DETAIL="$R_AGENT is out of credits or its billing is off ($AL_BILLING)"
+      loop_log "agent: $ENV_DETAIL; this is an owner action, not a failed attempt"
     elif [ "$rc" -eq 125 ] && [ -n "$AGENT_FAULT" ]; then
       ENV_KIND=agent; ENV_DETAIL="$AGENT_FAULT"; loop_log "agent: $AGENT_FAULT"
     elif [ -n "$ASFX" ] && { [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ]; }; then
@@ -3610,7 +3660,7 @@ while :; do
       ENV_KIND=api; ENV_DETAIL="$(env_fault_text "$txt")"
     fi
   fi
-  if [ -n "$ENV_KIND" ] && [ "$FALLBACK_ATTEMPT" = 1 ] && [ "$ENV_KIND" = agent ]; then
+  if [ -n "$ENV_KIND" ] && [ "$FALLBACK_ATTEMPT" = 1 ] && { [ "$ENV_KIND" = agent ] || [ "$ENV_KIND" = billing ]; }; then
     # the fallback agent cannot run: the step waits for Claude (FEATURES § 6.5 guard 4, one try)
     record_attempt "env_fault" "env_kind=$ENV_KIND"
     rm -f "$out" "$txt" "$info"
@@ -3627,7 +3677,11 @@ while :; do
     iteration=$((iteration - 1))
     # kit 4.7 (OWNER-UX § 6d.1): `Kind: owner` in the worker's entry sets the step aside at once (no back-off wait,
     # no block clock): parked, its dependents held up, the next ready step runs. Parking failed: the 4.2 wait below.
-    if [ "$ENV_KIND" = worker ] && owner_fault "$next_step" && owner_block; then
+    # kit 4.11: an API-key agent out of credits is set aside the same way (top up, then retry now or mark resolved)
+    # (OWNER_SRC: why it is the owner's, for the BLOCKED entry and log line; empty = the worker's `Kind: owner`)
+    if { [ "$ENV_KIND" = worker ] && owner_fault "$next_step" && owner_block; } \
+       || { [ "$ENV_KIND" = billing ] && block_on && OWNER_WHAT="top up credits for $R_AGENT ($AL_BILLING account)" \
+            && OWNER_SRC="$ENV_DETAIL" owner_block; }; then
       REC_NOTIFY=0 record_attempt "env_fault" "env_kind=owner_action" "fault_scope=step" "block_secs=0" "ended=$env_ended"
       rm -f "$out" "$txt" "$info"
       continue
@@ -3640,6 +3694,8 @@ while :; do
     continue
   fi
   env_waits=0; ENV_PROBE=""; ENV_PROBE_STEP=""
+  # kit 4.11: a failed API-key attempt whose text matched no known pattern: keep a masked sample for later tuning
+  if [ -z "$kill_outcome" ] && [ "$failed" = 1 ]; then case "$RUNG" in *:*) agent_sample "$txt" "$rc" ;; esac; fi
   # rule 2 (§ 14.2): an attempt that ends without an environment fault resets the step's block clock
   block_on && [ -f "$BLOCKED_FILE" ] && { blocked_py reset --step "$next_step" >/dev/null; engine_err_log; }
 

@@ -96,6 +96,7 @@ def _step_row(key, st, recs, running, times=None, run_started=None, prov=None):
         "rw": st.get("rw"),
         "tests": st.get("tests"), "tests_from": st.get("tests_from"), "tests_default": st.get("tests_default"),
         "provider": prov["provider"], "providers": prov["providers"],
+        **({"maker": prov["maker"]} if prov.get("maker") else {}),   # 4.11 S026: "OpenRouter · Anthropic" on the badge
     }
 
 
@@ -754,7 +755,7 @@ def step_attempts(loop_dir, program, step_id, rw=None):
             "priced" if r.get("cost_source") in ("none", "priced") else (r.get("cost_source") or "reported"))
         ident = ATT.normalise(r)  # FEATURES § 19.3: provider, model id, effort, account and actor per attempt
         out.append({"attempt": S.to_int(r.get("attempt")) or 1, "rung": r.get("rung"),
-                    **{k: ident.get(k) for k in ("provider", "model", "model_id", "effort", "account", "actor")},
+                    **{k: ident.get(k) for k in ("provider", "maker", "model", "model_id", "effort", "account", "actor")},
                     "agent": r.get("agent") or rung_agent(r.get("rung")), "fallback": r.get("fallback") is True,
                     "outcome": r.get("outcome"), "started": S.to_int(r.get("started")), "ended": S.to_int(r.get("ended")),
                     "secs": r.get("secs"), "tokens": r.get("tokens_total"), "cost_source": src,

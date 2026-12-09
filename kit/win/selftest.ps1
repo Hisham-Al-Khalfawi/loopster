@@ -46,6 +46,7 @@
 #   5    4.9 old LOOP_* setting names still read (RENAME 4-5)     -> 5ren (aliases.ps1, lib.ps1, Read-ModelsConf)
 #   5c parallel  parallel steps in worktrees, merge-back        -> parallel (runner.ps1 par_*, S005)
 #   5d agents    other agents as rungs, limit fallback          -> agents (runner.ps1 agent_*, fallback_ok, S011)
+#   billing      API-key agent out of credits, masked samples    -> billing (runner.ps1 agent_limit/agent_sample, owner_block, 4.11 S019)
 #   4.8 providers  provider-neutral data end to end, both shells -> providers (runner.ps1 account_prep, attempt_actor, S007)
 #   5e notify    notification hooks, asynchronous, off = no call -> notify (runner.ps1 notify_*, S015)
 #   5f schedule  scheduled controls fired by the runner          -> schedule (runner.ps1 schedule_due, S033)
@@ -57,6 +58,7 @@
 #   owneraction  owner-action faults: Kind: owner parks at once  -> owneraction (runner.ps1 owner_fault/owner_block, 4.7 S005)
 #   needs        step prerequisites: unmet needs: blocks at once -> needs (runner.ps1 needs_gate, engine/needs.py, 4.7 S006)
 #   signin       daily sign-in expiry check: log, queue, event    -> signin (runner.ps1 signin_daily, engine/signin.py, 4.7 S007)
+#   health       runner marker of an unexpected stop              -> health (runner.ps1 alive_start/alive_exit, start.ps1 -Stop, lib.ps1 alive_*, 4.11 S012)
 #   pitfalls     learned pitfalls: miner, commit, off, dirty     -> pitfalls (runner.ps1 pitfalls_after_attempt, engine/pitfalls.py, 4.7 S016)
 #   guard        in-session loop guard: hooks, redirect, looping  -> guard (runner.ps1 worker_launch_prep/guard_watch, guard.ps1, engine/guard.py, 4.7 S017)
 #   guardpit     pitfalls and loop guard end to end               -> guardpit (runner.ps1, guard.ps1, engine/guard.py, engine/pitfalls.py, engine/problems.py, web/server.py, 4.7 S019)
@@ -84,6 +86,7 @@ $Sections = [ordered]@{
     owneraction = 'owner-action faults: Kind: owner sets a step aside at once, later steps run, the loop holds and probes, the step returns (4.7 S005)'
     needs    = 'step prerequisites: an unmet needs: blocks the step before any session, later steps run, the needs check brings it back (4.7 S006)'
     signin   = 'daily Claude Code sign-in expiry check: log line, committed owner-queue line, signin_expiring event, once a day (4.7 S007)'
+    health   = 'runner marker: an asked-for stop leaves no alert, a killed runner leaves one, the next start reports and clears it, start.ps1 -Stop clears a stale one (4.11 S012)'
     pitfalls = 'learned pitfalls in runner.ps1: the miner after each attempt, pitfall learned: and its commit, LOOPSTER_PITFALLS=off, a dirty facts.md (4.7 S016)'
     guard    = 'in-session loop guard in runner.ps1: both hooks in the worker settings (normal, lean), LOOPSTER_GUARD=0 = 4.6, a looping worker: one redirect, log line, event, metrics fields, retry prompt line (4.7 S017)'
     guardpit = 'learned pitfalls and the loop guard end to end in runner.ps1: a looping worker (one redirect, looping in loop-kit problems and the web), LOOPSTER_GUARD_STOP=on ends it and escalates, three attempts learn a pitfall and a fourth drops it, a red-green cycle fires nothing, no transcript text stored (4.7 S019)'
@@ -92,6 +95,7 @@ $Sections = [ordered]@{
     brief    = 'program briefs: new_program -Brief, stale check, prompt and environment, metrics, promotion, archive; knowledge pointers, LOOPSTER_KNOWLEDGE (4.2 S030, S037)'
     parallel = 'parallel steps in worktrees: dispatch, handoff records, per-worker caps, merge-back, conflicts, crash recovery (5c parallel)'
     agents   = 'other agents as rungs: mixed ladder, LOOPSTER_LIMIT_FALLBACK while Claude waits (5d agents)'
+    billing  = 'an API-key agent out of credits: the step is set aside at once as an owner action, one owner-queue line, no escalation; an unknown failure keeps one masked sample (4.11 S019)'
     vendors  = 'vendor-neutral mapping in the runner: tier tags, step keys, LOOPSTER_VENDOR_POLICY, the usage-limit chain, the 4.7 golden run (4.8 S022)'
     providers = 'provider-neutral data end to end: fake Claude, Codex, Gemini and Qwen CLIs, costs, people, no key value anywhere (4.8 providers)'
     notify   = 'notification hooks: asynchronous emit, events, LOOPSTER_NOTIFY=off makes no call (5e notify)'
@@ -1562,6 +1566,90 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "nu
         ((Get-Content -Raw -LiteralPath loopster/.state/signin.json) -cmatch '"status": "expiring"') -and
         (@(Get-Content -LiteralPath "$T/si.auth").Count -eq 1) } { Get-Content -LiteralPath $calls; Get-Content -LiteralPath "$T/si.auth" -ErrorAction SilentlyContinue }
   }
+  'health' {
+    # kit 4.11 (the twin of selftest.sh section health): one program of four steps.
+    # S001 ends on the stop flag (no marker); S002 is killed mid-step (the marker stays: stopped unexpectedly); the next
+    # start logs and notifies it once and ends on the flag; a stale marker by hand is cleared by start.ps1 -Stop; S003-S004
+    # run to nothing left (no marker, still one event). notify.py is a stand-in that logs its arguments.
+    BaseRepo -Ready
+    @'
+import os, shutil, subprocess, sys
+try:
+    shutil.copyfile(os.path.join("loopster", ".state", "runner-alive"), os.environ["HE_ALIVE"])
+except OSError:
+    pass
+if os.environ.get("HE_STOP"):
+    gd = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], capture_output=True, text=True).stdout.strip()
+    open(os.path.join(gd, "loop-stop"), "w").close()
+sys.exit(subprocess.run([sys.executable, os.environ["HE_FAKE"]] + sys.argv[1:]).returncode)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/he_claude.py') -Encoding utf8NoBOM
+    $nf = Join-Path $PWD 'loopster/engine/notify.py'; $keep = [System.IO.File]::ReadAllText($nf)
+    "import os, sys`nwith open(os.environ[`"HE_NOTIFY`"], `"a`") as f:`n    f.write(`" `".join(sys.argv[1:]) + `"\n`")`n" | Set-Content -LiteralPath $nf -Encoding utf8NoBOM -NoNewline
+    $calls = Join-Path $T 'he.notify'; [System.IO.File]::WriteAllText($calls, '')
+    $alive = Join-Path $T 'he.alive'; $AF = Join-Path $PWD 'loopster/.state/runner-alive'
+    $E = @{ HE_FAKE = $fixed.LOOPSTER_CLAUDE_BIN; HE_ALIVE = $alive; HE_NOTIFY = $calls; LOOPSTER_CLAUDE_BIN = (Join-Path $T 'bin/he_claude.py'); LOOPSTER_NOTIFY = 'on'; LOOPSTER_BOOT_ID = 'he-boot-1' }
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$E[$k]) }
+    $txt = "# Loop tasks - hea`n`n## Context loading`n- none`n`n## T1`n`n"
+    foreach ($i in 1..4) { $txt += "- [ ] **S00$i** {rung:opus-high} Step $i. Verify: true`n" }
+    [System.IO.File]::WriteAllText((Join-Path $T 'hea.md'), $txt)
+    $null = Invoke-KitScript loopster/new_program.ps1 hea (Join-Path $T 'hea.md') -NoStart
+    $SF = Join-Path (git rev-parse --absolute-git-dir) 'loop-stop'
+    $HeState = { (& $Python -B loopster/engine/health.py runner --loop loopster --json 2>$null | Out-String).Trim() }
+    # 1. the stop flag: exit 7, no marker
+    $env:HE_STOP = '1'; $r = Invoke-KitScript loopster/runner.ps1; $env:HE_STOP = $null
+    Check "health: a stop-flag exit (rc=$($r.Code)) leaves no marker and no alert" { ($r.Code -eq 7) -and -not (Test-Path -LiteralPath $AF) -and ((& $HeState) -eq 'null') } { $r.Out; LogTail }
+    Check 'health: the marker while the runner works holds pid, boot, started and kit' {
+        $m = Get-Content -Raw -LiteralPath $alive
+        ($m -cmatch '(?m)^pid=[0-9]') -and ($m -cmatch '(?m)^boot=he-boot-1\r?$') -and ($m -cmatch '(?m)^started=[0-9]') -and ($m -cmatch '(?m)^kit=') -and ($m -cnotmatch '(?m)^ended=') } { Get-Content -LiteralPath $alive }
+    Remove-Item -LiteralPath $SF -Force -ErrorAction SilentlyContinue
+    # 2. killed mid-step: the marker stays
+    Remove-Item -LiteralPath $alive -Force -ErrorAction SilentlyContinue
+    $env:FAKE_SLEEP = '60'
+    $p = Start-Process -FilePath $Pwsh -ArgumentList "-NoProfile -NonInteractive -File `"$(Join-Path $PWD 'loopster/runner.ps1')`"" -RedirectStandardOutput (Join-Path $T 'he-run.out') -NoNewWindow -PassThru
+    $null = $p.Handle; $env:FAKE_SLEEP = $null
+    for ($i = 0; $i -lt 240 -and -not (Test-Path -LiteralPath $alive); $i++) { Start-Sleep -Milliseconds 250 }
+    try { $p.Kill($true) } catch { }; [void]$p.WaitForExit(30000)
+    Start-Sleep -Milliseconds 500
+    $st = & $HeState
+    Check 'health: a killed runner leaves its marker: stopped unexpectedly, cause gone' {
+        (Test-Path -LiteralPath $AF) -and ($st -match '"cause": "gone"') -and
+        ((& $Python -B loopster/engine/health.py runner --loop loopster 2>&1 | Out-String) -match 'Runner: stopped unexpectedly at .*\(it was killed or crashed\)') } { $st; Get-Content -LiteralPath $AF -ErrorAction SilentlyContinue }
+    Check 'health: the same marker read on another boot says the computer restarted' {
+        $env:LOOPSTER_BOOT_ID = 'he-boot-2'; $o = & $HeState; $env:LOOPSTER_BOOT_ID = 'he-boot-1'; $o -match '"cause": "reboot"' }
+    Check 'health: lib.ps1 alive_cause gives the same phrase' { (Lib (Join-Path $PWD 'loopster') "alive_cause '$AF'") -ceq 'it was killed or crashed' }
+    # 3. the next start: one log line, one event, a fresh marker that the flag exit removes
+    Remove-Item -LiteralPath $alive -Force -ErrorAction SilentlyContinue
+    $n0 = LogLines
+    $env:HE_STOP = '1'; $r = Invoke-KitScript loopster/runner.ps1; $env:HE_STOP = $null
+    $L = @(Get-Content -LiteralPath loopster/loopster.log | Select-Object -Skip $n0)
+    Check "health: the next start logs the unexpected stop once (rc=$($r.Code))" {
+        @($L | Where-Object { $_ -cmatch 'health: the runner stopped unexpectedly \(last seen .*; it was killed or crashed\); started again' }).Count -eq 1 } { $L }
+    Check 'health: one stopped_unexpectedly event with its detail' {
+        for ($i = 0; $i -lt 40; $i++) { if ((Get-Content -Raw -LiteralPath $calls) -match 'stopped_unexpectedly') { break }; Start-Sleep -Milliseconds 250 }
+        $c = Get-Content -Raw -LiteralPath $calls
+        ([regex]::Matches($c, '--event stopped_unexpectedly').Count -eq 1) -and ($c -match '--detail runner stopped at .*: it was killed or crashed; started again') } { Get-Content -LiteralPath $calls }
+    Check 'health: the new run wrote a fresh marker (its own pid, no exit lines), and its flag exit removed it' {
+        $m = Get-Content -Raw -LiteralPath $alive -ErrorAction SilentlyContinue
+        ($m -cmatch '(?m)^pid=[0-9]') -and ($m -cnotmatch '(?m)^(ended|why)=') -and -not (Test-Path -LiteralPath $AF) -and ((& $HeState) -eq 'null') } { $m; Get-Content -LiteralPath $AF -ErrorAction SilentlyContinue }
+    # 4. start.ps1 -Stop with no runner clears a stale marker
+    Remove-Item -LiteralPath $SF -Force -ErrorAction SilentlyContinue
+    [System.IO.File]::WriteAllText($AF, "pid=999999`nboot=he-boot-1`nstarted=1`nkit=x`nended=2`nexit=1`nwhy=error`n")
+    $o = (Invoke-KitScript loopster/start.ps1 -Stop).Out
+    Check 'health: start.ps1 -Stop with no runner clears a stale marker and says so' {
+        -not (Test-Path -LiteralPath $AF) -and ($o -match 'the unexpected stop at .* is cleared: the runner stays stopped, as you asked') } { $o }
+    Remove-Item -LiteralPath $SF -Force -ErrorAction SilentlyContinue
+    # 4b. MAX_ITERATIONS (exit 3) is an asked-for end: no marker (S003 runs, then the cap ends the run)
+    $env:MAX_ITERATIONS = '1'; $r = Invoke-KitScript loopster/runner.ps1; $env:MAX_ITERATIONS = $null
+    Check "health: a MAX_ITERATIONS exit (rc=$($r.Code)) leaves no marker and no alert" {
+        ($r.Code -eq 3) -and -not (Test-Path -LiteralPath $AF) -and ((& $HeState) -eq 'null') } { $r.Out; LogTail; Get-Content -LiteralPath $AF -ErrorAction SilentlyContinue }
+    # 5. nothing left: exit 0 removes the marker; no second event
+    $r = Invoke-KitScript loopster/runner.ps1
+    Check "health: nothing left (rc=$($r.Code)) leaves no marker; still one event in all" {
+        ($r.Code -eq 0) -and -not (Test-Path -LiteralPath $AF) -and ([regex]::Matches((Get-Content -Raw -LiteralPath $calls), 'stopped_unexpectedly').Count -eq 1) } { $r.Out; LogTail; Get-Content -LiteralPath $calls }
+    [System.IO.File]::WriteAllText($nf, $keep)
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $null) }
+    foreach ($k in $fixed.Keys) { [Environment]::SetEnvironmentVariable($k, $fixed[$k]) }
+  }
   'pitfalls' {
     # kit 4.7 (S016, FEATURES 18.1 "The runner"; the twin of selftest.sh section pitfalls): three earlier attempts
     # (metrics lines + transcripts in a stand-in Claude config folder) failed on `pytest: command not found` and passed
@@ -2872,6 +2960,96 @@ for o in ({"type": "system", "subtype": "init", "session_id": "q-1", "model": "d
         -not (@(Get-ChildItem -Recurse -File -Force -Path @('.', $kh) -ErrorAction SilentlyContinue | Select-String -SimpleMatch 'sk-SENTINEL-qwen-91b4' -List -ErrorAction SilentlyContinue).Count)
     } { Get-Content (Join-Path (AgArch agqw) 'metrics.jsonl'); $l }
     $env:LOOPSTER_CLAUDE_BIN = $fixed.LOOPSTER_CLAUDE_BIN; $env:FAKE_ARGS = $null; $env:FAKE_N = $null
+  }
+  'billing' {
+    # 4.11 S019 (the twin of selftest.sh section billing): a stub custom agent rung (mixed ladder). S001 on it prints
+    # OpenRouter's documented 402 "Insufficient credits" text and exits 1: runner.ps1 sets S001 aside at once as an owner
+    # action ("top up credits for stub"), one owner-queue line, no escalation, no failed attempt, no usage-limit wait.
+    # S002 (skip ahead) fails on the stub with a text no pattern knows: a masked sample is kept in
+    # loopster/.state/agent-errors/stub.txt, the step escalates to Claude, and Claude's attempt sets the stop flag.
+    @'
+import os, re, sys
+if sys.argv[1:2] == ["--version"]:
+    print("bl-stub 1.0"); sys.exit(0)
+s = open(os.path.join("loopster", "TASKS.md"), encoding="utf-8").read()
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]+)\*\*", s)
+sid = os.environ.get("LOOPSTER_STEP_ID") or (m.group(1) if m else "-")
+with open(os.environ["FAKE_ARGS"], "a") as f:
+    f.write("stub %s\n" % sid)
+if sid == "S001":
+    print('API Error: 402 {"error":{"code":402,"message":"Insufficient credits. Add more using https://openrouter.ai/settings/credits"}}')
+else:
+    print("frobnicator exploded: widget 7 (key sk-or-v1-SENTINELbl4e2a90c1d7)")  # gitleaks:allow (synthetic sentinel)
+sys.stdout.flush(); sys.exit(1)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/bl_stub.py') -Encoding utf8NoBOM
+    @'
+import os, re, subprocess, sys
+DN = subprocess.DEVNULL
+if sys.stdin is not None and not sys.stdin.isatty():
+    sys.stdin.read()
+p = os.path.join("loopster", "TASKS.md")
+s = open(p, encoding="utf-8", newline="").read()
+m = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]+)\*\*", s)
+sid = os.environ.get("LOOPSTER_STEP_ID") or (m.group(1) if m else "-")
+with open(os.environ["FAKE_ARGS"], "a") as f:
+    f.write("claude %s\n" % sid)
+open(p, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \] \*\*%s\*\*" % sid, "- [x] **%s**" % sid, s, count=1))
+subprocess.run(["git", "add", p], stdout=DN, check=True)
+subprocess.run(["git", "commit", "-qm", "step %s [%s]" % (sid, sid), "--", p], stdout=DN, check=True)
+gd = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
+open(os.path.join(gd, "loop-stop"), "w").close()
+print("STEP_DONE %s" % sid)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/bl_claude.py') -Encoding utf8NoBOM
+    $kh = $env:LOOPSTER_HOME; New-Item -ItemType Directory -Path $kh -Force | Out-Null
+    $py = $Python -replace '\\', '/'; $st = (Join-Path $T 'bin/bl_stub.py') -replace '\\', '/'
+    [System.IO.File]::WriteAllText((Join-Path $kh 'agents.conf'), "[stub]`ntype    = custom`ncommand = '$py' '$st' {prompt_file} {model}`nversion = '$py' '$st' --version`n")
+    $env:FAKE_ARGS = Join-Path $T 'bl-args.log'; Set-Content -LiteralPath $env:FAKE_ARGS -Value $null
+    $em = [char]0x2014; $md = [char]0xB7
+    BaseRepo -Ready
+    [System.IO.File]::AppendAllText((Join-Path $PWD 'loopster/models.conf'), "LOOPSTER_LADDER=`"stub:m1 sonnet-medium opus-high opus-xhigh`"`nLOOPSTER_DEFAULT_RUNG=`"sonnet-medium`"`n")
+    git commit -qm ladder -- loopster/models.conf *> $null
+    [System.IO.File]::WriteAllText((Join-Path $T 'blp.md'), "# Loop tasks - blp`n`n## Context loading`n- none`n`n## T1`n`n- [ ] **S001** {rung:stub:m1 par est:1m tok:1k} Out of credits. Verify: ``true`` exits 0.`n- [ ] **S002** {rung:stub:m1 par est:1m tok:1k} Odd failure. Verify: ``true`` exits 0.`n")
+    [void](Invoke-KitScript loopster/new_program.ps1 blp (Join-Path $T 'blp.md') -NoStart)
+    $n0 = LogLines
+    $E = @{ LOOPSTER_BLOCK_AFTER = '1h'; LOOPSTER_CLAUDE_BIN = (Join-Path $T 'bin/bl_claude.py'); STALL_LIMIT = '9' }
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$E[$k]) }
+    $r = Invoke-KitScript loopster/runner.ps1
+    foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $null) }
+    $l = (@(Get-Content loopster/loopster.log | Select-Object -Skip $n0)) -join "`n"
+    $a = @(Get-Content -LiteralPath $env:FAKE_ARGS -ErrorAction SilentlyContinue | Where-Object { $_ })
+    $tk = [System.IO.File]::ReadAllText((Join-Path $PWD 'loopster/TASKS.md'))
+    Check "billing: the stub ran S001 once, then S002 on the stub and on Claude (skip ahead); the runner stopped on the flag (rc=$($r.Code))" {
+        (($a -join ' ') -ceq 'stub S001 stub S002 claude S002') -and ($tk -cmatch '(?m)^- \[ \] \*\*S001\*\*') -and ($tk -cmatch '(?m)^- \[x\] \*\*S002\*\*')
+    } { $r.Out; $a; $l }
+    Check 'billing: S001 is set aside at once as an owner action (top up credits for stub), not escalated, not waited out as a limit' {
+        $l.Contains('agent: stub is out of credits or its billing is off (openrouter); this is an owner action') -and
+        $l.Contains("blocked: S001 $em owner action: top up credits for stub (openrouter account); set aside at once") -and
+        -not ($l -cmatch 'S001.*escalates') -and -not ($l -cmatch 'usage limit|environment fault') -and
+        $l.Contains('not finished on stub:m1; next attempt escalates to sonnet-medium')
+    } { $l }
+    Check 'billing: the BLOCKED entry and log line say the agent is out of credits, not that the worker reported it' {
+        $pl = @(Get-Content -LiteralPath loopster/PROGRESS.md -ErrorAction SilentlyContinue)
+        ($pl -ccontains '- Did: runner set the step aside at once: stub is out of credits or its billing is off (openrouter); only the owner can fix it: top up credits for stub (openrouter account)') -and
+        -not (($pl -join "`n").Contains('worker reported an action')) -and
+        $l.Contains("blocked: S001 $em owner action: top up credits for stub (openrouter account); set aside at once (out of credits)")
+    } { Get-Content -LiteralPath loopster/PROGRESS.md -ErrorAction SilentlyContinue; $l }
+    Check 'billing: exactly one owner-queue line for S001 (owner action: top up credits for stub)' {
+        $q = @(Get-Content -LiteralPath loopster/OWNER_QUEUE.md -ErrorAction SilentlyContinue)
+        (@($q | Where-Object { $_.Contains("blp S001 owner action $md owner: top up credits for stub (openrouter account), then retry now") }).Count -eq 1) -and
+        (@($q | Where-Object { $_.Contains('S001') }).Count -eq 1)
+    } { Get-Content -LiteralPath loopster/OWNER_QUEUE.md -ErrorAction SilentlyContinue }
+    Check "billing: S001's attempt is an owner-action fault, never a failed attempt" {
+        $d = @(Get-ChildItem loopster/archive -Directory -Filter '*-blp' -ErrorAction SilentlyContinue)
+        $mf = if ($d.Count) { Join-Path $d[-1].FullName 'metrics.jsonl' } else { 'loopster/metrics.jsonl' }
+        $rs = @(Get-Content -LiteralPath $mf | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { ($_.PSObject.Properties.Name -contains 'step') -and $_.step -eq 'S001' })
+        ($rs.Count -eq 1) -and ($rs[0].outcome -eq 'env_fault') -and ($rs[0].env_kind -eq 'owner_action')
+    } { Get-Content -LiteralPath loopster/metrics.jsonl -ErrorAction SilentlyContinue }
+    Check 'billing: the unrecognised failure of S002 is kept once, masked; the 402 of S001 is not a sample' {
+        $f = 'loopster/.state/agent-errors/stub.txt'; $c = [System.IO.File]::ReadAllText((Join-Path $PWD $f))
+        $c.Contains('frobnicator exploded') -and -not $c.Contains('sk-or-v1-SENTINELbl4e2a90c1d7') -and -not $c.Contains('Insufficient credits') -and
+        $l.Contains('agent error kept: stub') -and (@(Get-ChildItem loopster/.state/agent-errors).Count -eq 1)
+    } { $l }
+    Remove-Item -LiteralPath (Join-Path (git rev-parse --absolute-git-dir) 'loop-stop') -Force -ErrorAction SilentlyContinue
   }
   'vendors' {
     # 4.8 S022 (FEATURES 21.3-21.4; the twin of selftest.sh section vendors): a fake Claude and a fake local agent `stub`

@@ -55,7 +55,7 @@ class Base(unittest.TestCase):
         self.kit_home.mkdir()
 
     def doctor(self, machine=None, os_name="linux", environ=None, py=(3, 12, 1), port_free=True, kit_server=False,
-               platforms=(), free_mb=50000, crontab=""):
+               platforms=(), free_mb=50000, crontab="", tweak=None):
         m = machine or FakeMachine()
         env = doctor.Env(os_name=os_name, environ=dict({"LOOPSTER_HOME": str(self.kit_home),
                                                         "CLAUDE_CONFIG_DIR": str(self.home / "claude")},
@@ -69,6 +69,8 @@ class Base(unittest.TestCase):
         env.crontab = crontab
         env.now = getattr(m, "now", env.now)
         self.machine = m
+        if tweak:
+            tweak(env)
         self.results = doctor.Doctor(env).run_all()
         return {r["check"]: r for r in self.results}
 
@@ -494,6 +496,91 @@ class Cli(Base):
         self.assertIn("fix: ", r.stdout)
         self.assertRegex(r.stdout, r"doctor: \d+ FAIL, \d+ warn, \d+ checks")
 
+
+
+class HealthRows(Base):
+    """HEALTH.md § 3, § 6: runner / web dashboard rows for unexpected stops, the machine row, the event once."""
+
+    def make_platform(self, name="proj"):
+        root = self.home / name
+        (root / "loopster" / ".state").mkdir(parents=True)
+        return root
+
+    def marker(self, loop_dir):
+        p = Path(loop_dir) / ".state" / "runner-alive"
+        p.write_text("pid=999999\nboot=old-boot\nstarted=1700000000\nkit=4.11.0\n", encoding="utf-8")
+        return p
+
+    def tweak(self, facts=None, policy=None, web_dir=None):
+        import health
+        self.sent = []
+
+        def t(env):
+            env.runner_state = lambda d: health.runner_state(str(d), active=False, boot="this-boot")
+            env.web_state = lambda d: health.web_state(str(d), is_server=lambda pid, created=None: False,
+                                                       boot="this-boot")
+            env.machine_facts = lambda paths, kit_home: dict(facts or {"load_per_cpu": 0.6, "mem_free_pct": 42.0})
+            env.policy = lambda: dict(policy or {})
+            env.notify = lambda d, detail: self.sent.append((str(d), detail)) or True
+            if web_dir:
+                env.environ["LOOPSTER_WEB_STATE"] = str(web_dir)
+        return t
+
+    def test_machine_row_ok_with_known_figures(self):
+        by = self.doctor(tweak=self.tweak())
+        self.assertEqual(by["machine"]["status"], "ok")
+        self.assertEqual(by["machine"]["detail"], "load 0.6 per processor, 42 % of memory free")
+        self.assertFalse([c for c in by if c.startswith("runner ")])
+        self.assertNotIn("web dashboard", by)
+
+    def test_machine_row_warns_when_overloaded(self):
+        by = self.doctor(tweak=self.tweak(facts={"load_per_cpu": 1.8, "mem_free_pct": 6.0}))
+        r = by["machine"]
+        self.assertEqual(r["status"], "warn")
+        self.assertEqual(r["detail"], "very busy: load 1.8 per processor (warning at 1.5), "
+                                      "6 % of memory free (warning below 10 %)")
+        self.assertIn("most steps at once", r["fix"])
+        self.assertEqual(doctor.exit_code(self.results), 0)
+
+    def test_stale_runner_row_and_event_sent_once(self):
+        root = self.make_platform()
+        m = self.marker(root / "loopster")
+        by = self.doctor(platforms=[str(root)], tweak=self.tweak())
+        r = by["runner proj"]
+        self.assertEqual(r["status"], "warn")
+        self.assertIn("stopped unexpectedly at", r["detail"])
+        self.assertIn("the computer restarted", r["detail"])
+        self.assertEqual(r["fix"], "start it again: %s" % (root.resolve() / "loopster" / "start.sh"))
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("runner stopped at", self.sent[0][1])
+        self.assertTrue(self.sent[0][1].endswith("; start it with loopster/start.sh"))
+        self.assertIn("notified=", m.read_text(encoding="utf-8"))
+        by = self.doctor(platforms=[str(root)], tweak=self.tweak())
+        self.assertEqual(by["runner proj"]["status"], "warn")   # the row stays until the next start
+        self.assertEqual(self.sent, [])                          # no repeat
+
+    def test_runner_with_no_marker_has_no_row(self):
+        root = self.make_platform()
+        by = self.doctor(platforms=[str(root)], tweak=self.tweak())
+        self.assertNotIn("runner proj", by)
+
+    def test_stale_web_marker_row_and_event_once(self):
+        root = self.make_platform()
+        web = self.home / "web-state"
+        web.mkdir()
+        m = web / "loopster-web.alive"
+        m.write_text("pid=999999\nboot=this-boot\nstarted=1700000000\nkit=4.11.0\nport=8799\n", encoding="utf-8")
+        by = self.doctor(platforms=[str(root)], tweak=self.tweak(web_dir=web))
+        r = by["web dashboard"]
+        self.assertEqual(r["status"], "warn")
+        self.assertIn("it was killed or crashed", r["detail"])
+        self.assertEqual(r["fix"], "start it again: loopster web")
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.sent[0][1].startswith("web dashboard stopped at"))
+        self.assertTrue(self.sent[0][1].endswith("; start it with loopster web"))
+        self.doctor(platforms=[str(root)], tweak=self.tweak(web_dir=web))
+        self.assertEqual(self.sent, [])
+        self.assertIn("notified=", m.read_text(encoding="utf-8"))
 
 if __name__ == "__main__":
     unittest.main()

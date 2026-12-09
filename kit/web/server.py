@@ -82,6 +82,7 @@ import os_compat  # noqa: E402  (Windows seams, WINDOWS § 5)
 import status as S  # noqa: E402
 import dashboard as D  # noqa: E402
 from engine import aliases  # noqa: E402  (the 4.x loop/ folder until it migrates, RENAME.md § 5)  names: old
+from engine import health  # noqa: E402  (the web marker of an unexpected stop, HEALTH.md § 2)
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765  # built-in default; the machine's LOOPSTER_WEB_PORT changes it (default_port())
@@ -143,6 +144,24 @@ def hub_redirect(query):
 BRAND_IMAGES = ("lobster-body", "lobster-claws", "lobster", "wordmark",
                 "icon-16", "icon-32", "icon-64", "icon-180", "icon-256")
 STATIC.update({"/brand/%s.png" % n: ("brand/%s.png" % n, "image/png") for n in BRAND_IMAGES})
+# Page files from memory (4.11 S008b1): a busy server shares one interpreter lock, so every open/read of a static
+# request waits its turn; the bytes are kept per name, keyed by (mtime_ns, size), so an edited file is read again.
+STATIC_CACHE = {}
+
+
+def static_body(name):
+    """The bytes of page file `name` (a STATIC value) from memory, read again when its (mtime_ns, size) changed.
+    Raises OSError when the file is gone."""
+    path = os.path.join(WEB, name)
+    st = os.stat(path)
+    key = (st.st_mtime_ns, st.st_size)
+    hit = STATIC_CACHE.get(name)
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    with open(path, "rb") as f:
+        body = f.read()
+    STATIC_CACHE[name] = (key, body)
+    return body
 # Docs in the dashboard (OWNER-UX § 6g, 4.6 S004): the public docs pages and images setup installs into
 # <kit home>/docs/ (LOOPSTER_WEB_DOCS in tests), served read-only without a token from what is installed there only:
 # a page is a regular file <name>.md directly in that folder, an image a regular file of images/ (one sub-folder
@@ -340,6 +359,7 @@ STEP_FIELDS = ("id", "state", "rung", "est_secs", "est_tokens", "secs", "tokens"
                "run_started", "spans",   # OWNER-UX § 6i: the running attempt's start; [start, end] per attempt
                "tests", "tests_from", "tests_default",   # OWNER-UX § 6n.1: effective tests level, source, default
                "provider", "providers",   # FEATURES § 23.6 (4.10): finishing attempt's provider, one entry per attempt
+               "maker",   # 4.11 S026: an OpenRouter step's model maker ("OpenRouter · Anthropic"), else null
                # reading and working time (FEATURES § 17.5): the step sums, then what the cells' tooltips and the
                # topic sums need (§ 17.4); a step's rw_source is transcript | partial | none
                "read_secs", "work_secs", "read_tokens", "work_tokens", "rw_source",
@@ -349,6 +369,9 @@ RW_STEP_FIELDS = dict((f, "attempts" if f == "rw_n" else f) for f in STEP_FIELDS
 NAME_MAX = 160
 
 # lib.sh status_facts with the lock probe replaced by the value the server already knows: never flock (PLAN § 6)
+# 4.11 S004: the longest a shared snapshot is handed out again while the project's state keys stay the same (the
+# figures relative to now, the lib.sh facts' own 60 s and files outside the keys catch up within it)
+SNAPSHOT_TTL = 30
 FACTS_SH = '. "$1/lib.sh"; loop_runner_active() { return "$2"; }; status_facts'
 
 
@@ -665,6 +688,10 @@ class Platform:
         self._sr = (None, {})  # (tree version, {step key: step_report.summary}) of every finished step (S009c)
         self._sr_arch = {}  # (archived program key, done step ids) -> {step: summary}: their files no longer change
         self._sr_lock = threading.Lock()
+        self._snap_lock = threading.Lock()  # one per platform: two requests at once compute the snapshot once
+        self._snap = (0, None, None)  # (time, snapshot_key, snapshot without `warnings`) (4.11 S004)
+        self._st = (0, None, None)  # (time, snapshot_key, status(programs=False)): shared with warnings (4.11 S005)
+        self._small = {}  # path -> (stat key, value) of the tiny files watched_files() reads (4.11 S007)
         self.watch = Watch(self)
 
     # ---- cheap facts -------------------------------------------------------------------------------------
@@ -702,16 +729,35 @@ class Platform:
                                               os.path.join(".state", "workers"),
                                               os.path.join(".state", "controls.json"),   # § 6n.1 tests overrides
                                               os.path.join(".state", "attempts"), os.path.join(".lock.d", "pid"))]
-        files += [model.owner_queue_path(L), os.path.join(g, "HEAD"), os.path.join(g, "packed-refs"),
-                  os.path.join(g, "loop-stop")]
+        files += [self._by_stat(os.path.join(L, "models.conf"), lambda: model.owner_queue_path(L)),
+                  os.path.join(g, "HEAD"), os.path.join(g, "packed-refs"), os.path.join(g, "loop-stop")]
+        head = self._by_stat(os.path.join(g, "HEAD"), lambda: self._read_head(g))
+        if head.startswith("ref: refs/"):
+            files.append(os.path.join(g, head[5:]))
+        return files
+
+    def _by_stat(self, path, compute):
+        """COMPUTE() kept while PATH's (mtime_ns, size, inode) stay the same: the 1 s watcher tick then only stats
+        (4.11 S007)."""
+        try:
+            st = os.stat(path)
+            key = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            key = None
+        hit = self._small.get(path)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        value = compute()
+        self._small[path] = (key, value)
+        return value
+
+    @staticmethod
+    def _read_head(g):
         try:
             with open(os.path.join(g, "HEAD"), encoding="utf-8") as f:
-                head = f.read().strip()
-            if head.startswith("ref: refs/"):
-                files.append(os.path.join(g, head[5:]))
+                return f.read().strip()
         except OSError:
-            pass
-        return files
+            return ""
 
     def controls_keys(self):
         """{changed-name: stat key} of the files behind the SSE `controls` event (CONTROLS § 9.7)."""
@@ -834,12 +880,76 @@ class Platform:
         return out
 
     # ---- figures -----------------------------------------------------------------------------------------
-    def status(self, active, now=None):
-        return S.collect(self.loop, now=now, runner_active=active, facts=self.facts(active))
+    def status(self, active, now=None, programs=True):
+        """S.collect of this project; PROGRAMS False skips `build.programs` (only the tree's wire sends it)."""
+        return S.collect(self.loop, now=now, runner_active=active, facts=self.facts(active), build_programs=programs)
+
+    def snapshot_key(self, active, version=None, avg_ready=None):
+        """What the snapshot depends on, from stat calls only: the tree version (watched files, runner state), the
+        files Watch.state() adds (plan usage, wait, blocked, guard), loopster.log, the controls files and whether
+        the tree's averages row is ready for this version. VERSION and AVG_READY: tree() takes the key before it
+        computes (4.11 S008), so a file that changes meanwhile leaves an old key, never newer key + older figures."""
+        version = self.tree_version(active) if version is None else version
+        st = os.path.join(self.loop, ".state")
+        files = (D.PLAN_FILE, os.path.join(st, "wait"), os.path.join(st, "blocked.json"),
+                 os.path.join(st, "guard.json"), aliases.log_path(self.loop))
+        ready = self._avg[0] == version if avg_ready is None else avg_ready
+        return (version, bool(active), ready, tuple(_stat_key(f) if f else "-" for f in files),
+                tuple(sorted(self.controls_keys().items())))
 
     def snapshot(self):
+        """The /api/snapshot dict. One shared result per project state (4.11 S004): kept while snapshot_key() is
+        the same and for at most SNAPSHOT_TTL s; callers get a copy with the current `generated` (the page's clock
+        skew) and the registry's warnings read now. A lock per platform: concurrent callers compute it once."""
         active = self.runner_active()
-        st = self.status(active) or {}
+        key = self.snapshot_key(active)
+        with self._snap_lock:
+            at, k, snap = self._snap
+            now = time.time()
+            if snap is None or k != key or not 0 <= now - at < SNAPSHOT_TTL:
+                snap = self._snapshot(active, self._shared_status(active, key))
+                self._snap = (now, key, snap)
+            else:
+                snap = dict(snap, generated=int(now))
+        snap = dict(snap)
+        if self.warn_source is not None:  # every project's and the machine's: the page refetches on a new sig
+            snap["warnings"] = self.warn_source()
+        return snap
+
+    def shared_status(self, active=None):
+        """status(programs=False) of the current project state, the one the shared snapshot uses (4.11 S005):
+        warnings read it instead of running collect() again. Read only: callers must not change it."""
+        if active is None:
+            active = self.runner_active()
+        key = self.snapshot_key(active)
+        with self._snap_lock:
+            return self._shared_status(active, key)
+
+    def _shared_status(self, active, key):
+        """Under _snap_lock: the kept status while KEY is the same and for at most SNAPSHOT_TTL s, else a new one."""
+        at, k, st = self._st
+        now = time.time()
+        if st is None or k != key or not 0 <= now - at < SNAPSHOT_TTL:
+            st = self.status(active, programs=False) or {}
+            self._st = (now, key, st)
+        return st
+
+    def _seed_status(self, active, st, key):
+        """The tree's fresh status (with `build.programs`) also serves the shared one (4.11 S007): a watcher tick
+        that rebuilds the tree and then the snapshot runs collect() once, not twice. Totals are the same either
+        way (status.collect); only `build.programs` is left out, as status(programs=False) does. KEY was taken
+        before ST was computed (4.11 S008)."""
+        with self._snap_lock:
+            at, k, old = self._st
+            if old is not None and k == key and 0 <= time.time() - at < SNAPSHOT_TTL:
+                return
+            if isinstance(st.get("build"), dict):
+                st = dict(st, build={k: v for k, v in st["build"].items() if k != "programs"})
+            self._st = (time.time(), key, st)
+
+    def _snapshot(self, active, st=None):
+        if st is None:
+            st = self.status(active, programs=False) or {}
         snap = {k: st.get(k) for k in SNAPSHOT_KEYS}
         if isinstance(snap["build"], dict):
             snap["build"] = {k: v for k, v in snap["build"].items() if k != "programs"}
@@ -857,8 +967,6 @@ class Platform:
                 snap.update(self.overview_rows(self))
             except Exception:  # noqa: BLE001 — a broken aggregate never breaks the snapshot
                 pass
-        if self.warn_source is not None:  # every project's and the machine's: the page refetches on a new sig
-            snap["warnings"] = self.warn_source()
         return snap
 
     # ---- problems and dependencies (FEATURES § 14.8) -------------------------------------------------------
@@ -1144,6 +1252,7 @@ class Platform:
             if self._tree[0] == version:
                 return self._tree
             now = int(time.time())
+            seed_key = self.snapshot_key(active, version, avg_ready=True)  # before status(): see _seed_status
             st = self.status(active, now) or {}
             tree = model.build_tree(self.loop, runner_active=active, now=now,
                                     rw=self.readwork(self.records(version)))
@@ -1167,6 +1276,7 @@ class Platform:
                     "running": model.running_attempts(self.loop, st.get("program")) if active else []}
             self._tree = (version, tree, json.dumps(wire, separators=(",", ":")).encode())
             self._avg = (version, (aggs.get("running") or {}).get("overall"))
+            self._seed_status(active, st, seed_key)  # after _avg: the key says "averages ready" for VERSION
             return self._tree
 
     # ---- chart series (CHARTS § 5) ----------------------------------------------------------------------
@@ -1776,7 +1886,10 @@ def platform_row(registry, plat, locks=None):
     """The /api/platforms row: an unmonitored project is only {id, name, monitored: false} (nothing read)."""
     if not registry.is_monitored(plat.id):
         return {"id": plat.id, "name": plat.name, "monitored": False}  # its P2 row is in /api/warnings only
-    return dict(plat.summary(locks), monitored=True, warnings=registry.warnings.summary(plat.id, own=True))
+    row = dict(plat.summary(locks), monitored=True, warnings=registry.warnings.summary(plat.id, own=True))
+    # the logo body (LOGO-HEALTH.md § 2): after summary(), which fills the caches inline without the worker
+    row["runner_stopped"], row["machine_health"] = registry.warnings.logo_health(plat.id)
+    return row
 
 
 def platform_rows(registry, plats=None):
@@ -1785,9 +1898,20 @@ def platform_rows(registry, plats=None):
     return [platform_row(registry, p, locks) for p in sorted(plats.values(), key=lambda p: p.name)]
 
 
+def _logo_stop(st):
+    """A P9 fact (health.runner_state) as the logo body's {cause, text, since}; None when the runner is fine."""
+    if not isinstance(st, dict):
+        return None
+    since = st.get("last_seen")
+    return {"cause": str(st.get("cause") or ""), "text": str(st.get("cause_text") or ""),
+            "since": int(since) if isinstance(since, (int, float)) and not isinstance(since, bool) else None}
+
+
 # ---- warnings (OWNER-UX § 6k.2; 4.5 S009k) -------------------------------------------------------------------
 WARN_TTL = 30          # a project's warnings are recomputed at most every 30 s while its files stay the same
 WARN_SLOW_TTL = 60     # `git status` and `knowledge stale` at most once a minute per project
+MACHINE_TTL = 30       # the machine's load, memory and disk figures are read at most every 30 s (HEALTH.md § 3)
+WARN_MIN_GAP = 2.0     # the warnings worker rests at least 2 s between passes; kicks meanwhile fold into one pass
 WARN_SETTINGS = ("LOOPSTER_WARN_TIME_PCT", "LOOPSTER_WARN_TOKENS_PCT")   # per project; the usage level is machine policy
 BUDGET_KEYS = ("LOOPSTER_PROGRAM_TOKEN_BUDGET", "LOOPSTER_PROGRAM_COST_BUDGET", "LOOPSTER_DAY_TOKEN_CAP", "LOOPSTER_DAY_COST_CAP")
 
@@ -1886,8 +2010,84 @@ class Warnings:
         self._first = {}                # warning id -> first seen (epoch)
         self._proj = {}                 # pid -> (key, time, records)
         self._slow = {}                 # (pid, what) -> (time, value)
-        self._lint = {}                 # path -> ((mtime, size), codes)
+        self._lint = {}                 # path -> ((mtime_ns, size, inode, ladder), codes)
         self._acct = (0, None, None)   # (built at, records, the usage warning level they were built with)
+        self._stopped = {}              # pid -> this project's P9 fact for the logo body (LOGO-HEALTH.md § 2)
+        self._mhealth = None            # {busy, disk_low} from the last account records (A8, A6), None before
+        self.background = False        # make_server: requests read the worker's last result (4.11 S006)
+        self._wake = threading.Event()
+        self._worker = None
+        self._stop = False
+        self._busy = False
+        self._halt = threading.Event()  # close(): ends the rest between passes at once
+        self._last_end = None           # monotonic end of the last pass (WARN_MIN_GAP counts from it)
+        self.passes = 0                 # finished worker passes (tests)
+        self._machine = (None, None)    # (monotonic read time, this machine's facts) — 4.11 S015
+        self.machine_reader = health.machine_facts   # tests replace it
+
+    # ---- the background worker (4.11 S006) ----------------------------------------------------------------
+    def _kick(self):
+        """Ask the worker for a pass (it starts on the first ask); never waits for it."""
+        if self._stop:
+            return
+        with self._lock:
+            if self._worker is None or not self._worker.is_alive():
+                self._worker = threading.Thread(target=self._work, name="loopster-warnings", daemon=True)
+                self._worker.start()
+        self._wake.set()
+
+    def _work(self):
+        while not self._stop:
+            self._wake.wait()
+            if self._last_end is not None:     # rest WARN_MIN_GAP after a pass (4.11 S008a); `_wake` stays set,
+                rest = WARN_MIN_GAP - (time.monotonic() - self._last_end)  # so kicks fold and idle() waits
+                if rest > 0:
+                    self._halt.wait(rest)
+            self._busy = True
+            self._wake.clear()
+            if self._stop:
+                break
+            try:
+                self.refresh_all()
+            except Exception as e:  # noqa: BLE001 — the worker never dies on a damaged loop
+                sys.stderr.write("loopster web: warnings worker: %s\n" % type(e).__name__)
+            finally:
+                self._last_end = time.monotonic()
+                self.passes += 1
+                self._busy = False
+
+    def idle(self, timeout=30.0):
+        """Wait until no pass runs or is asked for (tests); True when idle."""
+        end = time.monotonic() + timeout
+        while self._wake.is_set() or self._busy:
+            if time.monotonic() > end:
+                return False
+            time.sleep(0.01)
+        return True
+
+    def close(self):
+        """Stop the worker (the server is closing)."""
+        self._stop = True
+        self._halt.set()
+        self._wake.set()
+
+    def refresh_all(self, now=None):
+        """One worker pass: the account kinds and every monitored project's records, each recomputed only when
+        its files changed or WARN_TTL passed (the slow commands keep WARN_SLOW_TTL)."""
+        now = int(time.time()) if now is None else int(now)
+        reg = self.registry
+        allp = reg.refresh()
+        off = reg.monitor.off()
+        mon = {k: p for k, p in allp.items() if k not in off}
+        self.account(list(mon.values()), now)
+        kit_installed = dump_kit_version()
+        seen = self.seen.read()
+        for k, p in sorted(mon.items()):
+            if self._stop:
+                return
+            if not reg.is_monitored(k):  # switched off during this pass: nothing more of its loop is read
+                continue
+            self.project(p, now, kit_installed, seen)
 
     # ---- facts -------------------------------------------------------------------------------------------
     def _slow_fact(self, pid, what, fn):
@@ -1963,11 +2163,13 @@ class Warnings:
         return out
 
     def _lint_codes(self, path, ladder):
+        """plan_lint's W codes of one program file, linted once per file version and ladder (4.11 S005)."""
         try:
             s = os.stat(path)
         except OSError:
+            self._lint.pop(path, None)
             return None
-        fp = (s.st_mtime_ns, s.st_size)
+        fp = (s.st_mtime_ns, s.st_size, s.st_ino, _json(ladder))
         hit = self._lint.get(path)
         if hit and hit[0] == fp:
             return hit[1]
@@ -1992,7 +2194,7 @@ class Warnings:
         """(P facts, S facts, R facts) of one monitored project."""
         L, sd = plat.loop, os.path.join(plat.loop, ".state")
         active = plat.runner_active()
-        st = plat.status(active, now=now) or {}
+        st = plat.shared_status(active)  # the snapshot's collect(), not a second one (4.11 S005)
         proj = {"id": plat.id, "name": plat.name}
         vals = self._values(plat, st)
         sets = {k: vals[k] for k in WARN_SETTINGS if k in vals}
@@ -2013,7 +2215,11 @@ class Warnings:
         except Exception:  # noqa: BLE001 — no or broken schedule file: no P6
             rules = None
         w = S.read_kv(os.path.join(sd, "wait")) if active else None
-        pf = {"project": proj, "monitored": True, "pending": pending, "alive": active,
+        try:
+            stopped = health.runner_state(L, active=bool(active))   # P9 (4.11 S015)
+        except Exception:  # noqa: BLE001
+            stopped = None
+        pf = {"project": proj, "monitored": True, "pending": pending, "alive": active, "runner_stopped": stopped,
               "step": running[0]["id"] if running else None, "wait": (w or {}).get("kind"),
               "stop_flag": self._mtime(os.path.join(plat.git_dir(), "loop-stop")),
               "hold": dict(hold, t=self._mtime(os.path.join(sd, "owner_hold"))) if hold is not None else None,
@@ -2115,7 +2321,45 @@ class Warnings:
             d["min_free_mb"] = max(d["min_free_mb"], mn)
             d["projects"].append(p.name)
         facts["disks"] = list(disks.values())
+        facts["machine"] = self.machine_facts(plats)            # A8 (4.11 S015): cached, read in the worker only
+        facts["machine_policy"] = health._policy()
+        facts["web_last_stop"] = self._web_last_stop()           # A9
         return facts
+
+    # ---- health (4.11 S015, HEALTH.md § 3) --------------------------------------------------------------------
+    def machine_facts(self, plats):
+        """This machine's figures, read at most every MACHINE_TTL (None when they cannot be read)."""
+        t, facts = self._machine
+        if t is not None and time.monotonic() - t < MACHINE_TTL:
+            return facts
+        try:
+            facts = self.machine_reader([p.root for p in plats], quick=True)
+        except Exception:  # noqa: BLE001 — a reader that fails gives no figures and no A8
+            facts = None
+        self._machine = (time.monotonic(), facts)
+        return facts
+
+    def machine_view(self):
+        """The last figures the worker read, for the Overview's Machine line; never reads anything."""
+        facts = self._machine[1]
+        if not isinstance(facts, dict):
+            return None
+        keys = ("load_per_cpu", "cpu_pressure", "cpu_busy", "mem_free_pct", "read_at")
+        out = {k: facts[k] for k in keys if isinstance(facts.get(k), (int, float)) and not isinstance(facts.get(k), bool)}
+        free = [d.get("free_mb") for d in facts.get("disks") or () if isinstance(d, dict)
+                and isinstance(d.get("free_mb"), (int, float))]
+        if free:
+            out["disk_free_mb"] = min(free)
+        return out
+
+    @staticmethod
+    def _web_last_stop():
+        try:
+            with open(_state_file(health.WEB_LAST_STOP), encoding="utf-8") as f:
+                d = json.loads(f.read(4000))
+            return d if isinstance(d, dict) else None
+        except (OSError, ValueError):
+            return None
 
     # ---- records -----------------------------------------------------------------------------------------
     def _since(self, recs, now):
@@ -2126,20 +2370,27 @@ class Warnings:
                     r["since"] = first
         return recs
 
+    @staticmethod
+    def _project_key(plat, kit_installed, seen):
+        """What a project's records depend on besides time (stat calls and small reads only)."""
+        return (plat.tree_version(), "|".join(sorted("%s=%s" % kv for kv in plat.controls_keys().items())),
+                kit_installed, _json(seen.get(plat.id)), _stat_key(os.path.join(plat.loop, ".state", "brief-stale")),
+                _stat_key(os.path.join(plat.loop, "queue")))
+
     def project(self, plat, now, kit_installed, seen):
-        key = (plat.tree_version(), "|".join(sorted("%s=%s" % kv for kv in plat.controls_keys().items())),
-               kit_installed, _json(seen.get(plat.id)), _stat_key(os.path.join(plat.loop, ".state", "brief-stale")),
-               _stat_key(os.path.join(plat.loop, "queue")))
+        key = self._project_key(plat, kit_installed, seen)
         hit = self._proj.get(plat.id)
         if hit and hit[0] == key and now - hit[1] < WARN_TTL:
             return hit[2]
         W = warns_mod()
         try:
             pf, sf, rf = self.project_facts(plat, now, kit_installed, seen)
+            self._stopped[plat.id] = _logo_stop(pf.get("runner_stopped"))
             recs = W.project_kinds(pf, now) + W.step_kinds(sf, now) + W.record_kinds(rf, now)
         except Exception as e:  # noqa: BLE001 — a damaged loop never fails the list
             sys.stderr.write("loopster web: warnings of %s could not be built: %s\n" % (plat.name, type(e).__name__))
             recs = []
+            self._stopped.pop(plat.id, None)
         self._proj[plat.id] = (key, now, recs)
         return recs
 
@@ -2150,15 +2401,20 @@ class Warnings:
             return recs
         try:
             recs = warns_mod().account_kinds(self.account_facts(plats, now), now)
+            kinds = {r.get("kind") for r in recs}
+            self._mhealth = {"busy": "A8" in kinds, "disk_low": "A6" in kinds}
         except Exception as e:  # noqa: BLE001
             sys.stderr.write("loopster web: account warnings could not be built: %s\n" % type(e).__name__)
             recs = []
+            self._mhealth = None
         self._acct = (now, recs, level)
         return recs
 
-    def build(self, pid=None, principal=None, now=None):
-        """Every warning (or PID's plus the account and machine kinds), ordered, with the read rules of
-        § 6k.2 applied for PRINCIPAL (None = no token)."""
+    def answer(self, pid=None, principal=None, now=None):
+        """(records, loading): every warning (or PID's plus the account and machine kinds), ordered, with the read
+        rules of § 6k.2 applied for PRINCIPAL (None = no token). In background mode (the server) nothing slow runs
+        here: the records are the worker's last finished ones, LOADING is True while a part has none yet or its
+        files changed since, and the worker is asked for a pass."""
         now = int(time.time()) if now is None else int(now)
         W = warns_mod()
         reg = self.registry
@@ -2169,25 +2425,54 @@ class Warnings:
             if pid not in allp:
                 raise NotFound("unknown platform")
             if pid in off:
-                return self._since(W.unmonitored({pid: off[pid]}, {pid: allp[pid].name}, now), now)
+                return self._since(W.unmonitored({pid: off[pid]}, {pid: allp[pid].name}, now), now), False
         names = {k: p.name for k, p in allp.items()}
-        recs = list(self.account(list(mon.values()), now))
+        bg, loading = self.background, False
+        if bg:
+            _t, acct, lvl = self._acct
+            loading = acct is None or lvl != warn_usage_pct()
+            recs = list(acct or ())
+        else:
+            recs = list(self.account(list(mon.values()), now))
         recs += W.unmonitored({k: v for k, v in off.items() if k in allp and (pid is None or k == pid)}, names, now)
         kit_installed = dump_kit_version()
         seen = self.seen.read()
         for k, p in sorted(mon.items()):
             if pid is None or k == pid:
-                recs += self.project(p, now, kit_installed, seen)
+                if not bg:
+                    recs += self.project(p, now, kit_installed, seen)
+                    continue
+                hit = self._proj.get(k)
+                if hit is None or hit[0] != self._project_key(p, kit_installed, seen):
+                    loading = True
+                recs += hit[2] if hit else []
+        if bg:
+            self._kick()
         recs = [dict(r) for r in self._since(recs, now)]
-        return W.order(visible(recs, principal), selected=pid)
+        return W.order(visible(recs, principal), selected=pid), loading
+
+    def logo_health(self, pid):
+        """(runner_stopped, machine_health) for project PID's logo body (LOGO-HEALTH.md § 2), from the stored
+        results of the last pass only (never reads anything); None before a pass or after a failed one."""
+        mh = self._mhealth
+        return self._stopped.get(pid), (dict(mh) if mh is not None else None)
+
+    def build(self, pid=None, principal=None, now=None):
+        """The records of answer() (computed here unless in background mode)."""
+        return self.answer(pid, principal, now)[0]
 
     def summary(self, pid=None, principal=None, own=False):
-        """{"warn", "info", "sig"}; OWN: only the rows of project PID (the /api/platforms row)."""
+        """{"warn", "info", "sig"}; OWN: only the rows of project PID (the /api/platforms row). While the worker
+        has not finished (background mode) also "loading": true, and the sig differs from the finished one, so
+        the page fetches the list again once it is ready."""
         try:
-            recs = self.build(pid, principal)
+            recs, loading = self.answer(pid, principal)
             if own:
                 recs = [r for r in recs if (r.get("project") or {}).get("id") == pid]
-            return warns_mod().summary(recs)
+            s = warns_mod().summary(recs)
+            if loading:
+                s = dict(s, loading=True, sig="loading:" + s["sig"])
+            return s
         except NotFound:
             raise
         except Exception:  # noqa: BLE001
@@ -3813,8 +4098,7 @@ class Handler(BaseHTTPRequestHandler):
     def static(self, path):
         name, ctype = STATIC[path]
         try:
-            with open(os.path.join(WEB, name), "rb") as f:
-                body = f.read()
+            body = static_body(name)
         except OSError:
             return self.error(404, "not found")
         self.send(200, body, ctype=ctype, headers=(("Cache-Control", "no-cache"),), api=False)
@@ -3990,10 +4274,10 @@ class Handler(BaseHTTPRequestHandler):
         unmonitored one and the account and machine kinds; `p` narrows to that project plus the account and
         machine kinds (an unmonitored `p`: only its P2 row, nothing of its loop read)."""
         pid = one(q, "p")
-        recs = self.server.registry.warnings.build(pid, self.optional_principal())
-        s = warns_mod().summary(recs)
+        recs, loading = self.server.registry.warnings.answer(pid, self.optional_principal())
+        s = warns_mod().summary(recs)  # loading (4.11 S006): the worker has not finished; the page shows what it has
         self.send_json({"version": 1, "generated": int(time.time()), "counts": {"warn": s["warn"], "info": s["info"]},
-                        "sig": s["sig"], "warnings": recs})
+                        "sig": ("loading:" if loading else "") + s["sig"], "loading": loading, "warnings": recs})
 
     def api_owner_queue_seen(self, data):
         """POST /api/owner-queue/seen {p} (OWNER-UX § 6k.2, permission queue.seen): mark every current
@@ -4806,6 +5090,9 @@ class Server(ThreadingHTTPServer):
         hub = getattr(self, "hub", None)
         if hub is not None:
             hub.close()
+        reg = getattr(self, "registry", None)
+        if reg is not None:
+            reg.warnings.close()
         super().server_close()
 
 
@@ -4820,6 +5107,7 @@ def make_server(port=DEFAULT_PORT, roots=None, token=None, token_path=None, read
                                                           store=tokens_mod().Store(tokens_path))
     httpd.registry = Registry(roots)
     httpd.registry.warnings.server = httpd
+    httpd.registry.warnings.background = True  # warnings in one worker thread, never in a request (4.11 S006)
     httpd.registry.refresh(force=True)
     httpd.hub = Hub(httpd.registry)
     httpd.hook_events = hookevents_mod().EventStore()  # live session events, memory only (FEATURES § 12.3)
@@ -4974,7 +5262,7 @@ class OverviewCache:
         if c and c[0] == ver:
             return c[1], c[2]
         try:
-            st = plat.status(active) or {}
+            st = plat.status(active, programs=False) or {}
         except Exception:  # noqa: BLE001 — a broken loop never fails the overview
             st = {}
         fin = overview_mod().finishes_of(plat.loop)
@@ -5030,8 +5318,10 @@ def overview_answer(registry, poller, f, now=None):
     accounts = overview_accounts() if f["server"] in ("all", "local") else []
     pinfo = ov.people_info([d for *_x, d in local], state_dir(), f["since"], f["until"],
                            project_only=f["project"] != "all") if local else {}
+    warnings = getattr(registry, "warnings", None)
     servers = [{"name": "local", "label": "This machine", "local": True, "reachable": True, "error": None,
-                "version": dump_kit_version(), "loops": overview_loops(c for c in cards), "age": 0}]
+                "version": dump_kit_version(), "loops": overview_loops(c for c in cards), "age": 0,
+                "machine": warnings.machine_view() if warnings is not None else None}]   # 4.11 S015: cached only
     for card in (poller.cards() if poller is not None else []):
         block = card.get("overview") if isinstance(card.get("overview"), dict) else None
         servers.append({"name": card.get("name"), "label": card.get("name"), "local": False,
@@ -5511,6 +5801,69 @@ def _pid_file():
     return old if not os.path.exists(new) and os.path.exists(old) else new
 
 
+def _remove_alive():
+    """The web marker (HEALTH.md § 2): gone after an asked-for stop, so nothing reports it."""
+    try:
+        os.remove(_state_file(health.WEB_ALIVE))
+    except OSError:
+        pass
+
+
+def _kit_version():
+    try:
+        with open(os.path.join(str(config.kit_home()), "VERSION"), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def write_alive(pid, port, folder):
+    """The detached server's marker in FOLDER (its pid file's), written once the port is bound (HEALTH.md § 2)."""
+    created = os_compat._win_process_created(pid) if os_compat.IS_WINDOWS else None
+    path = os.path.join(folder, health.WEB_ALIVE)
+    os_compat.write_text(path + ".tmp", health.web_marker_text(pid, port, created, _kit_version()))
+    os_compat.replace(path + ".tmp", path)
+
+
+def web_stop_state():
+    """The stale web marker (health.web_state with this module's server check), else None."""
+    return health.web_state(state_dir(), is_server=_is_server)
+
+
+def notify_web_stop(detail, roots):
+    """Send stopped_unexpectedly once through the first watched project (page order) whose notifications are on
+    and include the event (HEALTH.md § 3); with none, no message."""
+    try:
+        notify = _engine("notify")
+        plats = Registry(roots).monitored()
+        for p in sorted(plats.values(), key=lambda p: p.name):
+            n = notify.Notifier(p.loop)
+            if n.on() and "stopped_unexpectedly" in n.events():
+                n.emit("stopped_unexpectedly", detail=detail)
+                return True
+    except Exception as e:  # noqa: BLE001  a notification never blocks the start
+        print("loopster web: could not send the notification: %s" % e, file=sys.stderr)
+    return False
+
+
+def _report_last_stop(roots):
+    """--start: an old marker whose server is gone becomes loopster-web.last-stop, one line and one event."""
+    st = web_stop_state()
+    if not st:
+        return
+    now = int(time.time())
+    try:
+        os_compat.write_text(_state_file(health.WEB_LAST_STOP), json.dumps(
+            {"last_seen": st["last_seen"], "cause": st["cause"], "started_again": now}) + "\n")
+    except OSError:
+        pass
+    print(health.web_start_line(st))
+    if not st["notified"]:
+        health.mark_notified(st["path"], now)
+        notify_web_stop(health.web_event_detail(st), roots)
+    _remove_alive()
+
+
 def _remove_pid_files():
     for name in (PID_FILE, OLD_PID_FILE):
         try:
@@ -5618,6 +5971,7 @@ def start(port, roots, read_only=False, hosts=None):
     os.makedirs(state_dir(), mode=0o700, exist_ok=True)
     if not os_compat.IS_WINDOWS:
         os.chmod(state_dir(), 0o700)
+    _report_last_stop(roots)
     pid_file, log = _state_file(PID_FILE), _state_file(LOG_FILE)
     _remove_pid_files()
     token = None
@@ -5698,6 +6052,7 @@ def stop():
             print("loopster web: pid %d did not stop" % running[0], file=sys.stderr)
             return 1
     _remove_pid_files()
+    _remove_alive()
     _remove_token()
     print("loopster web: stopped" if running or had_session else "loopster web: was not running")
     return 0
@@ -5711,7 +6066,8 @@ def status():
     if session_exists():
         print("loopster web: running in tmux session %s, not started from %s" % (_live_sessions()[0], state_dir()))
         return 0
-    print("loopster web: stopped")
+    st = web_stop_state()
+    print(health.web_status_line(st) if st else "loopster web: stopped")
     return 3
 
 
@@ -5811,6 +6167,7 @@ def main(argv=None):
         tmp = a.pid_file + ".tmp"
         os_compat.write_text(tmp, pid_line(os.getpid(), httpd.server_address[1]))
         os_compat.replace(tmp, a.pid_file)
+        write_alive(os.getpid(), httpd.server_address[1], os.path.dirname(os.path.abspath(a.pid_file)))
     print(serve_banner(httpd.server_address[1], token, detached or bool(a.log)), flush=True)
     try:
         httpd.serve_forever()
@@ -5818,6 +6175,12 @@ def main(argv=None):
         pass
     finally:
         httpd.server_close()
+    # a clean end only (Ctrl-C): no SIGTERM handler, since a shutdown sends TERM too (HEALTH.md § 2)
+    if a.pid_file:
+        try:
+            os.remove(os.path.join(os.path.dirname(os.path.abspath(a.pid_file)), health.WEB_ALIVE))
+        except OSError:
+            pass
     return 0
 
 

@@ -29,6 +29,11 @@ TOKEN = "t0ken-for-warnings-tests-" + "w" * 20
 TODAY = time.strftime("%Y-%m-%d", time.gmtime())
 
 
+def quiet_machine(paths, quick=False):
+    """A machine that is not busy (4.11 S015): the tests never depend on this computer's real load."""
+    return {"load_per_cpu": 0.1, "mem_free_pct": 80}
+
+
 class WarningsApi(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -37,6 +42,9 @@ class WarningsApi(unittest.TestCase):
         cls.envpatch = mock.patch.dict(os.environ, {"LOOPSTER_WEB_STATE": cls.state, "LOOPSTER_PLAN_USAGE": os.path.join(
             cls.tmp, "no-plan.json"), "LOOPSTER_HOME": os.path.join(cls.tmp, "kithome")})
         cls.envpatch.start()
+        # the plan-usage path is read once at import: point it away from this machine's real record (A2 below)
+        cls.planpatch = mock.patch.object(web_server.D, "PLAN_FILE", os.path.join(cls.tmp, "no-plan.json"))
+        cls.planpatch.start()
         cls.a = make_plat(cls.tmp, "alpha")
         cls.b = make_plat(cls.tmp, "beta")
         # alpha: an owner-queue line from today, committed (R3), and the stop flag (P1: its steps are pending)
@@ -47,6 +55,7 @@ class WarningsApi(unittest.TestCase):
         cls.tokens_path = os.path.join(cls.tmp, "tokens.json")
         cls.store = tokens.Store(cls.tokens_path)
         cls.httpd = web_server.make_server(0, roots=[cls.a, cls.b], token=TOKEN, tokens_path=cls.tokens_path)
+        cls.httpd.registry.warnings.machine_reader = quiet_machine   # this machine's real load gives no A8 here
         cls.port = cls.httpd.server_address[1]
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
         cls.pa, cls.pb = web_server.platform_id(cls.a), web_server.platform_id(cls.b)
@@ -55,6 +64,7 @@ class WarningsApi(unittest.TestCase):
     def tearDownClass(cls):
         cls.httpd.shutdown()
         cls.httpd.server_close()
+        cls.planpatch.stop()
         cls.envpatch.stop()
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
@@ -87,9 +97,14 @@ class WarningsApi(unittest.TestCase):
             return r.status, raw
 
     def warnings(self, query="", token=TOKEN):
-        st, d = self.req("GET", "/api/warnings" + query, token=token)
-        self.assertEqual(st, 200, d)
-        return d
+        """The finished list: the server's worker computes warnings in the background (4.11 S006)."""
+        deadline = time.monotonic() + 30
+        while True:
+            st, d = self.req("GET", "/api/warnings" + query, token=token)
+            self.assertEqual(st, 200, d)
+            if not d.get("loading") or time.monotonic() > deadline:
+                return d
+            time.sleep(0.02)
 
     def test_usage_level_is_one_machine_value(self):
         """4.5 S009t: /api/config carries the policy's warn_usage_pct (default 90); POST /api/policy sets it
@@ -120,7 +135,8 @@ class WarningsApi(unittest.TestCase):
     def test_shape_and_kinds(self):
         d = self.warnings()
         self.assertEqual(d["version"], 1)
-        self.assertEqual(set(d), {"version", "generated", "counts", "sig", "warnings"})
+        self.assertEqual(set(d), {"version", "generated", "counts", "sig", "loading", "warnings"})
+        self.assertIs(d["loading"], False)
         ids = [w["id"] for w in d["warnings"]]
         self.assertIn("R3:alpha:-", ids)
         self.assertNotIn("R3:beta:-", ids)
@@ -141,6 +157,8 @@ class WarningsApi(unittest.TestCase):
 
     def test_unmonitored_only_p2_and_nothing_read(self):
         self.assertEqual(self.req("POST", "/api/monitor", {"p": self.pb, "on": False})[0], 200)
+        self.warnings()
+        self.assertTrue(self.httpd.registry.warnings.idle())  # no worker pass that began before the switch
         with Reads(self.b) as r:
             d = self.warnings("?p=" + self.pb)
             all_ = self.warnings()
@@ -153,10 +171,11 @@ class WarningsApi(unittest.TestCase):
         self.assertEqual(self.req("GET", "/api/warnings?p=nosuch-abcdef")[0], 404)
 
     def test_snapshot_and_platforms_summary(self):
+        sig = self.warnings("", token=None)["sig"]                   # the worker has finished
         st, snap = self.req("GET", "/api/snapshot?p=" + self.pa)
         self.assertEqual(st, 200)
         self.assertEqual(set(snap["warnings"]), {"warn", "info", "sig"})
-        self.assertEqual(snap["warnings"]["sig"], self.warnings("", token=None)["sig"])
+        self.assertEqual(snap["warnings"]["sig"], sig)
         st, rows = self.req("GET", "/api/platforms")
         row = {r["id"]: r for r in rows}
         self.assertGreaterEqual(row[self.pa]["warnings"]["warn"], 1)             # its R3
@@ -214,6 +233,164 @@ class WarningsApi(unittest.TestCase):
             self.port = old
             httpd.shutdown()
             httpd.server_close()
+
+
+class WarningsWorker(unittest.TestCase):
+    """4.11 S006: the server computes warnings (and their `git status` / `knowledge stale` commands) in one
+    background worker; a page request gets the last finished result at once, or a quick answer marked loading."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="loop-web-warnworker-")
+        self.envpatch = mock.patch.dict(os.environ, {
+            "LOOPSTER_WEB_STATE": os.path.join(self.tmp, "webstate"),
+            "LOOPSTER_PLAN_USAGE": os.path.join(self.tmp, "no-plan.json"),
+            "LOOPSTER_HOME": os.path.join(self.tmp, "kithome")})
+        self.envpatch.start()
+        self.a = make_plat(self.tmp, "alpha")
+        self.pid = web_server.platform_id(self.a)
+        self.httpd = web_server.make_server(0, roots=[self.a], read_only=True)
+        self.httpd.registry.warnings.machine_reader = quiet_machine
+        self.port = self.httpd.server_address[1]
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.envpatch.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def get(self, path):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        t0 = time.monotonic()
+        c.request("GET", path, headers={"Host": "127.0.0.1:%d" % self.port})
+        r = c.getresponse()
+        raw = r.read()
+        took = time.monotonic() - t0
+        c.close()
+        self.assertEqual(r.status, 200, raw[:200])
+        return took, json.loads(raw)
+
+    def settled(self):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            d = self.get("/api/warnings")[1]
+            if not d.get("loading"):
+                return d
+            time.sleep(0.05)
+        self.fail("warnings still loading after 30 s")
+
+    def test_requests_never_wait_for_slow_warning_work(self):
+        w = self.httpd.registry.warnings
+        self.get("/api/snapshot?p=" + self.pid)          # the snapshot itself is cached (S004): only warnings are cold
+        before = self.settled()
+        w._proj.clear()
+        w._slow.clear()
+        release, threads = threading.Event(), []
+
+        def slow(_self, plat):
+            threads.append(threading.current_thread().name)
+            release.wait(10)
+            return []
+
+        try:
+            with mock.patch.object(web_server.Warnings, "_git_dirty", slow):
+                for path in ("/api/warnings", "/api/platforms", "/api/snapshot?p=" + self.pid,
+                             "/api/warnings?p=" + self.pid):
+                    took, d = self.get(path)
+                    self.assertLess(took, 0.2, path)
+                    if path.startswith("/api/warnings"):
+                        self.assertIs(d["loading"], True, path)       # no finished result yet: marked loading
+                    elif path == "/api/platforms":
+                        self.assertIs(d[0]["warnings"].get("loading"), True)
+                    else:
+                        self.assertIs(d["warnings"].get("loading"), True)
+                release.set()
+                after = self.settled()
+                self.assertEqual([r["id"] for r in after["warnings"]], [r["id"] for r in before["warnings"]])
+                # a finished result exists: a request while the worker recomputes gets it at once, not loading
+                release.clear()
+                key, _t, recs = w._proj[self.pid]
+                w._proj[self.pid] = (key, 0, recs)            # past WARN_TTL: the worker computes again
+                w._slow.clear()
+                took, d = self.get("/api/warnings")
+                self.assertLess(took, 0.2)
+                self.assertIs(d["loading"], False)
+                self.assertEqual(d["sig"], after["sig"])
+        finally:
+            release.set()
+        self.assertTrue(threads)
+        self.assertEqual(set(threads), {"loopster-warnings"})  # the command ran in the worker, never a request
+
+    def test_health_kinds_and_machine_line(self):
+        """4.11 S015 (HEALTH.md § 3): P9 from a left runner marker, A8 from the machine figures the worker read,
+        A9 from the web dashboard's last stop; the Overview's Machine line carries only the cached figures."""
+        w = self.httpd.registry.warnings
+        os.makedirs(os.path.join(self.a, "loopster", ".state"), exist_ok=True)
+        write(os.path.join(self.a, "loopster", ".state", "runner-alive"),
+              "pid=999999\nboot=an-older-boot\nstarted=%d\n" % (int(time.time()) - 600))
+        os.makedirs(os.environ["LOOPSTER_WEB_STATE"], exist_ok=True)
+        now = int(time.time())
+        write(os.path.join(os.environ["LOOPSTER_WEB_STATE"], "loopster-web.last-stop"),
+              json.dumps({"last_seen": now - 900, "cause": "gone", "started_again": now - 600}) + "\n")
+        reads = []
+
+        def busy(paths, quick=False):
+            reads.append(threading.current_thread().name)
+            return {"load_per_cpu": 2.5, "mem_free_pct": 50, "disks": [{"mount": "/x", "free_mb": 80000}]}
+
+        w.machine_reader = busy
+        w._machine, w._acct = (None, None), (0, None, None)
+        w._proj.clear()
+        rows = {r["kind"]: r for r in self.settled()["warnings"]}
+        self.assertIn("load 2.5 per processor", rows["A8"]["reason"])
+        self.assertIn("Nobody asked it to stop", rows["P9"]["reason"])
+        self.assertIn("it was killed or crashed", rows["A9"]["reason"])
+        self.assertEqual(set(reads), {"loopster-warnings"})     # read in the worker, never in a request
+        m = self.get("/api/overview")[1]["servers"][0]["machine"]
+        self.assertEqual(m["load_per_cpu"], 2.5)
+        self.assertEqual(m["disk_free_mb"], 80000)
+        self.assertNotIn("cpu_pressure", m)                      # only what this system has
+
+    def test_requests_answer_when_the_health_reader_raises(self):
+        w = self.httpd.registry.warnings
+
+        def broken(paths, quick=False):
+            raise RuntimeError("no figures")
+
+        w.machine_reader = broken
+        w._machine, w._acct = (None, None), (0, None, None)
+        d = self.settled()
+        self.assertNotIn("A8", [r["kind"] for r in d["warnings"]])
+        took, snap = self.get("/api/snapshot?p=" + self.pid)
+        self.assertIn("warnings", snap)
+        self.assertIsNone(self.get("/api/overview")[1]["servers"][0]["machine"])
+
+    def test_passes_are_spaced_and_kicks_fold(self):
+        """4.11 S008a: after a pass the worker rests WARN_MIN_GAP; every kick during the rest folds into one pass."""
+        w = web_server.Warnings(None)
+        calls = []
+        w.refresh_all = lambda now=None: calls.append(time.monotonic())
+        try:
+            t0 = time.monotonic()
+            for _ in range(50):                       # 50 kicks in about half a second
+                w._kick()
+                time.sleep(0.01)
+            # every kick fell inside the first rest (a margin for a busy machine, where the loop runs long)
+            self.assertLess(time.monotonic() - t0, web_server.WARN_MIN_GAP - 0.2)
+            self.assertTrue(w.idle(10))               # idle() waits for the folded pass too
+            self.assertLessEqual(len(calls), 2)
+            self.assertEqual(w.passes, len(calls))
+            if len(calls) == 2:
+                self.assertGreaterEqual(calls[1] - calls[0], web_server.WARN_MIN_GAP - 0.05)
+            time.sleep(web_server.WARN_MIN_GAP)       # past the gap: a kick gives a new pass at once
+            n, t1 = len(calls), time.monotonic()
+            w._kick()
+            self.assertTrue(w.idle(10))
+            self.assertEqual(len(calls), n + 1)
+            self.assertLess(calls[-1] - t1, 0.5)
+        finally:
+            w.close()
 
 
 if __name__ == "__main__":

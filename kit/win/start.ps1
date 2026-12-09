@@ -107,6 +107,11 @@ function Invoke-LoopPy {
 function show_status {
     $active = loop_runner_active
     if ($active) { 'runner: active' } else { 'runner: not running' }
+    # 4.11 health (HEALTH.md § 3): one line for a runner that stopped unexpectedly, one for a very busy machine
+    if ((Get-LoopPython).Count -and [System.IO.File]::Exists([System.IO.Path]::Combine($script:LOOPSTER_DIR, 'engine', 'health.py'))) {
+        $r = Invoke-LoopPy ([System.IO.Path]::Combine('engine', 'health.py')) @('status', '--loop', $script:LOOPSTER_DIR)
+        if ($r.Code -eq 0) { foreach ($l in ("$($r.Out)" -split "`n")) { $l = $l.TrimEnd("`r"); if ($l) { $l } } }
+    }
     status_facts
     if ((Get-LoopPython).Count -and [System.IO.File]::Exists([System.IO.Path]::Combine($script:LOOPSTER_DIR, 'status.py'))) {
         $r = Invoke-LoopPy 'status.py' @('--loop', $script:LOOPSTER_DIR, '--facts')
@@ -159,7 +164,13 @@ if ($Undo) {
 if ($Stop) {
     try { stop_flag_set } catch { [Console]::Error.WriteLine("could not create the stop flag $($script:STOP_FILE)"); exit 1 }
     if (loop_runner_active) { 'stop requested: the runner stops after the current step; it stays stopped until loopster/start.ps1' }
-    else { 'stop flag set: no runner active; the watchdog will not start one until loopster/start.ps1' }
+    else {
+        'stop flag set: no runner active; the watchdog will not start one until loopster/start.ps1'
+        if ([System.IO.File]::Exists($script:ALIVE_FILE)) {   # HEALTH.md § 1: the owner has just asked for "stopped"
+            "the unexpected stop at $(alive_seen $script:ALIVE_FILE) is cleared: the runner stays stopped, as you asked"
+            Remove-Item -LiteralPath $script:ALIVE_FILE -Force -ErrorAction SilentlyContinue
+        }
+    }
     exit 0
 }
 

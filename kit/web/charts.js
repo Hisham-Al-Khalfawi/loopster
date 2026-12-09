@@ -643,9 +643,10 @@
     id = String(id || "");
     return Object.prototype.hasOwnProperty.call(PROV_FIXED, id) ? PROV_FIXED[id] : fnv1a(id) % 8;
   }
-  function provInfo(id, names) { // {id, short, name, slot}: the snapshot's record, else the id itself
+  function provInfo(id, names, maker) { // {id, short, name, slot}: the snapshot's record, else the id itself
     var r = names && typeof names === "object" && names[id] && typeof names[id] === "object" ? names[id] : {};
-    return { id: String(id || ""), short: String(r.short || id || ""), name: String(r.name || r.short || id || ""),
+    var mk = maker ? " · " + String(maker) : ""; // 4.11: "OpenRouter · Anthropic" (the slot stays the billing provider's)
+    return { id: String(id || ""), short: String(r.short || id || "") + mk, name: String(r.name || r.short || id || "") + mk,
       slot: typeof r.slot === "number" && r.slot >= 0 && r.slot < 8 ? r.slot : provSlot(id) };
   }
   function provList(step) { return step && Array.isArray(step.providers) ? step.providers.filter(function (a) { return a && typeof a === "object"; }) : []; }
@@ -660,11 +661,11 @@
   function provText(step, names) { // "OpenAI", "OpenAI +1"; "" without an attempt
     if (!step || !step.provider) return "";
     var n = provOthers(step);
-    return provInfo(step.provider, names).short + (n ? " +" + n : "");
+    return provInfo(step.provider, names, step.maker).short + (n ? " +" + n : "");
   }
   function provTip(step, names, state) { // the tooltip lines (§ 23.2)
     if (!step || !step.provider) return [];
-    var nm = provInfo(step.provider, names).name;
+    var nm = provInfo(step.provider, names, step.maker).name;
     var head = state === "running" || state === "finishing" ? "Running on " : state === "done" ? "Finished by " : "Last attempt on ";
     return [head + nm].concat(provList(step).map(function (a, i) {
       var parts = [a.agent, a.model, a.effort, a.account].filter(function (x) { return x !== null && x !== undefined && x !== ""; });
@@ -674,7 +675,7 @@
   function provAria(step, names) {
     if (!step || !step.provider) return "";
     var n = provOthers(step);
-    return "Provider: " + provInfo(step.provider, names).name + (n ? ", and " + n + " other provider" + (n > 1 ? "s" : "") : "");
+    return "Provider: " + provInfo(step.provider, names, step.maker).name + (n ? ", and " + n + " other provider" + (n > 1 ? "s" : "") : "");
   }
   function provShow(snap) { return !!(snap && snap.show_provider_badges === true); }
   function provLegend(ids, names) { // [{id, short, name, slot, n}] for a list of provider ids (one per step), § 23.2 order, then by id

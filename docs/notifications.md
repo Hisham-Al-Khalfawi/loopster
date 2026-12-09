@@ -133,6 +133,9 @@ An **event** is something that happened in a project. Each one can send a messag
 | `pitfall_learned` | Loopster learned a pitfall: a command that failed the same way three times. | | |
 | `pitfall_dropped` | A learned pitfall was removed. | | |
 | `looping` | A step repeated the same failing action and was redirected or ended. | | yes |
+| `stopped_unexpectedly` | A runner or the web dashboard stopped without anyone asking: the computer restarted, it crashed or it was killed. Sent once per stop, by whichever notices first: the runner's next start, `loopster doctor`, or `loopster web start` ([Troubleshooting](troubleshooting.md#the-runner-stopped-after-a-reboot)). | yes | yes |
+
+A stop you asked for (the stop flag, `loopster/start.sh --stop`, the web Stop button, a runner with nothing left to do) sends `runner_stopped` only, never `stopped_unexpectedly`. A message about the web dashboard goes through the first watched project whose notifications are on and include the event. A busy computer sends no message: load comes and goes, so it shows only as a warning ([Web dashboard](web-dashboard.md#warnings)).
 
 Messages about blocked steps carry only step ids, the kind of problem and how many steps it holds up. They never carry the output of a check command. To choose your own list:
 

@@ -361,6 +361,84 @@ class ServerTest(unittest.TestCase):
 
 
 
+class LogoHealthTest(unittest.TestCase):
+    """4.11 logo body (LOGO-HEALTH.md § 2): each monitored /api/platforms row carries the health facts the logo's
+    body needs, taken from the Warnings worker's stored results: `runner_stopped` (this project's P9) and
+    `machine_health` {busy, disk_low} (A8, A6)."""
+
+    def setUp(self):
+        from test_monitor import make_plat
+        self.tmp = tempfile.mkdtemp(prefix="loop-web-logohealth-")
+        self.env = mock.patch.dict(os.environ, {"LOOPSTER_WEB_STATE": os.path.join(self.tmp, "webstate"),
+                                                "LOOPSTER_HOME": os.path.join(self.tmp, "kithome")})
+        self.env.start()
+        self.a, self.b = make_plat(self.tmp, "alpha"), make_plat(self.tmp, "beta")
+        self.reg = web_server.Registry(roots=[self.a, self.b])
+        self.w = self.reg.warnings
+        self.w.machine_reader = lambda paths, quick=False: {"load_per_cpu": 0.1, "mem_free_pct": 80}
+        self.disk = mock.patch.object(web_server, "shutil_disk_usage",
+                                      return_value=mock.Mock(free=1 << 39))
+        self.disk.start()
+        self.pa = web_server.platform_id(self.a)
+
+    def tearDown(self):
+        self.disk.stop()
+        self.env.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def rows(self):
+        return {r["name"]: r for r in web_server.platform_rows(self.reg)}
+
+    def test_healthy_machine_and_runners(self):
+        for r in self.rows().values():
+            self.assertIsNone(r["runner_stopped"])
+            self.assertEqual(r["machine_health"], {"busy": False, "disk_low": False})
+
+    def test_stale_marker_busy_machine_and_low_disk(self):
+        write(os.path.join(self.a, "loopster", ".state", "runner-alive"),
+              "pid=999999\nboot=an-older-boot\nstarted=%d\n" % (int(time.time()) - 600))
+        self.w.machine_reader = lambda paths, quick=False: {"load_per_cpu": 2.5, "mem_free_pct": 50}
+        self.disk.stop()
+        self.disk = mock.patch.object(web_server, "shutil_disk_usage",
+                                      return_value=mock.Mock(free=100 << 20))
+        self.disk.start()
+        rows = self.rows()
+        st = rows["alpha"]["runner_stopped"]
+        self.assertEqual(set(st), {"cause", "text", "since"})
+        self.assertTrue(st["cause"] and st["text"])
+        self.assertIsInstance(st["since"], int)
+        self.assertIsNone(rows["beta"]["runner_stopped"])
+        for r in rows.values():                                   # machine-wide: the same on every row
+            self.assertEqual(r["machine_health"], {"busy": True, "disk_low": True})
+
+    def test_unmonitored_row_has_neither_field(self):
+        self.reg.monitor.set(self.pa, False, "test", "alpha")
+        r = self.rows()["alpha"]
+        self.assertEqual(r["monitored"], False)
+        self.assertNotIn("runner_stopped", r)
+        self.assertNotIn("machine_health", r)
+
+    def test_before_any_pass_the_facts_are_null(self):
+        self.w.background, self.w._stop = True, True              # a server whose worker has not finished yet
+        for r in self.rows().values():
+            self.assertIsNone(r["runner_stopped"])
+            self.assertIsNone(r["machine_health"])
+
+    def test_request_reads_only_the_stored_facts(self):
+        write(os.path.join(self.a, "loopster", ".state", "runner-alive"),
+              "pid=999999\nboot=an-older-boot\nstarted=%d\n" % (int(time.time()) - 600))
+        self.w.refresh_all()                                      # the worker's pass
+        self.w.background, self.w._stop = True, True
+
+        def boom(*a, **k):
+            raise AssertionError("read inside a request")
+        self.w.machine_reader = boom
+        with mock.patch.object(web_server.health, "runner_state", boom):
+            rows = self.rows()
+        self.assertEqual(set(rows["alpha"]["runner_stopped"]), {"cause", "text", "since"})
+        self.assertEqual(rows["beta"]["machine_health"], {"busy": False, "disk_low": False})
+
+
 class BindTest(unittest.TestCase):
     def test_bind_does_no_reverse_dns(self):
         # http.server's server_bind calls socket.getfqdn: a reverse DNS lookup that stalled the
@@ -372,6 +450,42 @@ class BindTest(unittest.TestCase):
             self.assertGreater(httpd.server_port, 0)
         finally:
             httpd.server_close()
+
+
+class StaticCacheTest(unittest.TestCase):
+    """4.11 S008b1: page files are served from memory, keyed by (mtime_ns, size), so a busy server does not open
+    and read them on every request; an edited file is read again."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="loop-web-static-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.path = os.path.join(self.tmp, "app.css")
+        with open(self.path, "wb") as f:
+            f.write(b"body{}")
+        p = mock.patch.object(web_server, "WEB", self.tmp)
+        p.start()
+        self.addCleanup(p.stop)
+        web_server.STATIC_CACHE.clear()
+        self.addCleanup(web_server.STATIC_CACHE.clear)
+
+    def test_second_request_does_not_open_the_file(self):
+        self.assertEqual(web_server.static_body("app.css"), b"body{}")
+        with mock.patch.object(web_server, "open", create=True, side_effect=AssertionError("opened")) as o:
+            self.assertEqual(web_server.static_body("app.css"), b"body{}")
+        o.assert_not_called()
+
+    def test_changed_file_is_served_new(self):
+        self.assertEqual(web_server.static_body("app.css"), b"body{}")
+        st = os.stat(self.path)
+        with open(self.path, "wb") as f:
+            f.write(b"body{color:red}")
+        os.utime(self.path, ns=(st.st_atime_ns, st.st_mtime_ns + 1000))
+        self.assertEqual(web_server.static_body("app.css"), b"body{color:red}")
+
+    def test_missing_file_raises(self):
+        with self.assertRaises(OSError):
+            web_server.static_body("gone.js")
+
 
 if __name__ == "__main__":
     unittest.main()

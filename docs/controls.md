@@ -323,7 +323,7 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 |---|---|---|---|---|---|---|---|
 | `LOOPSTER_NOTIFY` | Whether this project's events are sent to your notification channels. Caution: Messages leave this computer; LOOPSTER_NOTIFY_DETAIL=full also sends step titles. | enum | `off`, `on` | `off` | 4.1 | next attempt | Notifications settings |
 | `LOOPSTER_NOTIFY_CHANNELS` | Which notification channels to use; empty means every channel set up on this machine. | names | — | empty | 4.1 | next attempt | Notifications settings |
-| `LOOPSTER_NOTIFY_EVENTS` | Which events send a message. | names | — | `program_done all_done stuck deferred owner_queue env_fault runner_stopped blocked waiting_blocked gate_open gate_default owner_action signin_expiring looping` | 4.1 | next attempt | Notifications settings |
+| `LOOPSTER_NOTIFY_EVENTS` | Which events send a message. | names | — | `program_done all_done stuck deferred owner_queue env_fault runner_stopped blocked waiting_blocked gate_open gate_default owner_action signin_expiring looping stopped_unexpectedly` | 4.1 | next attempt | Notifications settings |
 | `LOOPSTER_NOTIFY_DETAIL` | How much a message says: `ids` only ids and counts, `full` also the step title and the reason. Caution: `full` sends project text to the channel's service. | enum | `ids`, `full` | `ids` | 4.1 | next attempt | Notifications settings |
 | `LOOPSTER_NOTIFY_RATE` | The most messages per hour per channel; events above it are sent later as one summary. | int | 1–60 | `6` | 4.1 | next attempt | Notifications settings |
 | `LOOPSTER_NOTIFY_DIGEST` | The shortest gap between two summaries of held events. | duration | 1m–24h | `1h` | 4.1 | next attempt | Notifications settings |
@@ -390,6 +390,11 @@ Limits shared by every project on this machine, in `<kit home>/policy.json` (`LO
 | `plan_guard.weekly` | percent | 0–100 | `0` (off) | Like `LOOPSTER_GUARD_WEEKLY` for every project; the stricter of the two wins. |
 | `plan_guard.five_hour` | percent | 0–100 | `0` (off) | Like `LOOPSTER_GUARD_5H` for every project; the stricter of the two wins. |
 | `warn_usage_pct` | percent | 50–99 | `90` | Plan usage (% of a session or weekly window) at which the logo turns amber, the Usage rows turn amber and the Warnings list warns that the plan is near its limit. One value for the machine (plan usage belongs to the account). Shown only; Loopster waits at 100 %. |
+| `warn_load_per_cpu` (Busy load level) | number | 0.5–10, one decimal | `1.5` | Warn when the load per processor passes this level. The warning shows on the web page, in the doctor and in the status lines; nothing is stopped. |
+| `warn_cpu_pressure_pct` (CPU pressure level) | int | 5–95 | `40` | Warn when the CPU pressure passes this level. The warning shows on the web page, in the doctor and in the status lines; nothing is stopped. |
+| `warn_cpu_busy_pct` (Processor busy level) | int | 50–100 | `90` | Warn when the share of time the processors are busy passes this level. The warning shows on the web page, in the doctor and in the status lines; nothing is stopped. |
+| `warn_free_memory_pct` (Low memory level) | int | 1–50 | `10` | Warn when the share of free memory drops below this level. The warning shows on the web page, in the doctor and in the status lines; nothing is stopped. |
+| `warn_free_disk_gb` (Low disk level) | int | 1–1000 | `5` | Warn when the free disk space drops below this level. The warning shows on the web page, in the doctor and in the status lines; nothing is stopped. |
 
 ## Runner actions
 

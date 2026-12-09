@@ -215,6 +215,7 @@ The scope column says where it applies: `platform` is one project, `machine` is 
 | `policy.plan-guard` | Change `plan_guard`: how close to the plan's usage limit workers may start. | change | machine |
 | `policy.remote-control` | Change `remote_control` (lets hubs act on this machine). | runs code | machine |
 | `policy.warn-usage-pct` | Change `warn_usage_pct` (the plan-usage % at which the logo turns amber and the Warnings section warns). | change | machine |
+| `policy.warn-health` | Change the machine-load warning levels: `warn_load_per_cpu`, `warn_cpu_pressure_pct`, `warn_cpu_busy_pct`, `warn_free_memory_pct` and `warn_free_disk_gb` (defaults 1.5 per processor, 40 %, 90 %, 10 % of memory, 5 GB of disk; see [Machine-load warning levels](configuration.md#machine-load-warning-levels)). | change | machine |
 | `policy.channel` | Turn the preview chat channel into terminal sessions on or off. | runs code | machine |
 | **Notifications** | | | |
 | `notify.test` | Send a test notification. | change | platform |

@@ -834,7 +834,8 @@ positional arguments:
   {show,set,unset,log,runner}
   key                   max_active_workers | priority | plan_guard.weekly | plan_guard.five_hour |
                         remote_control (off|actions|full) | channel (off|on) | warn_usage_pct
-                        (50-99, default 90)
+                        (50-99, default 90) | warn_load_per_cpu | warn_cpu_pressure_pct |
+                        warn_cpu_busy_pct | warn_free_memory_pct | warn_free_disk_gb
   values                set: the value (priority: platform ids, best first; none = empty)
 
 options:

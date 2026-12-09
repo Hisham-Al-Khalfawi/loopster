@@ -55,6 +55,16 @@
     "panel:all": r("Every setting key with its value, where the value comes from and the version that added it.", "Read only: change values in the forms."),
     "panel:policy": r("Machine rules for every project: how many projects run at once, plan guards, priority order and chat into sessions.", "From each project's next attempt.",
       "When several projects share one plan or one computer.", "A low plan guard can hold every project on this machine."),
+    // 4.11 S015 (HEALTH.md § 5–6): the Overview's Machine line and the five machine-load warning levels.
+    "ov:machine": r("How busy this computer is. Load per processor: how many tasks wait for each processor (1 means fully used). " +
+      "CPU pressure: the share of time tasks waited for a processor. Memory and disk: how much is still free. " +
+      "When a figure passes its warning level, the Warnings list says so. Only figures this system provides are shown.",
+      "Read again about every 30 seconds; nothing is changed."),
+    "policy:warn_load_per_cpu": r("Warn when the load per processor passes this level.", "The Warnings list shows Machine very busy; nothing is stopped.", "", "Default 1.5, from 0.5 to 10."),
+    "policy:warn_cpu_pressure_pct": r("Warn when the CPU pressure passes this percentage.", "The Warnings list shows Machine very busy; nothing is stopped.", "", "Default 40, from 5 to 95."),
+    "policy:warn_cpu_busy_pct": r("Warn when the processors are busier than this percentage (Windows).", "The Warnings list shows Machine very busy; nothing is stopped.", "", "Default 90, from 50 to 100."),
+    "policy:warn_free_memory_pct": r("Warn when free memory drops below this percentage.", "The Warnings list shows Machine very busy; nothing is stopped.", "", "Default 10, from 1 to 50."),
+    "policy:warn_free_disk_gb": r("Warn when free disk space on a project's disk drops below this many GB.", "The Warnings list shows Machine very busy; nothing is stopped.", "", "Default 5, from 1 to 1000."),
     "panel:warn-level": r("The plan usage at which the logo turns amber and the Warnings list warns.", "At the next page refresh; nothing is stopped."),
     "panel:token": r("Shows how the page is unlocked and lets you rotate the write token.", "Rotating makes the old token stop working at once.",
       "When the token may have been seen by someone else.", "Every open page must be unlocked again after a rotation."),

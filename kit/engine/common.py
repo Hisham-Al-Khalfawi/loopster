@@ -115,7 +115,70 @@ def program_slug(text):
     return m.group(1) if m else "program"
 
 
+# Parsed TASKS texts (text -> steps) and files (absolute path -> (file version, steps)). A hit hands out copies:
+# callers change steps (marks, notes, tags) and must not change what the next caller gets. Both are bounded.
+_PARSE_TEXT_CACHE = {}
+_PARSE_TEXT_MAX = 64
+_PARSE_FILE_CACHE = {}
+_PARSE_FILE_MAX = 512
+
+
+def _copy_step(s):
+    c = Step()
+    for k in Step.__slots__:
+        v = getattr(s, k)
+        if isinstance(v, list):
+            v = list(v)
+        elif isinstance(v, dict):
+            v = {kk: list(vv) if isinstance(vv, list) else vv for kk, vv in v.items()}
+        setattr(c, k, v)
+    return c
+
+
+def _bounded_put(cache, limit, key, value, gone=None):
+    if key not in cache and len(cache) >= limit:
+        if gone:
+            for k in [k for k in cache if gone(k)]:
+                del cache[k]
+        while len(cache) >= limit:
+            del cache[next(iter(cache))]
+    cache[key] = value
+
+
 def parse_tasks(text):
+    """Every step of a TASKS.md text, in order (see _parse_tasks_text). The same text is parsed once; each call
+    gets its own copies of the steps."""
+    hit = _PARSE_TEXT_CACHE.get(text)
+    if hit is None:
+        hit = _parse_tasks_text(text)
+        _bounded_put(_PARSE_TEXT_CACHE, _PARSE_TEXT_MAX, text, hit)
+    return [_copy_step(s) for s in hit]
+
+
+def parse_tasks_file(path):
+    """The steps of a TASKS file ([] when it cannot be read), read again only when the file changes (mtime, size,
+    ctime, inode). Entries of files that are gone are dropped."""
+    key = os.path.abspath(path)
+    try:
+        st = os.stat(key)
+    except OSError:
+        _PARSE_FILE_CACHE.pop(key, None)
+        return []
+    ver = (st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino)
+    hit = _PARSE_FILE_CACHE.get(key)
+    if not (hit and hit[0] == ver):
+        try:
+            with open(key, encoding="utf-8", newline="") as f:
+                text = f.read()
+        except OSError:
+            _PARSE_FILE_CACHE.pop(key, None)
+            return []
+        hit = (ver, _parse_tasks_text(text))
+        _bounded_put(_PARSE_FILE_CACHE, _PARSE_FILE_MAX, key, hit, gone=lambda k: not os.path.exists(k))
+    return [_copy_step(s) for s in hit[1]]
+
+
+def _parse_tasks_text(text):
     """Every step of a TASKS.md text, in order. CRLF and LF give the same result.
     Step.block = the step line and its indented lines (as controls._block_end), without line ends;
     Step.line_no is 1-based; Step.verify is the clause after `Verify:` on the step line only (never a note's)."""

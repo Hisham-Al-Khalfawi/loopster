@@ -208,12 +208,12 @@ test("logo CSS variables and attributes: colours, times, animation name, glow on
 // ---- 4.4 S020 (OWNER-UX § 6c.2 C): paused row, the none row's body colour, the body/claws switches ----
 test("logo watch switches: all on by default, booleans only, per part and state", () => {
   const all = { running: true, paused: true, stopping: true, warn: true, stopped: true };
-  assert.deepEqual(V.defaults().logo.watch, { upper: all, lower: all });
+  assert.deepEqual(V.defaults().logo.watch, { upper: all, lower: all, health: { warn: true, stopped: true } });
   assert.deepEqual(V.LOGO_WATCH, ["running", "paused", "stopping", "warn", "stopped"]);
   const w = V.sanitize({ logo: { watch: { upper: { running: false, paused: "no", none: false }, lower: 7 } } }).logo.watch;
   assert.deepEqual(w.upper, { running: false, paused: true, stopping: true, warn: true, stopped: true });
   assert.deepEqual(w.lower, all);
-  assert.deepEqual(V.sanitize({ logo: { watch: "junk" } }).logo.watch, { upper: all, lower: all });
+  assert.deepEqual(V.sanitize({ logo: { watch: "junk" } }).logo.watch, { upper: all, lower: all, health: { warn: true, stopped: true } });
 });
 
 test("logo: 4.3 settings load unchanged with the new defaults added", () => {
@@ -357,4 +357,37 @@ test("logo stopping row: pink defaults, glow on, label and what; old stored sett
   const css = V.cssVars(V.defaults());
   assert.equal(css["--claw-stopping"], "#e8489a"); assert.equal(css["--glow-stopping"], "#ff5fb4");
   assert.equal(V.attrs({ logo: { stopping: { on: false } } })["data-logo-glow-stopping"], "off");
+});
+
+// 4.11 logo body health: the body's switches are watch.health, never watch.body
+test("logo watch.health: warn and stopped default on, read, merged and saved; older settings load unchanged", () => {
+  assert.deepEqual(V.LOGO_HEALTH, ["warn", "stopped"]);
+  assert.deepEqual(V.defaults().logo.watch.health, { warn: true, stopped: true });
+  const h = V.sanitize({ logo: { watch: { health: { warn: false, stopped: "no", running: false } } } }).logo.watch.health;
+  assert.deepEqual(h, { warn: false, stopped: true });
+  let v = V.merge(V.defaults(), { logo: { watch: { health: { stopped: false } } } });
+  v = V.merge(v, { logo: { watch: { upper: { warn: false } } } });
+  assert.deepEqual(v.logo.watch.health, { warn: true, stopped: false });
+  assert.equal(v.logo.watch.upper.warn, false);
+  const back = V.parse(JSON.stringify(v)).logo.watch;
+  assert.deepEqual(back.health, { warn: true, stopped: false });
+  const old = V.sanitize({ logo: { watch: { upper: { warn: false }, lower: { running: false } } } }).logo.watch;
+  assert.deepEqual(old.health, { warn: true, stopped: true });
+  assert.equal(old.upper.warn, false); assert.equal(old.lower.running, false);
+  assert.deepEqual(V.resetView(v, "logo").logo.watch.health, { warn: true, stopped: true });
+});
+
+test("logo watch.health: a 4.4 watch.body still maps to the upper claw, never to the body's health switches", () => {
+  const w = V.sanitize({ logo: { watch: { body: { warn: false, stopped: false } } } }).logo.watch;
+  assert.equal(w.upper.warn, false); assert.equal(w.upper.stopped, false);
+  assert.deepEqual(w.health, { warn: true, stopped: true });
+});
+
+test("logo watch.health reaches logoState through the toggles the pages pass (view.logo.watch)", () => {
+  const B = require("../brand.js");
+  const row = { id: "p", name: "p", monitored: true, runner_stopped: { cause: "killed", text: "the computer restarted", since: 1 } };
+  const on = B.logoState({ platforms: [row], selected: "p", now: 100, toggles: V.defaults().logo.watch });
+  assert.equal(on.body.state, "stopped");
+  const off = V.merge(V.defaults(), { logo: { watch: { health: { stopped: false } } } });
+  assert.equal(B.logoState({ platforms: [row], selected: "p", now: 100, toggles: off.logo.watch }).body.state, "none");
 });

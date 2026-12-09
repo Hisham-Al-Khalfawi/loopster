@@ -7,8 +7,8 @@ them in. A fact that is missing (key absent or None) gives no warning: never a g
 The module is `warns.py`, not `warnings.py`: that name would shadow the standard library's `warnings` for every
 script run from this directory.
 
-    account_kinds(facts, now, env)   A1–A7, the account and machine kinds
-    project_kinds(facts, now, env)   P1–P8 of one project (only P2 when its monitoring is off)
+    account_kinds(facts, now, env)   A1–A9, the account and machine kinds
+    project_kinds(facts, now, env)   P1–P9 of one project (only P2 when its monitoring is off)
     step_kinds(facts, now, env)      S1–S3 of one project's running steps
     record_kinds(facts, now, env)    R1–R3 of one project (R4 is the page's own)
     unmonitored(off, names, now)     P2 rows from the monitoring list alone
@@ -35,6 +35,7 @@ USAGE_PCT_DEFAULT = 90
 USAGE_PCT_RANGE = (50, 99)
 PLAN_STALE = 15 * 60
 TOKEN_SOON = 24 * 3600
+WEB_STOP_SHOW = 24 * 3600          # A9: shown for 24 h after the dashboard was started again (HEALTH.md § 3)
 BUDGET_PCT = 80                     # P8: fixed, no setting (§ 6k.2)
 RED_WAITS = ("usage", "env", "budget", "guard", "blocked", "gate")     # § 6c.2 B: a red stop, never P1
 AUTOSTART_OFF = ("off", "not set", "disabled")
@@ -45,14 +46,16 @@ LOOPSTER_FILES = ("loopster/",)             # P7: the loop's own files (TASKS, P
 LABELS = {
     "A1": "Plan usage approaching its limit", "A2": "Plan usage unknown", "A3": "Another account near its limit",
     "A4": "Hub host unreachable", "A5": "Web token expiring", "A6": "Disk space low",
-    "A7": "Machine policy holding a project back",
+    "A7": "Machine policy holding a project back", "A8": "Machine very busy", "A9": "Web dashboard had stopped",
     "P1": "Project paused", "P2": "Project not monitored", "P3": "Project idle",
     "P4": "Autostart off with steps pending", "P5": "Kit upgrade waits", "P6": "Scheduled control pending",
     "P7": "Uncommitted changes Loopster did not make", "P8": "Budget nearly used",
+    "P9": "Runner stopped unexpectedly",
     "S1": "Step running long", "S2": "Step using many tokens", "S3": "Step retried or upgraded",
     "R1": "Brief or knowledge stale", "R2": "Plan checker warnings", "R3": "Owner queue lines not seen",
 }
 SEVERITY = {"A1": "warn", "A2": "info", "A3": "warn", "A4": "warn", "A5": "warn", "A6": "warn", "A7": "info",
+            "A8": "warn", "A9": "info", "P9": "warn",
             "P1": "warn", "P2": "info", "P3": "info", "P4": "info", "P5": "info", "P6": "info", "P7": "warn",
             "P8": "warn", "S1": "warn", "S2": "warn", "S3": "info", "R1": "info", "R2": "info", "R3": "warn"}
 QUEUE_DAYS = 7                      # R3 without a seen mark: lines dated in the last 7 days
@@ -171,6 +174,8 @@ def account_kinds(facts, now, env=None):
       tokens          [{id, label, expires, revoked}] of `engine/tokens.py`
       disks           [{mount, free_mb, min_free_mb, projects: [names]}]
       policy          [{project: {id, name}, reason: "slot" | "plan_guard", used, max, since}]
+      machine         this machine's facts (`health.machine_facts()`), machine_policy the machine policy — A8
+      web_last_stop   {last_seen, cause, started_again} of the web dashboard's last unexpected stop — A9
       warn_usage_pct  the machine policy's plan-usage warning level (A1, A3; missing or invalid → 90)
       tz              the display zone"""
     tz = facts.get("tz") or ""
@@ -187,11 +192,50 @@ def account_kinds(facts, now, env=None):
         out += _a4(h, now, tz, env)
     for t in facts.get("tokens") or ():
         out += _a5(t, now, tz, env)
+    a6_mounts = []
     for d in facts.get("disks") or ():
-        out += _a6(d, env)
+        a6 = _a6(d, env)
+        out += a6
+        a6_mounts += [d.get("mount")] if a6 else []
     for p in facts.get("policy") or ():
         out += _a7(p, env)
+    out += _a8(facts.get("machine"), facts.get("machine_policy"), a6_mounts, env)
+    out += _a9(facts.get("web_last_stop"), now, tz, env)
     return out
+
+
+def _health():
+    import health
+    return health
+
+
+def _a8(machine, policy, a6_mounts, env):
+    """HEALTH.md § 5–6: every figure past its machine-policy level (a disk A6 already names is left out)."""
+    if not isinstance(machine, dict):
+        return []
+    figures, parts = _health().exceeded(machine, policy if isinstance(policy, dict) else {}, tuple(a6_mounts))
+    if not parts:
+        return []
+    return [_rec("A8", "machine", reason="This computer is very busy: %s. Steps may run slowly or time out."
+                 % ", ".join(parts),
+                 todo="Close programs you do not need, or let fewer steps run at once. "
+                      "The warning levels are in the machine policy.",
+                 links=_controls("policy"), figures=figures, sig="A8:" + ",".join(sorted(figures)), env=env)]
+
+
+def _a9(last, now, tz, env):
+    """HEALTH.md § 3, § 6: the web dashboard had stopped unexpectedly; shown for 24 h after it was started again."""
+    if not isinstance(last, dict):
+        return []
+    seen, again = _num(last.get("last_seen")), _num(last.get("started_again"))
+    if seen is None or again is None or now - again >= WEB_STOP_SHOW:
+        return []
+    cause = str(last.get("cause") or "gone")
+    why = "The web dashboard stopped at %s because %s. It was started again at %s." % (
+        _when(seen, now, tz), _health().cause_text(cause), _when(again, now, tz))
+    return [_rec("A9", "web", since=again, reason=why, todo="Nothing to do: it is running again.",
+                 figures={"last_seen": seen, "cause": cause, "started_again": again},
+                 sig="A9:%s:%d:%d" % (cause, seen, again), env=env)]
 
 
 def _windows(rec, limit, now):
@@ -347,6 +391,7 @@ def project_kinds(facts, now, env=None):
       schedule (rules of schedule.json) — P6
       dirty [paths], running, baseline_dirty [paths], loop_files [extra loop-owned paths] — P7
       budgets [{key, used, limit}] (the sums of metrics.guard_check) — P8
+      runner_stopped (`health.runner_state()`: the runner stopped without being asked) — P9
       settings (the project's warning settings), tz"""
     project = facts.get("project") or {}
     if facts.get("monitored") is False:
@@ -362,7 +407,26 @@ def project_kinds(facts, now, env=None):
     out += _p7(project, facts, env)
     for b in facts.get("budgets") or ():
         out += _p8(project, b, env)
+    out += _p9(project, facts.get("runner_stopped"), now, tz, env)
     return out
+
+
+def _p9(project, st, now, tz, env):
+    """HEALTH.md § 6: the runner's marker was left behind (killed, crashed, the computer restarted)."""
+    if not isinstance(st, dict):
+        return []
+    seen = _num(st.get("last_seen"))
+    if seen is None:
+        return []
+    cause = str(st.get("cause") or "gone")
+    text = st.get("cause_text") or _health().cause_text(cause, st.get("exit"))
+    why = "Loopster stopped working on this project at %s because %s. Nobody asked it to stop." % (
+        _when(seen, now, tz), text)
+    return [_rec("P9", "runner", project=project, since=seen, reason=why,
+                 todo="Start it again with `loopster/start.sh`. To have it start by itself after a restart, run "
+                      "`loopster/autostart.sh enable`.",
+                 links=_controls("runner"), figures={"cause": cause, "last_seen": seen},
+                 sig="P9:%s:%d" % (cause, seen), env=env)]
 
 
 def _hold_live(hold, now):

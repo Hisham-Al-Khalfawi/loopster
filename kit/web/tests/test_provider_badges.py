@@ -54,6 +54,11 @@ FIXTURES = {
         att("pb-new", "S002", "deepseek:deepseek-v4", "done", 2000, agent="deepseek", provider="deepseek",
             model="deepseek-v4", effort=None),
     ],
+    "openrouter": [
+        att("pb-new", "S001", "or:anthropic/claude-sonnet-4.5", "done", 1000, agent="or", provider="openrouter",
+            model="anthropic/claude-sonnet-4.5", effort=None),
+        att("pb-new", "S002", "opus-high", "done", 2000),
+    ],
     "fallback": [
         att("pb-new", "S001", "opus-high", "limit", 1000, account="default"),
         att("pb-new", "S001", "codex:gpt-6.2-sol-high", "done", 2000, attempt=2, agent="codex", account="work"),
@@ -133,6 +138,30 @@ class Helpers(unittest.TestCase):
             "mistral": {"short": "mistral", "name": "mistral", "slot": ATT.provider_slot("mistral")}})
 
 
+class OpenRouterMaker(unittest.TestCase):
+    """4.11 S020: a step finished through OpenRouter carries the maker; the provider stays openrouter."""
+
+    def test_step_providers_maker(self):
+        recs = [att("pb", "S001", "opus-high", "limit", 1000),
+                att("pb", "S001", "or:anthropic/claude-sonnet-4.5", "done", 2000, attempt=2, agent="or",
+                    provider="openrouter", model="anthropic/claude-sonnet-4.5", effort=None)]
+        sp = ATT.step_providers(recs)["S001"]
+        self.assertEqual((sp["provider"], sp["maker"]), ("openrouter", "Anthropic"))
+        self.assertNotIn("maker", sp["providers"][0])
+        self.assertEqual(sp["providers"][1]["maker"], "Anthropic")
+        self.assertNotIn("maker", ATT.step_providers(FIXTURES["claude"])["S001"])
+
+    def test_names_keep_billing_id(self):
+        self.assertEqual(ATT.provider_names(["openrouter"])["openrouter"]["name"], "OpenRouter")
+
+    def test_rung_table_shows_maker(self):
+        out = []
+        S.render_done_by_rung(out, {"rungs": {"or:anthropic/claude-sonnet-4.5": {
+            "provider": "openrouter", "maker": "Anthropic", "attempts": 1, "done": 1, "secs": 60, "tokens": 10,
+            "pct_tokens": 100, "cost": None, "pct_cost": 0}}})
+        self.assertIn("OpenRouter · Anthropic", "\n".join(out))
+
+
 class Fixture(unittest.TestCase):
     def make(self, name, badges=None):
         self.tmp = tempfile.mkdtemp(prefix="loop-provbadge-")
@@ -199,6 +228,13 @@ class Fixture(unittest.TestCase):
         d = self.make("two", badges="never")
         self.assertIs(d["multi_provider"], True)
         self.assertIs(d["show_provider_badges"], False)
+
+    def test_openrouter_maker_on_tree_rows(self):
+        # 4.11 S026: the web tree's step rows carry the maker too, so the badge reads "OpenRouter · Anthropic"
+        self.make("openrouter")
+        rows = self.tree_steps()
+        self.assertEqual((rows["S001"]["provider"], rows["S001"]["maker"]), ("openrouter", "Anthropic"))
+        self.assertNotIn("maker", rows["S002"])     # a row without a maker gains no key
 
     def test_fallback(self):
         d = self.make("fallback")
@@ -320,6 +356,8 @@ class Wire(unittest.TestCase):
         import server
         self.assertTrue({"provider", "providers"} <= set(server.STEP_FIELDS))
         self.assertNotIn("provider", server.RW_STEP_FIELDS)
+        self.assertIn("maker", server.STEP_FIELDS)        # 4.11 S026: the compact tree rows carry the maker
+        self.assertNotIn("maker", server.RW_STEP_FIELDS)
         self.assertTrue({"multi_provider", "provider_badges", "show_provider_badges", "provider_names"}
                         <= set(server.SNAPSHOT_KEYS))
 

@@ -82,6 +82,8 @@ rung_trial_line() (
 
 status() {
   if loop_runner_active; then echo "runner: active"; else echo "runner: not running"; fi
+  # 4.11 health (HEALTH.md § 3): one line for a runner that stopped unexpectedly, one for a very busy machine
+  command -v python3 >/dev/null 2>&1 && [ -f "$LOOPSTER_DIR/engine/health.py" ] && python3 -B "$LOOPSTER_DIR/engine/health.py" status --loop "$LOOPSTER_DIR" 2>/dev/null
   status_facts
   # kit 3.7 owner controls (hold, stop after program, overlay, overrides, pending requests, last change)
   command -v python3 >/dev/null 2>&1 && [ -f "$LOOPSTER_DIR/status.py" ] && python3 -B "$LOOPSTER_DIR/status.py" --loop "$LOOPSTER_DIR" --facts 2>/dev/null
@@ -124,6 +126,10 @@ if [ "${1:-}" = "--stop" ]; then
     echo "stop requested: the runner stops after the current step; it stays stopped until loopster/start.sh"
   else
     echo "stop flag set: no runner active; the watchdog will not start one until loopster/start.sh"
+    if [ -f "$ALIVE_FILE" ]; then   # HEALTH.md § 1: the owner has just asked for "stopped"
+      echo "the unexpected stop at $(alive_seen "$ALIVE_FILE") is cleared: the runner stays stopped, as you asked"
+      rm -f "$ALIVE_FILE"
+    fi
   fi
   exit 0
 fi

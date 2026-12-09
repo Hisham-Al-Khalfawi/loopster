@@ -142,6 +142,48 @@ class CostOf(unittest.TestCase):
         self.assertTrue(lm.cost_sum([{"rung": "opus-high", "cost_usd": 2.0}, {"rung": "opus-high"}])["partial"])
 
 
+class OpenRouterMakerPrice(unittest.TestCase):
+    """4.11 S021: an OpenRouter model with no row of its own takes its maker's built-in list price."""
+    TBL = [[], [], list(prices.BUILTIN)]
+
+    def test_maker_row_with_name_forms_mapped(self):
+        e = prices.lookup("openrouter", "anthropic/claude-sonnet-4.5", tbl=self.TBL)
+        self.assertEqual((e["input"], e["output"], e["cache_read"]), (3, 15, 0.3))
+        self.assertEqual(e["maker"], "Anthropic")
+        self.assertIn("Anthropic list price", e["source"])
+        self.assertEqual(prices.lookup("openrouter", "anthropic/claude-opus-4.5", tbl=self.TBL)["input"], 5)
+        self.assertEqual(prices.lookup("openrouter", "anthropic/claude-opus-4", tbl=self.TBL)["input"], 15)
+        self.assertEqual(prices.lookup("openrouter", "openai/gpt-5-mini", tbl=self.TBL)["input"], 0.25)
+        self.assertEqual(prices.lookup("openrouter", "google/gemini-2.5-pro", tbl=self.TBL)["output"], 10)
+        self.assertEqual(prices.lookup("openrouter", "qwen/qwen3-coder-plus", tbl=self.TBL)["output"], 5)
+        self.assertEqual(prices.lookup("openrouter", "deepseek/deepseek-chat-v3.1", tbl=self.TBL)["input"], 0.28)
+
+    def test_unknown_models_stay_unpriced(self):
+        for m in ("anthropic/claude-3-haiku-9", "mistralai/mistral-large", "claude-sonnet-4.5", "x/y", ""):
+            self.assertIsNone(prices.lookup("openrouter", m, tbl=self.TBL), m)
+        self.assertIsNone(prices.lookup("qwen", "anthropic/claude-sonnet-4.5", tbl=self.TBL))
+
+    def test_precedence_agent_prices_then_conf_then_maker(self):
+        conf = {"entries": prices.parse_conf("openrouter:anthropic/claude-sonnet-4.5 = 4/20")[0]}
+        tbl = prices.table(agent_prices="", conf=conf)
+        self.assertEqual(prices.lookup("openrouter", "anthropic/claude-sonnet-4.5", tbl=tbl)["input"], 4)
+        e = prices.lookup("openrouter", "anthropic/claude-sonnet-4.5",
+                          tbl=[[{"provider": "openrouter", "model": "anthropic/claude-sonnet-4.5", "input": 9,
+                                 "output": 9, "cache_read": 9, "cache_write": 9, "date": None,
+                                 "source": "LOOPSTER_AGENT_PRICES"}]] + tbl)
+        self.assertEqual(e["input"], 9)
+
+    def test_cost_of_says_it_is_the_makers_list_price(self):
+        r = {"rung": "qwen:anthropic/claude-sonnet-4.5", "provider": "openrouter", "cost_usd": 0.0,
+             "cost_source": "none", "tokens": TOK, "ended": ts("2026-12-08")}
+        c = prices.cost_of(r, self.TBL)
+        self.assertEqual(c["source"], "priced")
+        self.assertAlmostEqual(c["usd"], 3 + 15 + 0.3)
+        self.assertEqual(c["price_basis"], "Anthropic list price")
+        r["rung"] = "qwen:mistralai/mistral-large"
+        self.assertEqual(prices.cost_of(r, self.TBL), {"usd": None, "source": "none", "price_date": None})
+
+
 class Cli(unittest.TestCase):
     def test_prices_json_lists_sources(self):
         with tempfile.TemporaryDirectory() as d:

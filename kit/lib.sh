@@ -212,6 +212,40 @@ boot_id() {
   cat /proc/sys/kernel/random/boot_id 2>/dev/null || sysctl -n kern.boottime 2>/dev/null || true
 }
 
+# ---- runner marker (kit 4.11) -----------------------------------------------------------------------------------------
+# loopster/.state/runner-alive: written by the runner after it takes the lock, removed by every asked-for exit. One
+# left behind while no runner holds the lock means the runner stopped unexpectedly (engine/health.py runner_state).
+ALIVE_FILE="$STATE_DIR/runner-alive"
+file_mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
+# alive_seen <marker> [<log mtime>]: "last seen", the newer mtime of the marker and loopster.log (the runner passes
+# the log's mtime from before it wrote to it), in the display zone.
+alive_seen() {
+  local a b tz="${LOOPSTER_TZ:-}"
+  a="$(file_mtime "$1")"; b="${2:-$(file_mtime "$LOG_FILE")}"
+  case "$a" in ''|*[!0-9]*) a=0 ;; esac; case "$b" in ''|*[!0-9]*) b=0 ;; esac
+  [ "$b" -gt "$a" ] && a="$b"
+  case "$tz" in ''|local|*[!A-Za-z_/+-]*|[+-]*) tz="" ;; esac   # an offset: the system zone (Python shows it exactly)
+  if [ -n "$tz" ]; then
+    TZ="$tz" date -d "@$a" '+%Y-%m-%d %H:%M %Z' 2>/dev/null || TZ="$tz" date -r "$a" '+%Y-%m-%d %H:%M %Z' 2>/dev/null || echo "$a"
+  else
+    date -d "@$a" '+%Y-%m-%d %H:%M %Z' 2>/dev/null || date -r "$a" '+%Y-%m-%d %H:%M %Z' 2>/dev/null || echo "$a"
+  fi
+}
+# alive_cause <marker>: the cause phrase (HEALTH.md § 6): another boot, the exit the trap wrote, else killed.
+alive_cause() {
+  local b cur w x
+  b="$(sed -n 's/^boot=//p' "$1" 2>/dev/null | tail -n 1)"; cur="$(boot_id)"
+  w="$(sed -n 's/^why=//p' "$1" 2>/dev/null | tail -n 1)"; x="$(sed -n 's/^exit=//p' "$1" 2>/dev/null | tail -n 1)"
+  if [ -n "$b" ] && [ -n "$cur" ] && [ "$b" != "$cur" ]; then w=reboot; fi
+  case "${w:-gone}" in
+    reboot) echo "the computer restarted" ;;
+    signal) echo "it was ended from outside (its window was closed or the computer was shutting down)" ;;
+    limit) echo "it gave up waiting for the usage limit to reset" ;;
+    error) echo "it stopped with an error (exit code ${x:-unknown})" ;;
+    *) echo "it was killed or crashed" ;;
+  esac
+}
+
 # ---- environment faults (kit 3.0) ----------------------------------------------------------
 # env_backoff_secs <wait number n ≥ 1> <cap secs>: 60·2^(n−1) s (1, 2, 4, 8, 16 … min), at most the cap.
 env_backoff_secs() {

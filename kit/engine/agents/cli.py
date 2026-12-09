@@ -9,6 +9,11 @@
       file when none), for the bash runner, whose --nul output keeps its field layout.
   python3 -B loopster/engine/agents/cli.py parse --agent <a> --raw <out> --txt <txt> --info <info> [--rc <n>] [--json]
   python3 -B loopster/engine/agents/cli.py limit --agent <a> --txt <txt> [--rc <n>] --json
+      -> {hit, reset_secs[, billing]}: billing = the provider whose credit / billing error ended the attempt (4.11
+      S017, checked first: then hit is false); absent for none and on a Claude rung.
+  python3 -B loopster/engine/agents/cli.py sample --agent <a> --txt <txt> --loop <loopster dir> [--rc <n>] --json
+      -> {kept}: the masked last 20 lines of a failure that matched neither pattern, kept once per agent in
+      <loop>/.state/agent-errors/<agent>.txt (path, or null: matched, already kept, or a Claude rung).
   python3 -B loopster/engine/agents/cli.py check --agent <a> --json
   python3 -B loopster/engine/agents/cli.py rung <rung> --json          -> {agent, model, effort}
 
@@ -63,13 +68,25 @@ def _parser():
     li.add_argument("--agent", required=True)
     li.add_argument("--txt", required=True)
     li.add_argument("--rc", type=int, default=0)
+    sa = sub.add_parser("sample")
+    sa.add_argument("--agent", required=True)
+    sa.add_argument("--txt", required=True)
+    sa.add_argument("--loop", required=True)
+    sa.add_argument("--rc", type=int, default=0)
     ch = sub.add_parser("check")
     ch.add_argument("--agent", required=True)
     ru = sub.add_parser("rung")
     ru.add_argument("rung")
-    for p in (la, pa, li, ch, ru):
+    for p in (la, pa, li, sa, ch, ru):
         p.add_argument("--json", action="store_true")
     return ap
+
+
+def _env_secrets():
+    """Values of this environment's key-like variables (at least 6 characters), masked in a kept sample."""
+    import re
+    rx = re.compile(r"(?i)key|token|secret|passw")
+    return tuple(v for k, v in os.environ.items() if rx.search(k) and len(v) >= 6)
 
 
 def _write_kv(path, info):
@@ -140,14 +157,22 @@ def run(argv, out=None):
             _write_kv(a.info, res.info(adapter.name))
         common.emit({"ok": True, "txt": a.txt, "info": a.info}, a.json, "ok", out)
         return common.OK
-    if a.cmd == "limit":
+    if a.cmd in ("limit", "sample"):
         try:
             with open(a.txt, encoding="utf-8", errors="replace") as f:
                 text = f.read()
         except OSError:
             text = ""
-        hit, secs = adapter.limit(text, a.rc)
-        common.emit({"hit": bool(hit), "reset_secs": secs}, True, out=out)
+        bill = None if adapter.kind == "claude" else base.billing_hit(text)
+        if a.cmd == "limit":
+            hit, secs = (False, None) if bill else adapter.limit(text, a.rc)
+            common.emit(dict({"hit": bool(hit), "reset_secs": secs}, **({"billing": bill} if bill else {})), True,
+                        out=out)
+            return common.OK
+        kept = None
+        if adapter.kind != "claude" and not bill and not adapter.limit(text, a.rc)[0]:
+            kept = base.capture_sample(a.loop, adapter.name, text, limit_re=None, secrets=_env_secrets())
+        common.emit({"kept": kept}, True, out=out)
         return common.OK
     if a.cmd == "check":
         r = adapter.check()

@@ -109,9 +109,23 @@
     if (secs < 3600) return "polled " + Math.floor(secs / 60) + " min ago";
     return "polled " + Math.floor(secs / 3600) + " h ago";
   }
+  // 4.11 S015 (HEALTH.md § 5): the Machine line of the This machine card from the figures the server's warnings
+  // worker last read (load per processor, processors busy, free memory, CPU pressure, the least free disk space);
+  // only the figures this system has, "" when none.
+  function machineText(m) {
+    if (!m || typeof m !== "object") return "";
+    var out = [];
+    if (num(m.load_per_cpu)) out.push("load " + String(Math.round(m.load_per_cpu * 10) / 10) + " per processor");
+    if (num(m.cpu_busy)) out.push("processors " + Math.round(m.cpu_busy) + " % busy");
+    if (num(m.mem_free_pct)) out.push(Math.round(m.mem_free_pct) + " % of memory free");
+    if (num(m.cpu_pressure)) out.push("CPU pressure " + Math.round(m.cpu_pressure) + " %");
+    if (num(m.disk_free_mb)) out.push(Math.floor(m.disk_free_mb / 1024) + " GB free");
+    return out.length ? "Machine: " + out.join(" · ") : "";
+  }
   function serverView(s) {
     var local = !!s.local || s.name === "local";
     return {
+      machine: local ? machineText(s.machine) : "",
       name: local ? "This machine" : str(s.label || s.name), filter: local ? "local" : str(s.name), local: local,
       ok: s.reachable !== false, status: s.reachable === false ? "unreachable" + (s.error ? ": " + str(s.error) : "") : "reachable",
       version: s.version ? "kit " + str(s.version) : "kit version not known",
@@ -381,7 +395,7 @@
   }
 
   var api = { apiQuery: apiQuery, withFilter: withFilter, paceText: paceText, tokensText: tokensText, costText: costText,
-              sortCards: sortCards, cardView: cardView, serverView: serverView, usageRows: usageRows,
+              sortCards: sortCards, cardView: cardView, serverView: serverView, machineText: machineText, usageRows: usageRows,
               accountView: accountView, unmonitoredText: unmonitoredText, loopsText: loopsText,
               TABLES: TABLES, DEFAULT_SORT: DEFAULT_SORT, columns: columns, rowCells: rowCells, sortRows: sortRows,
               nextSort: nextSort, secsText: secsText, emptyText: emptyText,
@@ -670,9 +684,15 @@
       a.appendChild(el("div", "card-sub", v.version + " · " + v.age));
       if (v.stats) a.appendChild(el("div", "card-sub st-warn", v.stats));
       a.appendChild(el("div", "card-line", v.loops));
+      if (v.machine) {
+        var ml = el("div", "card-sub ov-machine", v.machine);
+        ml.setAttribute("data-tipkey", "ov:machine");
+        a.appendChild(ml);
+        if (win.LoopTips && win.LoopTips.decorate) win.LoopTips.decorate(a);
+      }
       function pick() { setFilter("server", v.filter); }
       a.addEventListener("click", pick);
-      a.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
+      a.addEventListener("keydown", function (e) { if (e.target === a && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); pick(); } });
       root.appendChild(a);
     });
     if (O.data && list.length < 2) {

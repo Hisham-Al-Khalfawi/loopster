@@ -124,3 +124,24 @@ test("project cards glow like the logo, never amber", () => {
   assert.match(css, /:root\[data-logo-glow-paused="on"\] \.ov-proj\[data-state="paused"\]/); // paused: no glow by default
   assert.match(css, /:root\[data-motion="reduced"\] \.ov-proj\[data-state\] \{ animation: none !important; \}/);
 });
+
+test("Machine line on the This machine card: only the figures this system has (4.11 S015)", () => {
+  assert.equal(O.machineText({ load_per_cpu: 0.64, mem_free_pct: 42.4, cpu_pressure: 3.2, disk_free_mb: 120 * 1024 }),
+    "Machine: load 0.6 per processor · 42 % of memory free · CPU pressure 3 % · 120 GB free");
+  assert.equal(O.machineText({ cpu_busy: 97, mem_free_pct: 6 }), "Machine: processors 97 % busy · 6 % of memory free");
+  assert.equal(O.machineText({}), "");
+  assert.equal(O.machineText(null), "");
+  assert.equal(O.serverView({ name: "local", local: true, machine: { load_per_cpu: 1 } }).machine, "Machine: load 1 per processor");
+  assert.equal(O.serverView({ name: "web1", machine: { load_per_cpu: 1 } }).machine, "");  // remote servers: none
+});
+
+test("the Machine line wraps: its rule out-ranks the one-line card rule (4.11 S026)", () => {
+  const css = read("app.css");
+  // `.cards .card .card-sub` (three classes) keeps card lines to one line with an ellipsis; the Machine line needs
+  // a rule at least as specific, later in the file, or it is cut off ("Machine: load 2.7 per processor · proces…")
+  const one = css.indexOf(".cards .card .card-sub");
+  const m = css.match(/\.cards \.card\.ov-srv \.ov-machine \{[^}]*white-space: normal;[^}]*\}/);
+  assert.ok(m, "a .cards .card.ov-srv .ov-machine rule with white-space: normal");
+  assert.ok(css.indexOf(m[0]) > one, "after the one-line card rule");
+  assert.match(m[0], /overflow: visible;/);
+});

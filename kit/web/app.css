@@ -139,6 +139,10 @@ main { padding: var(--gap); max-width: 1400px; margin: 0 auto; }
 .logo-word-o1 { clip-path: inset(0 73.14% 0 13.18%); }
 .logo-word-o2 { clip-path: inset(0 58.69% 0 26.86%); }
 .logo-glow-lower, .logo-glow-o2 { --phase: calc((var(--fade-in) + var(--fade-out)) / -2); }
+/* The body shows system health (LOGO-HEALTH.md § 4): its wrapper .logo-glow-body takes the claws' state colours and glow
+   (the .logo-glow[data-state] rules below), with no --phase, so it glows on the upper claw's clock; healthy = teal, never a glow. */
+.logo-glow-body:not([data-state="none"]) > .logo-body { background: var(--claw); }
+.logo-glow-body[data-state="none"] { animation: none !important; filter: none !important; }
 /* Logo state (§ 6c, § 6c.2; brand.js logoState): per part a colour and a dimming glow per state; the glow fades in over
    --fade-in and out over --fade-out (2 s + 2 s, ease-in-out, endless). Reduced motion: a steady glow at about half
    strength. Per-state variables (--claw-<state> paints a claw, --glow-<state>, --fade-in-<state>,
@@ -160,7 +164,7 @@ main { padding: var(--gap); max-width: 1400px; margin: 0 auto; }
 .logo-glow[data-state="stopping"] { --claw: var(--claw-stopping); --glow: var(--glow-stopping); --fade-in: var(--fade-in-stopping); --fade-out: var(--fade-out-stopping); --anim: var(--anim-stopping, logo-glow); }
 .logo-glow[data-state="warn"] { --claw: var(--claw-warn); --glow: var(--glow-warn); --fade-in: var(--fade-in-warn); --fade-out: var(--fade-out-warn); --anim: var(--anim-warn, logo-glow); }
 .logo-glow[data-state="stopped"] { --claw: var(--claw-stopped); --glow: var(--glow-stopped); --fade-in: var(--fade-in-stopped); --fade-out: var(--fade-out-stopped); --anim: var(--anim-stopped, logo-glow); }
-:root[data-logo-glow-none="on"] .logo-glow[data-state="none"],
+:root[data-logo-glow-none="on"] .logo-glow:not(.logo-glow-body)[data-state="none"],
 :root:not([data-logo-glow-running="off"]) .logo-glow[data-state="running"],
 :root[data-logo-glow-paused="on"] .logo-glow[data-state="paused"],
 :root:not([data-logo-glow-stopping="off"]) .logo-glow[data-state="stopping"],
@@ -171,7 +175,7 @@ main { padding: var(--gap); max-width: 1400px; margin: 0 auto; }
   0%, 100% { filter: drop-shadow(0 0 0 color-mix(in srgb, var(--glow) 0%, transparent)) drop-shadow(0 0 0 color-mix(in srgb, var(--glow) 0%, transparent)) drop-shadow(0 0 0 color-mix(in srgb, var(--glow) 0%, transparent)); }
   50% { filter: drop-shadow(0 0 calc(3px * var(--glow-width, 1)) color-mix(in srgb, var(--glow) min(100%, calc(100% * var(--glow-intensity, 1))), transparent)) drop-shadow(0 0 calc(6px * var(--glow-width, 1)) color-mix(in srgb, var(--glow) min(100%, calc(100% * var(--glow-intensity, 1))), transparent)) drop-shadow(0 0 calc(16px * var(--glow-width, 1)) color-mix(in srgb, var(--glow) min(100%, calc(90% * var(--glow-intensity, 1))), transparent)); }
 }
-:root[data-motion="reduced"][data-logo-glow-none="on"] .logo-glow[data-state="none"],
+:root[data-motion="reduced"][data-logo-glow-none="on"] .logo-glow:not(.logo-glow-body)[data-state="none"],
 :root[data-motion="reduced"]:not([data-logo-glow-running="off"]) .logo-glow[data-state="running"],
 :root[data-motion="reduced"][data-logo-glow-paused="on"] .logo-glow[data-state="paused"],
 :root[data-motion="reduced"]:not([data-logo-glow-stopping="off"]) .logo-glow[data-state="stopping"],
@@ -1519,6 +1523,7 @@ html.docs-on body { overflow: hidden; }
 .ov-acct[data-usage="warn"] { border-color: var(--claw-warn); }
 .ov-acct[data-usage="full"] { border-color: var(--claw-stopped); }
 .ov-srv { cursor: pointer; }
+.cards .card.ov-srv .ov-machine { white-space: normal; overflow: visible; text-overflow: clip; }  /* 4.11 S015: the Machine line and its ⓘ tip wrap (S026: as specific as the one-line card rule) */
 /* Overview filter bar and tables (4.8 S010): headers stay put through the shared `thead th` sticky rule. */
 .ov-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 var(--gap); }
 .ovf { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }

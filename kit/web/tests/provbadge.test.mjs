@@ -83,3 +83,14 @@ test("finished filter: prov keeps the finishing provider, provany widens to any 
   assert.deepEqual(F.fromHash("#dlg=finished&prov=openai,deepseek&provany=1", "finished").prov, "openai,deepseek");
   assert.deepEqual(F.provOptions(rows, NAMES), [["claude", "Claude", "prov-opt prov-s0"], ["openai", "OpenAI", "prov-opt prov-s6"], ["deepseek", "DeepSeek", "prov-opt prov-s5"]]);
 });
+
+test("4.11: a step finished through OpenRouter shows its maker; the slot stays OpenRouter's", () => {
+  const names = { openrouter: { short: "OpenRouter", name: "OpenRouter", slot: 1 } };
+  const st = { provider: "openrouter", maker: "Anthropic", providers: [
+    { n: 1, provider: "openrouter", maker: "Anthropic", agent: "or", model: "anthropic/claude-sonnet-4.5", effort: null, account: "default", outcome: "done" }] };
+  assert.equal(C.provText(st, names), "OpenRouter · Anthropic");
+  assert.equal(C.provAria(st, names), "Provider: OpenRouter · Anthropic");
+  assert.equal(C.provTip(st, names, "done")[0], "Finished by OpenRouter · Anthropic");
+  assert.deepEqual(C.provInfo("openrouter", names, "Anthropic"), { id: "openrouter", short: "OpenRouter · Anthropic", name: "OpenRouter · Anthropic", slot: 1 });
+  assert.equal(C.provText({ provider: "openrouter", providers: [] }, names), "OpenRouter");
+});

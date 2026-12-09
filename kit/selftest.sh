@@ -17,7 +17,7 @@
 set -u
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ST_SELF="$KIT/$(basename "${BASH_SOURCE[0]}")"
-SECTIONS="install runner escalation lean sandbox metrics watchdog autostart migrate resume faults blocked skipahead owneraction needs signin pitfalls guard guardpit tests gates brief stuck status markers status-data texts web controls kill upgrade policy web-server config verification parallel agents vendors providers notify schedule tokens adopt"
+SECTIONS="install runner escalation lean sandbox metrics watchdog autostart migrate resume faults blocked skipahead owneraction needs signin health pitfalls guard guardpit tests gates brief stuck status markers status-data texts web controls kill upgrade policy web-server config verification parallel agents billing vendors providers notify schedule tokens adopt"
 
 st_desc() {
   case "$1" in
@@ -37,6 +37,7 @@ st_desc() {
     owneraction) echo 'owner-action faults: Kind: owner sets a step aside at once, later steps run, the loop holds and probes, the step returns (4.7 S005)' ;;
     needs) echo 'step prerequisites: an unmet needs: blocks the step before any session, later steps run, the needs check brings it back (4.7 S006)' ;;
     tests) echo 'tests level: the runner passes each step its level (tag, review step, LOOPSTER_TESTS) in one prompt line and LOOPSTER_TESTS_LEVEL (4.7 S008); LOOPSTER_TESTS_FINAL full test step from new_program (4.7 S008b)' ;;
+    health) echo 'runner marker: an asked-for stop leaves no alert, a killed or signalled runner leaves one, the next start reports and clears it (4.11 S011)' ;;
     signin) echo 'daily Claude Code sign-in expiry check: log line, committed owner-queue line, signin_expiring event, once a day (4.7 S007)' ;;
     pitfalls) echo 'learned pitfalls in the runner: the miner after each attempt, pitfall learned: and its commit, LOOPSTER_PITFALLS=off, a dirty facts.md (4.7 S016)' ;;
     guard) echo 'in-session loop guard in the runner: both hooks in the worker settings (normal, lean), LOOPSTER_GUARD=0 = 4.6, a looping worker: one redirect, log line, event, metrics fields, retry prompt line (4.7 S017)' ;;
@@ -1097,7 +1098,8 @@ check "dashboard fallback for an older status.py: tokens and section from TASKS.
 import json; r=json.load(open('$T/dash-fallback.json')); c=json.load(open('$T/cur.json'))['remaining_list']
 assert r[0]['section']=='T7 — Current area' and r[0]['est_tokens']==c[0]['est_tokens'], (r, c)"
 check "statusline.py saves rate_limits and prints the plan line" bash -c "echo '{\"rate_limits\":{\"five_hour\":{\"used_percentage\":23.5,\"resets_at\":2000000000},\"seven_day\":{\"used_percentage\":41,\"resets_at\":2000000000}}}' | LOOPSTER_PLAN_USAGE='$T/pu.json' python3 '$KIT/statusline.py' | grep -q '5h 24% · week 41%' && grep -q '\"seven_day\"' '$T/pu.json'"
-check "start.sh --steps passes its options to status.py --steps" bash -c "diff <(sed 1d '$T/steps.txt') <(sed 1d '$T/steps-all.txt')"
+# the 4.11 machine line comes and goes with this computer's load between the two runs: left out of the comparison
+check "start.sh --steps passes its options to status.py --steps" bash -c "diff <(sed 1d '$T/steps.txt' | grep -v '^Machine: very busy' | cat -s) <(sed 1d '$T/steps-all.txt' | grep -v '^Machine: very busy' | cat -s)"
 check "status table: current step with topic, title, rung, attempt, elapsed vs expected" bash -c "grep -q '^| S001 | T7 — Current area | First thing to do | sonnet · high (planned sonnet · medium), attempt 2 |' '$T/cur.txt' && grep -q '| 5m | 10m | 50% |' '$T/cur.txt'"
 check "status table: remaining steps with expected and projected time" bash -c "grep -q '^| 2 | ' '$T/cur.txt' && grep -qxF '**Remaining by model · effort**' '$T/cur.txt' && grep -q '^| sonnet · medium | 1 |' '$T/cur.txt' && grep -q '^| opus · medium | 1 |' '$T/cur.txt'"
 rm -f loopster/.state/current
@@ -2060,6 +2062,64 @@ f0=$fails; check "signin: signin_expiring event sent once; state file; claude au
 cd "$T" || exit 1
 }
 
+# ==== section health: the runner marker of an unexpected stop in the bash runner (4.11)
+sec_health() {
+section_env 5
+# One program of five steps: S001 ends on the stop flag; S002 is killed (kill -9) mid-step; the next start resumes
+# it, logs and notifies the unexpected stop once and stops on the flag; S003 ends on a TERM without the flag
+# (why=signal), which start.sh --stop clears; S004-S005 run to "nothing left". notify.py is a stand-in that logs.
+newrepo "$T/he/app"; "$KIT/install.sh" "$T/he/app" >/dev/null 2>&1; cd "$T/he/app" || exit 1
+sed -i.bak '/PROJECT-SPECIFICS-PENDING/d' loopster/RULES.md && rm -f loopster/RULES.md.bak && git commit -qm rules -- loopster/RULES.md
+cat >"$T/bin/he-claude" <<'EOF'
+#!/usr/bin/env bash
+cp loopster/.state/runner-alive "$HE_ALIVE" 2>/dev/null
+[ -n "${HE_STOP:-}" ] && : >"$(git rev-parse --absolute-git-dir)/loop-stop"
+exec "$HE_FAKE" "$@"
+EOF
+chmod +x "$T/bin/he-claude"
+export HE_FAKE="$T/bin/fake-claude" HE_ALIVE="$T/he.alive" LOOPSTER_CLAUDE_BIN="$T/bin/he-claude" LOOPSTER_BOOT_ID=he-boot-1 LOOPSTER_NOTIFY=on
+cp loopster/engine/notify.py "$T/he-notify.keep"; export HE_NOTIFY="$T/he.notify"; : >"$HE_NOTIFY"
+printf 'import os, sys\nwith open(os.environ["HE_NOTIFY"], "a") as f:\n    f.write(" ".join(sys.argv[1:]) + "\\n")\n' >loopster/engine/notify.py
+printf '# Loop tasks — hea\n\n## Context loading\n- none\n\n## T1\n\n' >"$T/hea.md"
+for i in 1 2 3 4 5; do printf -- '- [ ] **S00%s** {rung:opus-high} Step %s. Verify: true\n' "$i" "$i" >>"$T/hea.md"; done
+loopster/new_program.sh hea "$T/hea.md" --no-start >/dev/null 2>&1
+STOPF="$(git rev-parse --absolute-git-dir)/loop-stop"
+he_state() { python3 -B loopster/engine/health.py runner --loop loopster --json 2>/dev/null; }
+he_marker() { [ -f loopster/.state/runner-alive ]; }
+# stop flag
+HE_STOP=1 loopster/runner.sh >/dev/null 2>&1; rc=$?
+f0=$fails; check "health: a stop-flag exit (rc=$rc) leaves no marker and no alert" bash -c "[ $rc -eq 7 ] && [ ! -e loopster/.state/runner-alive ] && [ \"\$(python3 -B loopster/engine/health.py runner --loop loopster --json)\" = null ]"; [ "$fails" = "$f0" ] || show loopster/loopster.log
+check "health: the marker while the runner works holds pid, boot, started and kit" bash -c "grep -q '^pid=[0-9]' '$HE_ALIVE' && grep -qx 'boot=he-boot-1' '$HE_ALIVE' && grep -q '^started=[0-9]' '$HE_ALIVE' && grep -q '^kit=' '$HE_ALIVE' && ! grep -q '^ended=' '$HE_ALIVE'"
+rm -f "$STOPF"
+# kill -9 of the runner and its worker mid-step
+FAKE_SLEEP=60 "$PWD/loopster/detach.sh" runner "$PWD/loopster/runner.sh" >/dev/null
+waitfor 20 grep -qs '^worker_pid=[0-9]' loopster/.state/current; w="$(sed -n 's/^worker_pid=//p' loopster/.state/current)"
+kill -9 -- "-$(cat loopster/runner.pid)" 2>/dev/null; kill -9 -- "-$w" 2>/dev/null; kill -9 "$w" 2>/dev/null; loopster/waitpid.sh runner 20 >/dev/null
+f0=$fails; check "health: a killed runner leaves its marker: stopped unexpectedly, cause gone" bash -c "he_marker() { [ -f loopster/.state/runner-alive ]; }; he_marker && python3 -B loopster/engine/health.py runner --loop loopster --json | grep -q '\"cause\": \"gone\"' && python3 -B loopster/engine/health.py runner --loop loopster | grep -q 'Runner: stopped unexpectedly at .*(it was killed or crashed)'"; [ "$fails" = "$f0" ] || { cat loopster/.state/runner-alive; he_state; }
+check "health: the same marker read on another boot says the computer restarted" bash -c "LOOPSTER_BOOT_ID=he-boot-2 python3 -B loopster/engine/health.py runner --loop loopster --json | grep -q '\"cause\": \"reboot\"'"
+# the next start: one log line, one event, a fresh marker, no alert
+: >"$HE_ALIVE"; n0="$(wc -l <loopster/loopster.log)"
+HE_STOP=1 loopster/runner.sh >/dev/null 2>&1; rc=$?; tail -n +$((n0 + 1)) loopster/loopster.log >"$T/he-b.log"
+f0=$fails; check "health: the next start logs the unexpected stop once (rc=$rc)" bash -c "[ \"\$(grep -c 'health: the runner stopped unexpectedly (last seen .*; it was killed or crashed); started again' '$T/he-b.log')\" -eq 1 ]"; [ "$fails" = "$f0" ] || show "$T/he-b.log"
+f0=$fails; check "health: one stopped_unexpectedly event with its detail" waitfor 10 bash -c "[ \"\$(grep -c -- '--event stopped_unexpectedly' '$HE_NOTIFY')\" -eq 1 ] && grep -q -- '--detail runner stopped at .*: it was killed or crashed; started again' '$HE_NOTIFY'"; [ "$fails" = "$f0" ] || show "$HE_NOTIFY"
+check "health: the new run wrote a fresh marker (its own pid, no exit lines), and its flag exit removed it" bash -c "grep -q '^pid=[0-9]' '$HE_ALIVE' && ! grep -q '^ended=\\|^why=' '$HE_ALIVE' && [ ! -e loopster/.state/runner-alive ] && [ \"\$(python3 -B loopster/engine/health.py runner --loop loopster --json)\" = null ]"
+rm -f "$STOPF"
+# TERM without the stop flag: the runner finishes the step, exits 7, and leaves why=signal
+FAKE_SLEEP=3 "$PWD/loopster/detach.sh" runner "$PWD/loopster/runner.sh" >/dev/null
+waitfor 20 grep -qs '^worker_pid=[0-9]' loopster/.state/current; kill -TERM "$(cat loopster/runner.pid)"; loopster/waitpid.sh runner 30 >/dev/null
+f0=$fails; check "health: TERM without the stop flag leaves the marker with exit=7, why=signal" bash -c "grep -qx 'exit=7' loopster/.state/runner-alive && grep -qx 'why=signal' loopster/.state/runner-alive && python3 -B loopster/engine/health.py runner --loop loopster --json | grep -q '\"cause\": \"signal\"'"; [ "$fails" = "$f0" ] || { cat loopster/.state/runner-alive; show loopster/loopster.log; }
+# start.sh --stop with no runner clears the stale marker
+out="$(PATH="$T/tmuxbin:$PATH" loopster/start.sh --stop 2>&1)"
+check "health: start.sh --stop with no runner clears a stale marker and says so" bash -c "[ ! -e loopster/.state/runner-alive ] && printf '%s' '$out' | grep -q 'the unexpected stop at .* is cleared: the runner stays stopped, as you asked'"
+rm -f "$STOPF"
+# nothing left: exit 0 removes the marker; no second event
+loopster/runner.sh >/dev/null 2>&1; rc=$?
+f0=$fails; check "health: nothing left (rc=$rc) leaves no marker; still one event in all" bash -c "[ $rc -eq 0 ] && [ ! -e loopster/.state/runner-alive ] && [ \"\$(grep -c 'stopped_unexpectedly' '$HE_NOTIFY')\" -eq 1 ] && ! grep -q '^- \\[ \\]' loopster/archive/*-hea/TASKS.md"; [ "$fails" = "$f0" ] || { show loopster/loopster.log "$HE_NOTIFY"; ls loopster/archive; }
+cp "$T/he-notify.keep" loopster/engine/notify.py
+unset HE_FAKE HE_ALIVE LOOPSTER_BOOT_ID LOOPSTER_NOTIFY HE_NOTIFY; export LOOPSTER_CLAUDE_BIN="$T/bin/fake-claude"
+cd "$T" || exit 1
+}
+
 # ==== section pitfalls: learned pitfalls in the bash runner — the miner after each attempt, `pitfall learned:` and its commit, LOOPSTER_PITFALLS=off, a dirty facts.md (4.7 S016)
 sec_pitfalls() {
 section_env 5
@@ -2797,7 +2857,7 @@ check "--status, stopped mid-step: flag set, autostart enabled, queue count, int
 check "status.py, stopped mid-step: interrupted, no running step, no wait" bash -c "$(declare -f has); has '$T/stpy.out' '| Stop flag | set |' '| Autostart | enabled |' '| Owner queue | 2 line(s) |' '| Interrupted | S004 (resumes on the next start) |' && grep -q '^No step is running' '$T/stpy.out'"
 check "status.py JSON, stopped mid-step" js "d['stop_flag'] is True and d['autostart']=='enabled' and d['interrupted']=='S004' and d['current'] is None and d['wait'] is None and d['owner_queue_lines']==2"
 rm -f loopster/.state/current "$(git rev-parse --absolute-git-dir)/loop-stop"
-(exec 9>loopster/.lock; flock 9; exec sleep 60) & hold=$!; sleep 1
+(exec 9>loopster/.lock; flock 9; exec sleep 600) & hold=$!; sleep 1  # killed below; 60 s ran out on a busy machine
 stat_all
 check "--status shows a usage-limit wait" has "$T/st.out" 'waiting: usage limit until 00:05 UTC'
 check "status.py shows a usage-limit wait" bash -c "grep -qxF '| Waiting | usage limit until 00:05 UTC |' '$T/stpy.out' && grep -q 'runner waiting: usage limit until 00:05 UTC' '$T/stpy.out'"
@@ -4351,6 +4411,62 @@ f0=$fails; check "qwen agent: a type qwen section runs the fake qwen with --auth
   bash -c "[ $rc -eq 0 ] && [ \"\$(cat '$FAKE_ARGS')\" = 'qwen S001 -o stream-json --approval-mode yolo --auth-type openai -m deepseek-chat -p Follow the Loopster worker instructions given on standard input. prompt url=https://api.deepseek.com model=deepseek-chat key=copied' ]"; [ "$fails" = "$f0" ] || show "$FAKE_ARGS" "$T/agqw.log"
 f0=$fails; check "qwen agent: the metrics line has agent dsq, provider deepseek, model deepseek-chat and the stream's 1500 tokens; the key is in no file" \
   bash -c "agm=\$(ls -d loopster/archive/*-agqw | tail -n 1)/metrics.jsonl; python3 -c \"import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; x=r[-1]; sys.exit(0 if (x['agent'],x['provider'],x['model'],x['outcome'],x['tokens_total'])==('dsq','deepseek','deepseek-chat','done',1500) else 1)\" \"\$agm\" && ! grep -rqs 'sk-SENTINEL-qwen-91b4' . '$LOOPSTER_HOME'"; [ "$fails" = "$f0" ] || show "$T/agqw.log" "$(ls -d loopster/archive/*-agqw | tail -n 1)/metrics.jsonl"
+unset LOOPSTER_HOME
+}
+
+# ==== section billing: an API-key agent out of credits (4.11 S018)
+sec_billing() {
+c_repo
+section_env 6
+# A stub custom agent rung (mixed ladder). S001 on it prints OpenRouter's documented 402 "Insufficient credits" text and
+# exits 1: the runner sets S001 aside at once as an owner action ("top up credits for stub"), one owner-queue line,
+# no escalation, no failed attempt, no usage-limit wait. S002 (skip ahead) fails on the stub with a text no pattern
+# knows: a masked sample is kept in loopster/.state/agent-errors/stub.txt, the step escalates to Claude as before,
+# and Claude's attempt sets the stop flag so the runner ends while S001 waits for the owner.
+export LOOPSTER_HOME="$T/kbh"; mkdir -p "$LOOPSTER_HOME"
+printf '[stub]\ntype    = custom\ncommand = %s {prompt_file} {model}\nversion = %s --version\n' "$T/bin/bl-stub" "$T/bin/bl-stub" >"$LOOPSTER_HOME/agents.conf"
+cat >"$T/bin/bl-stub" <<'EOF2'
+#!/usr/bin/env bash
+[ "$1" = --version ] && { echo "bl-stub 1.0"; exit 0; }
+id="${LOOPSTER_STEP_ID:-$(grep -m1 '^- \[ \]' loopster/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')}"
+echo "stub $id" >>"$FAKE_ARGS"
+if [ "$id" = S001 ]; then
+  echo 'API Error: 402 {"error":{"code":402,"message":"Insufficient credits. Add more using https://openrouter.ai/settings/credits"}}'
+else echo "frobnicator exploded: widget 7 (key sk-or-v1-SENTINELbl4e2a90c1d7)"; fi  # gitleaks:allow (synthetic sentinel)
+exit 1
+EOF2
+cat >"$T/bin/bl-claude" <<'EOF2'
+#!/usr/bin/env bash
+id="${LOOPSTER_STEP_ID:-$(grep -m1 '^- \[ \]' loopster/TASKS.md | grep -o '\*\*S[0-9a-z]*\*\*' | tr -d '*')}"
+echo "claude $id" >>"$FAKE_ARGS"
+sed -i.bak "s/^- \[ \] \*\*$id\*\*/- [x] **$id**/" loopster/TASKS.md && rm -f loopster/TASKS.md.bak
+git add loopster/TASKS.md && git commit -qm "step $id [$id]" -- loopster/TASKS.md
+touch "$(git rev-parse --absolute-git-dir)/loop-stop"
+echo "STEP_DONE $id"
+EOF2
+chmod +x "$T/bin/bl-stub" "$T/bin/bl-claude"
+printf 'LOOPSTER_LADDER="stub:m1 sonnet-medium opus-high opus-xhigh"\nLOOPSTER_DEFAULT_RUNG="sonnet-medium"\n' >>loopster/models.conf
+git commit -qm ladder -- loopster/models.conf
+printf '# Loop tasks — blp\n\n## Context loading\n- none\n\n## T1\n\n- [ ] **S001** {rung:stub:m1 par est:1m tok:1k} Out of credits. Verify: `true` exits 0.\n- [ ] **S002** {rung:stub:m1 par est:1m tok:1k} Odd failure. Verify: `true` exits 0.\n' >"$T/blp.md"
+loopster/new_program.sh blp "$T/blp.md" --no-start >/dev/null 2>&1
+: >"$FAKE_ARGS"; n0="$(wc -l <loopster/loopster.log)"
+LOOPSTER_BLOCK_AFTER=1h LOOPSTER_CLAUDE_BIN="$T/bin/bl-claude" STALL_LIMIT=9 timeout 120 loopster/runner.sh >/dev/null 2>&1; rc=$?
+tail -n +$((n0 + 1)) loopster/loopster.log >"$T/blp.log"
+blmet() { python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; sys.exit(0 if ($2) else 1)" "$1"; }
+BLM="$(ls -d loopster/archive/*-blp 2>/dev/null | tail -n 1)/metrics.jsonl"; [ -f "$BLM" ] || BLM=loopster/metrics.jsonl
+check "billing: the stub ran S001 once, then S002 on the stub and on Claude (skip ahead); the runner stopped on the flag (rc=$rc)" \
+  bash -c "[ \"\$(tr '\n' ' ' <'$FAKE_ARGS')\" = 'stub S001 stub S002 claude S002 ' ] && grep -q '^- \[ \] \*\*S001\*\*' loopster/TASKS.md && grep -q '^- \[x\] \*\*S002\*\*' loopster/TASKS.md" || show "$FAKE_ARGS" "$T/blp.log"
+check "billing: S001 is set aside at once as an owner action (top up credits for stub), not escalated, not waited out as a limit" \
+  bash -c "grep -q 'agent: stub is out of credits or its billing is off (openrouter); this is an owner action' '$T/blp.log' && grep -q 'blocked: S001 — owner action: top up credits for stub (openrouter account); set aside at once' '$T/blp.log' && ! grep -q 'S001.*escalates' '$T/blp.log' && ! grep -qE 'usage limit|environment fault' '$T/blp.log' && grep -q 'not finished on stub:m1; next attempt escalates to sonnet-medium' '$T/blp.log'" || show "$T/blp.log"
+check "billing: the BLOCKED entry and log line say the agent is out of credits, not that the worker reported it" \
+  bash -c "grep -qxF -- '- Did: runner set the step aside at once: stub is out of credits or its billing is off (openrouter); only the owner can fix it: top up credits for stub (openrouter account)' loopster/PROGRESS.md && ! grep -q 'worker reported an action' loopster/PROGRESS.md && grep -q 'blocked: S001 — owner action: top up credits for stub (openrouter account); set aside at once (out of credits)' '$T/blp.log'" || show loopster/PROGRESS.md "$T/blp.log"
+check "billing: exactly one owner-queue line for S001 (owner action: top up credits for stub)" \
+  bash -c "[ \"\$(grep -c 'blp S001 owner action · owner: top up credits for stub (openrouter account), then retry now' loopster/OWNER_QUEUE.md)\" -eq 1 ] && [ \"\$(grep -c 'S001' loopster/OWNER_QUEUE.md)\" -eq 1 ]" || show loopster/OWNER_QUEUE.md
+check "billing: S001's attempt is an owner-action fault, never a failed attempt" \
+  blmet "$BLM" "[(x['outcome'],x.get('env_kind')) for x in r if x['step']=='S001']==[('env_fault','owner_action')]" || show "$BLM"
+check "billing: the unrecognised failure of S002 is kept once, masked; the 402 of S001 is not a sample" \
+  bash -c "f=loopster/.state/agent-errors/stub.txt; grep -q 'frobnicator exploded' \$f && ! grep -q 'sk-or-v1-SENTINELbl4e2a90c1d7' \$f && ! grep -q 'Insufficient credits' \$f && grep -q 'agent error kept: stub' '$T/blp.log' && [ \"\$(ls loopster/.state/agent-errors | wc -l)\" -eq 1 ]" || show "$T/blp.log"
+rm -f "$(git rev-parse --absolute-git-dir)/loop-stop"
 unset LOOPSTER_HOME
 }
 

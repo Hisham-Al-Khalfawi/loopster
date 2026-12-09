@@ -8,6 +8,7 @@ it a custom agent has no effort words and the provider `custom`.
 - normalise(rec, agent_conf=None) -> a copy of a metrics line with agent, provider, model, model_id, effort, account
   and actor filled (an older line without them reads as § 20.1 says). Old lines are never rewritten.
 - PROVIDERS (id, name), provider_of(agent, agent_conf), provider_name(id), model_id_of(per_model).
+- 4.11: MAKERS, maker_of(provider, model) (the OpenRouter slug's maker), provider_label(id, maker, short).
 - § 23 (4.10): PROVIDER_SHORT, provider_slot(id), provider_names(ids), step_providers(records, conf, running),
   multi_provider(record_lists, conf), show_provider_badges(mode, multi)."""
 import os
@@ -72,6 +73,30 @@ def provider_name(pid):
     return dict(PROVIDERS).get(pid, pid)
 
 
+# 4.11 S020: the maker of a model reached through OpenRouter, from its slug prefix (`anthropic/claude-…`). The
+# provider stays `openrouter` (costs and accounts group by who bills); the maker is shown beside it.
+MAKERS = {"anthropic": "Anthropic", "openai": "OpenAI", "google": "Google", "qwen": "Qwen", "deepseek": "DeepSeek",
+          "meta-llama": "Meta", "mistralai": "Mistral"}
+MAKER_PROVIDERS = ("openrouter",)
+
+
+def maker_of(pid, model):
+    """The maker of MODEL under provider PID: for OpenRouter the slug prefix's name (an unknown prefix as written);
+    None for any other provider or a model without a `maker/` prefix."""
+    if pid not in MAKER_PROVIDERS:
+        return None
+    prefix, slash, rest = str(model or "").partition("/")
+    if not slash or not prefix or not rest:
+        return None
+    return MAKERS.get(prefix.lower(), prefix)
+
+
+def provider_label(pid, maker=None, short=False):
+    """'OpenRouter · Anthropic' with a maker; else the provider's name (SHORT: its badge name)."""
+    base = (PROVIDER_SHORT.get(pid, pid) if short else provider_name(pid)) if pid else ""
+    return "%s · %s" % (base, maker) if maker else base
+
+
 # FEATURES § 23.2, § 23.3 (kit 4.10): the badge's short name and the palette slot of each provider id
 PROVIDER_SHORT = {"claude": "Claude", "openai": "OpenAI", "google": "Google", "qwen": "Qwen", "deepseek": "DeepSeek",
                   "openrouter": "OpenRouter", "local": "Local"}
@@ -111,10 +136,16 @@ def step_providers(records, agent_conf=None, running=None):
     for sid, r in rows:
         n = normalise(r, agent_conf)
         e = out.setdefault(sid, {"provider": None, "providers": []})
-        e["providers"].append({"n": len(e["providers"]) + 1, "provider": n["provider"], "agent": n["agent"],
-                               "model": n["model"], "effort": n["effort"], "account": n["account"],
-                               "outcome": r.get("outcome")})
+        a = {"n": len(e["providers"]) + 1, "provider": n["provider"], "agent": n["agent"], "model": n["model"],
+             "effort": n["effort"], "account": n["account"], "outcome": r.get("outcome")}
+        if n.get("maker"):                       # 4.11 S020: only OpenRouter attempts carry a maker
+            a["maker"] = n["maker"]
+        e["providers"].append(a)
         e["provider"] = n["provider"]
+        if n.get("maker"):
+            e["maker"] = n["maker"]
+        else:
+            e.pop("maker", None)
     return out
 
 
@@ -177,6 +208,9 @@ def normalise(rec, agent_conf=None):
     out["model"] = out.get("model") or ident["model"]
     out["effort"] = (out.get("effort") or None) if "effort" in out else ident["effort"]
     out["model_id"] = out.get("model_id") or model_id_of(out.get("per_model")) or out["model"]
+    maker = out.get("maker") or maker_of(out["provider"], out["model"])
+    if maker:                                    # 4.11 S020: an older or non-OpenRouter line gains no key
+        out["maker"] = maker
     out["account"] = out.get("account") or DEFAULT_ACCOUNT
     out["actor"] = out.get("actor") or UNKNOWN_ACTOR
     if not out.get("tier"):          # FEATURES § 21.1: an older line reads as the alias tier of its rung

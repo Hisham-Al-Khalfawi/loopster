@@ -4,7 +4,7 @@ Loopster shows what each step would cost at the AI providers' public prices. Thi
 
 Before you start: nothing. Read [Other AI agents and providers](agents.md) if you use agents other than Claude.
 
-Contents: [A cost is not a bill](#a-cost-is-not-a-bill) · [Where a cost comes from](#where-a-cost-comes-from) · [See the price table](#see-the-price-table) · [Set your own prices](#set-your-own-prices) · [Recorded costs never change](#recorded-costs-never-change) · [How costs show on the dashboards](#how-costs-show-on-the-dashboards) · [If something goes wrong](#if-something-goes-wrong)
+Contents: [A cost is not a bill](#a-cost-is-not-a-bill) · [Where a cost comes from](#where-a-cost-comes-from) · [See the price table](#see-the-price-table) · [Set your own prices](#set-your-own-prices) · [Prices for OpenRouter models](#prices-for-openrouter-models) · [Recorded costs never change](#recorded-costs-never-change) · [How costs show on the dashboards](#how-costs-show-on-the-dashboards) · [If something goes wrong](#if-something-goes-wrong)
 
 ## A cost is not a bill
 
@@ -80,6 +80,15 @@ To set machine prices:
 The file is read as text and never run. Loopster refuses it when other users can change it. A bad line is reported with its line number and skipped.
 
 The project setting uses agent names instead of providers: `LOOPSTER_AGENT_PRICES="deepseek:deepseek-chat=0.27/1.10/0.07"`, in dollars per million tokens.
+
+## Prices for OpenRouter models
+
+OpenRouter sells other companies' models, so the built-in table has no rows of its own for it. Loopster finds a price in this order:
+
+1. your `LOOPSTER_AGENT_PRICES` setting or `prices.conf` line for that model, for example `openrouter:qwen/qwen3-coder = 0.22/0.95`;
+2. otherwise the maker's own list price from the built-in table, for example Anthropic's price for `openrouter:anthropic/claude-sonnet-4.5`.
+
+The second kind of cost says "<maker> list price", for example "Anthropic list price". It does not include OpenRouter's own fee, so your bill may be a little higher. This works for models made by Anthropic, OpenAI, Google, Qwen and DeepSeek. Other models show `n/a` until you add a `prices.conf` line.
 
 ## Recorded costs never change
 

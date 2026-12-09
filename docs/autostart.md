@@ -164,7 +164,7 @@ Set-Content loopster\on_boot.ps1 'docker compose up -d db'
 
 ## If something goes wrong
 
-- **The runner did not start after a reboot.** Run `loopster/autostart.sh status` (`.\loopster\autostart.ps1 status`): it must say `enabled`. Then look at the `watchdog:` lines at the end of `loopster/loopster.log`. They say why the watchdog did not start the runner, for example a stop flag. Clear a stop flag with `loopster/start.sh` (`.\loopster\start.ps1`).
+- **The runner did not start after a reboot.** Loopster tells you so in `loopster/start.sh --status` and on the web page, and sends one message if notifications are on ([Troubleshooting](troubleshooting.md#the-runner-stopped-after-a-reboot)). Run `loopster/autostart.sh status` (`.\loopster\autostart.ps1 status`): it must say `enabled`. Then look at the `watchdog:` lines at the end of `loopster/loopster.log`. They say why the watchdog did not start the runner, for example a stop flag. Clear a stop flag with `loopster/start.sh` (`.\loopster\start.ps1`).
 - **`enable` ends with exit 3.** The machine has no cron (Linux, macOS) or no Task Scheduler. Install cron as [Linux: cron](#linux-cron) shows, then run `enable` again.
 - **`enable` ends with exit 2.** The repository path holds a character cron or Task Scheduler cannot use. Move the repository to a plain path and run `enable` there.
 - **The runner starts but a step fails at once after a reboot.** A service the step needs is not up yet. Start it in [the boot hook](#the-boot-hook).

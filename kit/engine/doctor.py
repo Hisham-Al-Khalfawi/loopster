@@ -91,6 +91,17 @@ def _kit_server(port):
         return False
 
 
+def _notify(loop_dir, detail):
+    """Send stopped_unexpectedly through the project at loop_dir when its notifications are on and include the
+    event. True when it was handed to the notifier."""
+    import notify
+    n = notify.Notifier(str(loop_dir))
+    if n.on() and "stopped_unexpectedly" in n.events():
+        n.emit("stopped_unexpectedly", detail=detail)
+        return True
+    return False
+
+
 def _disk_free_mb(path):
     try:
         return shutil.disk_usage(path).free // (1024 * 1024)
@@ -118,6 +129,14 @@ class Env:
         import os_compat
         self.pid_alive = os_compat.pid_alive
         self.runner_active = lambda loop_dir: os_compat.runner_active(loop_dir, env=self.environ)
+        import health
+        # health (HEALTH.md § 3): the stale runner / web markers, the machine figures, the machine policy, the
+        # one-time stopped_unexpectedly event; tests replace them
+        self.runner_state = lambda loop_dir: health.runner_state(str(loop_dir), active=self.runner_active(loop_dir))
+        self.web_state = lambda state_dir: health.web_state(str(state_dir))
+        self.machine_facts = lambda paths, kit_home: health.machine_facts(paths, kit_home)
+        self.policy = health._policy
+        self.notify = _notify
 
     def kit_home(self):
         e = self.environ
@@ -751,10 +770,50 @@ class Doctor:
         else:
             self.add("desktop notifications", OK, "desktop session found")
 
+    # --- health (HEALTH.md § 3, § 6): unexpected stops and machine load ------------------------------------
+    def _send_once(self, st, loop_dirs, detail):
+        """The event for this stop, once: notified= is written first, so a second run never sends it again."""
+        if st.get("notified"):
+            return
+        import health
+        health.mark_notified(st["path"], self.env.now())
+        for d in loop_dirs:
+            try:
+                if self.env.notify(d, detail):
+                    return
+            except Exception:  # noqa: BLE001 — a notification never breaks the doctor
+                continue
+
+    def check_health(self):
+        import health
+        e = self.env
+        roots = self._roots()
+        for root in roots:
+            st = e.runner_state(platform_dir(root))
+            if not st:
+                continue
+            self.add(f"runner {Path(root).name}", WARN, health.doctor_runner_detail(st),
+                     f"start it again: {platform_dir(root) / ('start.ps1' if e.os == 'windows' else 'start.sh')}")
+            self._send_once(st, [platform_dir(root)], health.doctor_event_detail(st, "runner"))
+        home = e.kit_home()
+        web_state = Path(os.path.expanduser(e.setting("LOOPSTER_WEB_STATE") or str(home / "web" / "state")))
+        st = e.web_state(web_state) if web_state.is_dir() else None
+        if st:
+            self.add("web dashboard", WARN, health.doctor_runner_detail(st), "start it again: loopster web")
+            self._send_once(st, [platform_dir(r) for r in sorted(roots, key=lambda r: Path(r).name)],
+                            health.doctor_event_detail(st, "web"))
+        facts = e.machine_facts(roots or [os.getcwd()], str(home))
+        parts = health.exceeded(facts, e.policy())[1]
+        if parts:
+            self.add("machine", WARN, "very busy: " + ", ".join(parts),
+                     "close programs you do not need, or lower the machine policy's most steps at once")
+        else:
+            self.add("machine", OK, health.summary_line(facts))
+
     def run_all(self):
         for f in (self.check_shell, self.check_git, self.check_python, self.check_node, self.check_runner_tools,
                   self.check_claude, self.check_config, self.check_platforms, self.check_port,
-                  self.check_secret_files, self.check_t3, self.check_desktop):
+                  self.check_secret_files, self.check_t3, self.check_desktop, self.check_health):
             try:
                 f()
             except Exception as ex:  # noqa: BLE001 — one broken check never hides the others

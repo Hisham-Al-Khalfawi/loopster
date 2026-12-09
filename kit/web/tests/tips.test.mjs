@@ -134,3 +134,13 @@ test("a setting's tip title: its label first and the key small after it; without
   assert.ok(calls.length >= 2, "the settings table and the forms add a tip per key");
   calls.forEach((c) => assert.match(c, /key: k\.key/, c));
 });
+
+test("health tips (4.11 S015): the Machine line and the five machine-load warning levels", () => {
+  const m = T.lookup("ov:machine");
+  assert.ok(m && /How busy this computer is/.test(m.what) && /Only figures this system provides are shown/.test(m.what));
+  for (const [key, fig] of [["warn_load_per_cpu", "load per processor"], ["warn_cpu_pressure_pct", "CPU pressure"],
+    ["warn_cpu_busy_pct", "processor"], ["warn_free_memory_pct", "free memory"], ["warn_free_disk_gb", "free disk"]]) {
+    const r = T.lookup("policy:" + key);
+    assert.ok(r && r.what.startsWith("Warn when") && r.what.includes(fig), key);
+  }
+});

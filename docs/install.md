@@ -206,22 +206,22 @@ Instead of `git clone`, you can download a release from the repository's Release
 **Linux / macOS (bash)**
 
 ```bash
-gh release download v4.10.1 -R halkhalfawi-cpu/loopster -p 'loopster-4.10.1.tar.gz*'   # or download both files in the browser
-sha256sum -c loopster-4.10.1.tar.gz.sha256          # macOS without coreutils: shasum -a 256 -c loopster-4.10.1.tar.gz.sha256
-tar xzf loopster-4.10.1.tar.gz
-cd loopster-4.10.1 && ./setup.sh
+gh release download v4.11.0 -R halkhalfawi-cpu/loopster -p 'loopster-4.11.0.tar.gz*'   # or download both files in the browser
+sha256sum -c loopster-4.11.0.tar.gz.sha256          # macOS without coreutils: shasum -a 256 -c loopster-4.11.0.tar.gz.sha256
+tar xzf loopster-4.11.0.tar.gz
+cd loopster-4.11.0 && ./setup.sh
 ```
 
 **Windows (PowerShell 7)**
 
 ```powershell
-gh release download v4.10.1 -R halkhalfawi-cpu/loopster -p 'loopster-4.10.1.zip*'      # or download both files in the browser
-$want = (Get-Content .\loopster-4.10.1.zip.sha256).Split(' ')[0]
-$got  = (Get-FileHash .\loopster-4.10.1.zip -Algorithm SHA256).Hash.ToLower()
+gh release download v4.11.0 -R halkhalfawi-cpu/loopster -p 'loopster-4.11.0.zip*'      # or download both files in the browser
+$want = (Get-Content .\loopster-4.11.0.zip.sha256).Split(' ')[0]
+$got  = (Get-FileHash .\loopster-4.11.0.zip -Algorithm SHA256).Hash.ToLower()
 if ($got -eq $want) { 'checksum OK' } else { throw 'checksum MISMATCH: do not use this file' }
-Expand-Archive .\loopster-4.10.1.zip .
-Get-ChildItem -Recurse .\loopster-4.10.1 | Unblock-File
-cd .\loopster-4.10.1; pwsh -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1
+Expand-Archive .\loopster-4.11.0.zip .
+Get-ChildItem -Recurse .\loopster-4.11.0 | Unblock-File
+cd .\loopster-4.11.0; pwsh -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
 ## Setup options

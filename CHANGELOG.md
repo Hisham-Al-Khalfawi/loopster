@@ -2,6 +2,25 @@
 
 All notable changes to Loopster are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 4.11.0 — 2026-12-09
+
+The web page is fast again on large projects, Loopster tells you when a runner or the web dashboard stopped without being asked and when the computer is very busy, and API-key agents that run out of credits wait for you instead of retrying.
+
+### Changed
+
+- **A much faster web page on large projects.** The server reads each program file once until it changes, reuses each queued or archived program's figures, keeps one shared snapshot per project state for every open tab, works out the Warnings list in the background and keeps its page files in memory. Measured with `tools/bench_web.py` on a large real project: the page's data warm 0.84 s → 0.011 s, cold 2.12 s → 1.09 s; over HTTP warm 0.46 s → 0.016 s; while other tabs refresh, 1.27 s → 0.044 s (median). A page file comes back in under 50 ms (95th percentile) while the data is being built. What the page and `status.py` show does not change. Right after the dashboard starts, the Warnings list may say "Loading…" for a moment.
+
+### Added
+
+- **Unexpected stops.** A runner that was killed, crashed or ended by a restart or shutdown leaves a marker. Its next start writes one log line and sends one "stopped unexpectedly" notification (new event `stopped_unexpectedly`); `start.sh --status`, `start.ps1 -Status` and `status.py --steps` show a line about it. An asked-for stop (`start.sh --stop`, the Stop button, the stop flag, a finished runner) never alerts. `loopster web` does the same for the dashboard itself: `--status` says when it stopped, and the next start says so once. The dashboard is never restarted by itself.
+- **Machine load.** `loopster doctor` has rows for each runner, the web dashboard and the machine (load per processor, CPU pressure or processor use on Windows, free memory, free disk), with the command that starts a stopped runner again. `python3 -B ~/.claude/loopster/engine/health.py machine` prints the figures on Linux, macOS and Windows.
+- **Health on the web page.** New Warnings: "Runner stopped unexpectedly", "Machine very busy" and, for a day, "Web dashboard had stopped". The Overview page's "This machine" card has a Machine line. A busy machine shows in the doctor, the status lines and the page but sends no notification.
+- **Busy-machine levels.** Five machine policy settings with defaults: `warn_load_per_cpu` (1.5), `warn_cpu_pressure_pct` (40), `warn_cpu_busy_pct` (90, Windows), `warn_free_memory_pct` (10) and `warn_free_disk_gb` (5), changed with `controls.py policy set` and the new permission `policy.warn-health`.
+- **Out-of-credits errors of API-key agents.** When an OpenRouter, OpenAI, DeepSeek, DashScope or Gemini agent stops because its account is out of credits or billing is off, both runners set the step aside at once as an owner action ("top up credits for <agent>") with one owner-queue line and the owner alert, and run the steps that do not depend on it. The step is not retried, escalated or waited out as a rate limit, and it runs again once you top up. On a limit-fallback attempt the step waits for Claude instead. The patterns come from each provider's documented error text; the first unrecognised failure of each agent is kept once, masked, in `loopster/.state/agent-errors/` for later tuning.
+- **Model makers.** A model reached through OpenRouter shows who made it, as "OpenRouter · Anthropic", in the status table and on the web page (provider badge, tooltip, a step's attempts). Costs and accounts still group under OpenRouter, which bills them.
+- **Health on the logo.** The lobster's body on the web page's logo shows the health of the computer and of Loopster, with the claws' colours and glow: amber when the computer is very busy or a disk is low, red when the project's runner stopped unexpectedly or waits for a problem on the computer to clear (the upper claw then turns red too and glows with it). Settings › Logo has a **Show on the body** row to turn either colour off.
+- **OpenRouter prices.** An OpenRouter model with no price row of your own takes the maker's built-in list price (for example Claude Sonnet 4.5 at Anthropic's price), and its cost says so. Your `prices.conf` and `LOOPSTER_AGENT_PRICES` rows still win; models of other makers stay "n/a".
+
 ## 4.10.1 — 2026-12-08
 
 The web page no longer repeats the project and phase name in titles and chart text, and upgrading a project whose runner has already finished works again.

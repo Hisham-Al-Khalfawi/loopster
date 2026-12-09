@@ -382,7 +382,8 @@ CATALOGUE = {
                                choices=("ntfy", "telegram", "email", "desktop", "webhook")),
     "LOOPSTER_NOTIFY_EVENTS": _k("Notifications", "names",
                              "program_done all_done stuck deferred owner_queue env_fault runner_stopped "
-                             "blocked waiting_blocked gate_open gate_default owner_action signin_expiring looping", "4.1",
+                             "blocked waiting_blocked gate_open gate_default owner_action signin_expiring looping "
+                             "stopped_unexpectedly", "4.1",
                              "next",
                              "notify.py", choices=("step_done", "program_done", "all_done", "stuck", "deferred",
                                                    "owner_queue", "verify_failed", "usage_wait", "env_fault",
@@ -390,7 +391,7 @@ CATALOGUE = {
                                                    "blocked", "skip_ahead", "unblocked", "waiting_blocked",
                                                    "gate_open", "gate_default", "owner_action",
                                                    "signin_expiring", "pitfall_learned", "pitfall_dropped",
-                                                   "looping")),
+                                                   "looping", "stopped_unexpectedly")),
     "LOOPSTER_NOTIFY_DETAIL": _k("Notifications", "enum", "ids", "4.1", "next", "notify.py", choices=("ids", "full")),
     "LOOPSTER_NOTIFY_RATE": _k("Notifications", "int", "6", "4.1", "next", "notify.py", lo=1, hi=60),
     "LOOPSTER_NOTIFY_DIGEST": _k("Notifications", "duration", "1h", "4.1", "next", "notify.py", lo=60, hi=24 * H),
@@ -4196,7 +4197,19 @@ POLICY_CHANNEL = ("off", "on")    # FEATURES § 12.9: the preview channel into t
 # Plan usage belongs to the account, so this is one machine value (it replaced the per-project LOOPSTER_WARN_USAGE_PCT).
 WARN_USAGE_DEFAULT = 90
 WARN_USAGE_RANGE = (50, 99)
-POLICY_KEYS = ("max_active_workers", "priority", "plan_guard", "remote_control", "channel", "warn_usage_pct")
+# 4.11: the machine-load warning levels; key -> (label, default, lowest, highest).
+# kit/engine/health.py LEVELS holds the same numbers (a test keeps them equal). warn_load_per_cpu takes one decimal.
+HEALTH_LEVELS = {
+    "warn_load_per_cpu": ("Busy load level", 1.5, 0.5, 10),
+    "warn_cpu_pressure_pct": ("CPU pressure level", 40, 5, 95),
+    "warn_cpu_busy_pct": ("Processor busy level", 90, 50, 100),
+    "warn_free_memory_pct": ("Low memory level", 10, 1, 50),
+    "warn_free_disk_gb": ("Low disk level", 5, 1, 1000),
+}
+POLICY_KEYS = ("max_active_workers", "priority", "plan_guard", "remote_control", "channel",
+               "warn_usage_pct") + tuple(HEALTH_LEVELS)
+POLICY_KEY_NAMES = "max_active_workers, priority, plan_guard, remote_control, channel, warn_usage_pct, " + \
+    ", ".join(HEALTH_LEVELS)
 
 
 def policy_path():
@@ -4230,6 +4243,23 @@ def _policy_int(v, what, lo, hi):
     if not lo <= n <= hi:
         raise ControlError(f"{what}: {n} outside {lo}-{hi}")
     return n
+
+
+def _policy_level(v, what):
+    """A machine-load warning level (HEALTH_LEVELS): a whole number in its range; warn_load_per_cpu also one
+    decimal (2.5). Raw JSON values or CLI strings."""
+    _label, _default, lo, hi = HEALTH_LEVELS[what]
+    if what != "warn_load_per_cpu":
+        return _policy_int(v, what, lo, hi)
+    if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+        raise ControlError(f"{what}: not a number: {v!r}")
+    text = repr(v) if isinstance(v, float) else str(v)
+    if not re.match(r"^[0-9]{1,3}(\.[0-9])?$", text.strip()):
+        raise ControlError(f"{what}: not a number with at most one decimal: {v!r}")
+    n = float(text)
+    if not lo <= n <= hi:
+        raise ControlError(f"{what}: {text} outside {lo}-{hi}")
+    return int(n) if n == int(n) else n
 
 
 def validate_policy(data):
@@ -4273,9 +4303,10 @@ def validate_policy(data):
             out[k] = v
         elif k == "warn_usage_pct":
             out[k] = _policy_int(v, k, *WARN_USAGE_RANGE)
+        elif k in HEALTH_LEVELS:
+            out[k] = _policy_level(v, k)
         else:
-            raise ControlError(f"unknown policy key {k!r} (max_active_workers, priority, plan_guard, "
-                               "remote_control, channel, warn_usage_pct)")
+            raise ControlError(f"unknown policy key {k!r} ({POLICY_KEY_NAMES})")
     return out
 
 
@@ -4423,8 +4454,13 @@ def policy_cli_changes(key, values):
         if len(values) != 1:
             raise ControlError("warn_usage_pct takes one value")
         return {key: _policy_int(values[0], key, *WARN_USAGE_RANGE)}
+    if key in HEALTH_LEVELS:
+        if len(values) != 1:
+            raise ControlError(f"{key} takes one value")
+        return {key: _policy_level(values[0], key)}
     raise ControlError(f"unknown policy key {key!r} (max_active_workers, priority, plan_guard.weekly, "
-                       "plan_guard.five_hour, remote_control, channel, warn_usage_pct)")
+                       "plan_guard.five_hour, remote_control, channel, warn_usage_pct, " + ", ".join(HEALTH_LEVELS)
+                       + ")")
 
 
 def warn_usage_pct(pol=None):
@@ -5017,6 +5053,21 @@ ACTION_HELP = {
                          "controls.py policy set warn_usage_pct 80", default=str(WARN_USAGE_DEFAULT),
                          range_="%d-%d" % WARN_USAGE_RANGE),
 }
+# 4.11 S010: the machine-load warning levels (HEALTH.md § 5-6); each record also carries its plain label.
+_HEALTH_FIGURE = {"warn_load_per_cpu": "the load per processor", "warn_cpu_pressure_pct": "the CPU pressure",
+                  "warn_cpu_busy_pct": "the share of time the processors are busy",
+                  "warn_free_memory_pct": "the share of free memory", "warn_free_disk_gb": "the free disk space"}
+_HEALTH_EXAMPLE = {"warn_load_per_cpu": "2.5", "warn_cpu_pressure_pct": "60", "warn_cpu_busy_pct": "95",
+                   "warn_free_memory_pct": "5", "warn_free_disk_gb": "20"}
+for _k, (_label, _default, _lo, _hi) in HEALTH_LEVELS.items():
+    _past = "drops below" if _k.startswith("warn_free") else "passes"
+    ACTION_HELP[_k] = dict(_a("machine policy", f"Warn when {_HEALTH_FIGURE[_k]} {_past} this level. The warning "
+                              "shows on the web page, in the doctor and in the status lines; nothing is stopped.",
+                              "Change it when the warning comes too often or too late for this computer.",
+                              "At the next reading of the machine's figures (about every 30 seconds).",
+                              f"controls.py policy set {_k} {_HEALTH_EXAMPLE[_k]}", default=str(_default),
+                              range_=f"{_lo}-{_hi}" + (", one decimal" if _k == "warn_load_per_cpu" else "")),
+                           label=_label)
 HELP_FIELDS = ("what", "when", "effect", "default", "range", "example", "caution")
 
 
@@ -5219,7 +5270,9 @@ def main(argv=None):
     p.add_argument("op", choices=("show", "set", "unset", "log", "runner"))
     p.add_argument("key", nargs="?", help="max_active_workers | priority | plan_guard.weekly | plan_guard.five_hour | "
                                           "remote_control (off|actions|full) | channel (off|on) | "
-                                          "warn_usage_pct (50-99, default 90)")
+                                          "warn_usage_pct (50-99, default 90) | "
+                                          "warn_load_per_cpu | warn_cpu_pressure_pct | warn_cpu_busy_pct | "
+                                          "warn_free_memory_pct | warn_free_disk_gb")
     p.add_argument("values", nargs="*", help="set: the value (priority: platform ids, best first; none = empty)")
     p.add_argument("--object", help="set: a partial policy object; null removes a key")
     p.add_argument("--platform", default="", help="runner: this platform's id (<basename>-<path hash>)")

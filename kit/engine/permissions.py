@@ -86,6 +86,7 @@ _TABLE = (
      MACHINE),
     ("policy.warn-usage-pct", "Machine policy", "change warn_usage_pct (the plan-usage % at which the logo turns "
      "amber and the Warnings section warns)", CHANGE, MACHINE),
+    ("policy.warn-health", "Machine policy", "change the machine-load warning levels", CHANGE, MACHINE),
     ("policy.channel", "Machine policy", "turn the preview chat channel into terminal sessions on or off", RUNS,
      MACHINE),
     ("notify.test", "Notifications", "send a test notification", CHANGE, PLATFORM),
@@ -142,7 +143,9 @@ CONTROL_OP_PERM = {"reset": "settings.reset", "undo": "settings.reset", "preset"
 # POST /api/policy {set: {key: …}}: each key needs its own permission
 POLICY_PERM = {"max_active_workers": "policy.max-active-workers", "priority": "policy.priority",
                "plan_guard": "policy.plan-guard", "remote_control": "policy.remote-control",
-               "channel": "policy.channel", "warn_usage_pct": "policy.warn-usage-pct"}
+               "channel": "policy.channel", "warn_usage_pct": "policy.warn-usage-pct",
+               **{k: "policy.warn-health" for k in ("warn_load_per_cpu", "warn_cpu_pressure_pct", "warn_cpu_busy_pct",
+                                                    "warn_free_memory_pct", "warn_free_disk_gb")}}
 # POST /api/chat {target}: by target kind (chat.KINDS)
 CHAT_PERM = {"note": "chat.note", "bg": "chat.background", "cloud": "chat.cloud", "channel": "chat.channel"}
 # POST /api/cloud {action}

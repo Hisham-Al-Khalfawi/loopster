@@ -610,13 +610,63 @@ def step_name(text):
     return body.rstrip(".").strip()
 
 
+# Parsed TASKS files by absolute path: (file version, program, steps). A file is read again only when its version
+# changes; a hit hands out copies (annotate() adds fields to the step dicts). Bounded: gone files are dropped first.
+_PARSE_CACHE = {}
+_PARSE_CACHE_MAX = 512
+
+
+def _file_version(st):
+    """What tells a changed file apart, even within one mtime tick: mtime, size, ctime (a write moves it) and inode
+    (an atomic replace gives a new one)."""
+    return (st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino)
+
+
+def _copy_steps(steps):
+    return [dict(s, tag=dict(s["tag"])) for s in steps]
+
+
+def _parse_cache_put(key, value):
+    if key not in _PARSE_CACHE and len(_PARSE_CACHE) >= _PARSE_CACHE_MAX:
+        for k in [k for k in _PARSE_CACHE if not os.path.exists(k)]:
+            del _PARSE_CACHE[k]
+        while len(_PARSE_CACHE) >= _PARSE_CACHE_MAX:
+            del _PARSE_CACHE[next(iter(_PARSE_CACHE))]
+    _PARSE_CACHE[key] = value
+
+
 def parse_tasks(path):
-    steps, section, program = [], "", None
+    """(program slug, step dicts) of a TASKS file; (None, []) when it cannot be read. Cached per file version."""
+    key = os.path.abspath(path)
     try:
-        with open(path, encoding="utf-8") as f:
+        ver = _file_version(os.stat(key))
+    except OSError:
+        _PARSE_CACHE.pop(key, None)
+        return None, []
+    hit = _PARSE_CACHE.get(key)
+    if hit and hit[0] == ver:
+        return hit[1], _copy_steps(hit[2])
+    try:
+        with open(key, encoding="utf-8") as f:
             lines = f.read().splitlines()
     except OSError:
+        _PARSE_CACHE.pop(key, None)
         return None, []
+    program, steps = _parse_task_lines(lines)
+    _parse_cache_put(key, (ver, program, steps))
+    return program, _copy_steps(steps)
+
+
+def _slug_of(path, ver):
+    """The program slug of TASKS file PATH at version VER, without copying its steps when the parse is cached."""
+    hit = _PARSE_CACHE.get(os.path.abspath(path))
+    if ver is not None and hit and hit[0] == ver:
+        return hit[1]
+    return parse_tasks(path)[0]
+
+
+def _parse_task_lines(lines):
+    steps, section, program = [], "", None
     for line in lines:
         m = re.match(r"^<!-- program: ([a-z0-9-]+) -->$", line)
         if m:
@@ -940,55 +990,109 @@ def in_build(slug, prefix):
     return prefix in group and slug.startswith(tuple(group))
 
 
-def build_data(loop_dir, program, steps, archived, arch_dir, remaining, prefix, cal, drung, now, rw_map=None):
-    """The whole build: archived programs sharing the prefix, the active program, every queued program."""
+# Each queued and archived program's build row, kept per file version and calibration (4.11 S003):
+# (state, TASKS path) -> (key, rw keys, (row, pace tuple)). Bounded like _PARSE_CACHE.
+_ROW_CACHE = {}
+
+
+def _version_of(path):
+    try:
+        return _file_version(os.stat(path))
+    except OSError:
+        return None
+
+
+def _rw_print(rw_map, keys):
+    """The sidecar entries a program's attempts would read (a sidecar change moves its rw figures)."""
+    if rw_map is None or not keys:
+        return None
+    return json.dumps([rw_map.get(k) for k in keys], sort_keys=True, default=str)
+
+
+def _program_row(slug, state, st, remaining=None):
+    """(build row, pace_of tuple) of one program's annotated steps ST."""
+    left = [s for s in st if not s["done"] and not s.get("deferred")]
+    if remaining:
+        ls, lt = remaining["expected_secs"], remaining["expected_tokens"]
+    else:
+        ls, lt = sum(s["est_secs"] for s in left), sum((s["est_tokens"] or 0) for s in left)
+    row = {"slug": slug, "state": state, "steps_total": len(st),
+           "steps_done": sum(1 for s in st if s["done"]), "steps_deferred": sum(1 for s in st if s.get("deferred")),
+           "steps_left": len(left), "expected_secs_left": ls, "expected_tokens_left": lt,
+           "rw": lm.rw_merge(s.get("rw") for s in st)}
+    return row, pace_of(st)
+
+
+def _cached_row(loop_dir, state, path, ver, metrics, slug, cal_key, cal, drung, rw_map):
+    """The row of an archived ("done", METRICS = its metrics.jsonl) or queued program file PATH whose version
+    before parsing was VER; computed (parse, annotate) only when the file, its metrics, the calibration, the
+    default rung or the sidecar entries it reads changed."""
+    ck = (state, os.path.abspath(path))
+    key = (ver, _version_of(metrics) if metrics else None, slug, cal_key, drung, os.path.abspath(loop_dir))
+    hit = _ROW_CACHE.get(ck)
+    if ver is not None and hit and hit[0] == key and _rw_print(rw_map, hit[1]) == hit[2]:
+        row, pace = hit[3]
+        return dict(row, rw=dict(row["rw"]) if isinstance(row["rw"], dict) else row["rw"]), pace
+    _x, st = parse_tasks(path)
+    recs = [r for r in lm.load_records([metrics]) if r.get("program") == slug] if metrics else []
+    annotate(loop_dir, st, recs, cal, drung, rw_map if metrics else None)
+    out = _program_row(slug, state, st)
+    if ver is not None:
+        keys = [k for k in (lm.rw_key(r) for r in recs) if k] if metrics else []
+        if ck not in _ROW_CACHE and len(_ROW_CACHE) >= _PARSE_CACHE_MAX:
+            for k in [k for k in _ROW_CACHE if not os.path.exists(k[1])]:
+                del _ROW_CACHE[k]
+            while len(_ROW_CACHE) >= _PARSE_CACHE_MAX:
+                del _ROW_CACHE[next(iter(_ROW_CACHE))]
+        _ROW_CACHE[ck] = (key, keys, _rw_print(rw_map, keys) if metrics else None, out)
+        row = out[0]
+        out = (dict(row, rw=dict(row["rw"]) if isinstance(row["rw"], dict) else row["rw"]), out[1])
+    return out
+
+
+def build_data(loop_dir, program, steps, archived, arch_dir, remaining, prefix, cal, drung, now, rw_map=None,
+               programs=True):
+    """The whole build: archived programs sharing the prefix, the active program, every queued program.
+    PROGRAMS False leaves out the per-program `programs` list (the web server drops it); the totals stay the same."""
     if prefix is None:
         prefix = program.split("-", 1)[0] + "-" if program and "-" in program else ""
-    progs = []
+    cal_key = json.dumps(cal, sort_keys=True, default=str)
+    parts = []  # (row, pace tuple)
     arch = os.path.join(loop_dir, "archive")
     for name in sorted(os.listdir(arch)) if os.path.isdir(arch) else []:
         d = os.path.join(arch, name)
         if not os.path.isdir(d):
             continue
-        slug, st = parse_tasks(os.path.join(d, "TASKS.md"))
-        slug = archive_slug(d, slug)
+        path = os.path.join(d, "TASKS.md")
+        ver = _version_of(path)
+        slug = archive_slug(d, _slug_of(path, ver))
         if not (d == arch_dir or in_build(slug, prefix)):
             continue
-        recs = [r for r in lm.load_records([os.path.join(d, "metrics.jsonl")]) if r.get("program") == slug]
-        annotate(loop_dir, st, recs, cal, drung, rw_map)
-        progs.append({"slug": slug, "state": "done", "steps": st})
+        parts.append(_cached_row(loop_dir, "done", path, ver, os.path.join(d, "metrics.jsonl"), slug, cal_key, cal,
+                                 drung, rw_map))
     if not archived:
-        progs.append({"slug": program, "state": "active", "steps": steps, "remaining": remaining})
+        parts.append(_program_row(program, "active", steps, remaining))
     qdir = os.path.join(loop_dir, "queue")
     for name in sorted(os.listdir(qdir)) if os.path.isdir(qdir) else []:
         if not name.endswith(".md"):
             continue
-        slug, st = parse_tasks(os.path.join(qdir, name))
-        annotate(loop_dir, st, [], cal, drung)
-        progs.append({"slug": slug or re.sub(r"^\d{14}-|\.md$", "", name), "state": "queued", "steps": st})
+        path = os.path.join(qdir, name)
+        ver = _version_of(path)
+        slug = _slug_of(path, ver) or re.sub(r"^\d{14}-|\.md$", "", name)
+        parts.append(_cached_row(loop_dir, "queued", path, ver, None, slug, cal_key, cal, drung, None))
     secs_left = toks_left = 0
     e_s = a_s = e_t = a_t = 0
     rows = []
-    for p in progs:
-        st = p["steps"]
-        left = [s for s in st if not s["done"] and not s.get("deferred")]
-        if p.get("remaining"):
-            ls, lt = p["remaining"]["expected_secs"], p["remaining"]["expected_tokens"]
-        else:
-            ls, lt = sum(s["est_secs"] for s in left), sum((s["est_tokens"] or 0) for s in left)
-        secs_left += ls
-        toks_left += lt
-        a, b, c, e = pace_of(st)
+    for row, (a, b, c, e) in parts:
+        secs_left += row["expected_secs_left"]
+        toks_left += row["expected_tokens_left"]
         e_s, a_s, e_t, a_t = e_s + a, a_s + b, e_t + c, a_t + e
-        rows.append({"slug": p["slug"], "state": p["state"], "steps_total": len(st),
-                     "steps_done": sum(1 for s in st if s["done"]), "steps_deferred": sum(1 for s in st if s.get("deferred")),
-                     "steps_left": len(left), "expected_secs_left": ls, "expected_tokens_left": lt,
-                     "rw": lm.rw_merge(s.get("rw") for s in st)})
+        rows.append(row)
     pace = (e_s / a_s) if a_s else None
     tok_ratio = (a_t / e_t) if e_t else None
     proj = secs_left / pace if pace else secs_left
     count = lambda state: sum(1 for r in rows if r["state"] == state)
-    return {
+    out = {
         "prefix": prefix, "programs": rows, "programs_done": count("done"), "programs_active": count("active"),
         "programs_queued": count("queued"), "programs_total": len(rows),
         "steps_done": sum(r["steps_done"] for r in rows), "steps_total": sum(r["steps_total"] for r in rows),
@@ -999,6 +1103,9 @@ def build_data(loop_dir, program, steps, archived, arch_dir, remaining, prefix, 
         "rw": lm.rw_merge(r["rw"] for r in rows),
         "note": "Totals cover the steps written so far; steps inserted at run time (expansion, review follow-ups) make them grow.",
     }
+    if not programs:
+        del out["programs"]
+    return out
 
 
 def compute(program_arg=None, build=None):
@@ -1162,12 +1269,13 @@ def finish_times(loop_dir, program):
     return out
 
 
-def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=None, facts=None):
+def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=None, facts=None, build_programs=True):
     """Every status figure of the loop in `loop_dir`: the dict `status.py --json` prints (None when there is
     no active or archived program). `program`: an archived program's slug; `build_prefix`: the build's
     program prefix (None = the active program's, "" = no archived program); `now`: the one timestamp every
     time figure uses. `runner_active` (bool) and `facts` (a status_facts dict) let a caller that already
-    knows them skip the lib.sh calls."""
+    knows them skip the lib.sh calls. `build_programs` False leaves out `build.programs` (the per-program rows the
+    web server does not show); every total stays the same."""
     program_arg, build = program, build_prefix
     now = int(time.time()) if now is None else int(now)
     tasks_path = os.path.join(loop_dir, "TASKS.md")
@@ -1266,6 +1374,8 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
     for k, g in rungs.items():
         ident = AT.identity(k, conf) if AT is not None else {"provider": rung_agent(k), "model": k, "effort": None}
         g["provider"], g["model"], g["effort"] = ident["provider"], ident["model"], ident["effort"]
+        if AT is not None and hasattr(AT, "maker_of"):   # 4.11 S020: "OpenRouter · Anthropic"
+            g["maker"] = AT.maker_of(g["provider"], g["model"])
         g["model_ids"] = who["model_ids"].get(k, [])
         mine = [r for r in recs if (r.get("rung") or "?") == k]
         g["counted"] = sum(1 for r in mine if r.get("outcome") not in NOT_COUNTED)
@@ -1468,7 +1578,8 @@ def collect(loop_dir, program=None, build_prefix=None, now=None, runner_active=N
                                 **({"labels": labels[s["id"]]} if labels.get(s["id"]) else {}))
                            for s in left if s["id"] not in run_ids],
         "estimate_sources": srcs, "remaining": remaining,
-        "build": build_data(loop_dir, program, steps, archived, arch_dir, remaining, build, cal, drung, now, rw_map),
+        "build": build_data(loop_dir, program, steps, archived, arch_dir, remaining, build, cal, drung, now, rw_map,
+                            programs=build_programs),
         "quality": lm.quality_table(loop_dir, order),
         "trial": lm.trial_table(loop_dir),
         "problems": PR.public(pdata) if pdata else [],
@@ -1691,9 +1802,17 @@ def render_done_by_provider(out, d):
     table(out, ["Provider", "Attempts", "Steps", "Success %", "Retry %", "Time", "Tokens", "Cost", "Read %"], rows)
 
 
+def rung_provider(g, k):
+    """The provider cell of a rung row: its id, or 'OpenRouter · Anthropic' when the row has a maker (4.11 S020)."""
+    pid = g.get("provider") or rung_agent(k)
+    if g.get("maker") and AT is not None and hasattr(AT, "provider_label"):
+        return cell(AT.provider_label(pid, g["maker"]))
+    return pid
+
+
 def render_done_by_rung(out, d):
     section(out, "Done by provider · model · effort")
-    rows = [[g.get("provider") or rung_agent(k), frung(k), g["attempts"], g["done"],
+    rows = [[rung_provider(g, k), frung(k), g["attempts"], g["done"],
              frate(g.get("finished") or 0, g.get("counted") or 0), frate(g.get("retried_steps") or 0, g.get("steps") or 0),
              fdur(g["secs"]), ftok(g["tokens"]), fpct(g["pct_tokens"]),
              "—" if g["cost"] is None else fcost(g["cost"]) + ("*" if g.get("cost_priced") else ""), fpct(g["pct_cost"]), fctx(g.get("base_context_median")),
@@ -2375,6 +2494,8 @@ def render_steps(d, all_steps=False, paint=None):
     with its state mark; PAINT (a termcolor.Painter) colours those lines whole."""
     out = ["**Steps · %s** · %s · runner %s" % (d["program"], utc(d["generated"]), run_state(d)), ""]
     out += problems_section(d)
+    if d.get("health_lines"):   # 4.11 (HEALTH.md § 3): a runner that stopped unexpectedly, a very busy machine
+        out += list(d["health_lines"]) + [""]
     if d.get("gates_line"):
         out += [d["gates_line"], ""]
     wl = WN.steps_line(d.get("warnings")) if WN is not None else None
@@ -2666,6 +2787,9 @@ def main(argv):
         return 1
     # § 6k.2: warnings only for the CLI views (collect() stays as cheap for the web server); --steps skips git
     d["warnings"] = [] if prog else warnings_of(loop_dir, d, d["generated"], quick=steps_view)
+    if steps_view and not as_json:
+        hm = _w_engine("health")
+        d["health_lines"] = hm.status_lines(loop_dir) if hm is not None and hasattr(hm, "status_lines") else []
     if as_json:
         attach_reports(loop_dir, d)
     elif not steps_view:

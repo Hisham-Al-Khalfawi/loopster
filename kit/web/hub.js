@@ -1453,7 +1453,8 @@
     get("/api/warnings", null, tokenGet() || null).then(function (d) {
       if (seq !== HW.seq) return;
       HW.data = d; HW.err = null;
-      W.saveSeen(W.pruneSeen(W.loadSeen(), d && d.warnings));
+      if (d && d.loading) win.setTimeout(loadWarnings, 2000); // still being worked out (4.11 S006): ask again soon
+      else W.saveSeen(W.pruneSeen(W.loadSeen(), d && d.warnings)); // only a whole list drops seen marks
       renderWarnings();
     }).catch(function (e) { if (seq === HW.seq) { HW.err = e.message || "network error"; renderWarnings(); } });
   }
@@ -1463,7 +1464,7 @@
     var b = W.badge(list, W.loadSeen()), cnt = $("hub-warnings-count");
     if (cnt) { cnt.textContent = b.text; cnt.hidden = !b.n; if (b.tone) cnt.setAttribute("data-tone", b.tone); cnt.title = b.label; }
     W.render(doc, box, { list: list, seen: W.loadSeen(), filters: hwFilters(), selected: null,
-      now: Date.now() / 1000, fmtFull: whenTz, idPrefix: "hwn", error: HW.err, loading: !HW.data,
+      now: Date.now() / 1000, fmtFull: whenTz, idPrefix: "hwn", error: HW.err, loading: !HW.data || HW.data.loading === true,
       onFilter: function (f) {
         HW.f = f;
         if (LF) {

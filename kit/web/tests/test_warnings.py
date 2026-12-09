@@ -523,5 +523,78 @@ class R3OwnerQueue(unittest.TestCase):
         self.assertNotEqual(a, b)
 
 
+
+# ---- 4.11 S015: health kinds (HEALTH.md § 3, § 6) ------------------------------------------------------------------
+class P9RunnerStopped(unittest.TestCase):
+    STOP = {"state": "stopped_unexpectedly", "cause": "reboot", "cause_text": "the computer restarted",
+            "exit": None, "last_seen": NOW - 600, "notified": False}
+
+    def test_record(self):
+        r = [x for x in proj(runner_stopped=self.STOP) if x["kind"] == "P9"]
+        self.assertEqual(len(r), 1)
+        r = r[0]
+        self.assertEqual((r["severity"], r["label"], r["id"]), ("warn", "Runner stopped unexpectedly", "P9:demo:runner"))
+        self.assertIn("because the computer restarted. Nobody asked it to stop.", r["reason"])
+        self.assertIn("loopster/start.sh", r["todo"])
+        self.assertIn("autostart.sh enable", r["todo"])
+
+    def test_sig_changes_with_cause_and_time(self):
+        sig = lambda st: [x for x in proj(runner_stopped=st) if x["kind"] == "P9"][0]["sig"]
+        a = sig(self.STOP)
+        self.assertEqual(a, sig(dict(self.STOP, notified=True)))
+        self.assertNotEqual(a, sig(dict(self.STOP, cause="gone", cause_text="it was killed or crashed")))
+        self.assertNotEqual(a, sig(dict(self.STOP, last_seen=NOW - 60)))
+
+    def test_none_or_missing(self):
+        self.assertNotIn("P9", kinds(proj(runner_stopped=None)))
+        self.assertNotIn("P9", kinds(proj()))
+        self.assertNotIn("P9", kinds(proj(runner_stopped={"state": "stopped_unexpectedly"})))  # no time: no guess
+
+
+class A8Machine(unittest.TestCase):
+    BUSY = {"load_per_cpu": 1.8, "mem_free_pct": 40, "disks": [{"mount": "/", "free_mb": 3 * 1024, "projects": ["demo"]}]}
+
+    def test_record(self):
+        r = [x for x in acct(machine=self.BUSY, machine_policy={}) if x["kind"] == "A8"]
+        self.assertEqual(len(r), 1)
+        r = r[0]
+        self.assertEqual((r["id"], r["severity"], r["label"]), ("A8:-:machine", "warn", "Machine very busy"))
+        self.assertIn("load 1.8 per processor (warning at 1.5)", r["reason"])
+        self.assertIn("3.0 GB free on the disk of demo", r["reason"])
+        self.assertIn("machine policy", r["todo"])
+        self.assertEqual(r["sig"], "A8:disks,load_per_cpu")
+
+    def test_policy_and_a6(self):
+        self.assertNotIn("A8", kinds(acct(machine={"load_per_cpu": 1.8}, machine_policy={"warn_load_per_cpu": 2})))
+        # the disk A6 already names is left out of A8
+        rows = acct(machine={"disks": [{"mount": "/", "free_mb": 3 * 1024}]}, machine_policy={},
+                    disks=[{"mount": "/", "free_mb": 3 * 1024, "min_free_mb": 2048, "projects": ["demo"]}])
+        self.assertEqual(kinds(rows), ["A6"])
+
+    def test_quiet_or_unknown(self):
+        self.assertNotIn("A8", kinds(acct(machine={"load_per_cpu": 0.3, "mem_free_pct": 60})))
+        self.assertNotIn("A8", kinds(acct(machine=None)))
+        self.assertNotIn("A8", kinds(acct()))
+
+
+class A9WebStopped(unittest.TestCase):
+    LAST = {"last_seen": NOW - 4000, "cause": "reboot", "started_again": NOW - 3600}
+
+    def test_record(self):
+        r = [x for x in acct(web_last_stop=self.LAST) if x["kind"] == "A9"]
+        self.assertEqual(len(r), 1)
+        r = r[0]
+        self.assertEqual((r["severity"], r["label"], r["id"]), ("info", "Web dashboard had stopped", "A9:-:web"))
+        self.assertIn("because the computer restarted. It was started again at", r["reason"])
+        self.assertEqual(r["todo"], "Nothing to do: it is running again.")
+        self.assertNotEqual(r["sig"], [x for x in acct(web_last_stop=dict(self.LAST, cause="gone"))][0]["sig"])
+
+    def test_gone_after_a_day(self):
+        self.assertNotIn("A9", kinds(acct(web_last_stop=dict(self.LAST, started_again=NOW - 24 * 3600 - 1))))
+        self.assertIn("A9", kinds(acct(web_last_stop=dict(self.LAST, started_again=NOW - 24 * 3600 + 60))))
+        self.assertNotIn("A9", kinds(acct(web_last_stop=None)))
+        self.assertNotIn("A9", kinds(acct(web_last_stop={"cause": "reboot"})))
+
+
 if __name__ == "__main__":
     unittest.main()

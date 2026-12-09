@@ -333,7 +333,7 @@ class Policy(Base):
         self.assertEqual(notify.DEFAULTS["LOOPSTER_NOTIFY_EVENTS"].split(),
                          ["program_done", "all_done", "stuck", "deferred", "owner_queue", "env_fault",
                           "runner_stopped", "blocked", "waiting_blocked", "gate_open", "gate_default",
-                          "owner_action", "signin_expiring", "looping"])
+                          "owner_action", "signin_expiring", "looping", "stopped_unexpectedly"])
         n = self.notifier(settings=dict(notify.DEFAULTS, LOOPSTER_NOTIFY="on"))
         self.assertEqual(n.emit("step_done", "p", "S001"), 0)
         self.assertEqual(n.emit("deferred", "p", "S002"), 1)
@@ -350,6 +350,10 @@ class Policy(Base):
         self.assertEqual(notify.EVENT_NAMES["signin_expiring"], "sign-in expiring")
         self.assertEqual(n.emit("signin_expiring", "p", None), 1)
         self.assertTrue({"stuck", "deferred"} <= notify.URGENT)
+        # 4.11 S011 (HEALTH.md § 3): a runner or the web dashboard stopped without being asked; urgent, on by default
+        self.assertIn("stopped_unexpectedly", notify.URGENT)
+        self.assertEqual(notify.EVENT_NAMES["stopped_unexpectedly"], "stopped unexpectedly")
+        self.assertEqual(n.emit("stopped_unexpectedly", "p", None), 1)
         # 4.7 S016 (FEATURES § 18.3): pitfall events exist, are not urgent and are off by default
         for ev, name in (("pitfall_learned", "pitfall learned"), ("pitfall_dropped", "pitfall dropped")):
             self.assertIn(ev, notify.EVENTS)

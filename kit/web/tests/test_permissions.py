@@ -39,7 +39,7 @@ class Catalogue(unittest.TestCase):
             self.assertEqual(e["admin_only"], e["risk"] == "admin only")
             for i in e["implies"]:
                 self.assertIn(i, self.ids)
-        self.assertEqual(len(self.cat), 69)  # FEATURES § 13.4 table + request.retry-now/resolve/skip (§ 14.7) + view.monitor (OWNER-UX § 6c.2 D) + settings.warnings, queue.seen (§ 6k.2) + policy.warn-usage-pct (S009t) + request.gate-answer (OWNER-UX § 6.7)
+        self.assertEqual(len(self.cat), 70)  # FEATURES § 13.4 table + request.retry-now/resolve/skip (§ 14.7) + view.monitor (OWNER-UX § 6c.2 D) + settings.warnings, queue.seen (§ 6k.2) + policy.warn-usage-pct (S009t) + request.gate-answer (OWNER-UX § 6.7) + policy.warn-health (4.11 S010)
 
     def test_admin_only(self):
         self.assertEqual(sorted(e["id"] for e in self.cat if e["admin_only"]), ["admin.rotate", "admin.tokens"])

@@ -19,6 +19,80 @@ EFFORT_SCALE = common.EFFORT_SCALE      # FEATURES § 21.2: none low medium high
 CAPS = ("browser", "web", "mcp", "subagents", "images")
 COST_SOURCES = ("reported", "priced", "local", "none")
 
+# ---- credit and billing errors of API-key agents (4.11 S017) ------------------------------------------------------
+# Each provider's documented "out of credits" text (samples and source pages in kit/web/tests/test_billing.py).
+# Checked BEFORE the rate-limit pattern (cli.py limit), so a 402 is never waited out as a rate limit; never on a
+# Claude rung, and none of these words is in Claude's own usage-limit texts.
+import re  # noqa: E402
+
+BILLING_RES = (
+    ("openrouter", re.compile(r"insufficient credits|requires more credits", re.I)),
+    ("openai", re.compile(r"insufficient_quota", re.I)),
+    ("deepseek", re.compile(r"insufficient balance", re.I)),
+    ("dashscope", re.compile(r"\barrearage\b|make sure your account is in good standing|"
+                             r"account is not in good standing", re.I)),
+    ("gemini", re.compile(r"requires billing to be enabled|\bbilling_disabled\b|enable billing on your project|"
+                          r"billing (?:is )?not enabled", re.I)),
+)
+# OpenAI's message form; Gemini sends the same words on a per-minute quota (429 RESOURCE_EXHAUSTED, rate-limits page).
+OPENAI_QUOTA_RE = re.compile(r"exceeded your current quota", re.I)
+QUOTA_RATE_RE = re.compile(r"resource_exhausted|rate[- ]?limit|retry ?in|retrydelay|per (?:minute|day)", re.I)
+BILLING_LINES = 20
+SAMPLE_LINES = 20
+SAMPLE_DIR = os.path.join(".state", "agent-errors")
+_EXTRA_MASKS = (
+    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "***@***"),
+    (re.compile(r"\b(org|proj|user|acct|account)[-_][A-Za-z0-9]{8,}\b", re.I), r"\1-***"),
+    (re.compile(r"(?i)\b(project|account|org(?:anization)?|user)(\s*(?:id)?\s*[#:=/ ]\s*)[0-9][0-9-]{5,}"),
+     r"\1\2***"),
+    (re.compile(r"(?i)([?&](?:project|account|org|user)(?:_?id)?=)[^&\s\"']+"), r"\1***"),
+)
+
+
+def billing_hit(text):
+    """The provider whose documented credit / billing error is on one of the last 20 lines of TEXT, else None."""
+    for line in common.last_lines(text or "", BILLING_LINES):
+        for prov, rx in BILLING_RES:
+            if rx.search(line):
+                return prov
+        if OPENAI_QUOTA_RE.search(line) and not QUOTA_RATE_RE.search(line):
+            return "openai"
+    return None
+
+
+def mask_sample(text, secrets=()):
+    """TEXT with keys and tokens (activity.mask), e-mail addresses and account / project ids masked."""
+    import activity
+    text = activity.mask(text, secrets)
+    for rx, rep in _EXTRA_MASKS:
+        text = rx.sub(rep, text)
+    return text
+
+
+def capture_sample(loop_dir, agent, text, limit_re=None, secrets=()):
+    """Keep the masked last 20 lines of a failed API-key attempt whose TEXT matched neither the billing nor the
+    usage-limit pattern in <loop_dir>/.state/agent-errors/<agent>.txt: the first one per agent, never overwritten.
+    Returns the path written, or None (nothing to keep, already kept, or not writable)."""
+    lines = common.last_lines(text or "", SAMPLE_LINES)
+    if not any(x.strip() for x in lines) or billing_hit(text):
+        return None
+    if common.usage_limit_hit(text, limit_re or common.USAGE_LIMIT_RE):
+        return None
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", agent or "agent").lstrip(".") or "agent"
+    d = os.path.join(loop_dir, SAMPLE_DIR)
+    path = os.path.join(d, name + ".txt")
+    if os.path.exists(path):
+        return None
+    body = mask_sample("\n".join(lines) + "\n", secrets)
+    try:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError:
+        return None
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+        f.write(body)
+    return path
+
 
 @dataclass
 class LaunchRequest:

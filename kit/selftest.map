@@ -25,7 +25,7 @@ kit/engine/common.py        all
 kit/engine/__init__.py      all
 
 # The runner: every section that runs runner.sh
-kit/runner.sh               install,runner,escalation,lean,sandbox,metrics,watchdog,resume,faults,blocked,skipahead,owneraction,needs,signin,pitfalls,guard,guardpit,tests,gates,brief,stuck,status,markers,controls,kill,upgrade,policy,web-server,verification,parallel,agents,vendors,notify,schedule,providers,adopt   -   run_loop,runner_outcomes,runner_queue_controls,shared_outputs
+kit/runner.sh               install,runner,escalation,lean,sandbox,metrics,watchdog,resume,faults,blocked,skipahead,owneraction,needs,signin,pitfalls,guard,guardpit,tests,gates,brief,stuck,status,markers,controls,kill,upgrade,policy,web-server,verification,parallel,agents,billing,vendors,notify,schedule,providers,adopt,health   -   run_loop,runner_outcomes,runner_queue_controls,shared_outputs
 kit/status.py               install,runner,escalation,lean,sandbox,metrics,watchdog,resume,faults,stuck,status,markers,status-data,texts,web,controls,kill,upgrade,policy,web-server,verification,schedule,providers
 kit/detach.sh               runner,watchdog,resume,kill,upgrade,controls,policy,web-server   -   all
 kit/waitpid.sh              runner,watchdog,resume,kill,upgrade,controls,policy,web-server   -   all
@@ -42,6 +42,7 @@ kit/engine/connectivity.py  install,blocked,skipahead,owneraction    install,blo
 kit/engine/blocked.py       install,blocked,skipahead,owneraction,needs    install,blocked,skipahead,owneraction,needs    -
 kit/engine/needs.py         install,needs    install,needs    -
 kit/engine/signin.py        install,signin   install,signin    -
+kit/engine/health.py        install,health   install   -
 kit/engine/testlevel.py     install,tests    install,tests     -
 kit/engine/fulltest.py      install,tests    install,tests     -
 kit/engine/pitfalls.py      install,pitfalls,guardpit    install,pitfalls,guardpit    -
@@ -49,9 +50,9 @@ kit/engine/guard.py         install,guard,guardpit   install,guard,guardpit   -
 kit/engine/parking.py       install,blocked,skipahead    install,blocked,skipahead    -
 kit/engine/problems.py      install,guardpit    install,guardpit    -
 kit/engine/worktrees.py     install,parallel,blocked   parallel   -
-kit/engine/agents/*         install,agents,providers   install,agents,providers   -
+kit/engine/agents/*         install,agents,billing,providers   install,agents,billing,providers   -
 kit/engine/fallback.py      install,agents   install,agents   -
-kit/engine/notify.py        install,notify,gates,owneraction   install,notify,gates,owneraction   -
+kit/engine/notify.py        install,notify,gates,owneraction,health   install,notify,gates,owneraction   -
 kit/engine/brief.py         install,brief    install,brief    -
 kit/engine/knowledge.py     install,brief    install,brief    -
 kit/engine/adopt.py         install,adopt    install,adopt    -

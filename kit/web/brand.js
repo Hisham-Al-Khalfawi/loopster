@@ -6,7 +6,7 @@
    version (read from #brand-ver, filled by the page script from /api/config), author, licence and, once the
    repository is public, its link (REPO stays empty until then). Text only (textContent), no inline style (CSP).
    Browser: window.LoopBrand {NAME, AUTHOR, aboutRows(version), logoState(view), paintLogo(res), paintParts(el, upper,
-   lower)}; Node tests: module.exports (pure parts). */
+   lower, word, body)}; Node tests: module.exports (pure parts). */
 (function (root, factory) {
   var api = factory();
   if (typeof module !== "undefined" && module.exports) module.exports = api;
@@ -23,11 +23,12 @@
   }
 
   // ---- logo state (OWNER-UX § 6c; per project, with the paused state: § 6c.2 A–C, 4.4 S020; claws split 2026-12-07) ----
-  // logoState(view) → {upper: {state, reason}, lower: {state, reason}, reason: "Upper claw: …. Lower claw: …."}; state is
+  // logoState(view) → {body, upper: {state, reason}, lower: {state, reason}, reason: "Body: …. Upper claw: …. Lower claw: …."}; state is
   // none|running|paused|stopping|warn|stopped. view = {platforms: [/api/platforms rows: id, name, monitored, runner_active, step,
   // steps_done, steps_total, stop_flag, hold, stop_after, stop_pending {kind: upgrade, at}, wait {kind}], plan: the plan-usage record {five_hour,
   // seven_day: {used_percentage, resets_at}}, conn: live|reconnecting|lost, now: epoch s, selected: the platform id the
-  // page shows or null (hub, sessions), toggles: view.logo.watch {upper: {running, paused, warn, stopped}, lower: {…}},
+  // page shows or null (hub, sessions), toggles: view.logo.watch {upper: {running, paused, warn, stopped}, lower: {…}, health: {warn, stopped}} (body: {state, reason},
+  // none|warn|stopped, from runner_stopped / machine_health / env waits; a red body forces the upper claw red),
   // warnPct: the machine's plan-usage warning level (/api/config warn_usage_pct; missing → 90)}; the result also
   // carries warnPct (the level used, for the ⓘ tip).
   // The body keeps the brand colours (no state, no glow). The upper claw shows the selected project, the lower claw the
@@ -120,6 +121,25 @@
     }
     return { state: "none", reason: idle };
   }
+  // The body's candidates (LOGO-HEALTH.md § 1): amber for a very busy computer or low disk space (machine-wide), red
+  // for a counted project's unexpected stop (P9, only while its runner is not alive) or environment-fault wait.
+  // Missing or null fields (an older server) add nothing.
+  function healthCands(mon, counted) {
+    var out = [], mh = mon.filter(function (p) { return p.machine_health && typeof p.machine_health === "object"; })[0];
+    if (mh && mh.machine_health.busy) out.push({ state: "warn", why: "this computer is very busy" });
+    if (mh && mh.machine_health.disk_low) out.push({ state: "warn", why: "disk space is low" });
+    counted.forEach(function (p) {
+      var alive = !!p.runner_active, rs = p.runner_stopped;
+      if (!alive && rs && typeof rs === "object") {
+        var t = String(rs.text || "").trim();
+        out.push({ state: "stopped", why: nameOf(p) + " stopped unexpectedly" + (t ? " (" + t + ")" : "") });
+      }
+      if (alive && p.wait && typeof p.wait === "object" && p.wait.kind === "env") {
+        out.push({ state: "stopped", why: nameOf(p) + " is waiting for a problem on this computer to clear" });
+      }
+    });
+    return out;
+  }
   function logoState(view) {
     view = view || {};
     var now = Number(view.now) || 0, tg = view.toggles && typeof view.toggles === "object" ? view.toggles : {};
@@ -150,7 +170,13 @@
           ? "same as the upper claw (no other monitored project)" : lower.reason + " (no other monitored project)";
       }
     }
-    return { upper: upper, lower: lower, reason: "Upper claw: " + upper.reason + ". Lower claw: " + lower.reason + ".",
+    // The body shows system health (LOGO-HEALTH.md § 3): machine facts from the first monitored row that has them, and
+    // the counted projects' P9 / env wait (the selected project, or every monitored one when none is selected).
+    var counted = hasSel ? mon.filter(function (p) { return p.id === view.selected; }) : mon;
+    var body = pickPart(healthCands(mon, counted), tg.health, "body", "no health problems");
+    if (body.state === "stopped" && upper.state !== "stopped") upper = { state: "stopped", reason: body.reason };
+    return { body: body, upper: upper, lower: lower,
+      reason: "Body: " + body.reason + ". Upper claw: " + upper.reason + ". Lower claw: " + lower.reason + ".",
       warnPct: warnPct(view.warnPct) };
   }
 
@@ -202,9 +228,27 @@
     return -1;
   }
 
+  // The dashboard's logo rows (LOGO-HEALTH.md § 2): the /api/platforms rows with the selected project's live snapshot
+  // (runner, stop flag, hold, stop after program, wait kind, live step counts) over its row. The row's health facts
+  // (runner_stopped, machine_health: the Warnings worker's, re-read with the list every 20 s) stay as they are; a
+  // snapshot that says the runner is alive again makes logoState ignore an old unexpected stop.
+  function logoRows(platforms, pid, snap) {
+    var c = (snap && snap.controls) || {}, n = function (v) { return typeof v === "number" && isFinite(v); };
+    return (Array.isArray(platforms) ? platforms : []).map(function (p) {
+      if (!snap || !p || p.id !== pid || p.monitored === false) return p;
+      var alive = !!snap.runner_active, o = { runner_active: alive, stop_flag: !!snap.stop_flag, hold: !!c.hold,
+        stop_after: !!c.stop_after_program,
+        wait: alive && c.wait && c.wait.kind ? { kind: c.wait.kind } : (alive ? p.wait : null) };
+      // the live step counts too: the row is up to 20 s old, so a loop that just finished its last step and
+      // stopped would show red "crashed" until the next re-read (an archived snapshot counts the old program)
+      if (!snap.archived && n(snap.steps_total) && n(snap.steps_done)) { o.steps_total = snap.steps_total; o.steps_done = snap.steps_done; }
+      return Object.assign({}, p, o);
+    });
+  }
+
   var api = { NAME: NAME, AUTHOR: AUTHOR, LICENSE: LICENSE, REPO: REPO, aboutRows: aboutRows,
     projectDot: projectDot, DOT_VARS: DOT_VARS, pickerKey: pickerKey, typeAhead: typeAhead,
-    LOGO_WORDS: LOGO_WORDS, LOGO_ORDER: LOGO_ORDER, logoState: logoState, projectState: projectState,
+    LOGO_WORDS: LOGO_WORDS, LOGO_ORDER: LOGO_ORDER, logoState: logoState, logoRows: logoRows, projectState: projectState,
     WARN_PCT_DEFAULT: WARN_PCT_DEFAULT, warnPct: warnPct, tipLines: tipLines };
 
   api.boot = function (win) {
@@ -291,32 +335,35 @@
         if (!tip.hidden && !tip.contains(e.target) && !tipBtn.contains(e.target)) tipClose(false);
       });
     }
-    // paintLogo(res): data-state on the upper and lower claw layers and their glow wrappers (app.css paints and glows them),
+    // paintLogo(res): data-state on the body (res.body, missing = none) and the upper and lower claw layers and their glow wrappers (app.css paints and glows them),
     // the reasons in words on the tooltip, the lockup button's aria-label and the ⓘ tip (§ 6c.2 "Words").
     api.paintLogo = function (res) {
       var logo = doc.getElementById("logo"), about = doc.getElementById("about-open");
       if (!logo || !res || !res.upper || !res.lower || !LOGO_WORDS[res.upper.state] || !LOGO_WORDS[res.lower.state]) return;
-      var key = res.upper.state + "|" + res.lower.state + "|" + res.reason + "|" + warnPct(res.warnPct);
+      var body = res.body && LOGO_WORDS[res.body.state] ? res.body : { state: "none", reason: "no health problems" };
+      var key = body.state + "|" + body.reason + "|" + res.upper.state + "|" + res.lower.state + "|" + res.reason + "|" + warnPct(res.warnPct);
       if (key === last) return;
       last = key;
-      paintParts(logo, res.upper.state, res.lower.state, doc.getElementById("logo-word"));
+      paintParts(logo, res.upper.state, res.lower.state, doc.getElementById("logo-word"), body.state);
       logo.title = res.reason;
       if (about) about.setAttribute("aria-label", "About " + NAME + ". Logo: " + res.reason);
       if (!tipBtn) tipBuild(about || logo);
       while (tip.firstChild) tip.removeChild(tip.firstChild);
-      tip.appendChild(el("strong", null, "Logo: upper claw " + LOGO_WORDS[res.upper.state].toLowerCase() + ", lower claw " +
-        LOGO_WORDS[res.lower.state].toLowerCase()));
+      tip.appendChild(el("strong", null, "Logo: body " + LOGO_WORDS[body.state].toLowerCase() + ", upper claw " +
+        LOGO_WORDS[res.upper.state].toLowerCase() + ", lower claw " + LOGO_WORDS[res.lower.state].toLowerCase()));
+      tip.appendChild(el("p", null, "Body: " + body.reason + "."));
       tip.appendChild(el("p", null, "Upper claw: " + res.upper.reason + "."));
       tip.appendChild(el("p", null, "Lower claw: " + res.lower.reason + "."));
       tipLines(res.warnPct).forEach(function (t) { tip.appendChild(el("p", "muted", t)); });
       tip.appendChild(el("p", "muted", "The upper claw and the left o show the project on screen; the lower claw and the right o show your other projects."));
+      tip.appendChild(el("p", "muted", BODY_TIP));
     };
     // brandLogo(): the Overview's logo (4.8 S009, FEATURES § 19.1): the brand colours in every state (the "none"
     // colours, so the user's View › Logo Body and Claws colours still apply), never a state, never paintLogo(logoState(…)).
     api.brandLogo = function () {
       var logo = doc.getElementById("logo"), about = doc.getElementById("about-open");
       if (!logo) return;
-      paintParts(logo, "none", "none", doc.getElementById("logo-word"));
+      paintParts(logo, "none", "none", doc.getElementById("logo-word"), "none");
       logo.title = OVERVIEW_LOGO_TIP;
       if (about) about.setAttribute("aria-label", "About " + NAME + ". " + OVERVIEW_LOGO_TIP);
       if (!tipBtn) tipBuild(about || logo);
@@ -354,14 +401,16 @@
       doc.addEventListener("visibilitychange", function () { if (doc.visibilityState === "visible") load(); });
     };
   };
-  // Sets data-state on a logo element's two claws (layers and glow wrappers) and, given the word element, on its two
-  // o's (left o = upper claw, right o = lower claw); the View menu's preview uses it too.
-  function paintParts(logo, upperState, lowerState, word) {
+  // Sets data-state on a logo element's body and two claws (layers and glow wrappers; bodyState missing = none,
+  // LOGO-HEALTH.md § 4) and, given the word element, on its two o's (left o = upper claw, right o = lower claw); #logo
+  // keeps the upper claw's state. The View menu's preview uses it too.
+  function paintParts(logo, upperState, lowerState, word, bodyState) {
     logo.setAttribute("data-state", upperState);
     var set = function (root, sel, s) {
       var list = root.querySelectorAll(sel);
       for (var i = 0; i < list.length; i++) list[i].setAttribute("data-state", s);
     };
+    set(logo, ".logo-glow-body, .logo-body", bodyState || "none");
     set(logo, ".logo-glow-upper, .logo-claw-upper", upperState);
     set(logo, ".logo-glow-lower, .logo-claw-lower", lowerState);
     if (word) {
@@ -376,6 +425,7 @@
       "Pink (stopping): Loopster is running but set to stop (stop flag, stop after its program, or a pending kit upgrade).", "Purple glow: Loopster is running.", "No glow: nothing running and nothing pending."];
   }
   var TIP_LINES = tipLines(WARN_PCT_DEFAULT);
+  var BODY_TIP = "The body shows the health of this computer and of Loopster: amber when the computer is very busy or low on disk space, red when Loopster stopped unexpectedly or waits for a problem to clear. Red also turns the upper claw red.";
   var OVERVIEW_LOGO_TIP = "On the Overview the logo shows no state; each project's card shows its own.";
   api.OVERVIEW_LOGO_TIP = OVERVIEW_LOGO_TIP;
   api.paintParts = paintParts;

@@ -135,7 +135,7 @@ $script:WORKERS_DIR = [System.IO.Path]::Combine($script:STATE_DIR, 'workers')
 $script:PAR_WIDS = [System.Collections.Generic.List[string]]::new(); $script:PAR_PROCS = @{}; $script:PAR_OUTS = @{}; $script:PAR_HOLD_UNTIL = 0L
 $script:SELF = $PSCommandPath
 
-function die { param([string]$Message) loop_log "ERROR: $Message"; exit 1 }
+function die { param([string]$Message) loop_log "ERROR: $Message"; $script:ALIVE_RC = 1; exit 1 }
 
 # ---- small helpers -----------------------------------------------------------------------------
 function to_seconds {
@@ -225,6 +225,8 @@ if (-not [System.IO.File]::Exists($script:PROMPT_FILE)) { die "missing $($script
 Set-Location -LiteralPath $script:REPO_ROOT
 [void][System.IO.Directory]::CreateDirectory($script:QUEUE_DIR)
 [void][System.IO.Directory]::CreateDirectory($script:STATE_DIR)
+$script:ALIVE_LOG_MTIME = file_mtime $script:LOG_FILE   # before this run writes the log: "last seen" of a left marker
+$script:ALIVE_RC = $null; $script:ALIVE_ERR = $false
 if (-not [System.IO.File]::Exists($script:LOG_FILE)) { [System.IO.File]::WriteAllBytes($script:LOG_FILE, [byte[]]@()) }
 $script:HAVE_PY = [bool]((Get-Python).Count -and [System.IO.File]::Exists([System.IO.Path]::Combine($script:LOOPSTER_DIR, 'metrics.py')))
 $script:NOTIFY_ARMED = $false; $script:NOTIFY_FINAL = $false; $script:NOTIFY_SENT = $false; $script:NOTIFY_OQ_LINES = 0
@@ -1042,12 +1044,22 @@ function agent_launch_prep {
     $stdin = $null; if ($o.stdin) { $stdin = [System.IO.File]::ReadAllBytes([string]$o.stdin) }
     return @{ Argv = @($o.argv | ForEach-Object { [string]$_ }); Env = $env; Stdin = $stdin }
 }
-# agent_limit <txt> <rc>: @{Hit; Secs} from cli.py limit for the attempt's agent
+# agent_limit <txt> <rc>: @{Hit; Secs; Billing} from cli.py limit for the attempt's agent. Billing (kit 4.11): the
+# provider whose credit or billing error ended the attempt (then Hit is $false: the step waits for the owner, not a reset).
 function agent_limit {
     param([string]$Txt, [int]$Rc)
     $r = agents_cli @('limit', '--agent', $script:R_AGENT, '--txt', $Txt, '--rc', "$Rc")
-    try { $o = $r.Out | ConvertFrom-Json -ErrorAction Stop } catch { return @{ Hit = $false; Secs = $null } }
-    return @{ Hit = [bool]$o.hit; Secs = $o.reset_secs }
+    try { $o = $r.Out | ConvertFrom-Json -ErrorAction Stop } catch { return @{ Hit = $false; Secs = $null; Billing = '' } }
+    $b = if ($o.PSObject.Properties['billing'] -and $o.billing) { [string]$o.billing } else { '' }
+    return @{ Hit = [bool]$o.hit; Secs = $o.reset_secs; Billing = $b }
+}
+# agent_sample <txt> <rc>: kit 4.11: keep the first failure of this API-key agent that matched no known pattern
+# (masked, loopster/.state/agent-errors/<agent>.txt, never overwritten; cli.py sample skips limits and billing itself).
+function agent_sample {
+    param([string]$Txt, [int]$Rc)
+    $r = agents_cli @('sample', '--agent', $script:R_AGENT, '--txt', $Txt, '--loop', $script:LOOPSTER_DIR, '--rc', "$Rc", '--json')
+    try { $o = $r.Out | ConvertFrom-Json -ErrorAction Stop } catch { return }
+    if ($o.kept) { loop_log "agent error kept: $($script:R_AGENT) failed with text Loopster does not recognise; a masked copy is in loopster/.state/agent-errors/$($script:R_AGENT).txt" }
 }
 # Limit fallback (FEATURES § 6.5): CLAUDE_WAIT_END > 0 = Claude waits until then with LOOPSTER_LIMIT_FALLBACK set.
 $script:CLAUDE_WAIT_END = 0; $script:CLAUDE_WAIT_OF = ''; $script:FALLBACK_ATTEMPT = $false; $script:R_AGENT = 'claude'
@@ -1898,7 +1910,9 @@ function needs_gate {
 # its re-check is the entry's probe ($Probe first: a parallel worker's `--- probe` handoff section), without one only
 # the owner's retry now or resolve (14.4). $false = parking failed.
 function owner_block {
-    param([string]$Wtk = '', [string]$Probe = '')
+    # -Src (kit 4.11): why the action is the owner's, for the BLOCKED entry and log line; '' = the worker's `Kind: owner`
+    param([string]$Wtk = '', [string]$Probe = '', [string]$Src = '')
+    $script:OWNER_SRC = $Src
     $script:BLOCK_KIND = 'owner_action'; $script:BLOCK_FAULT = "owner_action:$($script:next_step)"
     $script:BLOCK_REASON = "owner:$($script:OWNER_WHAT)"; $script:BLOCK_SCOPE = 'step'; $script:BLOCK_WAITED = 0L
     $script:ENV_PROBE = if ($Probe) { $Probe } else { env_probe_of $script:next_step }; $script:ENV_PROBE_STEP = $script:next_step
@@ -1947,6 +1961,7 @@ function block_step {
     [void]$sb.Append("`n### $id $em BLOCKED $em $(utc_of "$(now_s)")`n")
     $by = if ($script:BLOCK_BY) { $script:BLOCK_BY } else { 'owner' }
     if ($script:BLOCK_KIND -ceq 'owner') { [void]$sb.Append("- Did: owner set the step aside (skip, by $by): $($script:BLOCK_REASON)`n") }
+    elseif ($script:BLOCK_KIND -ceq 'owner_action' -and $script:OWNER_SRC) { [void]$sb.Append("- Did: runner set the step aside at once: $($script:OWNER_SRC); only the owner can fix it: $what`n") }
     elseif ($script:BLOCK_KIND -ceq 'owner_action') { [void]$sb.Append("- Did: runner set the step aside at once: the worker reported an action only the owner can take (Kind: owner): $what`n") }
     elseif ($script:BLOCK_KIND -ceq 'needs') { [void]$sb.Append("- Did: runner set the step aside before starting it: its needs: prerequisites are missing: $what`n") }
     else { [void]$sb.Append("- Did: runner set the step aside after waiting $mins min (LOOPSTER_BLOCK_AFTER=$($script:LOOPSTER_BLOCK_AFTER)): $($script:BLOCK_KIND): $($script:BLOCK_REASON)`n") }
@@ -1978,7 +1993,7 @@ function block_step {
     if (loop_commit $msg $oq) { runner_commit_end }
     else { loop_log "could not commit the BLOCKED entry of $id; it stays in the working tree (the next start commits it)" }
     if ($script:BLOCK_KIND -ceq 'owner') { loop_log "blocked: $id $em owner: $($script:BLOCK_REASON); set aside by $by (skip); $parkedTxt" }
-    elseif ($script:BLOCK_KIND -ceq 'owner_action') { loop_log "blocked: $id $em owner action: $what; set aside at once (Kind: owner); $parkedTxt" }
+    elseif ($script:BLOCK_KIND -ceq 'owner_action') { loop_log "blocked: $id $em owner action: $what; set aside at once ($(if ($script:OWNER_SRC) { 'out of credits' } else { 'Kind: owner' })); $parkedTxt" }
     elseif ($script:BLOCK_KIND -ceq 'needs') { loop_log "blocked: $id $em needs: $what; set aside before any session; $parkedTxt" }
     else { loop_log "blocked: $id $em $($script:BLOCK_KIND): $($script:BLOCK_REASON); waited $mins min (LOOPSTER_BLOCK_AFTER=$($script:LOOPSTER_BLOCK_AFTER)); $parkedTxt" }
     if ($script:BLOCK_KIND -ceq 'owner_action' -or $script:BLOCK_KIND -ceq 'needs') { notify_event 'owner_action' $id '' "$id owner action; held up: $(count_ids $held)" }
@@ -2217,7 +2232,7 @@ function block_wait_sig { return "$(file_sig $script:BLOCKED_FILE) $(file_sig $s
 # ends early when blocked.json, loopster/TASKS.md or the owner's files change. The caller then re-checks.
 # owner_waiting <comma ids>: kit 4.7 (OWNER-UX 6d.1): when nothing else can run and steps wait for an owner action, one
 # line per change of the list: `waiting for owner: <id> (<what>), ...` (the hold and the probes go on as 14.4)
-$script:OWNER_WAIT_LAST = ''
+$script:OWNER_WAIT_LAST = ''; $script:OWNER_SRC = ''
 function owner_waiting {
     param([AllowEmptyString()][string]$Ids)
     $parts = @()
@@ -2975,7 +2990,7 @@ function upgrade_check {
     wait_state_clear
     loop_log 'upgrade: runner exits (code 9) for the upgrade; the helper restarts it'
     loop_log '=== Loopster end ==='
-    exit 9
+    $script:ALIVE_RC = 9; exit 9
 }
 
 # ---- owner holds, run windows, budget guards, machine policy and slots (kit 3.7, CONTROLS 1.5, 2.2, 5) ---
@@ -3839,7 +3854,39 @@ function par_run { # dispatch ready steps while slots are free; return when no w
 if ($ParWorker) { par_worker_host $ParWorker $ParOut; exit 0 }
 
 # ---- push guard, controls state, main loop ---------------------------------------------------------
+# ---- runner marker (kit 4.11; runner.sh alive_exit) -------------------------------------------------------------
+# A marker left from before (we hold the lock, so its runner is gone) means the last run stopped unexpectedly: the log
+# line and the stopped_unexpectedly event come once the log and notify are ready, unless a doctor run already sent it
+# (notified=). The new marker replaces it, which clears the alert.
+$script:ALIVE_PREV_SEEN = ''; $script:ALIVE_PREV_CAUSE = ''; $script:ALIVE_PREV_NOTIFIED = $false
+function alive_start {
+    if ([System.IO.File]::Exists($script:ALIVE_FILE)) {
+        $script:ALIVE_PREV_SEEN = alive_seen $script:ALIVE_FILE $script:ALIVE_LOG_MTIME
+        $script:ALIVE_PREV_CAUSE = alive_cause $script:ALIVE_FILE
+        $script:ALIVE_PREV_NOTIFIED = [bool](alive_value $script:ALIVE_FILE 'notified')
+    }
+    $kv = first_line_of ([System.IO.Path]::Combine($script:LOOPSTER_DIR, 'KIT_VERSION'))
+    Write-LoopFile $script:ALIVE_FILE "pid=$PID`nboot=$(boot_id)`nstarted=$(now_s)`nkit=$("$kv".Trim())`n"
+}
+# alive_exit: first in the outer finally. Asked-for exits remove the marker: nothing left, MAX_ITERATIONS (3), the stop
+# flag or an owner stop (7: ps1 has no signal trap, so a 7 is always asked), the upgrade hand-over (9). Any other end
+# appends ended/exit/why and leaves it: 6 → limit, an end of the loop that is neither nothing-left nor the flag → error, die or an uncaught error → error, an end with no exit code and no
+# error (Ctrl-C, the window closed) → signal. A hard kill runs no finally: the marker stays as written.
+function alive_exit {
+    if (-not [System.IO.File]::Exists($script:ALIVE_FILE) -or (alive_value $script:ALIVE_FILE 'pid') -ne "$PID") { return }
+    $rc = $script:ALIVE_RC; $why = ''
+    if ($null -eq $rc) {
+        if ($script:ALIVE_ERR) { $why = 'error'; $rc = 1 }
+        elseif (-not $script:NOTIFY_FINAL) { $why = 'signal'; $rc = 'none' }
+    } elseif ($rc -eq 0) { if (-not $script:NOTIFY_FINAL -and -not (stop_requested)) { $why = 'error' } }
+    elseif ($rc -eq 6) { $why = 'limit' }
+    elseif ($rc -notin @(3, 7, 9)) { $why = 'error' }
+    if (-not $why) { Remove-Item -LiteralPath $script:ALIVE_FILE -Force -ErrorAction SilentlyContinue }
+    else { Add-LoopText $script:ALIVE_FILE "ended=$(now_s)`nexit=$rc`nwhy=$why`n" }
+}
+
 try {
+    alive_start
     block_push
     Write-LoopFile ([System.IO.Path]::Combine($script:STATE_DIR, 'env-defaults')) $script:START_ENV_LINES
     $script:HAVE_CONTROLS = $false
@@ -3874,10 +3921,14 @@ try {
     $script:ENV_PROBE = ''; $script:ENV_PROBE_STEP = ''; $script:ENV_KIND = ''; $script:ENV_DETAIL = ''
     wait_state_clear
     $script:NOTIFY_OQ_LINES = owner_queue_lines; $script:NOTIFY_ARMED = $true
+    if ($script:ALIVE_PREV_CAUSE) {   # HEALTH.md § 1/§ 6: the earlier run stopped unexpectedly
+        loop_log "health: the runner stopped unexpectedly (last seen $($script:ALIVE_PREV_SEEN); $($script:ALIVE_PREV_CAUSE)); started again"
+        if (-not $script:ALIVE_PREV_NOTIFIED) { notify_event 'stopped_unexpectedly' '' '' "runner stopped at $($script:ALIVE_PREV_SEEN): $($script:ALIVE_PREV_CAUSE); started again" }
+    }
     while ($true) {
         apply_owner_requests
         schedule_due
-        if (stop_check) { exit 7 }
+        if (stop_check) { $script:ALIVE_RC = 7; exit 7 }
         upgrade_check
         # program_done: the active program has no unchecked step left, so advance_program archives it now.
         $doneProg = ''
@@ -3891,7 +3942,7 @@ try {
                 loop_log "stop after program $($script:STOPPED_AFTER): archived; owner asked to stop after it (the next queued program starts on the next loopster/start.sh)."
             }
             loop_log '=== Loopster end ==='
-            exit 7
+            $script:ALIVE_RC = 7; exit 7
         }
         if ($arc -ne 0) { loop_log 'No unchecked steps and no queued program. Stopping.'; $script:NOTIFY_FINAL = $true; notify_event 'all_done'; break }
         $current = program_slug $script:TASKS_FILE
@@ -3903,7 +3954,7 @@ try {
         load_controls
 
         $maxIt = int_of $script:MAX_ITERATIONS 0
-        if ($maxIt -gt 0 -and $iteration -ge $maxIt) { loop_log "MAX_ITERATIONS=$maxIt reached; stopping."; exit 3 }
+        if ($maxIt -gt 0 -and $iteration -ge $maxIt) { loop_log "MAX_ITERATIONS=$maxIt reached; stopping."; $script:ALIVE_RC = 3; exit 3 }
         # Owner hold, outside the run windows, a budget guard or no machine slot: wait without starting an
         # attempt (not an iteration).
         if (-not (pre_attempt_gate)) {
@@ -3926,7 +3977,7 @@ try {
         if (-not (stage_gate_check $sgMode)) { slot_release; stage_gate_wait; continue }
         if ($script:SG_SIG) { $script:SG_SIG = ''; wait_state_clear }
         $script:SG_NEXT_CHECK = 0L
-        if (par_wanted) { par_run; slot_release; $script:BLOCK_RECHECK = 'all'; if (stop_check) { exit 7 }; continue }
+        if (par_wanted) { par_run; slot_release; $script:BLOCK_RECHECK = 'all'; if (stop_check) { $script:ALIVE_RC = 7; exit 7 }; continue }
         $iteration++
 
         $remaining = unchecked_in $script:TASKS_FILE
@@ -4095,7 +4146,7 @@ try {
                 stop_flag_set
                 loop_log "owner kill (mode stop): step $($script:next_step) not counted; stop flag set (loopster/start.sh runs it again on $($script:RUNG))."
                 loop_log '=== Loopster end ==='
-                exit 7
+                $script:ALIVE_RC = 7; exit 7
             }
             $kf = (@(attempt_files) | ForEach-Object { $_.Substring(3) }) -join ' '   # before defer_step drops the baseline
             $ds = $script:next_step; if ($ds.EndsWith('dx')) { $ds = $ds.Substring(0, $ds.Length - 2) }
@@ -4124,9 +4175,9 @@ try {
 
         # Another agent's usage limit (FEATURES § 6.5): a fallback attempt marks the agent waiting and the step waits
         # for Claude (no fallback-skip: not the step's fault); a ladder rung of that agent waits as in 3.x below.
-        $limitNow = $false; $alSecs = $null
+        $limitNow = $false; $alSecs = $null; $alBilling = ''
         if (-not $killOutcome -and $failed) {
-            if ($asfx) { $al = agent_limit $txt $script:rc; $limitNow = $al.Hit; $alSecs = $al.Secs } else { $limitNow = usage_limit_hit $txt }
+            if ($asfx) { $al = agent_limit $txt $script:rc; $limitNow = $al.Hit; $alSecs = $al.Secs; $alBilling = $al.Billing } else { $limitNow = usage_limit_hit $txt }
         }
         if ($limitNow -and $script:FALLBACK_ATTEMPT) {
             $fbUntil = (now_s) + $(if ($null -ne $alSecs) { [long]$alSecs } else { to_seconds $script:LIMIT_FALLBACK_WAIT })
@@ -4146,7 +4197,7 @@ try {
                 record_attempt 'limit'
                 drop_raw $out
                 loop_log "usage limit still in force after $($script:LIMIT_MAX_WAITS) waits; stopping."
-                exit 6
+                $script:ALIVE_RC = 6; exit 6
             }
             $waitS = if ($asfx) { $(if ($null -ne $alSecs) { [long]$alSecs } else { [long](to_seconds $script:LIMIT_FALLBACK_WAIT) }) } else { [long](limit_wait_seconds $txt) }
             record_attempt 'limit' @("wait_secs=$waitS")
@@ -4177,6 +4228,9 @@ try {
             if (step_text_marker $txtText 'LOOP(STER)?_ENV_FAULT') {  # names: old (marker alias until 5.0)
                 $script:ENV_KIND = 'worker'; $script:ENV_DETAIL = 'worker reported LOOPSTER_ENV_FAULT, see loopster/PROGRESS.md'
                 $script:ENV_PROBE = env_probe_of $script:next_step; $script:ENV_PROBE_STEP = $script:next_step
+            } elseif ($alBilling) {   # kit 4.11: an API-key agent out of credits: only the owner can top them up
+                $script:ENV_KIND = 'billing'; $script:ENV_DETAIL = "$($script:R_AGENT) is out of credits or its billing is off ($alBilling)"
+                loop_log "agent: $($script:ENV_DETAIL); this is an owner action, not a failed attempt"
             } elseif ($script:rc -eq 125 -and $script:AGENT_FAULT) {
                 $script:ENV_KIND = 'agent'; $script:ENV_DETAIL = $script:AGENT_FAULT; loop_log "agent: $($script:AGENT_FAULT)"
             } elseif ($asfx -and ($script:rc -eq 126 -or $script:rc -eq 127)) {
@@ -4194,7 +4248,7 @@ try {
                 if ($eft) { $script:ENV_KIND = 'api'; $script:ENV_DETAIL = $eft }
             }
         }
-        if ($script:ENV_KIND -and $script:FALLBACK_ATTEMPT -and $script:ENV_KIND -eq 'agent') {
+        if ($script:ENV_KIND -and $script:FALLBACK_ATTEMPT -and ($script:ENV_KIND -eq 'agent' -or $script:ENV_KIND -eq 'billing')) {
             # the fallback agent cannot run: the step waits for Claude (FEATURES § 6.5 guard 4, one try)
             record_attempt 'env_fault' @("env_kind=$($script:ENV_KIND)")
             drop_raw $out
@@ -4212,7 +4266,11 @@ try {
             $iteration--
             # kit 4.7 (OWNER-UX 6d.1): `Kind: owner` in the worker's entry sets the step aside at once (no back-off wait,
             # no block clock): parked, its dependents held up, the next ready step runs. Parking failed: the 4.2 wait below.
-            if ($script:ENV_KIND -ceq 'worker' -and (owner_fault $script:next_step) -and (owner_block)) {
+            # kit 4.11: an API-key agent out of credits is set aside the same way (top up, then retry now or mark resolved)
+            $ownerNow = if ($script:ENV_KIND -ceq 'worker') { owner_fault $script:next_step }
+                elseif ($script:ENV_KIND -ceq 'billing' -and (block_on)) { $script:OWNER_WHAT = "top up credits for $($script:R_AGENT) ($alBilling account)"; $true }
+                else { $false }
+            if ($ownerNow -and (owner_block -Src $(if ($script:ENV_KIND -ceq 'billing') { $script:ENV_DETAIL } else { '' }))) {
                 record_attempt 'env_fault' @('env_kind=owner_action', 'fault_scope=step', 'block_secs=0', "ended=$envEnded") -NoNotify
                 drop_raw $out
                 continue
@@ -4225,6 +4283,8 @@ try {
             continue
         }
         $script:env_waits = 0; $script:ENV_PROBE = ''; $script:ENV_PROBE_STEP = ''
+        # kit 4.11: a failed API-key attempt whose text matched no known pattern: keep a masked sample for later tuning
+        if (-not $killOutcome -and $failed -and $asfx) { agent_sample $txt $script:rc }
         # rule 2 (14.2): an attempt that ends without an environment fault resets the step's block clock
         if ((block_on) -and [System.IO.File]::Exists($script:BLOCKED_FILE)) { [void](blocked_py 'reset' @('--step', $script:next_step)) }
 
@@ -4334,11 +4394,13 @@ try {
         if ($stepFinished -or (head_sha) -ne $beforeSha) { $stalls = 0 }
         else { $stalls++; loop_log "no progress this iteration (no step ticked, no commit): $stalls in a row" }
 
-        if (stop_check) { exit 7 }
+        if (stop_check) { $script:ALIVE_RC = 7; exit 7 }
         Start-Sleep -Seconds (int_of $script:PAUSE_SECONDS 2)
     }
+    $script:ALIVE_RC = 0
     loop_log '=== Loopster end ==='
-} finally {
+} catch { $script:ALIVE_ERR = $true; throw } finally {
+    try { alive_exit } catch { }
     # once the main loop has started, any exit other than "nothing left" is runner_stopped (runner.sh notify_exit)
     try { if ($script:NOTIFY_ARMED -and -not $script:NOTIFY_FINAL) { notify_event 'runner_stopped' "$($script:next_step)" } } catch { }
     restore_push

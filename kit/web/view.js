@@ -71,6 +71,13 @@
   // its defaults (sanitize starts from logoDefaults).
   var LOGO_STATES = ["none", "running", "paused", "stopping", "warn", "stopped"];
   var LOGO_WATCH = ["running", "paused", "stopping", "warn", "stopped"];
+  // 4.11: the body's "Show on" switches, watch.health (never watch.body: 4.4 saved
+  // the upper claw's switches there). Saved settings without them load with both on.
+  var LOGO_HEALTH = ["warn", "stopped"];
+  var HEALTH_HINT = "The body shows the health of this computer and of Loopster. Turn a colour off to keep the body teal " +
+    "for it. Turning red off also stops the body from turning the upper claw red.";
+  var HEALTH_SEARCH = "Which states the body shows: system health, computer very busy, disk space low, runner stopped " +
+    "unexpectedly, environment fault";
   var LOGO = {
     none: { claw: "#9d52ec", glow: "#9d52ec", on: false, label: "No glow", what: "nothing is running and nothing needs you" },
     running: { claw: "#9d52ec", glow: "#9d52ec", on: true, label: "Running", what: "Loopster is running" },
@@ -114,7 +121,7 @@
       o[s] = { claw: LOGO[s].claw, glow: LOGO[s].glow, on: LOGO[s].on, fin: FADE_DFLT, fout: FADE_DFLT };
     });
     o.none.body = "";
-    o.watch = { upper: watchDefaults(), lower: watchDefaults() };
+    o.watch = { upper: watchDefaults(), lower: watchDefaults(), health: { warn: true, stopped: true } };
     return o;
   }
   function watchDefaults() { var o = {}; LOGO_WATCH.forEach(function (s) { o[s] = true; }); return o; }
@@ -137,6 +144,8 @@
       var part = pp[0], x = w[part] && typeof w[part] === "object" ? w[part] : w[pp[1]] && typeof w[pp[1]] === "object" ? w[pp[1]] : {};
       LOGO_WATCH.forEach(function (s) { if (typeof x[s] === "boolean") o.watch[part][s] = x[s]; });
     });
+    var hw = w.health && typeof w.health === "object" ? w.health : {};
+    LOGO_HEALTH.forEach(function (s) { if (typeof hw[s] === "boolean") o.watch.health[s] = hw[s]; });
     return o;
   }
   function logoTimes(logo, state) { // the times a state uses: its own, or the running state's under "same timing"
@@ -195,7 +204,7 @@
       });
       var wa = view.logo.watch || {}, wb = patch.logo.watch && typeof patch.logo.watch === "object" ? patch.logo.watch : {};
       lg.watch = {};
-      ["upper", "lower"].forEach(function (part) {
+      ["upper", "lower", "health"].forEach(function (part) {
         var o = {}, a = wa[part] || {}, b = wb[part] && typeof wb[part] === "object" ? wb[part] : {};
         for (k in a) o[k] = a[k];
         for (k in b) o[k] = b[k];
@@ -377,7 +386,7 @@
 
   var api = { KEY: KEY, SPEC: SPEC, STATUS: STATUS, defaults: defaults, sanitize: sanitize, parse: parse, merge: merge,
     resolveTheme: resolveTheme, attrs: attrs, cssVars: cssVars, resetView: reset, hexColor: hexColor,
-    LOGO_STATES: LOGO_STATES, LOGO_WATCH: LOGO_WATCH, LOGO: LOGO, logoLabel: logoLabel, warnLevel: warnLevel, logoTimes: logoTimes, logoSplit: logoSplit, logoKeyframes: logoKeyframes,
+    LOGO_STATES: LOGO_STATES, LOGO_WATCH: LOGO_WATCH, LOGO_HEALTH: LOGO_HEALTH, HEALTH_SEARCH: HEALTH_SEARCH, HEALTH_HINT: HEALTH_HINT, LOGO: LOGO, logoLabel: logoLabel, warnLevel: warnLevel, logoTimes: logoTimes, logoSplit: logoSplit, logoKeyframes: logoKeyframes,
     LOGO_SCALES: LOGO_SCALES, logoScale: logoScale,
     fmtHM: fmtHM, fmtTime: fmtTime, zoneLabel: zoneLabel, fmtFull: fmtFull, stepWhen: stepWhen,
     SETTINGS_TABS: SETTINGS_TABS, BUILT_TABS: BUILT_TABS, settingsTab: settingsTab, movedPanelTab: movedPanelTab,
@@ -490,6 +499,8 @@
         var w = logoIn["watch-" + pt];
         if (w) LOGO_WATCH.forEach(function (s) { w[s].checked = current.logo.watch[pt][s] !== false; });
       });
+      var wh = logoIn["watch-health"];
+      if (wh) LOGO_HEALTH.forEach(function (s) { wh[s].checked = current.logo.watch.health[s] !== false; });
     }
     // An ⓘ tip (OWNER-UX § 6b) after a control: a small button that shows or hides one line of help under it.
     var tipN = 0;
@@ -512,16 +523,20 @@
     function logoSection() {
       var fs = el("div", "view-logo"), tips = [];
       fs.appendChild(el("p", "view-hint muted", "How the lobster looks in each state: the upper claw (and the word's left o) shows " +
-        "the project on screen, the lower claw (and the right o) your other projects; they glow in turn. The body and the " +
-        "moustache keep their colour. The tooltip always names the state in words."));
+        "the project on screen, the lower claw (and the right o) your other projects; they glow in turn. The body shows the health of this " +
+        "computer and of Loopster (amber: very busy or low on disk space; red: Loopster stopped unexpectedly or waits for " +
+        "a problem to clear); the moustache keeps its colour. The tooltip always names the state in words."));
       var prev = el("div", "view-logo-preview");
-      prev.setAttribute("aria-label", "Preview of the logo states on the claws, with the glow width and intensity"); prev.setAttribute("role", "img");
+      prev.setAttribute("aria-label", "Preview of the logo states on the claws, and on the body for amber and red, with the glow width and intensity"); prev.setAttribute("role", "img");
       LOGO_STATES.forEach(function (s) {
         var item = el("span", "view-logo-prev"), logo = el("span", "logo");
         var gu = el("span", "logo-glow logo-glow-upper"), gl = el("span", "logo-glow logo-glow-lower");
         logo.setAttribute("data-state", s); logo.setAttribute("aria-hidden", "true");
         gu.setAttribute("data-state", s); gl.setAttribute("data-state", s);
-        logo.appendChild(el("span", "logo-layer logo-body"));
+        var gb = el("span", "logo-glow logo-glow-body"), bs = s === "warn" || s === "stopped" ? s : "none";
+        gb.setAttribute("data-state", bs);
+        var lb = el("span", "logo-layer logo-body"); lb.setAttribute("data-state", bs);
+        gb.appendChild(lb); logo.appendChild(gb);
         gu.appendChild(el("span", "logo-layer logo-claws logo-claw-upper")); logo.appendChild(gu);
         gl.appendChild(el("span", "logo-layer logo-claws logo-claw-lower")); logo.appendChild(gl);
         item.appendChild(logo); item.appendChild(warnNode(el("span", null, logoLabel(s, warnLvl)), s));
@@ -637,6 +652,25 @@
         markItem(row, "logo", pt[1], "loopster.view logo.watch." + pt[0], "Which states " + pt[2] + " shows");
         fs.appendChild(row);
       });
+      (function () { // 4.11: the body's health switches (LOGO-HEALTH.md § 5)
+        var row = el("div", "view-logo-row view-logo-watch");
+        row.id = "view-logo-watch-health";
+        row.appendChild(el("strong", null, "Show on the body"));
+        logoIn["watch-health"] = {};
+        LOGO_HEALTH.forEach(function (s) {
+          var i = el("input"); i.type = "checkbox"; i.id = "view-logo-watch-health-" + s;
+          i.addEventListener("change", function () {
+            var h = {}; h[s] = i.checked; api.set({ logo: { watch: { health: h } } });
+          });
+          logoIn["watch-health"][s] = ctl(row, s === "warn" ? "Amber" : "Red", i, s === "warn" ?
+            "Off: the body stays teal when this computer is very busy or low on disk space. On by default." :
+            "Off: the body stays teal when Loopster stopped unexpectedly or waits for a problem to clear, and does not turn the upper claw red. On by default.");
+        });
+        flushTips(row);
+        row.appendChild(el("p", "view-hint muted", HEALTH_HINT));
+        markItem(row, "logo", "Show on the body", "loopster.view logo.watch.health", HEALTH_SEARCH);
+        fs.appendChild(row);
+      })();
       var foot = el("div", "view-logo-foot"), lreset = el("button", "chip view-logo-reset", "Reset logo");
       lreset.type = "button";
       lreset.addEventListener("click", function () { api.reset("logo"); });

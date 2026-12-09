@@ -104,6 +104,7 @@ function Initialize-LoopLib {
     $script:RUNNER_PID_FILE = [System.IO.Path]::Combine($script:STATE_DIR, 'runner.pid')
     $script:UPGRADE_PENDING = [System.IO.Path]::Combine($script:STATE_DIR, 'upgrade-pending')
     $script:RUNNER_COMMIT_FILE = [System.IO.Path]::Combine($script:STATE_DIR, 'runner-commit')
+    $script:ALIVE_FILE = [System.IO.Path]::Combine($script:STATE_DIR, 'runner-alive')   # kit 4.11 HEALTH.md § 1
     $script:LOOPSTER_OWNER_QUEUE = if ($env:LOOPSTER_OWNER_QUEUE) { $env:LOOPSTER_OWNER_QUEUE } else { 'loopster/OWNER_QUEUE.md' }
     # Graceful-stop flag inside .git (never shows in `git status`).
     $g = Invoke-Native 'git' @('-C', $script:REPO_ROOT, 'rev-parse', '--absolute-git-dir')
@@ -263,6 +264,51 @@ function boot_id {
     }
     if ([System.IO.File]::Exists('/proc/sys/kernel/random/boot_id')) { return ([System.IO.File]::ReadAllText('/proc/sys/kernel/random/boot_id')).Trim() }
     return ''
+}
+
+# ---- runner marker (kit 4.11; lib.sh alive_seen / alive_cause) -----------------------------------------------
+# loopster/.state/runner-alive: written by the runner when its main loop starts, removed by every asked-for exit. One
+# left behind while no runner holds the lock means the runner stopped unexpectedly (engine/health.py runner_state).
+function file_mtime {
+    param([string]$Path)
+    if (-not $Path -or -not [System.IO.File]::Exists($Path)) { return [long]0 }
+    return [DateTimeOffset]::new([System.IO.File]::GetLastWriteTimeUtc($Path)).ToUnixTimeSeconds()
+}
+# alive_value <marker> <key>: the last `key=` value in the marker ('' when none).
+function alive_value {
+    param([string]$Path, [string]$Key)
+    $v = ''
+    foreach ($l in (Read-LoopLines $Path)) { if ($l.StartsWith("$Key=")) { $v = $l.Substring($Key.Length + 1) } }
+    return $v
+}
+# alive_seen <marker> [<log mtime>]: "last seen", the newer mtime of the marker and loopster.log, in the display zone
+# (LOOPSTER_TZ when .NET knows it, else this computer's zone).
+function alive_seen {
+    param([string]$Path, [long]$LogMtime = -1)
+    $a = file_mtime $Path
+    if ($LogMtime -lt 0) { $LogMtime = file_mtime $script:LOG_FILE }
+    if ($LogMtime -gt $a) { $a = $LogMtime }
+    $t = [DateTimeOffset]::FromUnixTimeSeconds($a)
+    $tz = "$env:LOOPSTER_TZ"
+    $z = $null
+    if ($tz -and $tz -ne 'local' -and $tz -notmatch '^[+-]') { try { $z = [System.TimeZoneInfo]::FindSystemTimeZoneById($tz) } catch { $z = $null } }
+    $t = if ($z) { [System.TimeZoneInfo]::ConvertTime($t, $z) } else { $t.ToLocalTime() }
+    return $t.ToString('yyyy-MM-dd HH:mm') + ' UTC' + $t.ToString('zzz')
+}
+# alive_cause <marker>: the cause phrase (HEALTH.md § 6): another boot, the exit the runner wrote, else killed.
+function alive_cause {
+    param([string]$Path)
+    $b = alive_value $Path 'boot'; $cur = boot_id
+    $w = alive_value $Path 'why'; $x = alive_value $Path 'exit'
+    if ($b -and $cur -and $b -ne $cur) { $w = 'reboot' }
+    if (-not $x) { $x = 'unknown' }
+    switch ($w) {
+        'reboot' { return 'the computer restarted' }
+        'signal' { return 'it was ended from outside (its window was closed or the computer was shutting down)' }
+        'limit' { return 'it gave up waiting for the usage limit to reset' }
+        'error' { return "it stopped with an error (exit code $x)" }
+        default { return 'it was killed or crashed' }
+    }
 }
 
 # ---- locks (WINDOWS.md 3.2) ----------------------------------------------------------------------

@@ -18,7 +18,7 @@ tail -n 40 loopster/loopster.log
 Get-Content loopster\loopster.log -Tail 40
 ```
 
-Contents: [The runner does not start](#the-runner-does-not-start) · [A step is stuck or keeps failing](#a-step-is-stuck-or-keeps-failing) · [A step shows Looping](#a-step-shows-looping) · [Reading and working show n/a](#reading-and-working-show-na) · [Loopster waits for a usage limit](#loopster-waits-for-a-usage-limit) · [Loopster waits for an environment fault](#loopster-waits-for-an-environment-fault) · [The web page does not load](#the-web-page-does-not-load) · [No write controls on the web page](#no-write-controls-on-the-web-page) · [Windows: scripts are blocked](#windows-scripts-are-blocked) · [Windows: Python opens the Microsoft Store](#windows-python-opens-the-microsoft-store) · [Line endings (CRLF)](#line-endings-crlf) · [macOS: bash 3.2 errors](#macos-bash-32-errors) · [The runner stopped after a reboot](#the-runner-stopped-after-a-reboot) · [The sandbox cannot start](#the-sandbox-cannot-start)
+Contents: [The runner does not start](#the-runner-does-not-start) · [A step is stuck or keeps failing](#a-step-is-stuck-or-keeps-failing) · [A step shows Looping](#a-step-shows-looping) · [Reading and working show n/a](#reading-and-working-show-na) · [Loopster waits for a usage limit](#loopster-waits-for-a-usage-limit) · [Loopster waits for an environment fault](#loopster-waits-for-an-environment-fault) · [The web page does not load](#the-web-page-does-not-load) · [No write controls on the web page](#no-write-controls-on-the-web-page) · [Windows: scripts are blocked](#windows-scripts-are-blocked) · [Windows: Python opens the Microsoft Store](#windows-python-opens-the-microsoft-store) · [Line endings (CRLF)](#line-endings-crlf) · [macOS: bash 3.2 errors](#macos-bash-32-errors) · [The runner stopped after a reboot](#the-runner-stopped-after-a-reboot) · [The computer is very busy](#the-computer-is-very-busy) · [The sandbox cannot start](#the-sandbox-cannot-start)
 
 ## The runner does not start
 
@@ -259,13 +259,25 @@ command -v flock setsid timeout
 
 ## The runner stopped after a reboot
 
-**Cause.** Autostart is off (it is off until you turn it on per project), cron is not running, or (Windows) nobody logged on.
+Loopster notices when a runner stopped without anyone asking it to. That happens when the computer restarted, the runner's window was closed, it crashed or something killed it. A stop you asked for is never reported: the stop flag, `loopster/start.sh --stop`, the web Stop button, or a runner that finished all its work.
+
+**What you see.**
+
+- `loopster/start.sh --status` and `status.py --steps` print a line such as "Runner: stopped unexpectedly at 09:14 (the computer restarted). Start it again: loopster/start.sh".
+- `loopster doctor` shows a `runner <name>` line marked warn.
+- The web page's Warnings list shows "Runner stopped unexpectedly" ([Web dashboard](web-dashboard.md#warnings)).
+- One message, the `stopped_unexpectedly` event, if notifications are on ([Notifications](notifications.md#every-event)). It is sent once per stop.
+
+The line also gives the reason. It is one of these: the computer restarted; its window was closed or the computer was shutting down; it gave up waiting for a usage limit; it stopped with an error; it was killed or crashed.
+
+**Cause.** If the runner did not come back by itself, autostart may be off. It stays off until you turn it on for each project. Cron may also not be running, or (on Windows) nobody logged on.
 
 **Check.**
 
 **Linux / macOS (bash)**
 
 ```bash
+loopster/start.sh --status
 loopster/autostart.sh status
 grep watchdog loopster/loopster.log | tail -n 5
 ```
@@ -273,11 +285,26 @@ grep watchdog loopster/loopster.log | tail -n 5
 **Windows (PowerShell 7)**
 
 ```powershell
+.\loopster\start.ps1 -Status
 .\loopster\autostart.ps1 status
 Select-String -Path loopster\loopster.log -Pattern watchdog | Select-Object -Last 5
 ```
 
-**Fix.** `loopster/autostart.sh enable` (`.\loopster\autostart.ps1 enable`); see [Start Loopster at boot](autostart.md).
+**Fix.**
+
+1. Start it again: `loopster/start.sh` (`.\loopster\start.ps1`). The warning goes away as soon as the runner starts, and its log says "the runner stopped unexpectedly …; started again".
+2. To have it start by itself after a restart: `loopster/autostart.sh enable` (`.\loopster\autostart.ps1 enable`); see [Start Loopster at boot](autostart.md).
+3. If you want it to stay stopped, run `loopster/start.sh --stop` (`.\loopster\start.ps1 -Stop`). That clears the warning and says "the runner stays stopped, as you asked".
+
+**The web dashboard stopped.** The same works for `loopster web` started in the background. `loopster web status` then says "stopped unexpectedly" with the time and the reason, and `loopster doctor` shows a `web dashboard` warn line. Start it again with `loopster web start`. Loopster never restarts the dashboard by itself. After it starts again, the Warnings list shows "Web dashboard had stopped" for 24 hours, for your information.
+
+## The computer is very busy
+
+Loopster watches how busy the computer is: the load on its processors, the memory and disk space still free, and (Linux) how long tasks wait for a processor. When a figure passes its warning level, it warns you. It never stops or slows steps because of it.
+
+**What you see.** "Machine: very busy (…). Steps may run slowly." in `loopster/start.sh --status` and `status.py --steps`; a `machine` warn line in `loopster doctor`; "Machine overloaded" in the web page's Warnings list. The figures say which level was passed, for example "load 1.8 per processor (warning at 1.5)" or "6 % of memory free (warning below 10 %)".
+
+**Fix.** Close programs you do not need, or let fewer steps run at once (`max_active_workers` in the [machine policy](controls.md#machine-policy)). If the warning comes too early or too late for your computer, change its level ([Machine-load warning levels](configuration.md#machine-load-warning-levels)).
 
 ## The sandbox cannot start
 

@@ -111,6 +111,40 @@ class Normalise(unittest.TestCase):
         self.assertEqual({k: attempts.normalise(rec)[k] for k in FIELDS}, {k: rec[k] for k in FIELDS})
 
 
+class Maker(unittest.TestCase):
+    """4.11 S020: the maker of a model reached through OpenRouter, from the slug prefix; provider stays openrouter."""
+
+    def test_maker_of(self):
+        m = attempts.maker_of
+        self.assertEqual(m("openrouter", "anthropic/claude-sonnet-4.5"), "Anthropic")
+        self.assertEqual(m("openrouter", "openai/gpt-5"), "OpenAI")
+        self.assertEqual(m("openrouter", "google/gemini-2.5-pro"), "Google")
+        self.assertEqual(m("openrouter", "qwen/qwen3-coder"), "Qwen")
+        self.assertEqual(m("openrouter", "deepseek/deepseek-chat"), "DeepSeek")
+        self.assertEqual(m("openrouter", "meta-llama/llama-4"), "Meta")
+        self.assertEqual(m("openrouter", "mistralai/devstral"), "Mistral")
+        self.assertEqual(m("openrouter", "x-ai/grok-4"), "x-ai")        # unknown prefix as written
+        self.assertIsNone(m("openrouter", "auto"))                       # no slug, no maker
+        self.assertIsNone(m("openai", "anthropic/claude"))               # only OpenRouter has makers
+        self.assertIsNone(m("claude", "opus"))
+
+    def test_label(self):
+        self.assertEqual(attempts.provider_label("openrouter", "Anthropic"), "OpenRouter · Anthropic")
+        self.assertEqual(attempts.provider_label("openrouter", "Anthropic", short=True), "OpenRouter · Anthropic")
+        self.assertEqual(attempts.provider_label("claude"), "Claude (Anthropic)")
+        self.assertEqual(attempts.provider_label("claude", short=True), "Claude")
+
+    def test_normalise_adds_maker(self):
+        conf = agents.parse_conf("[or]\ntype = qwen\nprovider = openrouter\n")
+        n = attempts.normalise({"rung": "or:anthropic/claude-sonnet-4.5", "agent": "or",
+                                "model": "anthropic/claude-sonnet-4.5"}, conf)
+        self.assertEqual((n["provider"], n["maker"]), ("openrouter", "Anthropic"))
+        n = attempts.normalise({"rung": "opus-high"})
+        self.assertNotIn("maker", n)                                     # old lines read as before
+        rec = {"rung": "or:x/y", "agent": "or", "provider": "openrouter", "model": "x/y", "maker": "Kept"}
+        self.assertEqual(attempts.normalise(rec, conf)["maker"], "Kept")
+
+
 class Record(unittest.TestCase):
     """`metrics.py record` (both runners call it the same way) writes the seven fields on every new line."""
 
