@@ -1,7 +1,7 @@
 # Loopster
 
 [![CI](https://github.com/halkhalfawi-cpu/loopster/actions/workflows/ci.yml/badge.svg)](https://github.com/halkhalfawi-cpu/loopster/actions/workflows/ci.yml)
-[![License: All Rights reserved](LICENSE)
+[![License: All Rights Reserved](https://shields.io)](LICENSE)
 
 **Plan, run and watch long coding work, one small checked step at a time, on Claude Code or other coding agents.**
 
@@ -225,4 +225,7 @@ Versions before 4.9 had another name. The old names keep working until 5.0: [Upg
 
 ## License
 
-[MIT](LICENSE). Copyright (c) 2026 Hisham Al-Khalfawi.
+Copyright (c) 2026 Hisham Al-Khalfawi. All Rights Reserved.
+
+This software is free for personal, non-commercial use. Modification, redistribution, and commercial sale are strictly prohibited without prior written permission. See the [LICENSE](LICENSE) file for full details.
+
