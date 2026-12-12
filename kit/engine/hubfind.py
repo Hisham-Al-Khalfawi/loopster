@@ -1190,7 +1190,7 @@ MAX_DESTS = 64  # distinct destinations resolved per read: a flood of planted se
 
 
 class Finder:
-    """The hub's machine-finding loop (HUB-REMOTE § 1.6), run in the poller's thread in hub mode only. Each
+    """The hub's machine finder (HUB-REMOTE § 1.6), run in the poller's thread in hub mode only. Each
     `tick(now)` (wall-clock seconds) reads the hub user's own SSH processes when the read interval has passed
     (`read_interval()`: 15 s, 60 s with the Windows fallback), reads each destination, resolves it, keeps only
     machines whose host key is known and that are not `hosts.conf` hosts, remembers them in STORE, probes the
@@ -1350,7 +1350,7 @@ class Finder:
         return got
 
     def _forget(self, now):
-        """Drop what the loop keeps in memory about machines the store no longer holds."""
+        """Drop what the finder keeps in memory about machines the store no longer holds."""
         keep = {machine_resolved(e)["identity"] for e in self.store.machines}
         for d in (self.probed, self.results, self.asked):
             for ident in [i for i in d if i not in keep]:
