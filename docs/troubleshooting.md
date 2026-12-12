@@ -18,7 +18,7 @@ tail -n 40 loopster/loopster.log
 Get-Content loopster\loopster.log -Tail 40
 ```
 
-Contents: [The runner does not start](#the-runner-does-not-start) · [A step is stuck or keeps failing](#a-step-is-stuck-or-keeps-failing) · [A step shows Looping](#a-step-shows-looping) · [Reading and working show n/a](#reading-and-working-show-na) · [Loopster waits for a usage limit](#loopster-waits-for-a-usage-limit) · [Loopster waits for an environment fault](#loopster-waits-for-an-environment-fault) · [The web page does not load](#the-web-page-does-not-load) · [No write controls on the web page](#no-write-controls-on-the-web-page) · [Windows: scripts are blocked](#windows-scripts-are-blocked) · [Windows: Python opens the Microsoft Store](#windows-python-opens-the-microsoft-store) · [Line endings (CRLF)](#line-endings-crlf) · [macOS: bash 3.2 errors](#macos-bash-32-errors) · [The runner stopped after a reboot](#the-runner-stopped-after-a-reboot) · [The computer is very busy](#the-computer-is-very-busy) · [The sandbox cannot start](#the-sandbox-cannot-start)
+Contents: [The runner does not start](#the-runner-does-not-start) · [A step is stuck or keeps failing](#a-step-is-stuck-or-keeps-failing) · [A step shows Looping](#a-step-shows-looping) · [Reading and working show n/a](#reading-and-working-show-na) · [Loopster waits for a usage limit](#loopster-waits-for-a-usage-limit) · [Loopster waits for an environment fault](#loopster-waits-for-an-environment-fault) · [The web page does not load](#the-web-page-does-not-load) · [No write controls on the web page](#no-write-controls-on-the-web-page) · [Windows: scripts are blocked](#windows-scripts-are-blocked) · [Windows: Python opens the Microsoft Store](#windows-python-opens-the-microsoft-store) · [Line endings (CRLF)](#line-endings-crlf) · [macOS: bash 3.2 errors](#macos-bash-32-errors) · [The runner stopped after a reboot](#the-runner-stopped-after-a-reboot) · [The computer is very busy](#the-computer-is-very-busy) · [A health chip in the top bar is amber or red](#a-health-chip-in-the-top-bar-is-amber-or-red) · [The sandbox cannot start](#the-sandbox-cannot-start)
 
 ## The runner does not start
 
@@ -305,6 +305,24 @@ Loopster watches how busy the computer is: the load on its processors, the memor
 **What you see.** "Machine: very busy (…). Steps may run slowly." in `loopster/start.sh --status` and `status.py --steps`; a `machine` warn line in `loopster doctor`; "Machine overloaded" in the web page's Warnings list. The figures say which level was passed, for example "load 1.8 per processor (warning at 1.5)" or "6 % of memory free (warning below 10 %)".
 
 **Fix.** Close programs you do not need, or let fewer steps run at once (`max_active_workers` in the [machine policy](controls.md#machine-policy)). If the warning comes too early or too late for your computer, change its level ([Machine-load warning levels](configuration.md#machine-load-warning-levels)).
+
+## A health chip in the top bar is amber or red
+
+The web page's top bar shows chips with this computer's health ([Health in the top bar](web-dashboard.md#health-in-the-top-bar)).
+
+**What each chip means.** **Load** and **CPU pressure** (or **processors busy** on Windows) say how hard the processors work. **Memory** and **disk** say how much is still free. **Runners** says how many Loopster runners are running on this computer.
+
+**Amber or red.** Amber means a figure passed its warning level; red means it is far past it. Loopster keeps running steps either way; they may run slowly. Close programs you do not need, free disk space, or let fewer steps run at once (see [The computer is very busy](#the-computer-is-very-busy)). The warning levels are in **⚙ Settings › Machine** ([Machine-load warning levels](configuration.md#machine-load-warning-levels)).
+
+**A red runners chip** means a runner stopped unexpectedly, for example after a crash or a restart. Click the chip to see which project. Start its runner again in that project's folder:
+
+```bash
+loopster/start.sh
+```
+
+```powershell
+.\loopster\start.ps1
+```
 
 ## The sandbox cannot start
 

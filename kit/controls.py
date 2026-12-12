@@ -4191,7 +4191,7 @@ POLICY_MAX_WORKERS = 32
 POLICY_MAX_PRIORITY = 64
 POLICY_GUARD_KEYS = ("weekly", "five_hour")
 # FEATURES § 12.7: this machine's cap on remote control from a hub (set only here, never by a remote action)
-POLICY_REMOTE_CONTROL = ("off", "actions", "full")
+POLICY_REMOTE_CONTROL = ("off", "view", "actions", "full")
 POLICY_CHANNEL = ("off", "on")    # FEATURES § 12.9: the preview channel into terminal sessions (default off)
 # 4.5 S009t (OWNER-UX § 6c, § 6k.2): the plan-usage % at which the logo turns amber and the Warnings section warns.
 # Plan usage belongs to the account, so this is one machine value (it replaced the per-project LOOPSTER_WARN_USAGE_PCT).
@@ -5036,8 +5036,9 @@ ACTION_HELP = {
                                "stricter of the two wins.", "To protect the current window on every project.",
                                "Checked by every runner before each attempt.",
                                "controls.py policy set plan_guard.five_hour 80", default="0 (off)", range_="0-100"),
-    "remote_control": _a("machine policy", "How much another computer's hub may control the projects here: `off` "
-                         "nothing, `actions` runner actions and requests, `full` settings too.",
+    "remote_control": _a("machine policy", "How much another computer's hub may see and do here. `off`: only the projects' "
+                         "progress. `view`: see everything, change nothing. `actions`: also the runner buttons and "
+                         "the schedule. `full`: settings, requests and messages to Claude too.",
                          "When you watch this machine from a hub and want to act from there.",
                          "At the next request from a hub; only set on this machine, never remotely.",
                          "controls.py policy set remote_control actions",
@@ -5269,7 +5270,7 @@ def main(argv=None):
                                       "show | set KEY VALUE… | set --object JSON | unset KEY | log | runner")
     p.add_argument("op", choices=("show", "set", "unset", "log", "runner"))
     p.add_argument("key", nargs="?", help="max_active_workers | priority | plan_guard.weekly | plan_guard.five_hour | "
-                                          "remote_control (off|actions|full) | channel (off|on) | "
+                                          "remote_control (off|view|actions|full) | channel (off|on) | "
                                           "warn_usage_pct (50-99, default 90) | "
                                           "warn_load_per_cpu | warn_cpu_pressure_pct | warn_cpu_busy_pct | "
                                           "warn_free_memory_pct | warn_free_disk_gb")

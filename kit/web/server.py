@@ -11,7 +11,8 @@ routes only: "/", "/overview", "/overview.js", "/hub" (302 to /overview), "/hub.
 "/api/warnings[?p=<id>]" (OWNER-UX § 6k.2: warnings of every project, the account and the machine),
 "/api/brief?p=<id>[&program=<key>]" (FEATURES § 15.5: a program's brief, read only, masked),
 "/api/hub/hosts", "/api/hub/platform?h=<host>&p=<id>" (FEATURES § 10: only with --hub; GET only, read over SSH by
-engine/hub.py). `--dump summary|platform <id>` prints the JSON a hub reads (scope also from SSH_ORIGINAL_COMMAND).
+engine/hub.py). `--dump summary|platform <id>|…` prints the JSON a hub reads (scope also from SSH_ORIGINAL_COMMAND;
+HUB-REMOTE.md § 2.1).
 `--remote-action` (FEATURES § 12.7) runs one hub control request read from stdin through the same route code, under
 this machine's own `remote_control` cap; `POST /api/hub/action` (hub only, token) sends one to a host.
 "/sessions", "/sessions.js", "/api/accounts", "/api/sessions[?all=1&account=<a>]", "/api/sessions/events" (FEATURES
@@ -69,14 +70,14 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
 sys.dont_write_bytecode = True  # never leave __pycache__ in a kit or platform folder
 WEB = os.path.dirname(os.path.abspath(__file__))
 if WEB not in sys.path:
     sys.path.insert(0, WEB)
 import model  # noqa: E402  (puts the kit folder on sys.path)
-SCHEDULER_PY = os.path.join(os.path.dirname(WEB), "engine", "scheduler.py")
+SCHEDULER_PY = os.path.join(os.path.dirname(WEB), "engine", "scheduler.py")  # tests point it at a stand-in
 import config  # noqa: E402  (machine config, GENERALIZE § 2)
 import os_compat  # noqa: E402  (Windows seams, WINDOWS § 5)
 import status as S  # noqa: E402
@@ -105,6 +106,7 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/panel.js": ("panel.js", "text/javascript; charset=utf-8"),
           "/warnlist.js": ("warnlist.js", "text/javascript; charset=utf-8"),
           "/live.js": ("live.js", "text/javascript; charset=utf-8"),
+          "/remote.js": ("remote.js", "text/javascript; charset=utf-8"),  # the bridge to other machines (HUB-REMOTE § 5.2)
           "/monitor.js": ("monitor.js", "text/javascript; charset=utf-8"),
           "/drawer.js": ("drawer.js", "text/javascript; charset=utf-8"),
           "/alerts.js": ("alerts.js", "text/javascript; charset=utf-8"),
@@ -126,6 +128,7 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/docs.js": ("docs.js", "text/javascript; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/brand.js": ("brand.js", "text/javascript; charset=utf-8"),
+          "/health.js": ("health.js", "text/javascript; charset=utf-8"),  # top-bar health chips
           "/app.css": ("app.css", "text/css; charset=utf-8")}
 
 
@@ -279,7 +282,6 @@ SCHED_TIME_RE = re.compile(r"^([0-9]{9,11}|\+[0-9]{1,5}[mh]|[0-2]?[0-9]:[0-5][0-
 SCHED_RULE_RE = re.compile(r"^r[0-9a-f]{8}\Z")
 SCHED_PLAT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\Z")
 SCHED_TIMEOUT = 20
-SCHEDULER_PY = None  # the kit's own engine/scheduler.py (set below WEB; tests point it at a stand-in)
 # Notifications (FEATURES § 7.7): "Send test" runs the platform's engine/notify.py, one at a time, 20 s at most.
 NOTIFY_CHANNELS = ("ntfy", "telegram", "email", "desktop", "webhook")
 NOTIFY_TEST_TIMEOUT = 20
@@ -400,11 +402,12 @@ class Forbidden(Exception):
 
 
 class ChildFailed(Exception):
-    """500 (a child that failed) or 504 (past its timeout)."""
+    """500 (a child that failed) or 504 (past its timeout); also a refusal with its own code and FIELD."""
 
-    def __init__(self, code, msg):
+    def __init__(self, code, msg, field=None):
         super().__init__(msg)
         self.code = code
+        self.field = field
 
 
 class NotFound(Exception):
@@ -1996,6 +1999,66 @@ class OwnerQueueSeen:
         return seen[pid]
 
 
+class HubMarks:
+    """A hub's own marks for another machine's projects (HUB-REMOTE § 3.2, last row): the monitoring switch and the
+    owner-queue "seen" mark per `<machine>/<project>` in `$LOOPSTER_WEB_STATE/hub-marks.json` =
+    {"version": 1, "monitor_off": {key: {t, by}}, "seen": {key: {t}}}. Nothing is sent to the machine; this
+    machine's own monitor.json and owner-queue-seen.json are not touched. A damaged file = no marks."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def path():
+        return _state_file("hub-marks.json")
+
+    @staticmethod
+    def key(host, pid):
+        return "%s/%s" % (host, pid)
+
+    def read(self):
+        try:
+            with open(self.path(), encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError, UnicodeDecodeError):
+            return {"monitor_off": {}, "seen": {}}
+        data = data if isinstance(data, dict) else {}
+        return {k: {n: v for n, v in data[k].items() if isinstance(n, str) and isinstance(v, dict)}
+                if isinstance(data.get(k), dict) else {} for k in ("monitor_off", "seen")}
+
+    def _write(self, change):
+        with self._lock:
+            data = self.read()
+            out = change(data)
+            os.makedirs(os.path.dirname(self.path()), mode=0o700, exist_ok=True)
+            write_private(self.path(), _json(dict(data, version=1)) + "\n")
+        return out
+
+    def set_monitored(self, host, pid, on, actor):
+        def change(data):
+            if on:
+                data["monitor_off"].pop(self.key(host, pid), None)
+            else:
+                data["monitor_off"][self.key(host, pid)] = {"t": int(time.time()), "by": actor}
+            return on
+        return self._write(change)
+
+    def mark_seen(self, host, pid):
+        def change(data):
+            data["seen"][self.key(host, pid)] = {"t": int(time.time())}
+            return data["seen"][self.key(host, pid)]
+        return self._write(change)
+
+    def view(self, host):
+        """{project id: {monitored: false?, seen: {t}?}} of HOST's projects that carry a mark."""
+        data, out, pre = self.read(), {}, host + "/"
+        for kind, name in (("monitor_off", "monitored"), ("seen", "seen")):
+            for k, v in data[kind].items():
+                if k.startswith(pre):
+                    out.setdefault(k[len(pre):], {})[name] = False if name == "monitored" else v
+        return out
+
+
 class Warnings:
     """The warnings of every monitored project, the account and the machine (OWNER-UX § 6k.2): facts gathered
     read-only from what Loopster records, turned into records by the kit's engine/warns.py. Per-project results
@@ -2739,6 +2802,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- tokens and permissions (FEATURES § 13.3) -----------------------------------------------------------
     principal = None  # the Principal of this request once `authenticate` passed
+    chat_src = "web"  # the chat log's audit source (RemoteHandler: "hub")
 
     def actor(self):
         """The audit actor of this request: the token's (`web:admin:<6 hex>`, `web:<id>:<label>`)."""
@@ -2856,7 +2920,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path not in POST_NO_TOKEN and not self.authorize("POST", path, data):
                 return
-            if path not in MONITOR_FREE:
+            if path not in MONITOR_FREE and _remote_h(data) is None:
                 self.check_monitored(_pid(data.get("p")))
             route(self, data)
         except Forbidden as e:
@@ -2870,7 +2934,7 @@ class Handler(BaseHTTPRequestHandler):
         except Conflict as e:
             self.post_error(409, str(e))
         except ChildFailed as e:
-            self.post_error(e.code, str(e))
+            self.post_error(e.code, str(e), e.field)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
         except Exception:  # never leak a trace, a path or a token
@@ -2912,9 +2976,13 @@ class Handler(BaseHTTPRequestHandler):
         if not store.allow(label):
             return self.error(429, "too many events")
         try:
-            store.add(label, json.loads(body.decode("utf-8")))
+            e = store.add(label, json.loads(body.decode("utf-8")))
         except (UnicodeDecodeError, ValueError):
             return self.error(400, "not a hook event")
+        try:
+            ev.write_event(label, e)   # the ring file too, for the hub (HUB-REMOTE.md § 4.1); best effort
+        except Exception:
+            pass
         self.send_json({})
 
     # ---- preview channel into terminal sessions (FEATURES § 12.9) -----------------------------------------
@@ -2953,8 +3021,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"channels": out})
 
     def api_channel_poll(self, q):
-        """GET /api/channel/poll?id=<id>[&wait=<s>]: the channel server's long poll (held up to 25 s, one open
-        poll per channel); answers the queued messages and removes them from the queue."""
+        """GET /api/channel/poll?id=<id>[&wait=<s>]: the long poll of a channel server started by 4.11 (held up
+        to 25 s, one open poll per channel; 4.12 servers read their queue file, HUB-REMOTE § 4.2); answers the queued messages and removes them from the queue."""
         got = self.channel_session()
         if got is None:
             return None
@@ -2985,7 +3053,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"messages": msgs})
 
     def channel_reply(self):
-        """POST /api/channel/reply {msg_id, text}: the `reply` tool of a terminal session. No write token or
+        """POST /api/channel/reply {msg_id, text}: the `reply` tool of a terminal session started by 4.11 (4.12
+        channel servers write the chat log themselves, HUB-REMOTE § 4.2). No write token or
         Origin; loopback and the channel secret instead. Adds the reply to the chat log of the project the
         message came from (from: session); the text is untrusted (cleaned, capped)."""
         got = self.channel_session()
@@ -3017,15 +3086,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(400, "body is not valid JSON")
         if not isinstance(data, dict):
             return self.error(400, "body must be a JSON object")
-        text = ch.clean_reply(data.get("text"))
-        if not text:
-            return self.error(400, "the reply is empty")
-        root = ch.msg_root(cid, data.get("msg_id"))
-        if root is None or not any(os.path.isdir(os.path.join(root, f)) for f in ("loopster", "loop")):  # names: old (4.x loop/)
-            return self.error(404, "unknown msg_id")
-        chat_mod().append_log(root, {"time": round(time.time(), 3), "actor": "session",
-                                     "target": "channel:" + cid, "text": text, "result": "",
-                                     "from": "session", "msg_id": data["msg_id"]})
+        cm = chat_mod()
+        try:
+            cm.channel_reply(cid, data.get("msg_id"), data.get("text"))
+        except cm.ChatError as e:
+            return self.error(e.status, str(e))
         self.send_json({"ok": True})
 
     def api_chat(self, q):
@@ -3051,7 +3116,7 @@ class Handler(BaseHTTPRequestHandler):
             raise NotFound("no project %r on this server" % pid)
         cm = chat_mod()
         try:
-            r = cm.send(plats[pid].root, target, text, actor=self.actor(), src="web")
+            r = cm.send(plats[pid].root, target, text, actor=self.actor(), src=self.chat_src)
         except cm.ChatError as e:
             return self.post_error(getattr(e, "status", 400), str(e))
         self.send_json(r)
@@ -3071,12 +3136,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(sessions_view(self.server.registry, account, all_, self.server.hook_events))
 
     def api_session_events(self, q):
-        """GET /api/sessions/events?account=&session=: the in-memory event buffer of one session (§ 12.3)."""
+        """GET /api/sessions/events?account=&session=: one session's events (§ 12.3), from this server's memory,
+        else from the ring file that command hooks and the server write (HUB-REMOTE.md § 4.1; the hub's `get` has
+        no memory and reads the file)."""
         ev = hookevents_mod()
         label, sid = one(q, "account"), one(q, "session")
         if not label or not ACCOUNT_RE.match(label) or not sid or not ev.SESSION_RE.match(sid):
             raise BadRequest("account and session required")
-        self.send_json({"account": label, "session": sid.lower(), "events": self.server.hook_events.events(label, sid)})
+        store = self.server.hook_events
+        events = store.events(label, sid) if store is not None else []
+        if not events:
+            events = ev.file_events(label, sid)
+        self.send_json({"account": label, "session": sid.lower(), "events": events})
 
     def api_cloud(self, q):
         """GET /api/cloud (FEATURES § 12.5): the registered cloud sessions with their checked links, the projects
@@ -3115,22 +3186,22 @@ class Handler(BaseHTTPRequestHandler):
                 if root is None:
                     raise BadRequest("pick the project the cloud session works on")
                 r = cl.create(text("task") or "", account=account, root=root, platform=pid)
-                cl.audit(root, "new", r["id"] or "-", result="ok" if r["ok"] else "no link", src="web")
+                cl.audit(root, "new", r["id"] or "-", result="ok" if r["ok"] else "no link", src=self.chat_src)
                 out = {"ok": r["ok"], "id": r["id"], "error": r.get("error"), "tail": r.get("tail", [])}
             elif action == "add":
                 pid, root = project()
                 e = cl.add(text("ref") or "", title=text("title"), account=account, platform=pid)
-                cl.audit(root, "add", e["id"], src="web")
+                cl.audit(root, "add", e["id"], src=self.chat_src)
                 out = {"ok": True, "id": e["id"]}
             elif action == "send":
                 r = cl.send(text("id") or "", text("message") or "")
                 cl.audit(_cloud_root(plats, r["id"]), "send", r["id"], result="ok" if r["ok"] else "error",
-                         src="web")
+                         src=self.chat_src)
                 out = r
             else:
                 e = cl.remove(text("id") or "")
                 cl.audit(plats[e["platform"]].root if e.get("platform") in plats else None, "remove", e["id"],
-                         src="web")
+                         src=self.chat_src)
                 out = {"ok": True, "id": e["id"]}
         except cl.NotRegistered as e:
             raise NotFound(str(e))
@@ -3155,7 +3226,9 @@ class Handler(BaseHTTPRequestHandler):
         """GET /api/tokens (admin.tokens): every scoped token's fields but the hash (FEATURES § 13.6)."""
         T = tokens_mod()
         try:
-            self.send_json({"tokens": self.token_store().list(), "hosts": hosts_conf_names()})
+            names = hosts_conf_names()
+            names += [n for n in remembered_machine_names() if n not in names]  # HUB-REMOTE § 1.8
+            self.send_json({"tokens": self.token_store().list(), "hosts": names})
         except T.CorruptError as e:
             raise Conflict(str(e))
 
@@ -3318,7 +3391,7 @@ class Handler(BaseHTTPRequestHandler):
         text = json.dumps(changes)
         if len(text) > CTL_VALUE_MAX * 8:
             raise field_error("policy change too large", "set")
-        argv = [sys.executable, "-B", C.__file__, "--source", "web", "--actor", self.actor(),
+        argv = [sys.executable, "-B", C.__file__, "--source", self.chat_src, "--actor", self.actor(),
                 "policy", "set", "--object", text]
         rc, out, err = run_child(argv, os.path.dirname(C.__file__), CHILD_TIMEOUT, "could not run controls.py")
         if rc != 0:
@@ -4163,6 +4236,12 @@ class Handler(BaseHTTPRequestHandler):
             raise field_error("bad %s" % e.args[0], e.args[0])
         self.send_json(overview_answer(self.server.registry, getattr(self.server, "hub_poller", None), f))
 
+    def api_health(self, q):
+        """GET /api/health (no token): this machine's figures with their warning states, the
+        monitored runners and the dashboard's uptime from the health thread's last sample; ?history=1 adds the last
+        24 hours, thinned. Nothing is read here."""
+        self.send_json(self.server.health.answer(history=one(q, "history") in ("1", "true", "yes")))
+
     def api_monitor(self, data):
         """POST /api/monitor {p, on} (OWNER-UX § 6c.2 D, permission view.monitor): turn the dashboard's monitoring
         of a project on or off; its loop keeps running. The only route that names an unmonitored project."""
@@ -4171,6 +4250,10 @@ class Handler(BaseHTTPRequestHandler):
             raise field_error("missing p", "p")
         if not isinstance(on, bool):
             raise field_error("on must be true or false", "on")
+        host = self.remote_mark_host(data)
+        if host is not None:  # another machine's project: the hub's own switch, nothing sent there
+            self.hub_marks().set_monitored(host, pid, on, self.actor())
+            return self.send_json({"ok": True, "h": host, "p": pid, "monitored": on})
         self.server.registry.set_monitored(pid, on, self.actor())
         self.send_json({"ok": True, "p": pid, "monitored": on})
 
@@ -4285,6 +4368,9 @@ class Handler(BaseHTTPRequestHandler):
         pid = data.get("p")
         if not isinstance(pid, str):
             raise field_error("missing p", "p")
+        host = self.remote_mark_host(data)
+        if host is not None:  # another machine's project: the hub's own mark, nothing sent there
+            return self.send_json({"ok": True, "h": host, "p": pid, "seen": self.hub_marks().mark_seen(host, pid)})
         plat = self.server.registry.get(pid)
         lines = model.owner_queue(plat.loop)[-200:]
         mark = self.server.registry.warnings.seen.mark(pid, lines)
@@ -4528,6 +4614,13 @@ class Handler(BaseHTTPRequestHandler):
         for c in cards + poller.cards():
             c = dict(c)
             c.pop("overview", None)  # § 19.2: served by /api/overview only
+            if not c.get("local") and (poller.hosts.get(c.get("name")) or {}).get("found"):
+                c["remembered"] = True
+            marks = {} if c.get("local") else self.hub_marks().view(str(c.get("name")))
+            if marks and isinstance(c.get("platforms"), list):  # HUB-REMOTE § 3.2: the hub's own marks per project
+                c["platforms"] = [dict(r, monitored=False) if isinstance(r, dict) and
+                                  (marks.get(r.get("id")) or {}).get("monitored") is False else r
+                                  for r in c["platforms"]]  # HUB-REMOTE § 1.6: a found machine the hub remembers; the page offers Remove
             ok = who is not None and who.holds("sessions.view")
             if ok and not c.get("local"):
                 ok = who.holds("hub.view") and who.in_scope("hub.view", host=c.get("name"))[0]
@@ -4535,7 +4628,70 @@ class Handler(BaseHTTPRequestHandler):
                 c.pop("accounts", None)
                 c.pop("sessions", None)
             out.append(c)
-        self.send_json({"read_only": True, "error": self.server.hub_error, "hosts": out})
+        body = {"read_only": True, "error": self.server.hub_error, "hosts": out}
+        found = getattr(self.server, "hub_found", None)
+        if found is not None and who is not None and who.holds("hub.machines"):  # HUB-REMOTE § 1.8
+            body["found"] = self.found_for_page(found, who)
+        self.send_json(body)
+
+    def found_for_page(self, found, who):
+        """The found list with each machine's paste line and the hint texts (HUB-REMOTE § 1.3, § 1.7). The line has
+        `--level` only for a token holding `hub.levels` for that machine, and only once a level other than the
+        default "off" was chosen there, so pasting it never lowers the machine's own level by surprise."""
+        H, finder, levels = hub_mod(), self.server.hub_finder, {}
+        if finder is not None and who.holds("hub.levels"):
+            with self.server.hub_find_lock:
+                for r in found.get("found") or []:
+                    e = finder.store.get(r.get("name"))
+                    if e and e.get("control") not in (None, "off") and who.in_scope("hub.levels", host=e["name"])[0]:
+                        levels[e["name"]] = e["control"]
+        return H.found_view(found, hub_label(), H.pub_blob(H.KEY_PATH + ".pub"), H.pub_blob(H.CTL_KEY_PATH + ".pub"),
+                            levels)
+
+    def api_hub_machines(self, data):
+        """POST /api/hub/machines {op: keys|check|hide|remove|level, name, level} (HUB-REMOTE § 1.8): the found
+        machines' buttons. Permissions in request_needs; every call goes to <web state>/hub-machines.log."""
+        self.hub_poller()
+        H, op = hub_mod(), data.get("op")
+        extra = set(data) - {"op", "name", "level"}
+        if extra:
+            raise field_error("unknown field %s" % str(sorted(extra)[0])[:40], "body")
+        if op not in HUB_MACHINE_OPS + ("level",):
+            raise field_error("unknown op", "op")
+        name, level, out = data.get("name"), data.get("level"), {"ok": True, "op": op}
+        if op == "keys":
+            out.update(hub_make_keys())
+            name = None
+        else:
+            finder = self.server.hub_finder
+            if finder is None:
+                raise NotFound("this hub does not look for machines")
+            if not isinstance(name, str):
+                raise field_error("missing name", "name")
+            if op == "level" and level not in H.CONTROL_VALUES:
+                raise field_error("level must be one of " + ", ".join(H.CONTROL_VALUES), "level")
+            with self.server.hub_find_lock:
+                store = finder.store
+                e = store.get(name)
+                if e is None:
+                    raise NotFound("unknown machine")
+                if op == "check":
+                    if not finder.check_now(name):
+                        raise Conflict("This machine was checked a moment ago. Try again in a few seconds.")
+                else:
+                    pids = finder.open.get(hubfind_mod().machine_resolved(e)["identity"], [])
+                    with store.transaction():
+                        done = store.set_control(name, level) if op == "level" else \
+                            store.hide(name, pids, time.time()) if op == "hide" else store.remove(name, pids, time.time())
+                    if not done:
+                        raise NotFound("unknown machine")
+                    self.server.hub_found = finder.view()
+            if op == "remove":
+                out["forget"] = "loopster hub forget --hub %s" % hub_label()
+        H.audit_action(os.path.join(state_dir(), "hub-machines.log"),
+                       {"t": int(time.time()), "op": op, "machine": name,
+                        "level": level if op == "level" else None, "actor": self.actor()})
+        self.send_json(out)
 
     def api_hub_platform(self, q):
         poller = self.hub_poller()
@@ -4547,10 +4703,106 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(dict(dump_platform(plat), host=h, ok=True, updated=int(time.time()), error=None))
         if h not in poller.hosts:
             raise NotFound("unknown host")
+        summ = poller.entry(h)["data"] or {}
+        if summ.get("forced") is False:  # HUB-REMOTE § 2.1: such a machine is asked for nothing but the summary
+            return self.send(409, json.dumps(hub_read_refusal(h, "forced")).encode())
         e = poller.entry(h, "platform", pid)
         d = e["data"] or {}
-        self.send_json({"host": h, "ok": e["error"] is None and e["data"] is not None, "updated": e["at"],
-                        "error": e["error"], "snapshot": d.get("snapshot"), "tree": d.get("tree"), "log": d.get("log")})
+        out = {"host": h, "ok": e["error"] is None and e["data"] is not None, "updated": e["at"],
+               "error": e["error"], "snapshot": d.get("snapshot"), "tree": d.get("tree"), "log": d.get("log")}
+        # § 2.2: the bundle's extras only for a token with hub.view for this machine, and (§ 3.1) only while both
+        # this hub's level for it and the machine's own are `view` or more
+        H = hub_mod()
+        level = H.effective_level(poller.hosts[h]["control"], summ.get("remote_control"))
+        who = self.optional_principal() if H.LEVELS[level] >= H.LEVELS["view"] else None
+        if who is not None and who.holds("hub.view") and who.in_scope("hub.view", host=h)[0]:
+            out.update({k: d[k] for k in hub_mod().EXTRA_KEYS if k in d})
+        self.send_json(out)
+
+    def api_hub_get(self, q):
+        """GET /api/hub/get?h=<machine>&path=<route and query> (HUB-REMOTE § 2.2, § 2.4): one allow-listed read of
+        a remote project, from the bundle or the hub's cache when young enough, else over SSH. `hub.view` and the
+        route's own permission are checked before this (`request_needs`), on every request, a cache hit too."""
+        H = hub_mod()
+        poller = self.hub_poller()
+        h, path = one(q, "h"), one(q, "path")
+        if not h or not path:
+            raise BadRequest("missing h or path")
+        if h == H.LOCAL:
+            raise BadRequest("this machine: use its own page")
+        route, pairs = hub_get_path(path)
+        if h not in poller.hosts:
+            raise NotFound("unknown host")
+        if self.hub_read_needs(poller, h):
+            return
+        if route in H.SESSION_READS:  # HUB-REMOTE § 2.1: accounts, sessions and cloud from one `sessions` read
+            return self.hub_read(poller, h, route, pairs, read=poller.sessions_read)
+        self.hub_read(poller, h, route, pairs, poller.stream_read(h, route, pairs))
+
+    def hub_read_needs(self, poller, h):
+        """Send the 409 refusal and return True when machine H answers only its summary (HUB-REMOTE § 2.1, § 5.6):
+        a hub key without its limit, a machine older than 4.12, or a level below `view` on either side."""
+        H = hub_mod()
+        e = poller.entry(h)
+        summ = e["data"]
+        if summ is None:
+            raise ChildFailed(502, "No answer from %s yet: %s" % (h, e["error"] or "try again in a moment."))
+        needs = None
+        if summ.get("forced") is False:
+            needs = "forced"
+        elif (summ.get("remote_api") or 1) < 2:
+            needs = "4.12"
+        elif H.LEVELS[H.effective_level(poller.hosts[h]["control"], summ.get("remote_control"))] < H.LEVELS["view"]:
+            needs = "view" if H.LEVELS.get(summ.get("remote_control"), 0) < H.LEVELS["view"] else "hub-view"
+        if needs:
+            self.send(409, json.dumps(hub_read_refusal(h, needs)).encode())
+        return needs is not None
+
+    def hub_read(self, poller, h, route, pairs, got=None, read=None):
+        """Send GOT, else one read of machine H (READ, default `Poller.read`: bundle, cache, else `get`), its
+        refusals in plain words."""
+        H = hub_mod()
+        try:
+            status, answer = got or (read or poller.read)(h, route, pairs)
+        except H.ReadRefused as err:
+            if err.kind == "query":
+                raise BadRequest("This read has a value that cannot be sent to another machine.")
+            if err.kind == "route":
+                raise BadRequest("This part of the page cannot be read from another machine.")
+            if err.kind == "cap":
+                raise ChildFailed(502, "The answer from %s is too large to show here." % h)
+            return self.send(409, json.dumps(hub_read_refusal(h, "view" if err.kind == "level" else "4.12")).encode())
+        except ValueError as err:
+            raise ChildFailed(502, "%s: %s" % (h, err))
+        self.send(status, json.dumps(answer).encode())
+
+    def api_hub_live_follow(self, q):
+        """GET /api/hub/live-follow?h=<machine>&p=<id>[&pins=<program>/<step>,…] (HUB-REMOTE § 2.3; view.live and
+        hub.view for that machine): what a remote project's Live screen follow mode shows, from the machine's one
+        long-lived stream (started or kept by this read, restarted when the pins change; `/api/live` through
+        `/api/hub/get` is then answered from it). The third machine's screen, or a stream that failed, reads
+        `get /api/live-follow` instead (5 s cache)."""
+        H = hub_mod()
+        poller = self.hub_poller()
+        h, pid = one(q, "h"), one(q, "p")
+        if not h or not pid or not ID_RE.match(pid):
+            raise BadRequest("missing or bad h or p")
+        if h == H.LOCAL:
+            raise BadRequest("this machine: use its own page")
+        if h not in poller.hosts:
+            raise NotFound("unknown host")
+        pins = [x for x in (one(q, "pins") or "").split(",") if x]
+        try:
+            H.remote_command(poller.hosts[h], "follow", [pid] + pins)
+        except ValueError:
+            raise BadRequest("bad pins")
+        if self.hub_read_needs(poller, h):
+            return
+        try:
+            got = poller.live_follow(h, pid, pins)
+        except ValueError:
+            raise BadRequest("bad pins")
+        self.hub_read(poller, h, "/api/live-follow", [("p", pid)], got)
 
     def api_hub_action(self, data):
         """POST /api/hub/action {h, p, verb, args, confirm} (FEATURES § 12.7): token and Origin (do_POST), the
@@ -4575,7 +4827,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(args, dict):
             raise field_error("args must be an object", "args")
         confirm = data.get("confirm")
-        hub_precheck(args, confirm, verb)
+        hub_precheck(args, confirm, verb, windows=self.hub_machine_os(poller, name) == "windows")
         level = poller.level(name)
         known = [r.get("id") for r in (poller.entry(name)["data"] or {}).get("platforms") or []]
         if level != "off" and pid not in known:
@@ -4583,7 +4835,11 @@ class Handler(BaseHTTPRequestHandler):
         if not H.verb_allowed(verb, level):
             raise ChildFailed(403, "remote control is off for this host: hosts.conf control and the remote's "
                                    "remote_control must both allow it" if level == "off" else
-                              "%s needs full control on both sides (this host: %s)" % (verb, level))
+                              "%s needs %s on both sides (this host: %s)" % (
+                                  verb, "runner buttons" if H.verb_level(verb) == "actions" else "full control",
+                                  level))
+        if H.verb_api(verb) > 1 and ((poller.entry(name)["data"] or {}).get("remote_api") or 1) < H.verb_api(verb):
+            raise Conflict(HUB_READ_REFUSALS["4.12"] % name)  # an older machine never gets a 4.12 verb (§ 3.2)
         actor = "hub:%s:%s" % (hub_label(), self.principal.id if self.principal is not None else "admin")
         request = {"remote_action": 1, "rid": secrets.token_hex(8), "verb": verb, "platform": pid, "args": args,
                    "confirm": confirm, "actor": actor}
@@ -4598,19 +4854,51 @@ class Handler(BaseHTTPRequestHandler):
             status, ans = H.run_action(poller.hosts[name], request, ssh=poller.ssh, os_kind=poller.detected.get(name))
         finally:
             gate.release(name)
-        H.audit_action(os.path.join(state_dir(), "hub-actions.log"),
-                       {"t": int(time.time()), "host": name, "platform": pid, "verb": verb, "actor": actor,
-                        "status": status, "rid": request["rid"]})
+            poller.after_action(name, pid, verb)
+        row = {"t": int(time.time()), "host": name, "platform": pid, "verb": verb, "actor": actor,
+               "status": status, "rid": request["rid"]}
+        row.update(problem_args(verb, args, confirm) if verb in PROBLEM_VERB_KEYS else
+                   remote_args(verb, args) or {})  # step id, chat kind and length, cloud action, policy keys (§ 6.4)
+        H.audit_action(os.path.join(state_dir(), "hub-actions.log"), row)
         if not ans["ok"]:
             return self.post_error(status, ans["error"], ans.get("field"))
         self.send(status if status in (200, 202) else 200,
                   json.dumps({"ok": True, "host": name, "status": status, "result": ans["result"]}).encode())
+
+    @staticmethod
+    def hub_machine_os(poller, name):
+        """The machine's system as the hub knows it (windows, posix or auto): what the poller detected, else the
+        host entry's `os` (a found machine's too), else the dump's; never this hub's own system."""
+        kind = poller.detected.get(name) or poller.hosts[name].get("os")
+        if kind in (None, "auto"):
+            kind = (poller.entry(name)["data"] or {}).get("os") or "auto"
+        return kind
 
     def hub_poller(self):
         poller = getattr(self.server, "hub_poller", None)
         if poller is None:
             raise NotFound("not a hub (start with --hub)")
         return poller
+
+    def hub_marks(self):
+        marks = getattr(self.server, "hub_marks", None)
+        if marks is None:
+            marks = self.server.hub_marks = HubMarks()
+        return marks
+
+    def remote_mark_host(self, data):
+        """The machine named by `h` of POST /api/monitor or /api/owner-queue/seen (HUB-REMOTE § 3.2), or None for
+        this machine (no `h`, or "local"). An unknown machine is 404, a bad `h` or `p` 400."""
+        host = data.get("h")
+        if host is None or host == hub_mod().LOCAL:
+            return None
+        if not isinstance(host, str) or not host:
+            raise field_error("bad h", "h")
+        if host not in self.hub_poller().hosts:
+            raise NotFound("unknown host")
+        if not ID_RE.match(data.get("p") or ""):
+            raise field_error("bad p", "p")
+        return host
 
     def api_series_projects(self, q):
         """Cross-project series (CHARTS § 5.2): each platform's part cached per its own version and unit."""
@@ -4839,6 +5127,39 @@ def hosts_conf_names():
         return []
 
 
+def remembered_machine_names():
+    """The names in <kit home>/hub-machines.json (HUB-REMOTE § 1.8), read only; [] without a usable file."""
+    hf = hubfind_mod()
+    try:
+        with open(hf.machines_path(), "r", encoding="utf-8") as f:
+            return [e["name"] for e in hf.parse_machines(f.read(1024 * 1024 + 1))[0]]
+    except (OSError, ValueError, UnicodeDecodeError):
+        return []
+
+
+def hub_make_keys():
+    """The page's "Create the hub keys" (HUB-REMOTE § 1.7): the two key files of `loopster hub key`, made by the
+    same `ssh-keygen` call when missing; a key that exists (or half of one) is never replaced."""
+    import shutil
+    H = hub_mod()
+    out = {"created": [], "kept": []}
+    for kind, key, comment in (("read", H.KEY_PATH, "loop-hub"), ("control", H.CTL_KEY_PATH, "loop-hub-ctl")):
+        path = os.path.expanduser(key)
+        if os.path.lexists(path) or os.path.lexists(path + ".pub"):
+            out["kept"].append(kind)
+            continue
+        keygen = shutil.which(os.environ.get("LOOPSTER_HUB_SSH_KEYGEN") or "ssh-keygen")
+        if not keygen:
+            raise ChildFailed(503, "The hub keys could not be made: ssh-keygen is missing. Install the OpenSSH client.")
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        done = subprocess.run([keygen, "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", path],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        if done.returncode != 0:
+            raise ChildFailed(500, "The hub keys could not be made: ssh-keygen failed.")
+        out["created"].append(kind)
+    return out
+
+
 def tokens_mod():
     return _engine("tokens")
 
@@ -4927,7 +5248,7 @@ def old_kit_view(plat):
             "requests": {"pending": [], "failed": []}, "audit": [], "presets": {"builtin": [], "owner": []}}
 
 
-ROUTES = {"/api/notify": Handler.api_notify, "/api/platforms": Handler.api_platforms, "/api/overview": Handler.api_overview, "/api/config": Handler.api_config, "/api/snapshot": Handler.api_snapshot,
+ROUTES = {"/api/notify": Handler.api_notify, "/api/platforms": Handler.api_platforms, "/api/overview": Handler.api_overview, "/api/health": Handler.api_health, "/api/config": Handler.api_config, "/api/snapshot": Handler.api_snapshot,
           "/api/tree": Handler.api_tree, "/api/log": Handler.api_log, "/api/step": Handler.api_step,
           "/api/problems": Handler.api_problems, "/api/gates": Handler.api_gates, "/api/warnings": Handler.api_warnings, "/api/deps": Handler.api_deps, "/api/brief": Handler.api_brief,
           "/events": Handler.events, "/api/controls": Handler.api_controls, "/api/policy": Handler.api_policy,
@@ -4936,6 +5257,7 @@ ROUTES = {"/api/notify": Handler.api_notify, "/api/platforms": Handler.api_platf
           "/api/drafts": Handler.api_drafts, "/api/draft": Handler.api_draft, "/api/draft/base": Handler.api_draft_base,
           "/api/templates": Handler.api_templates, "/api/template": Handler.api_template,
           "/api/hub/hosts": Handler.api_hub_hosts, "/api/hub/platform": Handler.api_hub_platform,
+          "/api/hub/get": Handler.api_hub_get, "/api/hub/live-follow": Handler.api_hub_live_follow,
           "/api/sessions/events": Handler.api_session_events, "/api/accounts": Handler.api_accounts,
           "/api/sessions": Handler.api_sessions, "/api/cloud": Handler.api_cloud,
           "/api/schedule": Handler.api_schedule, "/api/channels": Handler.api_channels,
@@ -4955,6 +5277,7 @@ POST_ROUTES = {"/api/token/rotate": Handler.api_token_rotate, "/api/control": Ha
                "/api/whatif": Handler.api_whatif, "/api/draft": Handler.api_draft_post,
                "/api/draft/check": Handler.api_draft_check, "/api/draft/submit": Handler.api_draft_submit,
                "/api/cloud": Handler.api_cloud_post, "/api/hub/action": Handler.api_hub_action,
+               "/api/hub/machines": Handler.api_hub_machines,
                "/api/chat": Handler.api_chat_post, "/api/tokens": Handler.api_tokens_post,
                "/api/monitor": Handler.api_monitor, "/api/owner-queue/seen": Handler.api_owner_queue_seen}
 POST_NO_TOKEN = frozenset({"/api/whatif", "/api/draft/check"})
@@ -4964,8 +5287,9 @@ WORK_ROUTES = frozenset({"/api/activity", "/api/diff", "/api/live", "/api/live-h
 DRAFT_ROUTES = frozenset({"/api/draft", "/api/draft/check", "/api/draft/submit"})
 # OWNER-UX § 6c.2 D: routes whose `p` is not a project of this server's monitoring (the switch itself; the hub's
 # remote ids, while its local platform goes through Registry.get)
-MONITOR_FREE = frozenset({"/api/monitor", "/api/hub/action", "/api/hub/platform",
+MONITOR_FREE = frozenset({"/api/monitor", "/api/hub/action", "/api/hub/platform", "/api/hub/get", "/api/hub/live-follow",
                           "/api/warnings"})  # § 6k.2: an unmonitored `p` gives its P2 row, nothing read
+HUB_MACHINE_OPS = ("keys", "check", "hide", "remove")  # HUB-REMOTE § 1.8 (hub.machines); `level`: hub.levels
 HUB_ACTION_ROUTE = "/api/hub/action"  # FEATURES § 12.7: body up to DRAFT_POST_MAX (a draft can ride in it)
 # Claude Code http hooks (FEATURES § 12.3): own checks (loopback peer, account secret), no write token or Origin
 HOOK_ROUTE = "/api/hooks/event"
@@ -4975,13 +5299,15 @@ CHANNEL_REPLY_ROUTE = "/api/channel/reply"
 # secret check (hook, channel); "any" = any valid token; a permission id; or "by <field>" = per request, see
 # `request_needs`. test_token_auth.py fails for a route of ROUTES or POST_ROUTES without a row here.
 ROUTE_PERMS = {
-    "GET /api/platforms": "none", "GET /api/overview": "none", "GET /api/config": "none", "GET /api/snapshot": "none", "GET /api/tree": "none",
+    "GET /api/platforms": "none", "GET /api/overview": "none", "GET /api/health": "none", "GET /api/config": "none", "GET /api/snapshot": "none", "GET /api/tree": "none",
     "GET /api/log": "none", "GET /api/step": "none", "GET /api/series": "none", "GET /api/series/projects": "none",
     "GET /api/timeline": "none", "GET /api/notify": "none", "GET /api/controls": "none", "GET /api/policy": "none",
     "GET /api/schedule": "none", "GET /api/undo-plan": "none", "GET /events": "none", "GET /api/drafts": "none",
     "GET /api/draft": "none", "GET /api/draft/base": "none", "GET /api/templates": "none",
     "GET /api/template": "none", "GET /api/permissions": "none", "GET /api/problems": "none", "GET /api/gates": "none", "GET /api/warnings": "none", "GET /api/deps": "none", "GET /api/brief": "none",
     "GET /api/hub/hosts": "none", "GET /api/hub/platform": "none",  # accounts/sessions parts: sessions.view
+    "GET /api/hub/get": "by path",  # HUB-REMOTE § 2.2: hub.view for the machine and the route's own permission
+    "GET /api/hub/live-follow": "by host",  # HUB-REMOTE § 2.3: hub.view and view.live for that machine
     "GET /api/accounts": "sessions.view", "GET /api/sessions": "sessions.view",
     "GET /api/sessions/events": "sessions.view", "GET /api/cloud": "sessions.view",
     "GET /api/chat": "chat.view", "GET /api/channels": "chat.channel",
@@ -4995,7 +5321,7 @@ ROUTE_PERMS = {
     "POST /api/whatif": "none", "POST /api/draft/check": "none",
     "POST /api/action": "by action", "POST /api/control": "by op", "POST /api/policy": "by set",
     "POST /api/draft": "editor.drafts", "POST /api/draft/submit": "by target", "POST /api/cloud": "by action",
-    "POST /api/chat": "by target", "POST /api/hub/action": "by verb", "POST /api/token/rotate": "admin.rotate",
+    "POST /api/chat": "by target", "POST /api/hub/action": "by verb", "POST /api/hub/machines": "by op", "POST /api/token/rotate": "admin.rotate",
     "POST /api/tokens": "admin.tokens", "POST /api/monitor": "view.monitor",
     "POST /api/owner-queue/seen": "queue.seen",  # OWNER-UX § 6k.2 R3
 }
@@ -5003,6 +5329,46 @@ ROUTE_PERMS = {
 
 def _pid(v):
     return v if isinstance(v, str) else None
+
+
+REMOTE_MARK_ROUTES = frozenset({"/api/monitor", "/api/owner-queue/seen"})  # HUB-REMOTE § 3.2: they take `h`
+
+
+def _remote_h(data):
+    """The `h` of a body that names another machine (anything but missing or "local"), else None."""
+    h = data.get("h")
+    return None if h is None or h == hub_mod().LOCAL else h
+
+
+def hub_get_path(path):
+    """(route, [(key, value)]) of `/api/hub/get`'s `path` (HUB-REMOTE § 5.2: the route and its query, encoded);
+    BadRequest for a route outside the read table or a value a machine would refuse."""
+    H = hub_mod()
+    parts = urlsplit(path) if isinstance(path, str) else None
+    if parts is None or parts.scheme or parts.netloc or parts.fragment or \
+            (parts.path not in H.REMOTE_READS and parts.path not in H.SESSION_READS):
+        raise BadRequest("This part of the page cannot be read from another machine.")
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    if parts.path in H.SESSION_READS:  # one `sessions [all]` read answers them (Poller.sessions_read)
+        return parts.path, pairs
+    try:
+        H.get_words(parts.path, pairs)
+    except ValueError:
+        raise BadRequest("This read has a value that cannot be sent to another machine.")
+    return parts.path, pairs
+
+
+HUB_READ_REFUSALS = {  # HUB-REMOTE § 2.1, § 5.6: why the hub reads only the summary of a machine
+    "4.12": "Needs Loopster 4.12 on %s: run `loopster update` there.",
+    "view": "%s allows only the summary. To see more, run `loopster policy set remote_control view` there.",
+    "hub-view": "This hub shows only the summary of %s. To see more, choose \"See everything\" for it on this hub.",
+    "forced": "%s answers only with its summary, because its hub key is not limited to Loopster's read command. "
+              "Run `loopster hub allow` there again.",
+}
+
+
+def hub_read_refusal(host, needs):
+    return {"error": HUB_READ_REFUSALS[needs] % host, "needs": needs, "host": host}
 
 
 def request_needs(method, path, data):
@@ -5016,6 +5382,9 @@ def request_needs(method, path, data):
     pid = _pid(data.get("p"))
     if rule == "any":
         return [("any", None, None)]
+    if path in REMOTE_MARK_ROUTES and _remote_h(data) is not None:  # HUB-REMOTE § 3.2: the hub's own mark
+        host = data.get("h")
+        return [("hub.view", _ANY, host), (rule, _ANY, host)] if isinstance(host, str) and host else []
     if not rule.startswith("by "):
         scope = P.by_id()[rule]["scope"]
         return [(rule, pid if scope == "platform" else None, None)]
@@ -5047,6 +5416,23 @@ def request_needs(method, path, data):
             return None
         perm = P.CHAT_PERM.get(kind)
         return None if perm is None else [(perm, pid, None)]
+    if path == "/api/hub/get":  # HUB-REMOTE § 2.2: hub.view for the machine, then the route's own permission
+        host, rp = data.get("h"), data.get("path")
+        route = urlsplit(rp).path if isinstance(rp, str) else None
+        if route in hub_mod().SESSION_READS and isinstance(host, str):  # HUB-REMOTE § 2.1: as the Sessions page
+            return [("hub.view", _ANY, host), ("sessions.view", _ANY, host)]
+        row = hub_mod().REMOTE_READS.get(route)
+        if row is None or not isinstance(host, str):
+            return None
+        return [("hub.view", _ANY, host)] + ([(row[1], _ANY, host)] if row[1] else [])
+    if path == "/api/hub/live-follow":  # HUB-REMOTE § 2.3: a remote Live screen
+        host = data.get("h")
+        return [("hub.view", _ANY, host), ("view.live", _ANY, host)] if isinstance(host, str) and host else None
+    if path == "/api/hub/machines":  # HUB-REMOTE § 1.8: level moves the hub's cap for one host
+        op, name = data.get("op"), data.get("name")
+        if op in HUB_MACHINE_OPS:
+            return [("hub.machines", None, None)]
+        return [("hub.levels", None, name)] if op == "level" and isinstance(name, str) else None
     if path == "/api/hub/action":
         verb, host, args = data.get("verb"), data.get("h"), data.get("args")
         args = args if isinstance(args, dict) else {}
@@ -5056,7 +5442,16 @@ def request_needs(method, path, data):
         out = [(hub_perm, _ANY, host)]
         # the remote runs args.op for `control`, and decides note/append-step for a draft on `running` itself
         # (its submit_running ignores a `request` field): map from what the remote runs (S055)
-        own = P.hub_own_perm(verb, key=args.get("key"), target=args.get("target"), op=args.get("op"))
+        if verb == "policy-set":  # one permission per key, as POST /api/policy (HUB-REMOTE § 3.2)
+            ch = args.get("set")
+            if not isinstance(ch, dict) or not ch:
+                return None
+            if set(ch) & P.HUB_POLICY_NEVER:  # the route refuses them in plain words (403), on both sides
+                return out
+            own = [P.hub_own_perm(verb, key=k) for k in sorted(ch)]
+            return None if None in own else out + [(o, _ANY, host) for o in own]
+        own = P.hub_own_perm(verb, key=args.get("key"), target=args.get("target"), op=args.get("op"),
+                             action=args.get("action"))
         if own is None and verb not in P._HUB_READ:
             if verb == "draft-submit" and args.get("target") == "running":
                 own = "request.note"
@@ -5087,21 +5482,102 @@ class Server(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[0], self.server_address[1]
 
     def server_close(self):
+        stop = getattr(self, "hub_find_stop", None)
+        if stop is not None:
+            stop.set()
+            t = getattr(self, "hub_find_thread", None)
+            if t is not None and t is not threading.current_thread():
+                t.join(timeout=10)
         hub = getattr(self, "hub", None)
         if hub is not None:
             hub.close()
         reg = getattr(self, "registry", None)
         if reg is not None:
             reg.warnings.close()
+        mon = getattr(self, "health", None)
+        if mon is not None:
+            mon.close()
         super().server_close()
 
 
+FIND_EVERY = 5  # seconds between two finder rounds; the finder paces its own process reads (15 s, 60 s)
+
+
+class HealthMonitor:
+    """The top bar's health. One thread reads
+    this machine's figures and the monitored runners every health.SAMPLE_EVERY s into a 24-hour ring (and its file
+    <web state>/health-samples.jsonl); GET /api/health serves the last sample, so a request never reads the machine.
+    make_server builds it in memory only (tests call tick); main() starts the thread with the file."""
+
+    def __init__(self, registry, now=None):
+        self.registry = registry
+        self.started = time.time() if now is None else now
+        self.ring = health.Ring()
+        self.last = None              # (facts, policy, runners, read_at) of the last sample
+        self.reader = None            # tests set it; None = the warnings' machine reader, full (Windows CPU sample)
+        self._halt = threading.Event()
+        self.thread = None
+
+    def runners(self, plats):
+        out = []
+        for pid, p in sorted(plats.items(), key=lambda kv: (kv[1].name.lower(), kv[0])):
+            try:
+                active = bool(p.runner_active())
+                st = health.runner_state(p.loop, active=active)
+            except Exception:  # noqa: BLE001 — a damaged loop is left out, never fails the sample
+                continue
+            row = {"id": pid, "name": p.name, "state": "running" if active else "stopped"}
+            if st:
+                row.update(state="stopped_unexpectedly", cause=st.get("cause"), cause_text=st.get("cause_text"),
+                           last_seen=st.get("last_seen"))
+            out.append(row)
+        return out
+
+    def tick(self, now=None):
+        """One sample: read the figures and the runners, keep them as the current answer and in the ring."""
+        now = int(time.time()) if now is None else int(now)
+        plats = self.registry.monitored()
+        read = self.reader or self.registry.warnings.machine_reader
+        try:
+            facts = read([p.root for p in plats.values()], quick=False)
+        except Exception:  # noqa: BLE001 — no figures this time; the runners still count
+            facts = None
+        runners = self.runners(plats)
+        self.last = (facts, health._policy(), runners, now)
+        self.ring.add(health.sample(facts, runners, now))
+
+    def _run(self):
+        while not self._halt.is_set():
+            try:
+                self.tick()
+            except Exception as e:  # noqa: BLE001 — the thread never dies
+                sys.stderr.write("loopster web: health sample: %s\n" % type(e).__name__)
+            self._halt.wait(health.SAMPLE_EVERY)
+
+    def start(self, path):
+        """Load the kept samples of PATH and sample every health.SAMPLE_EVERY s in a daemon thread."""
+        self.ring = health.Ring(path)
+        self.ring.load(time.time())
+        self.thread = threading.Thread(target=self._run, name="loopster-health", daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self._halt.set()
+
+    def answer(self, history=False, now=None):
+        facts, policy, runners, read_at = self.last or (None, {}, [], None)
+        return health.health_answer(facts, policy, runners, read_at, self.started,
+                                    time.time() if now is None else now, self.ring.items() if history else None)
+
+
 def make_server(port=DEFAULT_PORT, roots=None, token=None, token_path=None, read_only=False, clock=time.monotonic,
-                hosts=None, ssh=None, tokens_path=None):
+                hosts=None, ssh=None, tokens_path=None, find=False, machines=None, find_every=FIND_EVERY):
     """The server bound to 127.0.0.1:<port> (0 = a free port). `roots` fixes the platform list (tests).
     POST routes exist only with a `token` and not `read_only`; `token_path` is the file a rotation rewrites.
     `hosts` (a hosts.conf path) turns on the GET-only hub routes; `ssh` replaces the ssh binary (tests);
-    `tokens_path` is the scoped-token store (default <kit home>/tokens.json, FEATURES § 13.2)."""
+    `tokens_path` is the scoped-token store (default <kit home>/tokens.json, FEATURES § 13.2).
+    `find` (hub mode only; `--hub` sets it) starts the machine finder (HUB-REMOTE § 1.6) in its own thread every
+    `find_every` seconds over `machines` (default <kit home>/hub-machines.json); without it no process is read."""
     httpd = Server((HOST, port), Handler)
     httpd.auth = None if read_only or not token else Auth(token, token_path, clock,
                                                           store=tokens_mod().Store(tokens_path))
@@ -5110,9 +5586,12 @@ def make_server(port=DEFAULT_PORT, roots=None, token=None, token_path=None, read
     httpd.registry.warnings.background = True  # warnings in one worker thread, never in a request (4.11 S006)
     httpd.registry.refresh(force=True)
     httpd.hub = Hub(httpd.registry)
-    httpd.hook_events = hookevents_mod().EventStore()  # live session events, memory only (FEATURES § 12.3)
+    httpd.health = HealthMonitor(httpd.registry)  # top-bar health; main() starts its thread
+    httpd.hook_events = hookevents_mod().EventStore()  # live session events in memory (FEATURES § 12.3); the ring file too
     httpd.channel_polls, httpd.channel_lock = set(), threading.Lock()  # open channel polls (FEATURES § 12.9)
     httpd.hub_poller, httpd.hub_error = None, None
+    httpd.hub_finder, httpd.hub_found, httpd.hub_find_error = None, None, None
+    httpd.hub_find_lock = threading.Lock()
     if hosts is not None:  # a bad file still serves "this machine" and says why the hosts are missing
         hub = hub_mod()
         try:
@@ -5121,7 +5600,51 @@ def make_server(port=DEFAULT_PORT, roots=None, token=None, token_path=None, read
             found, httpd.hub_error = [], str(e)
         httpd.hub_poller = hub.Poller(found, ssh=ssh)
         httpd.hub_actions = hub.ActionGate()
+        if find:
+            start_finder(httpd, found, machines, find_every)
     return httpd
+
+
+def start_finder(httpd, hosts, machines=None, every=FIND_EVERY):
+    """The machine finder of a hub (HUB-REMOTE § 1.6): `hubfind.Finder` over the remembered-machines file, its
+    probes sharing the poller's slots, run by one daemon thread. `hub_find_lock` guards the finder and its store
+    (the page's Check now, Not now and Remove take it too); `hub_found` is the last `view()`."""
+    hf, hub = hubfind_mod(), hub_mod()
+    store = hf.Machines(machines, taken=[h["name"] for h in hosts])
+    httpd.hub_finder = hf.Finder(store, hosts=hosts, key=os.path.expanduser(hub.KEY_PATH),
+                                 slots=httpd.hub_poller.slots)
+    httpd.hub_found = httpd.hub_finder.view()
+    httpd.hub_find_stop = threading.Event()
+
+    def run():
+        while not httpd.hub_find_stop.is_set():
+            hub_find_round(httpd)
+            httpd.hub_find_stop.wait(every)
+
+    httpd.hub_find_thread = threading.Thread(target=run, name="loopster-hub-finder", daemon=True)
+    httpd.hub_find_thread.start()
+
+
+def hub_find_round(httpd, now=None):
+    """One finder round, then the allowed machines into the poller; an error never stops the thread."""
+    hf, hub = hubfind_mod(), hub_mod()
+    try:
+        with httpd.hub_find_lock:
+            finder = httpd.hub_finder
+            httpd.hub_found = finder.tick(now)
+            taken = finder._taken(finder.now)  # hosts.conf wins: a remembered machine that is now a hosts.conf host
+            allowed = []
+            for e in finder.store.machines:
+                r = hf.machine_resolved(e)
+                if e["state"] == "allowed" and r["identity"] not in taken:
+                    allowed.append(hub.found_host(e, r))
+        httpd.hub_poller.set_found(allowed)
+    except Exception as e:  # noqa: BLE001  (the finder must keep running; the page shows the last view)
+        httpd.hub_find_error = "%s: %s" % (type(e).__name__, e)
+
+
+def hubfind_mod():
+    return _engine("hubfind")
 
 
 def hub_mod():
@@ -5389,20 +5912,51 @@ def overview_dump(registry):
     return ov.dump_block([(c, src) for c, src, *_x in local], overview_accounts(), ppl, time.time())
 
 
-DUMP_SCOPE_RE = re.compile(r"(?:^|\s)--dump(?:\s+(summary|platform\s+([A-Za-z0-9._-]{1,120})))?\s*\Z")
+DUMP_CMD_RE = re.compile(r"(?:^|\s)--dump(?=\s|\Z)(.*)\Z", re.S)
+# HUB-REMOTE.md § 2.1: a scope is ids and key=value pairs of [A-Za-z0-9._:/-], one space apart, at most 300 characters
+DUMP_ARGS_RE = re.compile(r"(?: +[A-Za-z0-9._:/-]+(?:=[A-Za-z0-9._:/-]*)?)* *\Z")
+DUMP_SCOPE_MAX = 300
+DUMP_ROUTE_RE = re.compile(r"^/api/[A-Za-z0-9_/-]{1,80}\Z")
+DUMP_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,30}=[A-Za-z0-9._:/-]{0,200}\Z")
+DUMP_VIEW_KINDS = ("get", "sessions", "follow")  # need the machine's `view` level (or more)
+REMOTE_API = 2  # 4.12: the scopes of HUB-REMOTE.md § 2.1 (absent in an older dump = 1)
+READS_LOG_EVERY = 600  # remote-reads.log: one line per scope kind and client every 10 minutes (§ 6.4)
+
+
+def _dump_follow_ok(a):
+    return all(ID_RE.match(x) and x not in (".", "..") for x in a.split("/")) and a.count("/") == 1
+
+
+def dump_parse(text):
+    """(kind, value) of a scope text (the words after `--dump`): ("summary", None), ("platform", id), ("get",
+    [route, k=v…]), ("sessions", [] or ["all"]), ("follow", [id, program/step…]); ("bad", None) otherwise."""
+    if len(text.strip(" ")) > DUMP_SCOPE_MAX or not DUMP_ARGS_RE.match(text):
+        return "bad", None
+    a = text.split()
+    if not a or a == ["summary"]:
+        return "summary", None
+    kind, rest = a[0], a[1:]
+    if kind == "platform" and len(rest) == 1 and ID_RE.match(rest[0]):
+        return "platform", rest[0]
+    if kind == "get" and rest and DUMP_ROUTE_RE.match(rest[0]) and ".." not in rest[0] \
+            and all(DUMP_KEY_RE.match(x) for x in rest[1:]):
+        return "get", rest
+    if kind == "sessions" and rest in ([], ["all"]):
+        return "sessions", rest
+    if kind == "follow" and rest and ID_RE.match(rest[0]) and all(_dump_follow_ok(x) for x in rest[1:]):
+        return "follow", rest
+    return "bad", None
 
 
 def dump_scope(args, env=None):
-    """("summary", None) or ("platform", id): the arguments, else SSH_ORIGINAL_COMMAND (a forced command
-    `server.py --dump`); anything else is the summary."""
+    """The scope of a dump (`dump_parse`): the arguments, else SSH_ORIGINAL_COMMAND (a forced command
+    `server.py --dump`). A command without `--dump` (a stray login) is the summary, as before 4.12."""
     if args:
-        if len(args) == 2 and args[0] == "platform" and ID_RE.match(args[1]):
-            return "platform", args[1]
+        return dump_parse(" " + " ".join(args))
+    m = DUMP_CMD_RE.search((env if env is not None else os.environ).get("SSH_ORIGINAL_COMMAND") or "")
+    if not m:
         return "summary", None
-    m = DUMP_SCOPE_RE.search((env if env is not None else os.environ).get("SSH_ORIGINAL_COMMAND") or "")
-    if m and m.group(2):
-        return "platform", m.group(2)
-    return "summary", None
+    return dump_parse(m.group(1))
 
 
 def dump_kit_version():
@@ -5417,9 +5971,13 @@ def dump_kit_version():
     return None
 
 
-def dump_head():
-    return {"dump": 1, "kit_version": dump_kit_version(), "host_label": socket.gethostname()[:64], "generated": int(time.time()),
-            "tz": config.display_tz(warn=False), "remote_control": remote_cap()}
+def dump_head(env=None):
+    """The dump's head; `forced` is false when SSH_ORIGINAL_COMMAND is unset: OpenSSH sets it only under a forced
+    command, so the key logged in without its limits (HUB-REMOTE.md § 6.1)."""
+    env = os.environ if env is None else env
+    return {"dump": 1, "remote_api": REMOTE_API, "kit_version": dump_kit_version(), "host_label": socket.gethostname()[:64],
+            "generated": int(time.time()), "tz": config.display_tz(warn=False), "remote_control": remote_cap(),
+            "forced": "SSH_ORIGINAL_COMMAND" in env, "os": "windows" if os_compat.IS_WINDOWS else "posix"}
 
 
 def dump_row(plat, locks, registry=None):
@@ -5427,7 +5985,7 @@ def dump_row(plat, locks, registry=None):
     unmonitored project (OWNER-UX § 6c.2 D) is only {id, name, monitored: false}."""
     if registry is not None and not registry.is_monitored(plat.id):
         return platform_row(registry, plat)
-    row = dict(plat.summary(locks), monitored=True)
+    row = dict(plat.summary(locks), monitored=True, live_view=plat.live_view())
     row.update({"runner": row["runner_active"], "done": row["steps_done"], "total": row["steps_total"],
                 "running": [row["step"]] if row.get("step") else [], "wait": None, "pace": None, "finish": None})
     try:
@@ -5443,10 +6001,10 @@ def dump_row(plat, locks, registry=None):
     return row
 
 
-def dump_summary(registry):
+def dump_summary(registry, env=None):
     plats = registry.refresh()
     locks = _proc_lock_keys()
-    out = dict(dump_head(), platforms=[dump_row(p, locks, registry) for p in sorted(plats.values(), key=lambda p: p.name)])
+    out = dict(dump_head(env), platforms=[dump_row(p, locks, registry) for p in sorted(plats.values(), key=lambda p: p.name)])
     out.update(dump_accounts(registry))
     try:  # FEATURES § 19.2: the hub's overview block (a failure never breaks the dump)
         out["overview"] = overview_dump(registry)
@@ -5480,24 +6038,335 @@ def dump_accounts(registry):
     return out
 
 
-def dump_platform(plat):
-    return {"snapshot": plat.snapshot(), "tree": json.loads(plat.tree()[2].decode("utf-8")), "log": plat.log(200)}
+SESSIONS_DUMP_MAX = 512 * 1024  # HUB-REMOTE § 2.1: the `sessions` answer's cap
+DUMP_ACCOUNT_ROW_DROP = ("config_dir",)  # what /api/accounts shows locally but never leaves the machine
+DUMP_CLOUD_KEYS = ("id", "account", "platform", "title", "created", "added", "last_sent", "last_result", "link",
+                   "project")
 
 
-def dump(args, roots=None, out=None):
-    """Print one dump JSON object (exit 0; 2 = unknown platform, the object says why)."""
+def dump_hooks_state(label):
+    """How this machine's hooks report live events for account LABEL (HUB-REMOTE § 2.1): `file` (command hooks
+    write the event file), `web` (http hooks post to `loopster web`) or `off`."""
+    try:
+        he = hookevents_mod()
+        mode = he.account_mode(label)
+        if mode == "web" and he.read_secret(label) is None:
+            return "off"
+        return mode
+    except Exception:
+        return "off"
+
+
+def dump_sessions(all_, roots):
+    """(answer, exit code) of `--dump sessions [all]` (HUB-REMOTE.md § 2.1): {accounts, sessions, cloud} as the local
+    /api/accounts, /api/sessions[?all=1] and /api/cloud answer, without pid, root or config_dir, with each account's
+    hook state; at most SESSIONS_DUMP_MAX bytes (the longest session lists are cut first, `truncated`), else
+    {"error": "cap"}. `sessions` runs `claude agents` only when an accounts.conf exists (§ 12), else null."""
+    reg = Registry(roots)
+    acc = accounts_view()
+    acc["accounts"] = [dict({k: v for k, v in a.items() if k not in DUMP_ACCOUNT_ROW_DROP},
+                            hooks=dump_hooks_state(a["label"])) for a in acc["accounts"]]
+    sess = None
+    if acc["configured"]:
+        try:
+            data = sessions_view(reg, None, all_)
+            sess = {"errors": data.get("errors") or [],
+                    "accounts": [dict({k: g[k] for k in DUMP_GROUP_KEYS if k in g},
+                                      sessions=[{k: x[k] for k in DUMP_SESSION_KEYS if k in x}
+                                                for x in g["sessions"]]) for g in data["accounts"]]}
+        except Exception as e:  # noqa: BLE001 - one broken account file must not end the read
+            sess = {"errors": [str(e)[:300]], "accounts": []}
+    cl = cloud_view(reg)
+    cl["sessions"] = [{k: r[k] for k in DUMP_CLOUD_KEYS if k in r} for r in cl["sessions"]]
+    obj = {"dump": 1, "remote_api": REMOTE_API, "scope": "sessions", "all": bool(all_), "accounts": acc,
+           "sessions": sess, "cloud": cl}
+    while len(json.dumps(obj, separators=(",", ":")).encode()) + 1 > SESSIONS_DUMP_MAX:
+        groups = (sess or {}).get("accounts") or []
+        big = max(groups, key=lambda g: len(g["sessions"]), default=None)
+        if big is None or not big["sessions"]:
+            return dump_refusal("cap", scope="sessions", cap=SESSIONS_DUMP_MAX), 2
+        big["sessions"] = big["sessions"][:len(big["sessions"]) // 2]
+        big["truncated"] = True
+    return obj, 0
+
+
+# HUB-REMOTE.md § 2.1: the `platform` bundle's extras at `view`, each answered as its local GET route
+DUMP_EXTRAS = (("controls", "/api/controls"), ("schedule", "/api/schedule"), ("problems", "/api/problems"),
+               ("gates", "/api/gates"), ("step_reports", "/api/step-reports"), ("policy", "/api/policy"))
+
+
+def dump_platform(plat, reg=None, extras=False):
+    """Today's bundle (snapshot, tree, log); with `extras` (the machine at `view`) also DUMP_EXTRAS, each as its
+    local route answers it (no monitoring check: the bundle never read the monitoring list); an extra that does not
+    answer 200 as an object, or is over its REMOTE_READS cap, is left out."""
+    out = {"snapshot": plat.snapshot(), "tree": json.loads(plat.tree()[2].decode("utf-8")), "log": plat.log(200)}
+    if not extras:
+        return out
+    H = hub_mod()
+    h = RemoteHandler(reg, "hub:read:platform")
+    for key, route in DUMP_EXTRAS:
+        status, body = h.run_get(route, {"p": [plat.id]}, monitored=False)
+        if status != 200 or len(body) > H.REMOTE_READS[route][2]:
+            continue
+        try:
+            v = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if isinstance(v, dict):
+            out[key] = v
+    return out
+
+
+def user_refused(user):
+    """None when this process runs under the account `user` names (the forced commands of `loopster hub allow` end
+    with `--user <account>`, HUB-REMOTE.md § 1.7), else the plain refusal. Windows names compare without case."""
+    import getpass
+    try:
+        me = getpass.getuser()
+    except Exception:  # noqa: BLE001  no account name at all: refuse
+        me = ""
+    same = (me.lower() == user.lower()) if os.name == "nt" else (me == user)
+    if me and same:
+        return None
+    return "this key belongs to another account on this machine; it cannot be used here"
+
+
+def dump_client(env):
+    """The client address of an SSH call (first word of SSH_CONNECTION), None when run locally."""
+    return (env.get("SSH_CONNECTION") or "").split(" ")[0][:64] or None
+
+
+def log_remote_read(kind, platform, env):
+    """Append a `view` read to remote-reads.log (HUB-REMOTE.md § 6.4): time, client, scope kind, platform; never the
+    query text; at most one line per scope kind and client every 10 minutes (read back from the file's tail)."""
+    path = os.path.join(state_dir(), "remote-reads.log")
+    now, client = int(time.time()), dump_client(env)
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            tail = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        tail = []
+    for line in reversed(tail):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict) or not isinstance(r.get("t"), int):
+            continue
+        if r["t"] <= now - READS_LOG_EVERY:
+            break
+        if r.get("kind") == kind and r.get("client") == client:
+            return
+    hub_mod().audit_action(path, {"t": now, "client": client, "kind": kind, "platform": platform})
+
+
+def dump_refusal(error, **extra):
+    return dict({"dump": 1, "remote_api": REMOTE_API, "error": error}, **extra)
+
+
+def dump_get(val, roots, env):
+    """(answer, exit code) of `--dump get <route> [k=v…]` (HUB-REMOTE.md § 2.1, § 2.2): one route of
+    hub.REMOTE_READS, run by RemoteHandler exactly as the local GET route (its checks, `live_gate`, the monitoring
+    list); {"error": "route"} for any other route, {"error": "level"} below the route's level, {"error": "cap"} for an
+    answer over the route's cap. The route's own refusals keep their status (exit 2 unless 200)."""
+    H = hub_mod()
+    route, q = val[0], {}
+    for kv in val[1:]:
+        k, _eq, v = kv.partition("=")
+        q.setdefault(k, []).append(v)
+    row = H.REMOTE_READS.get(route)
+    if row is None or route not in ROUTES:
+        return dump_refusal("route", route=route), 2
+    if H.LEVELS.get(remote_cap(), 0) < H.LEVELS[row[0]]:
+        return dump_refusal("level", needs=row[0]), 2
+    pid = q.get("p", [None])
+    log_remote_read("get", pid[0] if len(pid) == 1 and pid[0] and ID_RE.match(pid[0]) else None, env)
+    status, body = RemoteHandler(Registry(roots), "hub:read:get").run_get(route, q)
+    if len(body) > row[2]:
+        return dump_refusal("cap", route=route, cap=row[2]), 2
+    try:
+        answer = json.loads(body.decode("utf-8")) if body else None
+    except (UnicodeDecodeError, ValueError):
+        status, answer = 500, {"error": "internal error"}
+    return dict({"dump": 1, "remote_api": REMOTE_API, "scope": "get", "route": route, "status": status},
+                answer=answer), 0 if status == 200 else 2
+
+
+FOLLOW_EVERY = 2         # HUB-REMOTE.md § 2.3: seconds between two frames of `--dump follow`
+FOLLOW_SECS = 30 * 60    # ... the stream ends after 30 minutes (the hub starts a new one)
+FOLLOW_FRAME_MAX = 512 * 1024  # bytes of one frame line, newline included
+FOLLOW_PANE_KEYS = ("program", "step", "attempt", "running", "events", "next", "more", "total", "partial",
+                    "running_call")
+FOLLOW_STICKY = ("attempts", "summary", "job")  # sent only when changed since the pane's previous frame
+
+
+def _stdin_watch(stdin):
+    """An Event set when STDIN closes (the hub ends the stream); whatever it sends is read and ignored."""
+    ev = threading.Event()
+    if stdin is None:
+        return ev
+    src = getattr(stdin, "buffer", stdin)
+    read = getattr(src, "read1", None) or src.read
+
+    def drain():
+        try:
+            while read(4096):
+                pass
+        except (OSError, ValueError):
+            pass
+        ev.set()
+    threading.Thread(target=drain, name="dump-follow-stdin", daemon=True).start()
+    return ev
+
+
+def follow_cut(frame, cap):
+    """FRAME shrunk to CAP bytes (its JSON line with the newline): the oldest events of the pane with the most event
+    bytes go first, that pane marked `cut: true`; when no event is left and it is still too big, every pane goes and
+    the frame says `cut: true`. True as second value in that last case."""
+    sep = (",", ":")
+    while True:
+        over = len(json.dumps(frame, separators=sep)) + 1 - cap
+        if over <= 0:
+            return frame, False
+        panes = [p for p in frame["panes"].values() if p.get("events")]
+        if not panes:
+            frame["panes"], frame["cut"] = {}, True
+            return frame, True
+        p = max(panes, key=lambda x: len(json.dumps(x["events"], separators=sep)))
+        if not p.get("cut"):
+            p["cut"] = True
+            over += 11
+        evs, n = p["events"], 0
+        while n < len(evs) and over > 0:
+            over -= len(json.dumps(evs[n], separators=sep)) + 1
+            n += 1
+        del evs[:max(n, 1)]
+
+
+def dump_follow(val, roots, out, stdin=None, wait=None, every=FOLLOW_EVERY, secs=FOLLOW_SECS,
+                frame_max=FOLLOW_FRAME_MAX):
+    """`--dump follow <id> [<program>/<step>…]` (HUB-REMOTE.md § 2.3): print one frame line every EVERY seconds,
+    `{dump, remote_api, scope: "follow", seq, t, follow, panes}`: `follow` is the /api/live-follow answer, `panes`
+    `{"<program>/<step>/a<n>": …}` the running attempts and the pinned steps' latest attempts with their events new
+    since the pane's previous frame (engine/activity.py live, masked, from the pane's `next`); `attempts`,
+    `summary`, `job` only when changed since then. A running attempt that ended is sent once more (its end); a
+    finished one only until it is sent in full. A frame is at most FRAME_MAX bytes (`follow_cut`). Ends (exit 0)
+    when stdin closes, stdout breaks or after SECS. Before any frame: (refusal, 2) for a bad pin, an unknown or
+    unmonitored platform, or a Live screen that is off (LOOPSTER_LIVE_VIEW, as `live_gate`); else (None, 0). Those
+    gates and the machine's level are read again before every later frame: one turned off ends the stream with its
+    refusal line (exit 2)."""
+    act = activity_mod()
+    pins = []
+    for pin in val[1:]:
+        prog, _s, step = pin.partition("/")
+        if not act.NAME_RE.match(prog) or not act.STEP_RE.match(step):
+            return dump_refusal("scope"), 2
+        pins.append((prog, step))
+    reg = Registry(roots)
+    try:
+        plat = reg.get(val[0])
+    except MonitoringOff:
+        return dump_refusal("monitoring", monitored=False), 2
+    except NotFound:
+        return dump_refusal("unknown platform"), 2
+    if not plat.live_view():
+        return dump_refusal("live_view"), 2
+    secrets = RemoteHandler(reg, "hub:read:follow").work_secrets()
+    wait = wait or _stdin_watch(stdin).wait
+    start, seq, panes_st = time.time(), 0, {}
+    levels = hub_mod().LEVELS
+    while True:
+        seq += 1
+        if seq > 1:  # the gates again before every later frame, as each local request checks them (§ 3.1)
+            if levels.get(remote_cap(), 0) < levels["view"]:
+                return dump_refusal("level", needs="view"), 2
+            if not reg.is_monitored(plat.id):
+                return dump_refusal("monitoring", monitored=False), 2
+            if not plat.live_view():
+                return dump_refusal("live_view"), 2
+        fol = dict(act.follow(plat.loop, plat.runner_active()), project=plat.id)
+        run = {"%s/%s/a%d" % (r["program"], r["step"], r["attempt"]): (r["program"], r["step"], r["attempt"])
+               for r in fol.get("running") or ()}
+        want = dict(run)
+        for prog, step in pins:
+            try:
+                atts = act.attempts(plat.loop, prog, step)
+            except (ValueError, OSError):
+                atts = []
+            if atts:
+                want.setdefault("%s/%s/a%d" % (prog, step, atts[-1]["attempt"]), (prog, step, atts[-1]["attempt"]))
+        for k, st in panes_st.items():
+            if st["open"]:
+                want.setdefault(k, st["at"])  # it ran in the previous frame: once more, for its end
+        panes = {}
+        for k, at in want.items():
+            st = panes_st.setdefault(k, {"at": at, "next": 0, "sent": {}, "open": False, "done": False})
+            if st["done"] and k not in run:
+                continue
+            try:
+                a = act.live(plat.loop, at[0], at[1], at[2], st["next"], act.LIMIT_MAX, secrets)
+            except (ValueError, OSError):
+                continue
+            pane = {x: a.get(x) for x in FOLLOW_PANE_KEYS}
+            for x in FOLLOW_STICKY:
+                j = json.dumps(a.get(x), sort_keys=True)
+                if st["sent"].get(x) != j:
+                    pane[x], st["sent"][x] = a.get(x), j
+            st.update(next=a["next"], open=bool(a["running"]), done=not a["running"] and not a["more"])
+            panes[k] = pane
+        frame = {"dump": 1, "remote_api": REMOTE_API, "scope": "follow", "seq": seq, "t": int(time.time()),
+                 "follow": fol, "panes": panes}
+        frame, emptied = follow_cut(frame, frame_max)
+        if emptied:
+            for st in panes_st.values():
+                st["sent"] = {}  # the next frame sends them again
+        try:
+            out.write(json.dumps(frame, separators=(",", ":")) + "\n")
+            out.flush()
+        except (OSError, ValueError):
+            return None, 0
+        if wait(every) or time.time() - start >= secs:
+            return None, 0
+
+
+def dump(args, roots=None, out=None, env=None, stdin=None, **follow):
+    """Print one dump JSON object (exit 0; 2 = a refusal or an unknown platform, the object says why), or for
+    `follow` a stream of frames (`dump_follow`; FOLLOW keyword arguments go to it, stdin defaults to sys.stdin).
+    Scopes of HUB-REMOTE.md § 2.1: a bad scope gets {"error": "scope"}, a `view` scope below the machine's `view`
+    level {"error": "level", "needs": "view"}."""
     os.environ["GIT_OPTIONAL_LOCKS"] = "0"
     sys.dont_write_bytecode = True
+    env = os.environ if env is None else env
     out = out or sys.stdout
-    scope, pid = dump_scope(args)
-    reg = Registry(roots)
-    obj = dump_summary(reg)
+    scope, val = dump_scope(args, env)
     code = 0
-    if scope == "platform":
-        try:
-            obj.update(dump_platform(reg.get(pid)))
-        except NotFound:
-            obj["error"], code = "unknown platform", 2
+    if scope == "bad":
+        obj, code = dump_refusal("scope"), 2
+    elif scope in DUMP_VIEW_KINDS and hub_mod().LEVELS.get(remote_cap(), 0) < hub_mod().LEVELS["view"]:
+        obj, code = dump_refusal("level", needs="view"), 2
+    elif scope == "get":
+        obj, code = dump_get(val, roots, env)
+    elif scope == "follow":
+        log_remote_read(scope, val[0], env)
+        obj, code = dump_follow(val, roots, out, sys.stdin if stdin is None else stdin, **follow)
+        if obj is None:
+            return code
+    elif scope == "sessions":
+        log_remote_read(scope, None, env)
+        obj, code = dump_sessions(val == ["all"], roots)
+    else:
+        reg = Registry(roots)
+        obj = dump_summary(reg, env)
+        if scope == "platform":
+            extras = hub_mod().LEVELS.get(remote_cap(), 0) >= hub_mod().LEVELS["view"]
+            try:
+                obj.update(dump_platform(reg.get(val), reg, extras))
+                if extras:
+                    log_remote_read("platform", val, env)
+            except NotFound:
+                obj["error"], code = "unknown platform", 2
     out.write(json.dumps(obj, separators=(",", ":")) + "\n")
     out.flush()
     return code
@@ -5529,7 +6398,7 @@ def remote_cap():
     except Exception:  # an old or broken kit: off
         return "off"
     v = None if err else pol.get("remote_control")
-    return v if v in ("off", "actions", "full") else "off"
+    return v if v in hub_mod().CONTROL_VALUES else "off"
 
 
 def hub_label():
@@ -5537,15 +6406,157 @@ def hub_label():
     return re.sub(r"[^A-Za-z0-9._-]", "-", socket.gethostname())[:40] or "hub"
 
 
-NO_HUB_PROBLEMS = "retry-now, resolve and skip are not hub verbs: the hub shows problems read only"
+NO_HUB_PROBLEMS = ("A hub can retry, resolve or skip a blocked step right away, but cannot schedule it: "
+                   "schedule it on the machine itself.")
+# HUB-REMOTE § 3.2: the arguments each problem, gate and scheduler verb takes (the local /api/action's)
+PROBLEM_VERB_KEYS = {"retry-now": ("step",), "resolve": ("step", "reason"), "skip": ("step", "reason"),
+                     "gate-answer": ("step", "answers", "other", "amend"), "scheduler-start": ()}
+CHAT_ARGS = ("target", "text")
 
 
-def hub_precheck(args, confirm, verb=None):
+def chat_args(args, windows=False):
+    """{kind, n} of a `chat-send`'s args (HUB-REMOTE § 3.2), checked by the machine's own chat rules
+    (`chat.parse_target`, `chat.check_text`): on the hub before sending, with the Windows `claude.cmd` rule when
+    the machine runs Windows (WINDOWS); on the machine again before `chat.send`, which checks its real claude.
+    BadRequest with the field at fault; never the text in an answer."""
+    extra = set(args) - set(CHAT_ARGS)
+    if extra:
+        raise field_error("unknown field %s" % str(sorted(extra)[0])[:40], "args")
+    cm = chat_mod()
+    try:
+        kind, _ = cm.parse_target(args.get("target"))
+    except cm.ChatError as e:
+        raise field_error(str(e), "target")
+    text = args.get("text")
+    try:
+        cm.check_text(text, kind, "claude.cmd" if windows else None)
+    except cm.ChatError as e:
+        raise field_error(str(e), "text")
+    return {"kind": kind, "n": len(text)}
+
+
+CLOUD_ARGS = {"action": None, "task": "TASK_MAX", "message": "MSG_MAX", "title": "TITLE_MAX", "ref": 300,
+              "id": 300, "account": 64, "confirm": None}
+
+
+def cloud_args(args, windows=False):
+    """{"cloud": action} of a `cloud` verb's args (HUB-REMOTE § 3.2), checked by the cloud module's own rules
+    (`cloud.check_task`, `cloud.check_message`): on the hub before sending, with the Windows `claude.cmd` rule
+    when the machine runs Windows (`new` puts the task on claude's command line); on the machine again before
+    `api_cloud_post`, which checks its real claude. BadRequest with the field at fault; never the text."""
+    extra = set(args) - set(CLOUD_ARGS)
+    if extra:
+        raise field_error("unknown field %s" % str(sorted(extra)[0])[:40], "args")
+    cl = cloud_mod()
+    action = args.get("action")
+    if action not in ("new", "add", "send", "remove"):
+        raise field_error("action must be new, add, send or remove", "action")
+    for k, cap in CLOUD_ARGS.items():
+        if cap is None or args.get(k) is None:
+            continue
+        limit = getattr(cl, cap) if isinstance(cap, str) else cap
+        if not isinstance(args[k], str) or len(args[k]) > limit:
+            raise field_error("%s must be text of at most %d characters" % (k, limit), k)
+    if "confirm" in args and not isinstance(args["confirm"], bool):
+        raise field_error("confirm must be true or false", "confirm")
+    try:
+        if action == "new":
+            if args.get("confirm") is not True:
+                raise field_error("confirm the create: " + cl.STATEMENT, "confirm")
+            try:
+                cl.check_task(args.get("task") or "", "claude.cmd" if windows else None)
+            except cl.CloudError as e:
+                raise field_error(str(e), "task")
+        elif action == "send":
+            cl.check_message(args.get("message") or "")
+    except cl.CloudError as e:
+        raise field_error(str(e), "message")
+    return {"cloud": action}
+
+
+POLICY_NEVER_MSG = ("%s can be changed only on the machine itself, not from a hub: run `loopster policy set %s "
+                    "<value>` there")
+
+
+def policy_args(args):
+    """{"keys": [...]} of a `policy-set` verb's args (HUB-REMOTE § 3.2): known policy keys only, and never
+    remote_control or channel (403, on the hub and on the machine); the values are checked by controls.py."""
+    extra = set(args) - {"set"}
+    if extra:
+        raise field_error("unknown field %s" % str(sorted(extra)[0])[:40], "args")
+    ch = args.get("set")
+    if not isinstance(ch, dict) or not ch:
+        raise field_error("set must be a non-empty object", "set")
+    C = kit_controls()
+    for k in sorted(ch):
+        if k not in C.POLICY_KEYS:
+            raise field_error("unknown policy key %s" % str(k)[:40], "set")
+    for k in sorted(ch):
+        if k in perms_mod().HUB_POLICY_NEVER:
+            raise ChildFailed(403, POLICY_NEVER_MSG % (k, k), "set")
+    return {"keys": sorted(ch)}
+
+
+def problem_args(verb, args, confirm):
+    """The checked audit fields ({step} or {}) of a blocked-step, stage-gate or scheduler verb (HUB-REMOTE § 3.2),
+    with the local /api/action's own shapes: its arguments only, the step id, the typed confirm of `skip` (none
+    for the others), reasons and answers by size. Run by the hub before sending and by the machine again."""
+    extra = set(args) - set(PROBLEM_VERB_KEYS[verb])
+    if extra:
+        raise field_error("unknown field %s" % str(sorted(extra)[0])[:40], "args")
+    step = None
+    if verb != "scheduler-start" and (verb != "retry-now" or args.get("step") not in (None, "")):
+        step = ctl_match(args.get("step"), CTL_STEP_RE, "step")
+    if verb == "skip":
+        if confirm != step:
+            raise field_error("type the step id to confirm", "confirm")
+    elif confirm is not None:
+        raise field_error("bad confirm", "confirm")
+    if args.get("reason") not in (None, ""):
+        ctl_text(args.get("reason"), "reason", 200)
+    if verb == "gate-answer":
+        answers, other = args.get("answers"), args.get("other") or []
+        if not isinstance(answers, dict) or not answers or len(answers) > 20:
+            raise field_error("answers must be an object {Q1: option number or text}", "answers")
+        for qid, val in answers.items():
+            if not (isinstance(qid, str) and GATE_QID_RE.match(qid)):
+                raise field_error("bad question id", "answers")
+            if isinstance(val, bool) or not isinstance(val, (str, int)):
+                raise field_error("an answer is an option number or text", "answers")
+            ctl_text(str(val), "answers", 300)
+        if not isinstance(other, list) or len(other) > 20 or \
+                not all(isinstance(q, str) and GATE_QID_RE.match(q) for q in other):
+            raise field_error("other must be a list of question ids", "other")
+        if not isinstance(args.get("amend", False), bool):
+            raise field_error("amend must be true or false", "amend")
+    return {"step": step} if step else {}
+
+
+def remote_args(verb, args, windows=False):
+    """The checked audit fields of a verb with its own argument check (chat-send, cloud, policy-set), else None."""
+    H = hub_mod()
+    if verb == H.CHAT_SEND_VERB:
+        return {"chat": chat_args(args, windows)}
+    if verb == "cloud":
+        return cloud_args(args, windows)
+    if verb == "policy-set":
+        return policy_args(args)
+    return None
+
+
+def hub_precheck(args, confirm, verb=None, windows=False):
     """The hub's own check before anything is sent (FEATURES § 12.7): the local routes' regexes for the
     argument names they share; free text only by size. BadRequest on a bad shape. `draft-submit`'s target is
     the editor's (queue, running, queued:<file>), not a step or phase id."""
     if verb == "schedule-add" and args.get("kind") in PROBLEM_ACTIONS:
         raise field_error(NO_HUB_PROBLEMS, "kind")
+    if verb in PROBLEM_VERB_KEYS:
+        problem_args(verb, args, confirm)
+        return
+    if remote_args(verb, args, windows) is not None:
+        if confirm is not None:
+            raise field_error("bad confirm", "confirm")
+        return
     for k, rx in HUB_ARG_RES.items():
         if k in args:
             v = args[k]
@@ -5590,6 +6601,8 @@ class RemoteHandler(Handler):
     """A Handler without a socket: `--remote-action` calls the same route methods as the local POST and GET
     routes (same argument checks, confirm rules and children); `send` keeps the answer instead of writing it."""
 
+    chat_src = "hub"
+
     def __init__(self, registry, actor):  # noqa: the socket handler's __init__ would serve a request
         import http.client
         import types
@@ -5603,6 +6616,33 @@ class RemoteHandler(Handler):
 
     def send(self, code, body=b"", ctype="application/json; charset=utf-8", headers=(), api=True):
         self.answer = (code, body)
+
+    def optional_principal(self):  # a remote read never unlocks a no-token route's locked parts
+        return None
+
+    def run_get(self, route, q, monitored=True):
+        """(status, body) of one local GET route for `--dump get`, with do_GET's monitoring check (unless
+        `monitored` is false: the `platform` bundle) and error answers (never a trace or a path)."""
+        self.command, self.path, self.answer = "GET", route, None
+        try:
+            if monitored and route not in MONITOR_FREE:
+                self.check_monitored(one(q, "p"))
+            ROUTES[route](self, q)
+        except Forbidden as e:
+            self.deny(403, str(e), permission=e.perm)
+        except BadRequest as e:
+            self.error(400, str(e))
+        except MonitoringOff as e:
+            self.send(409, json.dumps({"error": str(e), "monitored": False}).encode())
+        except Conflict as e:
+            self.error(409, str(e))
+        except NotFound as e:
+            self.error(404, str(e))
+        except ChildFailed as e:
+            self.error(e.code, str(e))
+        except Exception:  # never a trace or a path
+            self.error(500, "internal error")
+        return self.answer if self.answer is not None else (500, json.dumps({"error": "no answer"}).encode())
 
     def dispatch(self, verb, pid, args, confirm):
         if verb in REMOTE_GET:
@@ -5618,6 +6658,17 @@ class RemoteHandler(Handler):
             if op:
                 data["op"] = op
             return getattr(self, name)(data)
+        if verb == hub_mod().CHAT_SEND_VERB:  # the local POST /api/chat, after the same checks the hub made
+            chat_args(args)
+            return self.api_chat_post({"p": pid, "target": args["target"], "text": args["text"]})
+        if verb == "cloud":  # the local POST /api/cloud; `new` and `add` work on the request's project
+            cloud_args(args)
+            return self.api_cloud_post(dict(args, project=pid))
+        if verb == "policy-set":  # the local POST /api/policy, never remote_control or channel
+            policy_args(args)
+            return self.api_policy_post({"set": args["set"]})
+        if verb in PROBLEM_VERB_KEYS:  # the local POST /api/action, after the same checks the hub made
+            problem_args(verb, args, confirm)
         data = {"p": pid, "action": verb, "args": args}
         if confirm is not None:
             data["confirm"] = confirm
@@ -5668,9 +6719,15 @@ def _remote_run(raw, env, roots, row):
         return _remote_fail(400, "bad confirm", "confirm")
     if verb == "schedule-add" and args.get("kind") in PROBLEM_ACTIONS:
         return _remote_fail(403, NO_HUB_PROBLEMS, "kind")
+    try:  # the audit line: chat target kind and length, cloud action, policy keys; never a text (§ 6.4)
+        row.update(problem_args(verb, args, confirm) if verb in PROBLEM_VERB_KEYS else remote_args(verb, args) or {})
+    except (BadRequest, ChildFailed):
+        pass
     cap = remote_cap()
     if not H.verb_allowed(verb, cap):
         return _remote_fail(403, "remote control is off on this machine" if cap == "off" else
+                            "this machine lets a hub only look, not change anything (remote_control = view)"
+                            if cap == "view" else
                             "this machine allows a hub only runner actions (remote_control = %s)" % cap)
     registry = Registry(roots)
     handler = RemoteHandler(registry, actor)
@@ -5690,7 +6747,7 @@ def _remote_run(raw, env, roots, row):
     except Conflict as e:
         return _remote_fail(409, str(e))
     except ChildFailed as e:
-        return _remote_fail(e.code, str(e))
+        return _remote_fail(e.code, str(e), e.field)
     except Exception:  # never a trace or a path
         return _remote_fail(500, "internal error")
     if handler.answer is None:
@@ -6140,7 +7197,16 @@ def main(argv=None):
                     help="print one JSON dump and exit: summary (default) or platform <id>; read by a hub over SSH")
     ap.add_argument("--remote-action", action="store_true",
                     help="run one hub control request read from stdin and exit (the control key's forced command)")
+    ap.add_argument("--user", metavar="ACCOUNT",
+                    help="with --dump or --remote-action: refuse to run under any other account than this one")
     a = ap.parse_args(argv)
+    if a.user is not None and (a.remote_action or a.dump is not None):
+        refused = user_refused(a.user)
+        if refused:
+            obj = _remote_fail(403, refused)[1] if a.remote_action else {"error": refused}
+            sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+            sys.stdout.flush()
+            return 2
     if a.remote_action:
         return remote_action(a.root)
     if a.dump is not None:
@@ -6162,13 +7228,15 @@ def main(argv=None):
         os.close(fd)
     detached = bool(a.pid_file)
     token, token_path = boot_token(a.read_only, detached)
-    httpd = make_server(a.port, a.root, token=token, token_path=token_path, read_only=a.read_only, hosts=a.hub)
+    httpd = make_server(a.port, a.root, token=token, token_path=token_path, read_only=a.read_only, hosts=a.hub,
+                        find=a.hub is not None)
     if a.pid_file:  # written once the port is bound: --start waits for it
         tmp = a.pid_file + ".tmp"
         os_compat.write_text(tmp, pid_line(os.getpid(), httpd.server_address[1]))
         os_compat.replace(tmp, a.pid_file)
         write_alive(os.getpid(), httpd.server_address[1], os.path.dirname(os.path.abspath(a.pid_file)))
     print(serve_banner(httpd.server_address[1], token, detached or bool(a.log)), flush=True)
+    httpd.health.start(_state_file(health.SAMPLES_FILE))  # the top bar's 24 hours
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

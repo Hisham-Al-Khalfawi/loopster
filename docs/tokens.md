@@ -141,13 +141,21 @@ Revoke all leaves the admin token working. To end every access at once, revoke a
 
 ## Tokens and the hub
 
-The hub is a dashboard that also shows other computers you reach through SSH. Three permissions decide what a token can do there, for the hosts in its host list:
+The hub is a dashboard that also shows the projects of your other computers, reached through SSH ([Hub](hub.md)). Since Loopster 4.12 a project on another machine offers almost everything a local one does: the Live screen, sessions, accounts, plan usage, chat and cloud sessions too. These permissions decide what a token can do there, for the machines in its host list:
 
-- `hub.view` reads a host's settings and schedule. With `sessions.view` it also shows that host's accounts and sessions.
-- `hub.actions` adds the runner and schedule buttons. It includes `hub.view`.
-- `hub.full` adds everything else the hub can do on a host. It includes `hub.actions`.
+- `hub.view` reads everything on a machine: its projects, controls and schedule, Live screen, chat log, stage gates and problems. With `sessions.view` it also shows that machine's accounts, plan usage, sessions and cloud sessions.
+- `hub.actions` adds the runner buttons, retrying a blocked step and the schedule. It includes `hub.view`.
+- `hub.full` adds everything else: chat messages, cloud sessions, settings, notes, new steps, the queue, the program editor, upgrades, start at boot, stage gate answers and the machine scheduler. It includes `hub.actions`.
+- `hub.machines` shows the machines the hub found from your SSH sessions, creates the hub keys, and hides or removes a machine.
+- `hub.levels` sets how much this hub may do on a found machine. It is marked "runs code", because it can open the way to full control.
 
-A button through the hub also needs the permission the same button needs at home. For example, pausing a remote runner needs `hub.actions` and `runner.pause`. The remote computer has its own limit too (its `remote_control` setting). The lowest of the three always wins. Chat, machine policy, tokens, accounts, sessions and cloud sessions never work through the hub, whatever the token holds.
+A request through the hub also needs the permission the same request needs at home. For example, pausing a remote runner needs `hub.actions` and `runner.pause`, and sending a chat message to a background session there needs `hub.full` and `chat.background`.
+
+Each machine has two levels too ([Levels on both sides](hub.md#levels-on-both-sides)): the one this hub sets for it, and the machine's own `remote_control` setting (`off`, `view`, `actions` or `full`). The hub uses the lower of the two, and the token's permissions come on top. The lowest always wins. A machine with no setting counts as `off`, which shows only its projects' progress.
+
+A few things never work through the hub, whatever the token holds. Accounts are added or removed, and hooks installed or removed, only in a terminal on that machine. A machine's web tokens belong to that machine alone. Its `remote_control` and `channel` settings can be changed only by someone on that machine.
+
+**Warning.** With full control on both sides, Claude on that machine follows the hub's instructions and can do anything the machine's user can do there. A token holding `hub.full` gives that power to whoever holds the token. Give it only to people you would let work on that machine.
 
 ## Every permission
 
@@ -234,9 +242,11 @@ The scope column says where it applies: `platform` is one project, `machine` is 
 | `cloud.send` | Send a message to a cloud session. | runs code | machine |
 | `accounts.manage` | Add or remove an account (reserved for a later web route). | change | machine |
 | **Hub** | | | |
-| `hub.view` | Through the hub: read a host's controls and schedule, and its accounts and sessions (with sessions.view). | view sensitive | host |
+| `hub.view` | Through the hub: read a host's controls and schedule, and its accounts and sessions (with sessions.view). Since 4.12 also its Live screen, chat log, stage gates, problems and cloud sessions, at the level `view` or more. | view sensitive | host |
 | `hub.actions` | Through the hub: the runner and schedule buttons (what the host's `remote_control` level `actions` allows). Includes `hub.view`. | change | host |
-| `hub.full` | Through the hub: everything the host's `remote_control` level `full` allows. Includes `hub.actions`. | runs code | host |
+| `hub.full` | Through the hub: everything the host's `remote_control` level `full` allows, chat messages and cloud sessions included. Includes `hub.actions`. | runs code | host |
+| `hub.machines` | See machines found from your SSH sessions, create the hub keys, hide or remove machines. | change | machine |
+| `hub.levels` | Set how much this hub may do on a found machine. | runs code | host |
 | **Views** | | | |
 | `view.work` | The Work view: live feed, attempt replays and diffs. | view sensitive | platform |
 | `view.live` | The Live screen stream. | view sensitive | platform |

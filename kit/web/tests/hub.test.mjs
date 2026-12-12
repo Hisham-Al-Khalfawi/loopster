@@ -20,6 +20,13 @@ test("control level statement per host (S037, FEATURES § 10.4 / § 12.7)", () =
   assert.match(H.roText({ name: "b1", level: "off", control: "actions", remote_control: "off" }), /the remote machine does not allow remote control: its remote_control setting is off\)\.$/);
   assert.match(H.roText({ name: "b1", level: "actions", control: "full", remote_control: "actions" }), /^Runner controls: .*the remote machine allows only actions/);
   assert.match(H.roText({ name: "local", local: true }), /^This machine:/);
+  // the view level (HUB-REMOTE § 3.1): its own badge, read-only, and lower than hosts.conf asks when the machine caps it
+  assert.equal(H.levelOf({ name: "b1", level: "view" }), "view");
+  assert.equal(H.canControl({ level: "view" }), false);
+  assert.equal(H.roText({ name: "b1", level: "view", control: "view", remote_control: "full" }), H.LEVEL_TEXT.view);
+  assert.match(H.LEVEL_TEXT.view, /^See everything, change nothing/);
+  assert.match(H.roText({ name: "b1", level: "view", control: "full", remote_control: "view" }), /^See everything, change nothing.*the remote machine allows only view/);
+  assert.equal(H.roText({ name: "b1", level: "view", control: "view", remote_control: "full" }).indexOf("hosts.conf"), -1);
   assert.equal(H.canControl({ level: "actions" }), true);
   assert.equal(H.canControl({ level: "off" }), false);
   assert.equal(H.canControl({ local: true, level: "full" }), false);
@@ -215,4 +222,104 @@ test("problem badges on host cards and the drill-down problems, read only (FEATU
     reason: "needs:bwrap: bwrap not found on PATH", reason_source: "needs", now: "", next_check: 5, held_up: [], actions: [] }] } };
   assert.deepEqual(H.problemLabels(nd), { S012: ["blocked", "needs"] });
   assert.ok(!H.FULL_VERBS.includes("retry-now") && !H.FULL_VERBS.includes("resolve") && !H.FULL_VERBS.includes("skip"));
+});
+
+test("New machine found card: text and parts per permission (HUB-REMOTE § 1.7, § 5.5)", () => {
+  const row = { name: "me-server", ssh: "me@server.example", system: "linux", result: "needs key", message: "",
+    line: "posix", lines: { posix: "~/.claude/loopster/bin/loopster hub allow --hub hub1 --read AAA --control BBB",
+      cmd: "\"%USERPROFILE%\\.claude\\loopster\\bin\\loopster.cmd\" hub allow --hub hub1 --read AAA --control BBB",
+      powershell: "& \"$env:USERPROFILE\\.claude\\loopster\\bin\\loopster.cmd\" hub allow --hub hub1 --read AAA --control BBB" } };
+  // without hub.levels: no level choice, the detected system's tab, the two sentences below the line, every button
+  const c = H.foundCard(row, { levels: false });
+  assert.equal(c.title, "New machine found: me@server.example");
+  assert.equal(c.intro, "To show its projects here, paste this line into your SSH session on that machine.");
+  assert.equal(c.levelChoice, null);
+  assert.equal(c.statement, null);
+  assert.deepEqual(c.tabs.map((t) => [t.id, t.label, t.on]),
+    [["posix", "Linux or macOS", true], ["cmd", "Windows (cmd)", false], ["powershell", "Windows (PowerShell)", false]]);
+  assert.equal(c.line, row.lines.posix);
+  assert.equal(c.needKeys, false);
+  assert.deepEqual(c.buttons.map((b) => b.id), ["copy", "check", "hide", "remove"]);
+  assert.deepEqual(c.buttons.map((b) => b.label), ["Copy", "Check now", "Not now", "Remove"]);
+  assert.equal(c.notes.length, 2);
+  assert.match(c.notes[0], /^Loopster installed somewhere else\? Run loopster hub allow … with the same words\.$/);
+  assert.match(c.notes[1], /^Loopster older than 4\.12 there\? Update it first;/);
+  assert.match(c.status, /has not accepted the hub's key yet/);
+  // a Windows machine opens on its cmd tab; the user's tab choice wins
+  const w = H.foundCard(Object.assign({}, row, { system: "windows", line: "cmd" }), { levels: false });
+  assert.equal(w.tabs.find((t) => t.on).id, "cmd");
+  assert.equal(w.line, row.lines.cmd);
+  assert.equal(H.foundCard(row, { levels: false, tab: "powershell" }).line, row.lines.powershell);
+  // with hub.levels: the level choice in plain words; "See everything, change nothing" until a level is in the line
+  const l = H.foundCard(row, { levels: true });
+  assert.deepEqual(l.levelChoice.options.map((o) => o.value), ["off", "view", "actions", "full"]);
+  assert.equal(l.levelChoice.value, "view");
+  assert.equal(l.levelChoice.options[1].text, "See everything, change nothing.");
+  assert.equal(H.levelInLine("loopster hub allow --level view --read A"), "view");
+  assert.equal(l.levelChoice.options[0].text, "Summary only: the projects' progress, nothing else.");
+  assert.equal(l.statement, null);
+  // a line carrying --level full: the choice shows it and the security statement sits beside the line
+  const full = Object.assign({}, row, { lines: { posix: row.lines.posix.replace("--read", "--level full --read"), cmd: "x", powershell: "y" } });
+  const f = H.foundCard(full, { levels: true });
+  assert.equal(f.levelChoice.value, "full");
+  assert.equal(f.statement, H.SECURITY_TEXT);
+  assert.match(H.SECURITY_TEXT, /^A machine shows on this hub only after you paste one line into an SSH session on it\./);
+  // a choice not posted yet (the user just picked it) also shows the statement
+  assert.equal(H.foundCard(row, { levels: true, level: "full" }).statement, H.SECURITY_TEXT);
+  assert.equal(H.levelInLine(full.lines.posix), "full");
+  assert.equal(H.levelInLine("loopster hub allow --level bogus"), null);
+  assert.equal(H.levelInLine(null), null);
+  // the hub keys are missing: no line, no Copy, a "Create the hub keys" button
+  const k = H.foundCard(Object.assign({}, row, { lines: null }), { levels: true });
+  assert.equal(k.line, null);
+  assert.equal(k.needKeys, true);
+  assert.deepEqual(k.buttons.map((b) => b.id), ["keys", "check", "hide", "remove"]);
+  assert.equal(k.buttons[0].label, "Create the hub keys");
+  // remote strings stay plain text: the title is the user@host as given
+  assert.equal(H.foundCard({ name: "x", ssh: "<b>x</b>" }, {}).title, "New machine found: <b>x</b>");
+  assert.equal(H.foundCard(null, {}), null);
+  // result words in plain language
+  assert.match(H.foundCard(Object.assign({}, row, { result: "host key" }), {}).status, /host key/);
+  assert.match(H.foundCard(Object.assign({}, row, { result: "unreachable" }), {}).status, /could not reach/);
+});
+
+test("found machines: remove line, op bodies and the badge count", () => {
+  assert.equal(H.forgetText("me@server.example", "loopster hub forget --hub hub1"),
+    "To take the hub's keys off me@server.example too, run this there: loopster hub forget --hub hub1");
+  assert.deepEqual(H.machineBody("check", "me-server"), { op: "check", name: "me-server" });
+  assert.deepEqual(H.machineBody("level", "me-server", "actions"), { op: "level", name: "me-server", level: "actions" });
+  assert.deepEqual(H.machineBody("keys"), { op: "keys" });
+  assert.equal(H.holdsPerm({ admin: true }, "hub.levels"), true);
+  assert.equal(H.holdsPerm({ admin: false, perms: ["hub.machines"] }, "hub.levels"), false);
+  assert.equal(H.holdsPerm({ admin: false, perms: ["hub.machines", "hub.levels"] }, "hub.levels"), true);
+  assert.equal(H.holdsPerm(null, "hub.levels"), false);
+  const O = require("../overview.js");
+  assert.equal(O.foundBadgeText(0), "");
+  assert.equal(O.foundBadgeText(undefined), "");
+  assert.equal(O.foundBadgeText(1), "1 new machine found");
+  assert.equal(O.foundBadgeText(2), "2 new machines found");
+});
+
+test("remembered machine: Remove from this hub on its server card", () => {
+  const box = { name: "box", label: "box.example", remembered: true };
+  const me = { admin: false, perms: ["hub.view", "hub.machines"] };
+  const r = H.removeButton(box, me);
+  assert.equal(r.label, "Remove from this hub");
+  assert.deepEqual(r.body, { op: "remove", name: "box" });
+  assert.match(r.confirm, /^Remove box\.example from this hub\?/);
+  assert.equal(H.removeButton(box, { admin: false, perms: ["hub.view"] }), null); // no hub.machines: no button
+  assert.equal(H.removeButton(box, null), null);
+  assert.equal(H.removeButton({ name: "conf1" }, { admin: true }), null); // a hosts.conf host: never
+  assert.equal(H.removeButton({ name: "local", local: true, remembered: true }, { admin: true }), null);
+  assert.notEqual(H.removeButton(box, { admin: true }), null);
+});
+
+test("project links open the main page; the old Overview drill-down redirects (HUB-REMOTE § 5.1)", () => {
+  assert.equal(H.projectUrl("build box", "p-1&x"), "/#h=build%20box&p=p-1%26x");
+  assert.equal(H.overviewRedirect("/overview", "#h=web1&p=p1"), "/#h=web1&p=p1");
+  assert.equal(H.overviewRedirect("/overview/", "#h=web1&p=p1"), "/#h=web1&p=p1");
+  assert.equal(H.overviewRedirect("/overview", ""), null);
+  assert.equal(H.overviewRedirect("/overview", "#h=web1"), null);
+  assert.equal(H.overviewRedirect("/overview", "#warnings=x"), null);
+  assert.equal(H.overviewRedirect("/hub", "#h=web1&p=p1"), null);
 });

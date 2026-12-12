@@ -87,3 +87,45 @@ test("path and error text", () => {
   assert.equal(C.errText({ status: 0, data: {} }), "network error");
   assert.equal(C.errText({ status: 200, data: { ok: false, result: "exit 1" } }), "exit 1");
 });
+
+// 4.12 S010f (HUB-REMOTE.md § 5.3): the chat box of a project on another machine, through the bridge.
+const R = require("../remote.js");
+const M = { h: "build1", name: "build1", level: "full", remoteApi: 2 };
+
+test("remote: the log and targets are read through the hub; a local project's path is unchanged", () => {
+  assert.equal(C.readUrl("proj", null, R), "/api/chat?p=proj");
+  assert.equal(C.readUrl("proj", { h: "local" }, R), "/api/chat?p=proj");
+  assert.equal(C.readUrl("proj", M, R), "/api/hub/get?h=build1&path=" + encodeURIComponent("/api/chat?p=proj"));
+});
+
+test("remote: a message is sent as the machine's chat-send with target and text only", () => {
+  const b = C.sendBody("proj", "note:S002", "use the new API");
+  assert.deepEqual(b, { p: "proj", target: "note:S002", text: "use the new API" });
+  const w = R.write("/api/chat", b, { h: "build1", p: "proj" });
+  assert.equal(w.url, "/api/hub/action");
+  assert.deepEqual(w.body, { h: "build1", p: "proj", verb: "chat-send", args: { target: "note:S002", text: "use the new API" } });
+  assert.equal(R.write("/api/chat", b, { h: "local" }).url, "/api/chat");
+});
+
+test("remote: reading needs 'See only', sending 'Full control', both Loopster 4.12", () => {
+  assert.deepEqual(C.locks(null, R), { view: null, send: null });
+  assert.deepEqual(C.locks(M, R), { view: null, send: null });
+  const v = C.locks(Object.assign({}, M, { level: "view" }), R);
+  assert.equal(v.view, null);
+  assert.match(v.send, /^Needs 'Full control' on both sides\. On build1: `loopster policy set remote_control full`/);
+  const off = C.locks(Object.assign({}, M, { level: "off" }), R);
+  assert.match(off.view, /Needs 'See only' on both sides/);
+  const old = C.locks(Object.assign({}, M, { remoteApi: 1 }), R);
+  assert.match(old.view, /Needs Loopster 4\.12 on build1/);
+  assert.deepEqual(C.locks(M, null), { view: null, send: null });
+});
+
+test("remote: the machine's own notes are shown, said to be that machine's", () => {
+  const d = { note_running: "A note under the running step reaches only its next attempt.",
+    cmdline: "A background-session message travels on the command line: your own processes can see it while claude runs." };
+  assert.equal(C.hint("bg", d, false, "build1"), "On build1: " + d.cmdline);
+  assert.equal(C.hint("note", d, true, "build1"), "On build1: " + d.note_running);
+  assert.equal(C.hint("bg", d, false), d.cmdline);
+  assert.equal(C.hint("", d, false, "build1"), "");
+  assert.equal(C.REFRESH_MS, 10000);
+});

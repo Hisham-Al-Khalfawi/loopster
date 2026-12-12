@@ -79,6 +79,7 @@ kit/engine/doctor.py        -   -   -
 kit/engine/init_wizard.py   -   -   -
 kit/engine/templates.py     -   -   -
 kit/engine/hub.py           -   -   -
+kit/engine/hubfind.py       -   -   -
 kit/engine/accounts.py      install,agents,providers   install,agents,t3,providers   -
 kit/engine/sessions.py      -   t3   -
 kit/engine/hookevents.py    -   -   -

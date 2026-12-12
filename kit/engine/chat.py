@@ -20,7 +20,7 @@ Log `loopster/.state/chat.jsonl` (0600; last 500 entries or 1 MB): {time, actor,
 Audit lines in controls.log (kind `chat`) carry the target and the length, never the text.
 
 API: parse_target(t); check_text(text, kind, exe); targets(root); send(root, target, text, actor, src);
-read_log(root, n); append_log(root, entry).
+read_log(root, n); append_log(root, entry); channel_reply(cid, msg_id, text).
 CLI (also `loopster chat`):
   chat.py send [--project <path|id>] [--target <t>] "<msg>" | --file <path|->
   chat.py targets [--project <path|id>] [--json]
@@ -65,7 +65,7 @@ CHANNEL_OFF = "the terminal chat channel is off on this machine"
 NOTE_RUNNING = "A note under the running step reaches only its next attempt."
 CMDLINE_TEXT = "A background-session message travels on the command line: your own processes can see it while " \
                "claude runs."
-CHANNEL_QUEUED = "queued: the terminal session gets it at its channel's next poll of loopster web"
+CHANNEL_QUEUED = "queued: the terminal session gets it within a few seconds"
 SERVER = HERE / "channel" / "server.py"
 
 
@@ -83,6 +83,24 @@ def _channel_send(root, channel_id, text, actor):
 
 
 channel_send = _channel_send  # callable(root, channel_id, text, actor) -> {ok, result}; tests may replace it
+
+
+def channel_reply(cid, msg_id, text, now=None):
+    """The `reply` of terminal session CID to message MSG_ID (FEATURES § 12.9): the text is untrusted (cleaned,
+    capped at 4000), logged `from: session` in the chat log of the project the message came from, the log entry.
+    Shared by the channel server's own file transport (HUB-REMOTE § 4.2) and the 4.11 route POST
+    /api/channel/reply. Refused (403) while the key is off, ChatError when empty, NotFound for an unknown msg_id."""
+    if not channels.on():
+        raise Refused(channels.OFF)
+    clean = channels.clean_reply(text)
+    if not clean:
+        raise ChatError("the reply is empty")
+    root = channels.msg_root(cid, msg_id)
+    if root is None or not any(os.path.isdir(os.path.join(root, f)) for f in ("loopster", "loop")):  # names: old (4.x loop/)
+        raise NotFound("unknown msg_id")
+    return append_log(root, {"time": round(time.time() if now is None else now, 3), "actor": "session",
+                             "target": "channel:" + cid, "text": clean, "result": "", "from": "session",
+                             "msg_id": msg_id})
 
 
 class ChatError(Exception):

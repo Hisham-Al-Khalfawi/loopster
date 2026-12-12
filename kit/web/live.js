@@ -270,12 +270,37 @@
     return out;
   }
 
+  // 4.12 S010e (HUB-REMOTE.md § 2.3, § 5.3): the Live screen's reads; app.js tokenFetch sends a remote project's
+  // through the hub (LoopRemote). A remote follow names the pins (slug/step) so the machine's stream carries them.
+  function isRemoteH(h) { return !!(h && h !== "local"); }
+  function followPath(pid, h, pins) {
+    var u = "/api/live-follow?p=" + encodeURIComponent(s(pid)), ps = isRemoteH(h) ? uniq(pins) : [];
+    return ps.length ? u + "&pins=" + encodeURIComponent(ps.join(",")) : u;
+  }
+  function livePath(pid, pkey, step, attempt, since) {
+    return "/api/live?p=" + encodeURIComponent(s(pid)) + "&program=" + encodeURIComponent(s(pkey)) + "&step=" +
+      encodeURIComponent(s(step)) + (attempt ? "&attempt=" + attempt : "") + "&since=" + (since || 0) + "&limit=2000";
+  }
+  function historyPath(pid, pkey, step, from, limit) {
+    return "/api/live-history?p=" + encodeURIComponent(s(pid)) + "&program=" + encodeURIComponent(s(pkey)) + "&step=" +
+      encodeURIComponent(s(step)) + "&from=" + from + "&limit=" + limit;
+  }
+  function screenKey(h, pid) { return (isRemoteH(h) ? s(h) : "local") + "/" + s(pid); }
+  // a failed read in words: off, locked, else the route's own error (a hub's 409 refusal says what it needs)
+  function errWord(r) { return r.status === 404 ? "off" : r.status === 403 || r.status === 401 ? "locked" : (r.data && r.data.error) || "HTTP " + r.status; }
+  // the project's row: this machine's /api/platforms row, or the remote machine's row (REMOTE: its project rows)
+  function rowOf(st, remote) {
+    var rows = isRemoteH(st.h) ? remote : st.platforms;
+    return (rows || []).filter(function (p) { return p && p.id === st.pid; })[0] || null;
+  }
+
   var pure = { lineOf: lineOf, editDiff: editDiff, fold: fold, timerText: timerText, mergeLive: mergeLive, plan: plan,
     visible: visible, gridSize: gridSize, waitText: waitText, statusText: statusText, parsePrefs: parsePrefs,
     serializePrefs: serializePrefs, togglePick: togglePick, togglePin: togglePin, hasLive: hasLive, withLive: withLive,
     buttonShown: buttonShown, autoOpen: autoOpen, theme: theme, keyOf: keyOf, FOLD: FOLD,
     stepButtonState: stepButtonState, sepText: sepText, removedText: removedText, summaryText: summaryText,
-    histItems: histItems, histMerge: histMerge };
+    histItems: histItems, histMerge: histMerge, followPath: followPath, livePath: livePath, historyPath: historyPath,
+    screenKey: screenKey, errWord: errWord, rowOf: rowOf };
   if (!root || !root.document) return pure;
 
   // ---------- the screen (browser only) ----------
@@ -297,7 +322,7 @@
   }
   function viewPref() { var v = root.LoopView && root.LoopView.get ? root.LoopView.get() : {}; return v || {}; }
   function S() { return (W && W.state) || {}; }
-  function platRow() { var st = S(); return (st.platforms || []).filter(function (p) { return p && p.id === st.pid; })[0] || null; }
+  function platRow() { return rowOf(S(), W && W.machineProjects ? W.machineProjects() : null); }
   function liveOn() { var r = platRow(); return !!(r && r.live_view === true); }
   function nowS() { return W && W.now ? W.now() : Date.now() / 1000; }
   function locked() { return !(W && W.unlocked && W.unlocked()); }
@@ -364,16 +389,17 @@
     if (L.timer) { clearTimeout(L.timer); L.timer = null; }
     if (!L.open) return;
     var seq = ++L.seq, st = S();
-    if (L.pid !== st.pid) { L.pid = st.pid; L.panes = {}; L.follow = null; L.followErr = null; }
+    var sk = screenKey(st.h, st.pid);
+    if (L.pid !== sk) { L.pid = sk; L.panes = {}; L.follow = null; L.followErr = null; }
     if (locked()) { render(); return; }
-    if (L.hist) { if (L.hist.pid !== st.pid) L.hist = null; else { if (!L.hist.started) histLoad(); else render(); return; } }
+    if (L.hist) { if (L.hist.sk !== sk) L.hist = null; else { if (!L.hist.started) histLoad(); else render(); return; } }
     if (!st.pid) { render(); schedule(); return; } // the page has not chosen its project yet
     var need = now || nowS() - L.followAt >= FOLLOW_MS / 1000;
-    var p = need ? fetchJson("/api/live-follow?p=" + encodeURIComponent(st.pid)).then(function (r) {
+    var p = need ? fetchJson(followPath(st.pid, st.h, L.prefs.pins)).then(function (r) {
       if (seq !== L.seq) return;
       L.followAt = nowS();
       if (r.ok) { L.follow = r.data; L.followErr = null; }
-      else { L.follow = null; L.followErr = r.status === 404 ? "off" : r.status === 403 || r.status === 401 ? "locked" : (r.data && r.data.error) || "HTTP " + r.status; }
+      else { L.follow = null; L.followErr = errWord(r); }
     }) : Promise.resolve();
     p.then(function () {
       if (seq !== L.seq || !L.open) return;
@@ -408,10 +434,8 @@
         expanded: {}, done: false, err: null };
     }
     if (P.done && !x.running) return Promise.resolve();
-    var q = "p=" + encodeURIComponent(S().pid) + "&program=" + encodeURIComponent(programKey(x.slug)) + "&step=" +
-      encodeURIComponent(x.step) + (P.attempt ? "&attempt=" + P.attempt : "") + "&since=" + (P.ans ? P.ans.next : 0) + "&limit=2000";
-    return fetchJson("/api/live?" + q).then(function (r) {
-      if (!r.ok) { P.err = r.status === 404 ? "off" : r.status === 403 || r.status === 401 ? "locked" : (r.data && r.data.error) || "HTTP " + r.status; return; }
+    return fetchJson(livePath(S().pid, programKey(x.slug), x.step, P.attempt, P.ans ? P.ans.next : 0)).then(function (r) {
+      if (!r.ok) { P.err = errWord(r); return; }
       var a = r.data || {};
       P.err = null; if (!P.attempt && a.attempt) P.attempt = a.attempt;
       P.events = P.ans ? mergeLive(P.events, a.events) : (a.events || []);
@@ -591,7 +615,7 @@
     if (L.open || viewPref().live !== "open" || !liveOn() || locked()) return;
     if (nowS() - L.lastAuto < IDLE_FOLLOW_MS / 1000) return;
     L.lastAuto = nowS();
-    fetchJson("/api/live-follow?p=" + encodeURIComponent(S().pid)).then(function (r) {
+    fetchJson(followPath(S().pid, S().h, L.prefs.pins)).then(function (r) {
       if (!r.ok || L.open) return;
       var k = autoOpen("open", r.data, L.closedFor);
       if (k) { L.follow = r.data; L.closedFor = k; openScreen(false); }
@@ -642,13 +666,13 @@
       if (L.prefs.pins.indexOf(k) < 0) L.prefs = togglePin(L.prefs, k);
       L.prefs.sel = k; savePrefs();
     } else if (st.mode === "history") {
-      L.hist = { key: keyOf(o.slug, o.step), slug: s(o.slug), pkey: s(o.pkey) || programKey(o.slug), step: s(o.step), pid: S().pid,
+      L.hist = { key: keyOf(o.slug, o.step), slug: s(o.slug), pkey: s(o.pkey) || programKey(o.slug), step: s(o.step), pid: S().pid, sk: screenKey(S().h, S().pid),
         atts: [], events: [], next: 0, more: true, started: false, loading: null, emitted: 0, err: null, full: true, expanded: {}, ans: null };
     }
     if (L.open) { L.sig = null; render(); poll(true); } else openScreen(false);
   }
   var HIST_PAGE = 400;
-  function histErr(r) { return r.status === 404 ? "off" : r.status === 403 || r.status === 401 ? "locked" : (r.data && r.data.error) || "HTTP " + r.status; }
+  function histErr(r) { return errWord(r); }
   // the next page of the history (lazy: more pages as the user scrolls down); until = load through this index
   function histLoad(until) {
     var H = L.hist;
@@ -656,9 +680,7 @@
     if (H.loading) return H.loading.then(function () { return until !== undefined && H.more && H.next <= until ? histLoad(until) : null; });
     if (H.started && !H.more) return Promise.resolve();
     H.started = true;
-    var q = "p=" + encodeURIComponent(H.pid) + "&program=" + encodeURIComponent(H.pkey) + "&step=" + encodeURIComponent(H.step) +
-      "&from=" + H.next + "&limit=" + HIST_PAGE;
-    H.loading = fetchJson("/api/live-history?" + q).then(function (r) {
+    H.loading = fetchJson(historyPath(H.pid, H.pkey, H.step, H.next, HIST_PAGE)).then(function (r) {
       H.loading = null;
       if (L.hist !== H || !L.open) return;
       if (!r.ok) { H.err = histErr(r); render(); return; }

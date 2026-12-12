@@ -10,12 +10,12 @@ const B = require("../brand.js");
 test("name and author credit", () => {
   assert.equal(B.NAME, "Loopster");
   assert.equal(B.AUTHOR, "Hisham Al-Khalfawi");
-  assert.equal(B.LICENSE, "MIT");
+  assert.equal(B.LICENSE, "Personal, non-commercial use");
 });
 
 test("about rows: version with or without v, author, licence", () => {
   const rows = B.aboutRows("4.3.0");
-  assert.deepEqual(rows.slice(0, 3), [["Version", "v4.3.0"], ["Author", "Hisham Al-Khalfawi"], ["Licence", "MIT"]]);
+  assert.deepEqual(rows.slice(0, 3), [["Version", "v4.3.0"], ["Author", "Hisham Al-Khalfawi"], ["Licence", "Personal, non-commercial use"]]);
   assert.equal(B.aboutRows("v4.3.0")[0][1], "v4.3.0");
   assert.equal(B.aboutRows(" ")[0][1], "unknown");
   assert.equal(B.aboutRows(undefined)[0][1], "unknown");

@@ -71,6 +71,17 @@ main { padding: var(--gap); max-width: 1400px; margin: 0 auto; }
 .top > .top-end { flex: 0 1 auto; min-width: 0; }
 .top-end .field { min-width: 0; }
 .top-end .pf-btn { min-width: 6em; max-width: 22rem; }
+/* The Machine picker (4.12 S010b, app.js renderMachines): only a hub shows it, before the Project picker; a dot for
+   whether the machine answers and a badge with what this hub may do there. */
+#machine-field { display: inline-flex; align-items: center; gap: 6px; }
+#machine { max-width: 14rem; min-width: 0; }
+.mdot { width: 10px; height: 10px; flex: none; }
+.mdot[data-state="ok"] { background: var(--ok); }
+.mdot[data-state="error"] { background: var(--bad); }
+.mdot[data-state="wait"] { background: transparent; border: 2px solid var(--muted); box-sizing: border-box; }
+.m-level { font-size: 0.8em; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--muted); color: var(--muted); white-space: nowrap; }
+.m-level[data-level="actions"] { border-color: var(--warn); color: var(--warn); }
+.m-level[data-level="full"] { border-color: var(--bad); color: var(--bad); }
 /* The project picker (§ 6k.3 5, 4.5 S009r; app.js renderPicker): a button with the selected project's dot, name and
    state words (truncated, the full words in its tooltip), and a listbox below the top bar at its right edge. The
    native #platform select stays hidden for its value and change event. */
@@ -959,6 +970,20 @@ a.chip { text-decoration: none; }
 .hub-title { font-weight: 600; }
 .hub-ro { border: 1px solid var(--accent); border-radius: var(--radius); padding: 6px 10px; margin: 0 0 var(--gap); }
 .hub-ro-host { font-size: 12px; color: var(--muted); margin: 6px 0; }
+/* "New machine found" cards and the badge beside the Server picker (HUB-REMOTE § 1.7, § 5.5) */
+.hub-found { display: grid; gap: var(--gap); margin: 0 0 var(--gap); }
+.hub-found[hidden], .hub-found-badge[hidden] { display: none; }
+.hub-found-card { border-color: var(--accent); }
+.hub-found-title { margin: 0 0 4px; }
+.hub-found-level select { margin-left: 6px; max-width: 100%; }
+.hub-found-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0 4px; }
+.hub-found-tabs .chip[aria-selected="true"] { border-color: var(--accent); color: var(--accent); }
+.hub-found-line { white-space: pre-wrap; word-break: break-all; font-family: var(--mono, monospace); font-size: 12px;
+  border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 8px; margin: 0; user-select: all; }
+.hub-found-statement { border-left: 3px solid var(--warn); padding-left: 8px; font-size: 12px; }
+.hub-found-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.hub-found-forget { border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 10px; margin: 0; }
+.hub-found-badge { margin-left: 4px; cursor: pointer; font: inherit; }
 .hub-level-actions { color: var(--run); border-color: var(--run); }
 .hub-level-full { color: var(--warn); border-color: var(--warn); }
 .hub-ctl h4 { margin: 10px 0 4px; }
@@ -1562,3 +1587,67 @@ option.prov-opt { border-left: 3px solid var(--c); background: var(--cb); color:
 .work-prov { display: flex; align-items: center; gap: 4px; margin: 0 0 8px; }
 .work-prov-id { font-weight: 600; }
 .tl-color { margin-left: 12px; }
+
+/* Health in the top bar (health.js): this
+   machine's figure chips and the runners' liveness chip; amber at the machine policy's warning level, red far past
+   it. Below 1024 px the chips fold into one dot with the worst state. A click opens the popover with the 24-hour
+   graphs. Numbers use tabular figures and the chips keep a minimum width, so a changing value does not shift the
+   bar. View setting "Health in the top bar" (data-health="off") hides it. */
+.health-nav { position: relative; display: inline-flex; align-items: center; min-width: 0; }
+:root[data-health="off"] .health-nav { display: none; }
+.hn-btn { display: inline-flex; align-items: center; gap: 4px; min-width: 0; padding: 2px; margin: 0; border: 0; background: none;
+  color: inherit; font: inherit; cursor: pointer; border-radius: 999px; }
+.hn-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.hn-chips { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; min-width: 0; }
+/* 4.12 S014a: where the bar is short of room the chips wrap into a second row (three or more per row) instead of
+   spilling over the links and pickers; the Machine picker never shrinks at 1280 px and wider (its badges drop to a
+   second line first). */
+@media (min-width: 1025px) { .top-end .health-nav { min-width: 15em; } }
+@media (min-width: 1280px) { .top-end #machine-field { flex-wrap: wrap; justify-content: flex-end; row-gap: 2px; min-width: 26em; } .top-end #machine { flex: none; max-width: 18rem; } }
+/* a hub below 1440 px: without the two captions the Project picker keeps a readable name */
+@media (min-width: 1280px) and (max-width: 1439px) { .top-end:has(#machine-field:not([hidden])) .field-label { display: none; } .top-end #machine-field { min-width: 22em; } }
+.hn-chip { display: inline-block; min-width: 4.6em; padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px;
+  font-size: 12px; line-height: 18px; text-align: center; color: var(--muted); background: var(--bg);
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hn-chip[data-state="warn"] { color: var(--warn); border-color: var(--warn); }
+.hn-chip[data-state="bad"] { color: var(--bg); background: var(--bad); border-color: var(--bad); }
+.hn-chip[data-key="live"][data-state="ok"] { color: var(--ok); border-color: var(--ok); }
+.health-nav[data-conn="lost"] .hn-chip { opacity: .55; }
+.hn-dot { display: none; width: 12px; height: 12px; border-radius: 50%; background: var(--muted); }
+.hn-dot[data-state="ok"] { background: var(--ok); }
+.hn-dot[data-state="warn"] { background: var(--warn); }
+.hn-dot[data-state="bad"] { background: var(--bad); }
+@media (max-width: 1024px) { .hn-chips { display: none; } .hn-dot { display: inline-block; margin: 0 4px; } }
+.hn-pop { position: absolute; top: calc(100% + 10px); right: 0; z-index: 40; width: 380px; max-width: calc(100vw - 16px);
+  padding: 12px 14px; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0, 0, 0, .18); white-space: normal; font-size: 13px; }
+.hn-pop[hidden] { display: none; }
+.hn-pop-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.hn-rows { display: grid; gap: 6px; }
+.hn-row { display: grid; grid-template-columns: 9em 4.5em 1fr; grid-template-rows: auto auto; align-items: center;
+  column-gap: 8px; padding-left: 6px; border-left: 3px solid var(--border); }
+.hn-row[data-state="ok"] { border-left-color: var(--ok); }
+.hn-row[data-state="warn"] { border-left-color: var(--warn); }
+.hn-row[data-state="bad"] { border-left-color: var(--bad); }
+.hn-row .hn-lvl { grid-column: 1 / 3; }
+.hn-row .hn-graph { grid-column: 3; grid-row: 1 / 3; }
+.hn-val { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+.hn-graph { width: 100%; height: 30px; display: block; }
+.hn-graph .hn-line { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.hn-graph .hn-level { stroke: var(--warn); stroke-width: 1; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+.hn-graph .hn-level[data-off="yes"], .hn-graph[data-empty="yes"] .hn-line { display: none; }
+.hn-row[data-state="warn"] .hn-line { stroke: var(--warn); }
+.hn-row[data-state="bad"] .hn-line { stroke: var(--bad); }
+.hn-sub { margin: 10px 0 4px; font-weight: 600; }
+.hn-live { margin-bottom: 4px; }
+.hn-runners { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; max-height: 40vh; overflow-y: auto; }
+.hn-runner { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.hn-rdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.hn-rdot[data-state="ok"] { background: var(--ok); }
+.hn-rdot[data-state="bad"] { background: var(--bad); }
+.hn-rname { font-weight: 600; }
+.hn-rdetail { flex-basis: 100%; padding-left: 16px; }
+.hn-span, .hn-foot { margin: 6px 0 0; }
+/* 4.12 S010d: where a remote project runs, and the lock lines of the parts its level does not allow */
+.remote-where { margin: 0; padding: 2px 12px; font-size: 0.85em; color: var(--muted, #888); }
+.remote-lock { color: var(--muted, #888); }

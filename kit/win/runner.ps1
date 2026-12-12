@@ -40,6 +40,12 @@ if ($StartEnv -and [System.IO.File]::Exists($startEnvFile)) {
         if ($l -cmatch '^([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2]) }
     }
 }
+# A runner started from inside a worker session (the self-tests start runners) must not hand that worker's own
+# per-step variables to its workers (4.12 S015a). Dropped under both names before lib.ps1 maps old LOOP_* names and
+# before any setting is read; settings an owner sets for a runner (LOOPSTER_TURN_BUDGET, LOOPSTER_GUARD_REPEATS …) stay.
+foreach ($v in 'BRIEF_FILE', 'BRIEF_TOPIC', 'GUARD_STATE', 'TURN_STATE', 'STEP_ID', 'TESTS_LEVEL', 'FROM_WATCHDOG', 'PARALLEL_WORKER', 'WORKTREE') {
+    Remove-Item -LiteralPath "Env:LOOPSTER_$v", "Env:LOOP_$v" -ErrorAction SilentlyContinue   # removed: [Environment]::SetEnvironmentVariable(k, $null) leaves an empty one on Linux
+}
 $env:LOOPSTER_DIR = $PSScriptRoot
 $script:LOOPSTER_ALIAS_LOG = [System.IO.Path]::Combine($PSScriptRoot, 'loopster.log')   # old-name notices (RENAME 5) go to the log
 . ([System.IO.Path]::Combine($PSScriptRoot, 'lib.ps1'))

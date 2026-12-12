@@ -44,11 +44,12 @@ test("card text: progress, current step cut at 80 characters, pace, tokens, cost
   assert.equal(O.cardView(card({ finish: 100 }), B, (t) => "T" + t).finish, "T100");
 });
 
-test("local card opens its project page; a remote card opens the hub detail panel", () => {
+test("local card opens its project page; a remote card opens the project in the main tab", () => {
   const l = O.cardView(card({ id: "a b" }), B);
   assert.equal(l.href, "/?p=a%20b"); assert.equal(l.hash, null); assert.equal(l.server, "This machine");
   const r = O.cardView(card({ server: "web1", tokens: null }), B);
-  assert.equal(r.href, null); assert.equal(r.hash, "#h=web1&p=p1");
+  assert.equal(r.href, "/#h=web1&p=p1"); assert.equal(r.hash, null); // HUB-REMOTE § 5.1: the same tab
+  assert.equal(O.cardView(card({ server: "a b", id: "x&y" }), B).href, "/#h=a%20b&p=x%26y");
   assert.equal(r.tokens, "n/a"); assert.equal(r.cost, "n/a"); // a remote kit older than 4.8
 });
 

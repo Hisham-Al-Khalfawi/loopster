@@ -106,6 +106,9 @@ _TABLE = (
      "(with sessions.view)", VIEW, HOST),
     ("hub.actions", "Hub", "through the hub: the runner and schedule buttons (level actions)", CHANGE, HOST),
     ("hub.full", "Hub", "through the hub: every verb of level full", RUNS, HOST),
+    ("hub.machines", "Hub", "see machines found from your SSH sessions, create the hub keys, hide or remove machines",
+     CHANGE, MACHINE),
+    ("hub.levels", "Hub", "set how much this hub may do on a found machine", RUNS, HOST),
     ("view.work", "Views", "the Work view: live feed, attempt replays and diffs", VIEW, PLATFORM),
     ("view.live", "Views", "the Live screen stream", VIEW, PLATFORM),
     ("view.monitor", "Views", "turn the dashboard's monitoring of a project on or off; its Loopster keeps running",
@@ -153,11 +156,14 @@ CLOUD_PERM = {"new": "cloud.new", "add": "cloud.register", "remove": "cloud.regi
 # the hub permission of each remote verb (hub.ACTION_VERBS + hub.FULL_VERBS)
 _HUB_VIEW = ("controls-show", "schedule-show")
 _HUB_ACTIONS = ("pause", "release", "resume", "stop", "stop-after-program", "kill", "schedule-add",
-                "schedule-cancel")
+                "schedule-cancel", "retry-now")
 _HUB_FULL = ("control", "save-defaults", "note", "append-step", "defer", "undefer", "undo-step", "request-cancel",
              "queue-reorder", "queue-hold", "queue-release", "queue-remove", "queue-restore", "queue-program",
              "draft-save", "draft-delete", "draft-submit", "draft-check", "drafts", "draft-get", "draft-base",
-             "templates", "template", "undo-plan", "whatif", "upgrade", "autostart", "notify-test")
+             "templates", "template", "undo-plan", "whatif", "upgrade", "autostart", "notify-test",
+             "resolve", "skip", "gate-answer", "scheduler-start", "chat-send", "cloud", "policy-set")
+# machine policy keys a hub can never set: the machine owner's own veto (HUB-REMOTE § 3.2)
+HUB_POLICY_NEVER = frozenset({"remote_control", "channel"})
 HUB_VERB_PERM = dict([(v, "hub.view") for v in _HUB_VIEW] + [(v, "hub.actions") for v in _HUB_ACTIONS]
                      + [(v, "hub.full") for v in _HUB_FULL])
 _HUB_READ = frozenset(_HUB_VIEW + ("drafts", "draft-get", "draft-base", "templates", "template", "undo-plan",
@@ -259,13 +265,20 @@ def for_draft_submit(target, request=None):
     return None
 
 
-def hub_own_perm(verb, key=None, target=None, request=None, op="set"):
+def hub_own_perm(verb, key=None, target=None, request=None, op="set", action=None):
     """The permission a remote verb's local route needs (FEATURES § 13.7); None for read verbs and unknown verbs.
-    `control` goes by OP, the op the remote's /api/control runs (set and unset by KEY's group)."""
+    `control` goes by OP, the op the remote's /api/control runs (set and unset by KEY's group); `chat-send` by
+    TARGET's kind, `cloud` by ACTION, `policy-set` by one policy KEY (never remote_control or channel)."""
     if verb not in HUB_VERB_PERM or verb in _HUB_READ:
         return None
     if verb == "control":
         return for_control(op, key) if isinstance(op, str) else None
+    if verb == "chat-send":
+        return CHAT_PERM.get(target.split(":", 1)[0]) if isinstance(target, str) else None
+    if verb == "cloud":
+        return CLOUD_PERM.get(action) if isinstance(action, str) else None
+    if verb == "policy-set":
+        return POLICY_PERM.get(key) if isinstance(key, str) and key not in HUB_POLICY_NEVER else None
     if verb in ("draft-save", "draft-delete"):
         return "editor.drafts"
     if verb == "draft-submit":

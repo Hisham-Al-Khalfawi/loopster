@@ -94,6 +94,7 @@
   function initHubLink() { // FEATURES § 10.4: a hub server links its Hosts page (hub.js) from the left panel (Page group)
     api("/api/config").then(function (cfg) {
       var a = $("hub-link"); if (a && cfg && cfg.hub === true) a.hidden = false;
+      if (cfg && cfg.hub === true) initMachines(); // 4.12 S010b: the Machine picker
       var v = $("brand-ver"); if (v && cfg && cfg.version) v.textContent = "v" + cfg.version; // next to the title
       S.cfgPlan = (cfg && cfg.plan) || null; // the logo's plan usage while no snapshot carries it
       setWarnPct(cfg && cfg.warn_usage_pct); // the machine's plan-usage warning level (4.5 S009t); repaints the logo
@@ -152,6 +153,10 @@
 
   // ---------- data ----------
   function api(path) {
+    if (remoteH()) return remoteCall("GET", path).then(function (r) { // 4.12 S010c: another machine's project
+      if (!r.ok) throw new Error((r.data && r.data.error) || path + ": HTTP " + r.status);
+      return r.data;
+    });
     var LM = window.LoopMonitor;
     // § 6c.2 D: the page sends no request naming an unmonitored project (the promise never settles: nothing to show)
     if (LM && LM.blocked(path, S.platforms)) return new Promise(function () {});
@@ -172,22 +177,157 @@
   }
   function setPlatforms(list) {
     S.platforms = Array.isArray(list) ? list : []; S.platformsSeen = true;
-    var sel = $("platform"); clear(sel);
-    S.platforms.forEach(function (p) {
-      var LM = window.LoopMonitor, off = p.monitored === false;
-      var o = el("option", off ? "mon-off-opt" : null, LM ? LM.label(p) : (p.runner_active ? "● " : "○ ") + p.name + (p.program ? " — " + p.program : ""));
-      o.value = p.id; sel.appendChild(o);
-    });
+    if (remoteH()) { renderProjects(); renderLogo(); wnCheck(); renderRunnerDot(); return; } // another machine's are shown
+    fillProjects(S.platforms);
     renderProjects(); renderLogo(); wnCheck();
     if (!S.platforms.length) { notice("No project with Loopster was found."); return; }
     var want = S.pid || queryPlatform() || load(LS_PLATFORM);
     var ids = S.platforms.map(function (p) { return p.id; });
     var pid = ids.indexOf(want) >= 0 ? want : ids[0];
-    sel.value = pid;
+    $("platform").value = pid;
     renderRunnerDot();
     // a switch here or in another viewer turned the selected project off (panel) or on again (load it fresh)
     if (pid !== S.pid || monOff(pid) !== !!S.monOff) selectPlatform(pid);
     else renderMonitor();
+  }
+  function fillProjects(rows) { // the hidden native #platform select the picker drives
+    var sel = $("platform"); clear(sel);
+    rows.forEach(function (p) {
+      var LM = window.LoopMonitor, off = p.monitored === false;
+      var o = el("option", off ? "mon-off-opt" : null, LM ? LM.label(p) : (p.runner_active ? "● " : "○ ") + p.name + (p.program ? " — " + p.program : ""));
+      o.value = p.id; sel.appendChild(o);
+    });
+  }
+  // ---------- Machine picker (4.12 S010b, HUB-REMOTE.md § 5.1; remote.js machineRows, projectRows, parseAddress) ----------
+  // Only a hub shows it: "This machine", then each machine the hub reads. The Project picker then lists that machine's
+  // projects; a remote project's address is /#h=<machine>&p=<id>. Without a hub nothing here runs.
+  var MC = { on: false, hosts: null, addr: null };
+  function remoteH() { return !!(S.h && window.LoopRemote && window.LoopRemote.isRemote({ h: S.h })); }
+  // a read the page fetches itself (series, undo dry run): through /api/hub/get for a remote project, else as it is
+  function remoteUrl(path) { return remoteH() ? (window.LoopRemote.read(path, { h: S.h, p: S.pid }).url || path) : path; }
+  function remoteHeaders(headers) { return remoteH() ? window.LoopRemote.readHeaders(headers, tokenGet(), { h: S.h, p: S.pid }) : headers; }
+  function machineProjects() { return window.LoopRemote.projectRows(S.h, S.platforms || [], MC.hosts); }
+  function initMachines() {
+    var LR = window.LoopRemote, field = $("machine-field");
+    if (MC.on || !LR || !field) return;
+    MC.on = true; field.hidden = false;
+    MC.addr = window.LoopRemote.parseAddress(location.hash); // /#h=<machine>&p=<id>: opened once the machine list is in
+    $("machine").addEventListener("change", function () { chooseMachine($("machine").value, null); });
+    window.addEventListener("hashchange", function () {
+      var a = LR.parseAddress(location.hash);
+      if (a && (a.h !== S.h || a.p !== S.pid)) { MC.addr = a; if (MC.hosts) chooseMachine(a.h, a.p); }
+    });
+    loadMachines();
+    setInterval(loadMachines, 20000);
+    setInterval(renderWhere, 5000); // the "updated <n> s ago" of the line under the header
+  }
+  function hubHosts() { // this hub's own machine list, with the token (a token with hub.machines adds `found`)
+    var t = tokenGet(), hd = { "Accept": "application/json" };
+    if (t) hd["X-Loop-Token"] = t;
+    return fetch("/api/hub/hosts", { headers: hd, credentials: "same-origin" }).then(function (r) {
+      if (!r.ok) throw new Error("/api/hub/hosts: HTTP " + r.status);
+      return r.json();
+    });
+  }
+  function loadMachines() {
+    if (document.visibilityState === "hidden" && MC.hosts) return;
+    hubHosts().then(function (body) {
+      var first = !MC.hosts;
+      MC.hosts = body && typeof body === "object" ? body : {};
+      renderMachines(); renderFoundBadge();
+      if (first && MC.addr) { var a = MC.addr; MC.addr = null; chooseMachine(a.h, a.p); return; }
+      if (remoteH()) { // that machine's projects may have changed: keep the choice when it is still there
+        var rows = machineProjects(), ids = rows.map(function (p) { return p.id; });
+        var have = Array.prototype.map.call($("platform").options, function (o) { return o.value; });
+        if (ids.join(",") !== have.join(",")) { fillProjects(rows); if (ids.indexOf(S.pid) >= 0) $("platform").value = S.pid; }
+        renderRunnerDot();
+      }
+    }).catch(function () { /* the picker keeps the last list */ });
+  }
+  function renderMachines() {
+    var sel = $("machine"), rows = window.LoopRemote.machineRows(MC.hosts), h = S.h || "local";
+    if (!rows.some(function (r) { return r.h === h; })) rows.push({ h: h, name: h, state: "wait", level: "off",
+      levelWords: window.LoopRemote.LEVEL_WORDS.off, title: h + ": not in this hub's list" });
+    clear(sel);
+    rows.forEach(function (r) {
+      var mark = r.state === "ok" ? "● " : r.state === "error" ? "✕ " : "○ ";
+      var o = el("option", null, mark + r.name + (r.levelWords ? " · " + r.levelWords : ""));
+      o.value = r.h; o.title = r.title; sel.appendChild(o);
+    });
+    sel.value = h; renderWhere();
+    var cur = rows.filter(function (r) { return r.h === h; })[0], dot = $("machine-dot"), lv = $("machine-level");
+    dot.setAttribute("data-state", cur.state); dot.title = cur.title;
+    sel.title = cur.title + " — choose another machine";
+    lv.hidden = !cur.levelWords; lv.textContent = cur.levelWords || "";
+    lv.setAttribute("data-level", cur.level || ""); lv.title = cur.levelWords ? "What this hub may do on " + cur.name : "";
+  }
+  // HUB-REMOTE § 5.5: "2 new machines found" beside the Machine picker; it opens the Overview's found-machine cards
+  function renderFoundBadge() {
+    var F = MC.hosts && MC.hosts.found, n = F && Array.isArray(F.found) ? F.found.length : 0;
+    var text = n ? n + (n === 1 ? " new machine found" : " new machines found") : "", b = $("hub-found-badge");
+    if (!b && text) {
+      var lv = $("machine-level"); if (!lv || !lv.parentNode) return;
+      b = el("a", "lp-badge hub-found-badge"); b.id = "hub-found-badge"; b.href = "/overview#hub-found";
+      b.title = "Shows the new machines this hub found from your SSH sessions, on the Overview page";
+      lv.parentNode.insertBefore(b, lv.nextSibling);
+    }
+    if (b) { b.hidden = !text; b.textContent = text; }
+  }
+  // ---------- where a remote project runs and what may be done there (4.12 S010d, HUB-REMOTE.md § 5.3, § 5.6) ----------
+  function curMachine() { // the chosen machine's picker row, or null for this machine
+    if (!remoteH()) return null;
+    return window.LoopRemote.machineRows(MC.hosts).filter(function (r) { return r.h === S.h; })[0] ||
+      { h: S.h, name: S.h, level: "off", levelWords: window.LoopRemote.LEVEL_WORDS.off, remoteApi: 1, updated: null };
+  }
+  function renderWhere() { // the line under the header: "<project> on <machine> · <level> · updated <n> s ago"
+    var m = curMachine(), n = $("remote-where");
+    if (!n) {
+      if (!m) return;
+      var top = document.querySelector("header.top"); if (!top || !top.parentNode) return;
+      n = el("p", "remote-where"); n.id = "remote-where"; n.setAttribute("aria-live", "off");
+      top.parentNode.insertBefore(n, top.nextSibling);
+    }
+    var row = m && machineProjects().filter(function (p) { return p.id === S.pid; })[0];
+    var text = m && S.pid ? window.LoopRemote.whereLine((row && row.name) || S.pid, m, Date.now() / 1000) : "";
+    n.hidden = !text; n.textContent = text;
+  }
+  // the parts of the drawer the level (or the machine's Loopster) does not allow: one lock line each
+  var REMOTE_PARTS = [["runner", "Runner buttons"], ["schedule", "Schedule"], ["requests", "Requests and tasks"],
+    ["problems", "Problem fixes"], ["settings", "Settings"], ["policy", "Machine policy"]];
+  function remoteLocks(root) {
+    var m = curMachine(); if (!m) return;
+    REMOTE_PARTS.forEach(function (pt) {
+      var t = window.LoopRemote.lockText(pt[0], m.level, m.remoteApi, m.name);
+      if (t) root.appendChild(el("p", "card-sub remote-lock", "🔒 " + pt[1] + ": " + t));
+    });
+  }
+  // show machine h's projects and open project want (or the first one)
+  function chooseMachine(h, want) {
+    var LR = window.LoopRemote;
+    h = LR.isRemote({ h: h }) ? h : "local";
+    var was = S.h || "local";
+    S.h = h; renderMachines();
+    if (h === "local") {
+      if (was !== "local") { S.pid = null; setPlatforms(S.platforms || []); }
+      return;
+    }
+    var rows = machineProjects(), ids = rows.map(function (p) { return p.id; });
+    fillProjects(rows);
+    if (!ids.length) {
+      S.pid = null; renderRunnerDot(); writeAddress();
+      notice("No project with Loopster was found on " + h + " yet.");
+      return;
+    }
+    notice("");
+    var pid = ids.indexOf(want) >= 0 ? want : ids[0];
+    $("platform").value = pid;
+    if (pid !== S.pid || was !== h) selectPlatform(pid); else writeAddress();
+  }
+  function writeAddress() { // a hub keeps the chosen machine and project in the address
+    if (!MC.on) return;
+    var hh = window.LoopRemote.addressHash(location.hash, S.h || "local", S.pid || "");
+    if (hh === (location.hash || "")) return;
+    try { history.replaceState(null, "", location.pathname + location.search + hh); } catch (e) { /* not kept */ }
   }
   function queryPlatform() { // "/?p=<id>" (the accounts and sessions page links a project this way), read once
     // 4.8 S013: the § 19.3 filters (range, from, to, provider) stay in the query; everything else is dropped
@@ -197,7 +337,7 @@
     if (location.search !== q) { try { history.replaceState(null, "", location.pathname + q + location.hash); } catch (e) { /* keep it */ } }
     return m ? m[1] : null;
   }
-  function renderRunnerDot() { renderPicker(logoView().platforms); }
+  function renderRunnerDot() { renderPicker(remoteH() ? machineProjects() : logoView().platforms); }
   // ---------- project picker (OWNER-UX § 6k.3 5, 4.5 S009r; brand.js projectDot, pickerKey, typeAhead) ----------
   // A listbox picker over the hidden native #platform select: the button shows the selected project's dot (#runner-dot),
   // name and state words; the list every project with its dot, name, program and state words. Choosing sets
@@ -305,7 +445,8 @@
     });
   }
   function selectPlatform(pid) {
-    S.pid = pid; store(LS_PLATFORM, pid);
+    S.pid = pid; if (!remoteH()) store(LS_PLATFORM, pid);
+    writeAddress(); renderWhere();
     S.snap = null; S.tree = null; S.treeEtag = null;
     S.monOff = monOff(pid); S.monMsg = null;
     pbReset();
@@ -321,7 +462,7 @@
     resetLogs(); loadLog();
     resetControlsView();
     C.data = null; C.error = null; R.msg = null; renderControls(); fetchControls();
-    if (window.LoopChat) window.LoopChat.project(pid);
+    if (window.LoopChat) window.LoopChat.project(pid); // another machine's chat goes through the hub (4.12 S010f)
     api("/api/snapshot?p=" + encodeURIComponent(pid)).then(function (d) { if (pid === S.pid) onSnapshot(d); })
       .catch(function (e) { notice(e.message); });
     fetchTree();
@@ -347,6 +488,18 @@
     if (SW) SW.snapshot();
     setConn("off");
   }
+  // A remote project's page is read again every 15 s while it stays selected (the hub caches the machine's answers).
+  function remoteRefresh() {
+    var pid = S.pid, h = S.h;
+    S.esTimer = setTimeout(function () {
+      S.esTimer = null;
+      if (!remoteH() || pid !== S.pid || h !== S.h) return;
+      api("/api/snapshot?p=" + encodeURIComponent(pid)).then(function (d) { if (pid === S.pid && h === S.h) onSnapshot(d); })
+        .catch(function (e) { if (pid === S.pid) notice(e.message); });
+      fetchTree();
+      remoteRefresh();
+    }, 15000);
+  }
   function monitorGone(pid) { // a 409 or the stream's `monitor` event: another viewer turned monitoring off
     if (!pid || monOff(pid) || !(S.platforms || []).some(function (p) { return p.id === pid; })) return;
     setPlatforms(S.platforms.map(function (p) { return p.id === pid ? { id: p.id, name: p.name, monitored: false } : p; }));
@@ -365,13 +518,23 @@
     var LM = window.LoopMonitor;
     if (!LM || S.monBusy) return;
     S.monBusy = true; S.monMsg = null;
-    LM.request(fetch.bind(window), tokenGet(), pid, on).then(function (res) {
+    var h = remoteH() ? S.h : null; // 4.12 S010j: another machine's project — the hub keeps the switch, nothing goes there
+    LM.request(h ? withMachine(fetch.bind(window), h) : fetch.bind(window), tokenGet(), pid, on).then(function (res) {
       S.monBusy = false;
       if (res.status === 401 && tokenGet()) { tokenSet(""); renderLock(); renderControls(); }
       if (!res.ok) { S.monMsg = LM.errorText(res); if (!S.monOff) notice(S.monMsg); renderMonitor(); return; }
+      if (h) { hubHosts().then(function (b) { MC.hosts = b; renderMachines(); renderRunnerDot(); renderMonitor(); }); return; }
       if (!on) monitorGone(pid); // at once; the fresh list follows
       api("/api/platforms").then(setPlatforms).catch(function (e) { notice(e.message); });
     });
+  }
+  // a fetch that adds the machine `h` to a JSON body (POST /api/monitor of another machine's project)
+  function withMachine(fetchFn, h) {
+    return function (url, o) {
+      var b = JSON.parse(o.body); b.h = h;
+      var c = {}; Object.keys(o).forEach(function (k) { c[k] = o[k]; }); c.body = JSON.stringify(b);
+      return fetchFn(url, c);
+    };
   }
   // The picker's switch (the selected project) and, when the selected project is not monitored, the panel in
   // place of the project view: body.mon-off hides everything else in <main> (app.css).
@@ -383,7 +546,7 @@
       slot = el("span", "mon-slot"); slot.id = "mon-slot"; dot.parentNode.insertBefore(slot, dot.nextSibling);
     }
     clear(slot);
-    var row = LM.rowOf(S.platforms, S.pid);
+    var row = LM.rowOf(remoteH() ? machineProjects() : S.platforms, S.pid);
     if (row) slot.appendChild(monSwitch(row));
     var off = !!(row && row.monitored === false);
     document.body.classList.toggle("mon-off", off);
@@ -434,12 +597,13 @@
       S.treeFetching = null;
       if (S.treeAgain && pid === S.pid) { S.treeAgain = false; fetchTree(); }
     }
+    (remoteH() ? api("/api/tree?p=" + encodeURIComponent(pid)).then(function (t) { return { t: t, etag: null }; }) :
     fetch("/api/tree?p=" + encodeURIComponent(pid), { headers: headers }).then(function (r) {
       if (r.status === 304) return null;
       if (!r.ok) throw new Error("tree: HTTP " + r.status);
       var etag = (r.headers.get("ETag") || "").replace(/^W\//, "").replace(/"/g, "");
       return r.json().then(function (t) { return { t: t, etag: etag }; });
-    }).then(function (res) {
+    })).then(function (res) {
       if (res && pid === S.pid) {
         S.tree = res.t; S.treeEtag = res.etag || res.t.version || null;
         renderCards();
@@ -459,9 +623,9 @@
   function renderConn() {
     var dot = $("conn-dot"), txt = $("conn-text"), v = SW ? SW.view() : { state: "live", banner: null };
     var map = { live: ["dot-green", "live"], reconnecting: ["dot-amber", "reconnecting"], lost: ["dot-red", "connection lost"],
-      off: ["dot-grey", "monitoring off"] };
+      off: ["dot-grey", "monitoring off"], remote: ["dot-green", "read every 15 s"] }; // remote: no stream (S014)
     var m = map[S.conn] || map.reconnecting;
-    if (v.state === "lost" && S.conn !== "off") m = map.lost;
+    if (v.state === "lost" && S.conn !== "off" && S.conn !== "remote") m = map.lost;
     else if (S.conn === "live" && v.state === "stale") m = ["dot-amber", "status not updating"];
     dot.className = "dot " + m[0]; txt.textContent = m[1];
     var b = $("stale-banner");
@@ -476,7 +640,7 @@
     var snap = S.snap, B = window.LoopBrand;
     // the rows keep the Warnings worker's health facts (runner_stopped, machine_health) for the body (LOGO-HEALTH.md § 2)
     var plats = B && B.logoRows ? B.logoRows(S.platforms, S.pid, snap) : (S.platforms || []);
-    var lost = S.conn === "lost" || (S.conn !== "off" && SW && SW.view().state === "lost");
+    var lost = S.conn === "lost" || (S.conn !== "off" && S.conn !== "remote" && SW && SW.view().state === "lost");
     var LV = window.LoopView, vw = LV && LV.get ? LV.get() : null;
     return { platforms: plats, plan: snap && snap.plan ? snap.plan : (S.cfgPlan || null), conn: lost ? "lost" : (S.conn && S.conn !== "off" ? S.conn : "live"),
       now: now(), selected: S.pid || null, toggles: vw && vw.logo ? vw.logo.watch : null, warnPct: S.warnPct };
@@ -493,7 +657,7 @@
     var B = window.LoopBrand;
     var v = logoView();
     if (B && B.paintLogo) B.paintLogo(B.logoState(v));
-    renderPicker(v.platforms); // the selector's dots follow the same rows (§ 6k.3 5)
+    renderPicker(remoteH() ? machineProjects() : v.platforms); // the selector's dots follow the same rows (§ 6k.3 5)
   }
   function refreshPlatformsQuiet() { // other loops change without an event: re-read the cheap list now and then
     if (document.visibilityState === "hidden") return;
@@ -524,6 +688,7 @@
   function connect() {
     if (S.es) { S.es.close(); S.es = null; }
     if (S.esTimer) { clearTimeout(S.esTimer); S.esTimer = null; }
+    if (remoteH()) { closeStream(); setConn("remote"); remoteRefresh(); return; } // 4.12 S010c: no stream from another machine here
     if (monOff(S.pid)) { closeStream(); return; } // § 6c.2 D: no event stream for an unmonitored project
     if (!S.pid || typeof EventSource === "undefined") { setConn("lost"); return; }
     setConn("reconnecting");
@@ -3333,7 +3498,7 @@
       var a = G.again; G.again = false;
       if (a) pgLoad(a.rebuild, a.lo, a.hi, a.live);
     }
-    fetch(url, { headers: headers }).then(function (r) {
+    fetch(remoteUrl(url), { headers: remoteHeaders(headers) }).then(function (r) {
       if (r.status === 304) return null;
       if (!r.ok) return r.json().catch(function () { return {}; }).then(function (b) { throw new Error((b && b.error) || "series: HTTP " + r.status); });
       var tag = r.headers.get("ETag");
@@ -4924,6 +5089,7 @@
   var TK = { me: null, pm: null, list: null, hosts: [], err: null, msg: null, busy: false, secret: null,
     form: { label: "", perms: [], platforms: "*", hosts: "*", expiry: "30", days: "" } };
   function tokenFetch(path) { // GET with the token; 401 drops it and locks the page
+    if (remoteH()) return remoteCall("GET", path); // 4.12 S010c: another machine's project
     var t = tokenGet(), h = { "Accept": "application/json" };
     if (t) h["X-Loop-Token"] = t;
     return fetch(path, { headers: h, credentials: "same-origin" }).then(function (r) {
@@ -4995,6 +5161,7 @@
   // POST helper for the write routes: token header, JSON body; 401 (token not valid) forgets the token, 429 says
   // wait; 403 with `permission` (a scoped token without it, FEATURES § 13.3) keeps it and shows the reason.
   function post(path, body) {
+    if (remoteH()) return remoteCall("POST", path, body); // 4.12 S010c: another machine's project
     A.lastPost = now();
     var t = tokenGet(), h = { "Content-Type": "application/json", "Accept": "application/json" };
     if (t) h["X-Loop-Token"] = t;
@@ -5008,6 +5175,22 @@
         return { status: r.status, ok: r.ok && !(d && d.ok === false), data: d || {} };
       });
     }, function (e) { return { status: 0, ok: false, data: { ok: false, error: e.message || "network error" } }; });
+  }
+  // A call for a project on another machine (4.12 S010c, HUB-REMOTE.md § 5.2): LoopRemote sends it through the hub
+  // route that reaches that machine (a page-level route stays here), with the token; {status, ok, data} as post()
+  // gives it, and a rejected token locks the page the same way.
+  function remoteCall(method, path, body) {
+    var t = tokenGet(), h = { "Accept": "application/json" };
+    if (method === "POST") { A.lastPost = now(); h["Content-Type"] = "application/json"; }
+    if (t) h["X-Loop-Token"] = t;
+    return window.LoopRemote.request(function (u, init) { return fetch(u, init); }, method, path, body,
+      { h: S.h, p: S.pid }, h).then(function (r) {
+      if (r.status === 401 && t && tokenGet() === t) {
+        tokenSet(""); C.msg = "Locked: token rejected (" + ((r.data && r.data.error) || "not valid") + ")"; renderLock(); renderControls();
+      }
+      else if (r.status === 429 && /bad token/.test(String((r.data && r.data.error) || ""))) { C.msg = "Too many bad tokens: wait 60 s"; renderLock(); }
+      return r;
+    });
   }
   // The lock widget is drawn three times: in the Page group (#lock, ids "lock-…"), in the drawer head
   // (#ctl-drawer-lock, ids "dlock-…", DRAWER § 2.6) and in ⚙ Settings › Access (#access-lock, ids "alock-…"). Both share C.form and C.msg; renderLock() redraws both
@@ -5172,6 +5355,7 @@
     }
     var why = ctlReason();
     ctlStateLine(root, d, why);
+    remoteLocks(root); // 4.12 S010d: another machine's project
     renderRunner(root, d);
     renderQuestions(root, d);
     renderSchedule(root, d);
@@ -6447,7 +6631,7 @@
         renderStep(); fetchControls();
       });
     });
-    fetch("/api/undo-plan?p=" + encodeURIComponent(S.pid) + "&step=" + encodeURIComponent(step), { headers: { "Accept": "application/json" } }).then(function (r) {
+    fetch(remoteUrl("/api/undo-plan?p=" + encodeURIComponent(S.pid) + "&step=" + encodeURIComponent(step)), { headers: remoteHeaders({ "Accept": "application/json" }) }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (d) {
         if (r.ok) fill(d, null); else fill(null, "Dry run failed: " + ((d && d.error) || "HTTP " + r.status));
       });
@@ -7292,6 +7476,8 @@
   }
   function schedulePolicy() { clearTimeout(P.timer); P.timer = setTimeout(fetchPolicy, 500); }
   function policyReason(key) {
+    var rm = curMachine(), mo = rm && key ? window.LoopRemote.machineOnlyText(rm.name, key) : null;
+    if (mo) return mo; // 4.12 S010d: remote_control and channel stay the machine's own
     if (readOnly()) return "Server is read-only";
     if (!P.data) return P.error ? "Policy unavailable: " + P.error : "Loading policy";
     if (!unlocked()) return "Unlock to change";
@@ -7995,7 +8181,8 @@
       onSeen: function (w) {
         wnSeenSave(W.markSeen(wnSeen(), w));
         if (w.kind === "R3" && w.project && wnCan("queue.seen")) // the server's seen mark too (R3 goes away at once)
-          post("/api/owner-queue/seen", { p: w.project.id }).then(function () { wnFetch(); });
+          // "local": this machine's warning, whatever machine is selected
+          post("/api/owner-queue/seen", { h: w.project.h || "local", p: w.project.id }).then(function () { wnFetch(); });
         renderWarnings();
       },
       onUnsee: function (id) { wnSeenSave(W.unsee(wnSeen(), id)); renderWarnings(); },
@@ -8137,7 +8324,7 @@
     loadAlertCfg(); initAlertTop(); fetchPolicy();
     if (window.LoopChat) window.LoopChat.attach({ pid: function () { return S.pid; }, token: tokenGet, post: post, readOnly: readOnly,
       running: function () { var p = (S.platforms || []).filter(function (x) { return x.id === S.pid; })[0]; return !!(p && p.runner_active); },
-      when: function (ts) { return at(ts); } });
+      when: function (ts) { return at(ts); }, remote: curMachine, get: tokenFetch });
     $("platform").addEventListener("change", function () { selectPlatform($("platform").value); });
     renderCards();
     api("/api/platforms").then(setPlatforms).catch(function (e) { notice(e.message); setConn("lost"); });
@@ -8153,7 +8340,8 @@
   }
   window.LoopWeb = { state: S, el: el, clear: clear, at: at, span: span, clock: clock, tok: tok, pct: pct, rungText: rungText, paceWord: paceWord,
     chips: chipOn, renderTree: renderTree, controls: C, post: post, ctlReason: ctlReason, renderControls: renderControls,
-    tokenFetch: tokenFetch, unlocked: unlocked, now: now }; // 4.5 S009f: live.js (the Live screen) reads with the token
+    tokenFetch: tokenFetch, unlocked: unlocked, now: now,
+    machineProjects: function () { return window.LoopRemote ? machineProjects() : S.platforms || []; } }; // 4.5 S009f: live.js (the Live screen) reads with the token
   if (window.LoopLive && window.LoopLive.mount) window.LoopLive.mount(window.LoopWeb);
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();

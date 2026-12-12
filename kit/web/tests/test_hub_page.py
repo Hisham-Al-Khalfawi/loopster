@@ -58,14 +58,16 @@ class HubPageTest(unittest.TestCase):
         # the program editor's local routes (S037c) are only names mapped to hub verbs (editorVerb), never fetched
         self.assertEqual(sorted(set(re.findall(r'"(/api/[a-z/]+)', js))),
                          ["/api/config", "/api/draft", "/api/draft/base", "/api/draft/check", "/api/draft/submit", "/api/drafts",
-                          "/api/hub/action", "/api/hub/hosts", "/api/hub/platform", "/api/template", "/api/templates",
-                          "/api/warnings", "/api/whatif"])  # /api/warnings: the Warnings list (4.5 S009l), GET only
-        self.assertEqual(sorted(re.findall(r'fetch\((\S+?)[,)]', js)), ['"/api/hub/action"', "path"])
+                          "/api/hub/action", "/api/hub/hosts", "/api/hub/machines", "/api/hub/platform", "/api/template", "/api/templates",
+                          "/api/token/me", "/api/warnings", "/api/whatif"])  # /api/warnings: the Warnings list (4.5 S009l), GET only
+        # 4.12: the found machines' buttons post to /api/hub/machines; /api/token/me says whether the level choice shows
+        self.assertEqual(sorted(re.findall(r'fetch\((\S+?)[,)]', js)), ["path", "url"])
+        self.assertIn('var url = machines ? "/api/hub/machines" : "/api/hub/action";', js)
         self.assertIn('<script src="/editor.js" defer></script>', html)
         self.assertIn("get: function (path)", js)  # every editor read goes through the hub too
         self.assertIn("confirmSubmit:", js)
         self.assertEqual(js.count('method: "POST"'), 1)
-        self.assertIn('win.fetch("/api/hub/action", { method: "POST"', js)
+        self.assertIn('win.fetch(url, { method: "POST"', js)
         self.assertIn('hd["X-Loop-Token"] = t', js)
         # the verbs the page sends are all `actions` verbs (the full drawer is S037b)
         sys.path.insert(0, os.path.join(HERE, "..", "..", "engine"))

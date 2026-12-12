@@ -41,7 +41,7 @@ test("resolveTheme: System follows the OS, an explicit choice wins", () => {
 test("attrs: the <html> attributes for a settings object", () => {
   assert.deepEqual(V.attrs({ theme: "system" }, true), { "data-theme": "dark", "data-theme-pref": "system",
     "data-text": "m", "data-density": "comfortable", "data-clock": "24", "data-motion": "full",
-    "data-motion-pref": "full", "data-explain": "short", "data-palette": "default",
+    "data-motion-pref": "full", "data-explain": "short", "data-palette": "default", "data-health": "on",
     "data-logo-glow-none": "off", "data-logo-glow-running": "on", "data-logo-glow-paused": "off", "data-logo-glow-warn": "on",
     "data-logo-glow-stopped": "on", "data-logo-glow-stopping": "on" });
   const a = V.attrs({ theme: "light", text: "l", density: "compact", clock: "12", motion: "reduced", explain: "off", palette: "cb" }, true);
@@ -52,6 +52,10 @@ test("attrs: the <html> attributes for a settings object", () => {
   assert.equal(a["data-motion"], "reduced");
   assert.equal(a["data-explain"], "off");
   assert.equal(a["data-palette"], "cb");
+  assert.equal(a["data-health"], "on");
+  // health in the top bar: on by default, "off" hides it, anything else is the default
+  assert.equal(V.attrs({ health: "off" }, false)["data-health"], "off");
+  assert.equal(V.attrs({ health: "maybe" }, false)["data-health"], "on");
 });
 
 test("motion: the OS reduced-motion setting turns Full into reduced", () => {

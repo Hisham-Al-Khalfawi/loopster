@@ -54,13 +54,14 @@
     }
     return null;
   }
-  function hint(kind, data, running) { // what the user should know about the picked target
+  function hint(kind, data, running, machine) { // what the user should know about the picked target
     data = data || {};
-    if (kind === "note") return running ? str(data.note_running) : "The note reaches the step's next attempt.";
-    if (kind === "bg") return str(data.cmdline);
-    if (kind === "cloud") return "Sent to the cloud session on claude.ai; its answer shows there, not here.";
-    if (kind === "channel") return "Preview: the terminal session gets the message at its next poll and may reply here.";
-    return "";
+    var h = "";
+    if (kind === "note") h = running ? str(data.note_running) : "The note reaches the step's next attempt.";
+    else if (kind === "bg") h = str(data.cmdline);
+    else if (kind === "cloud") h = "Sent to the cloud session on claude.ai; its answer shows there, not here.";
+    else if (kind === "channel") h = "Preview: the terminal session gets the message at its next poll and may reply here.";
+    return h && machine ? "On " + machine + ": " + h : h; // another machine's notes are that machine's (4.12 S010f)
   }
   function rows(log, targets) { // the log as display rows, oldest first; junk entries dropped
     var names = {};
@@ -75,6 +76,20 @@
     });
   }
   function path(pid) { return "/api/chat?p=" + encodeURIComponent(str(pid)); }
+  // 4.12 S010f (HUB-REMOTE.md § 5.3): a project on another machine. `m` is the machine's picker row
+  // ({h, name, level, remoteApi}) or null for this machine; LR is LoopRemote.
+  var REFRESH_MS = 10000; // no event stream from another machine: the log is read again every 10 s while shown
+  function remoteRow(m) { return !!(m && m.h && m.h !== "local"); }
+  function readUrl(pid, m, LR) {
+    if (!remoteRow(m) || !LR) return path(pid);
+    return LR.read(path(pid), { h: m.h, p: pid }).url || path(pid);
+  }
+  function sendBody(pid, target, text) { return { p: pid, target: target, text: text }; }
+  function locks(m, LR) { // the lock line for reading and for sending, null = allowed
+    if (!remoteRow(m) || !LR) return { view: null, send: null };
+    var name = str(m.name || m.h);
+    return { view: LR.lockText("chatView", m.level, m.remoteApi, name), send: LR.lockText("chatSend", m.level, m.remoteApi, name) };
+  }
   function errText(r) {
     var d = (r && r.data) || {};
     if (!r || !r.status) return d.error || "network error";
@@ -89,7 +104,7 @@
   }
 
   var api = { groups: groups, pick: pick, kindOf: kindOf, checkText: checkText, hint: hint, rows: rows, path: path,
-    errText: errText, when: when, GROUP: GROUP };
+    errText: errText, when: when, GROUP: GROUP, REFRESH_MS: REFRESH_MS, readUrl: readUrl, sendBody: sendBody, locks: locks };
   if (!win) return api;
 
   // ---------- the panel ----------
@@ -108,19 +123,31 @@
   function readOnly() { var f = ctx("readOnly"); return f ? !!f() : false; }
   function running() { var f = ctx("running"); return f ? !!f() : false; }
   function fmt(ts) { var f = ctx("when"); return f ? f(ts) : when(ts); }
+  function machine() { var f = ctx("remote"); var m = f ? f() : null; return remoteRow(m) ? m : null; }
+  function lockOf() { return locks(machine(), win.LoopRemote || null); }
+  function shown() { var box = $("chat"); return !!(box && box.getClientRects().length) && doc.visibilityState !== "hidden"; }
+  function tick() { if (P.pid && machine() && shown()) load(); }
 
   function load() {
     var pid = P.pid, t = token();
     if (!pid || !t) { P.data = null; P.error = null; render(); return; }
     if (P.loading) { P.again = true; return; }
     P.loading = true; P.again = false;
-    win.fetch(path(pid), { headers: { "Accept": "application/json", "X-Loop-Token": t }, credentials: "same-origin" })
+    var get = ctx("get"), m = machine(), req;
+    if (m && lockOf().view) { P.loading = false; render(); return; }
+    if (m && get) { // another machine: app.js tokenFetch sends it through the hub (/api/hub/get)
+      req = get(path(pid)).then(function (r) {
+        if (!r.ok) throw new Error(errText(r));
+        return r.data || {};
+      });
+    } else req = win.fetch(path(pid), { headers: { "Accept": "application/json", "X-Loop-Token": t }, credentials: "same-origin" })
       .then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (d) {
           if (!r.ok) throw new Error(errText({ status: r.status, data: d }));
           return d;
         });
-      })
+      });
+    req
       .then(function (d) { if (pid === P.pid) { P.data = d; P.error = null; P.target = pick(d.targets, P.target); } },
         function (e) { if (pid === P.pid) { P.data = null; P.error = e.message || "unavailable"; } })
       .then(function () { P.loading = false; render(); if (P.again) load(); });
@@ -132,9 +159,11 @@
     if (P.busy || !post) return;
     if (!P.target) { P.msg = { ok: false, text: "✗ Pick a target first" }; render(); return; }
     if (why) { P.msg = { ok: false, text: "✗ " + why }; render(); return; }
+    var lk = lockOf().send;
+    if (lk) { P.msg = { ok: false, text: "✗ " + lk }; render(); return; }
     var pid = P.pid, target = P.target, text = P.text;
     P.busy = true; P.msg = { ok: true, text: "Sending…" }; render();
-    post("/api/chat", { p: pid, target: target, text: text }).then(function (r) {
+    post("/api/chat", sendBody(pid, target, text)).then(function (r) {
       if (pid !== P.pid) return;
       P.busy = false;
       if (r.ok) {
@@ -167,10 +196,11 @@
       var a = el("a", "chip chat-link", "Open on claude.ai"); a.href = cur.link; a.target = "_blank"; a.rel = "noopener noreferrer";
       box.appendChild(a);
     }
-    var h = hint(kindOf(P.target), d, running() && !!(cur && cur.default)); // the default note = the next or running step
+    var mc = machine(), h = hint(kindOf(P.target), d, running() && !!(cur && cur.default), mc ? str(mc.name || mc.h) : ""); // the default note = the next or running step
     if (h) box.appendChild(el("p", "muted small chat-hint", h));
-    if (!d.channel) box.appendChild(el("p", "muted small chat-hint",
-      "Terminal sessions are not offered: the preview channel is off (⚙ Settings › Machine)."));
+    if (!d.channel) box.appendChild(el("p", "muted small chat-hint", mc
+      ? "Terminal sessions are not offered: the preview channel is off on " + str(mc.name || mc.h) + ". Only someone on that machine can turn it on."
+      : "Terminal sessions are not offered: the preview channel is off (⚙ Settings › Machine)."));
   }
   function renderForm(box) {
     var f = el("form", "chat-form"), ta = el("textarea", "chat-text"), kind = kindOf(P.target);
@@ -224,10 +254,13 @@
       box.appendChild(el("p", "muted", "Unlock with the write token to read and send chat messages (the chat log holds message text)."));
       return;
     }
+    var lk = lockOf();
+    if (lk.view) { box.appendChild(el("p", "card-sub remote-lock", "🔒 Chat: " + lk.view)); return; }
     if (P.error) { box.appendChild(el("p", "ctl-err", "⚠ Chat unavailable: " + P.error)); return; }
     var d = P.data;
     if (!d) { box.appendChild(el("p", "muted", "Loading chat…")); return; }
     if (readOnly()) box.appendChild(el("p", "muted", "Server is read-only: messages can be read, not sent."));
+    else if (lk.send) box.appendChild(el("p", "card-sub remote-lock", "🔒 Sending messages: " + lk.send));
     else if (!(d.targets || []).length) box.appendChild(el("p", "muted", "Nothing can take a message now: no pending step, exited background session, cloud session or terminal session."));
     else { renderPicker(box, d); renderForm(box); }
     renderLog(box, d);
@@ -238,8 +271,9 @@
     }
   }
 
-  api.attach = function (c) { // app.js: {pid, token, post, readOnly, running, when}
+  api.attach = function (c) { // app.js: {pid, token, post, readOnly, running, when, remote, get}
     P.ctx = c || {};
+    win.setInterval(tick, REFRESH_MS); // 4.12 S010f: another machine's project sends no `chat` event
     doc.addEventListener("loopster:chat", schedule);
     doc.addEventListener("loopster:token", function () { P.msg = null; schedule(); render(); });
     api.project(ctx("pid") ? ctx("pid")() : null);

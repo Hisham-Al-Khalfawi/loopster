@@ -122,6 +122,9 @@ class LoopKitCli(unittest.TestCase):
         h = self.kit / "engine" / "hub.py"
         self.assertCall(self.called("hub", "key", "--remote-os", "windows"), h, ["key", "--remote-os", "windows"])
         self.assertCall(self.called("hub", "test", "/h.conf"), h, ["test", "/h.conf"])
+        self.assertCall(self.called("hub", "allow", "--hub", "hubA", "--read", "x"), h,
+                        ["allow", "--hub", "hubA", "--read", "x"])
+        self.assertCall(self.called("hub", "forget", "--hub", "hubA"), h, ["forget", "--hub", "hubA"])
         self.assertCall(self.called("hub", "start"), w, ["--start", "--hub"])
         self.assertCall(self.called("hub", "start", "/h.conf", "--port", "8799"), w,
                         ["--start", "--hub", "/h.conf", "--port", "8799"])

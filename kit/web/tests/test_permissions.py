@@ -39,7 +39,7 @@ class Catalogue(unittest.TestCase):
             self.assertEqual(e["admin_only"], e["risk"] == "admin only")
             for i in e["implies"]:
                 self.assertIn(i, self.ids)
-        self.assertEqual(len(self.cat), 70)  # FEATURES § 13.4 table + request.retry-now/resolve/skip (§ 14.7) + view.monitor (OWNER-UX § 6c.2 D) + settings.warnings, queue.seen (§ 6k.2) + policy.warn-usage-pct (S009t) + request.gate-answer (OWNER-UX § 6.7) + policy.warn-health (4.11 S010)
+        self.assertEqual(len(self.cat), 72)  # hub.machines, hub.levels (HUB-REMOTE § 1.8) + FEATURES § 13.4 table + request.retry-now/resolve/skip (§ 14.7) + view.monitor (OWNER-UX § 6c.2 D) + settings.warnings, queue.seen (§ 6k.2) + policy.warn-usage-pct (S009t) + request.gate-answer (OWNER-UX § 6.7) + policy.warn-health (4.11 S010)
 
     def test_admin_only(self):
         self.assertEqual(sorted(e["id"] for e in self.cat if e["admin_only"]), ["admin.rotate", "admin.tokens"])
@@ -114,13 +114,19 @@ class Catalogue(unittest.TestCase):
             self.assertEqual(permissions.HUB_VERB_PERM[v], want, v)
             if v in web_server.REMOTE_READ:
                 self.assertIsNone(permissions.hub_own_perm(v))
-            elif v not in ("control", "draft-submit"):
+            elif v not in ("control", "draft-submit", "chat-send", "cloud", "policy-set"):
                 self.assertIn(permissions.hub_own_perm(v), self.ids, v)
         self.assertEqual(permissions.hub_own_perm("pause"), "runner.pause")
         self.assertEqual(permissions.hub_own_perm("control", key="LOOPSTER_PARALLEL"), "settings.throughput")
         self.assertEqual(permissions.hub_own_perm("draft-save"), "editor.drafts")
         self.assertEqual(permissions.hub_own_perm("draft-submit", target="queue"), "queue.program")
         self.assertIsNone(permissions.hub_own_perm("chat"))
+        self.assertEqual(permissions.hub_own_perm("retry-now"), "request.retry-now")
+        self.assertEqual(permissions.hub_own_perm("chat-send", target="bg:x"), "chat.background")
+        self.assertEqual(permissions.hub_own_perm("cloud", action="send"), "cloud.send")
+        self.assertEqual(permissions.hub_own_perm("policy-set", key="priority"), "policy.priority")
+        for k in ("remote_control", "channel"):  # never from a hub (HUB-REMOTE § 3.2)
+            self.assertIsNone(permissions.hub_own_perm("policy-set", key=k))
         self.assertEqual(self.ids["hub.full"]["implies"], ["hub.actions"])
         self.assertEqual(self.ids["hub.actions"]["implies"], ["hub.view"])
 

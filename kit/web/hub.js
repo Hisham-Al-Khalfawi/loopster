@@ -20,6 +20,7 @@
   var RO_ALL = "Hosts are read-only unless both this hub and the remote machine allow control; each card shows its level.";
   var LEVEL_TEXT = {
     off: "Read-only: nothing on this machine can be changed from here.",
+    view: "See everything, change nothing: you can read its Live screen, sessions and chat, but not change anything.",
     actions: "Runner controls: pause, resume, stop, kill and the schedule.",
     full: "Full control: settings, requests, the queue and the program editor too. This can run code on that machine."
   };
@@ -61,7 +62,7 @@
   // The level statement of one host, and why it is lower than hosts.conf asks for.
   function roText(h) {
     if (h && h.local) return "This machine: change it from its own dashboard, not from the hub.";
-    var lvl = levelOf(h), want = str(h && h.control) || "off", rank = { off: 0, actions: 1, full: 2 };
+    var lvl = levelOf(h), want = str(h && h.control) || "off", rank = { off: 0, view: 1, actions: 2, full: 3 };
     var t = LEVEL_TEXT[lvl];
     if ((rank[want] || 0) > rank[lvl]) {
       var cap = str(h && h.remote_control);
@@ -256,6 +257,13 @@
     return out.h && out.p ? { h: out.h, p: out.p } : null;
   }
   function makeHash(h, p) { return "#h=" + encodeURIComponent(h) + "&p=" + encodeURIComponent(p); }
+  // HUB-REMOTE § 5.1: a project of any machine opens in the main page, in the same tab
+  function projectUrl(h, p) { return "/" + makeHash(h, p); }
+  // the old drill-down /overview#h=…&p=… → /#h=…&p=…; null for any other address
+  function overviewRedirect(path, hash) {
+    var v = /^\/overview\/?$/.test(str(path)) ? parseHash(hash) : null;
+    return v ? projectUrl(v.h, v.p) : null;
+  }
   function stepRows(tree) { // the tree's step rows as objects: [{program, phase, step}] in file order
     var f = (tree && tree.step_fields) || [], out = [];
     ((tree && tree.programs) || []).forEach(function (prog) {
@@ -323,13 +331,89 @@
     return out;
   }
 
+  // ---------- "New machine found" cards (HUB-REMOTE § 1.7, § 5.5): pure parts; the page draws them ----------
+  // The levels the hub side takes (hub.CONTROL_VALUES), in the card's plain words; "view" is the default.
+  var FOUND_LEVELS = [
+    { value: "off", text: "Summary only: the projects' progress, nothing else." },
+    { value: "view", text: "See everything, change nothing." },
+    { value: "actions", text: "Runner buttons: pause, resume, stop, kill and the schedule." },
+    { value: "full", text: "Full control. This can run code and give Claude instructions on that machine." }
+  ];
+  var SECURITY_TEXT = "A machine shows on this hub only after you paste one line into an SSH session on it. " +
+    "The hub then reads it with its own key, never with your SSH keys or agent. " +
+    "What the hub may do there is the lower of two levels: the one you set for the machine on this hub, and the one set on the machine itself. " +
+    "'See everything' lets it read the Live screen, sessions and chat. " +
+    "'Runner buttons' adds pause, stop and the schedule. " +
+    "'Full control' adds chat messages, cloud sessions, new steps and settings. " +
+    "With full control, Claude on that machine follows the hub's instructions and can do anything you can do there. " +
+    "Give it only to a hub you trust as much as that machine. " +
+    "Anyone who holds this hub's full token, or can read its keys, gets the same power. " +
+    "The machine's owner can lower the level at any time with one command there, and the hub can never raise it.";
+  var FOUND_TABS = [["posix", "Linux or macOS"], ["cmd", "Windows (cmd)"], ["powershell", "Windows (PowerShell)"]];
+  var FOUND_NOTES = [
+    "Loopster installed somewhere else? Run loopster hub allow … with the same words.",
+    "Loopster older than 4.12 there? Update it first; the key lines of loopster hub key still work by hand (see the hub guide)."
+  ];
+  var FOUND_STATUS = {
+    "needs key": "The machine has not accepted the hub's key yet. Paste the line, then press Check now.",
+    "allowed": "The machine accepted the hub's key. Its projects show here in a few seconds.",
+    "host key": "This computer does not know the machine's host key yet, so the hub does not try it.",
+    "unreachable": "The hub could not reach the machine. It tries again later.",
+    "unforced": "The machine took the hub's key without its limits. Remove that key line there, then paste the line again.",
+    "error": "Checking the machine went wrong. It tries again later.",
+    "skipped": "The hub cannot check this session by itself."
+  };
+  function levelInLine(line) { // the --level word of a paste line, or null
+    var m = /(?:^| )--level ([a-z]+)(?: |$)/.exec(str(line));
+    return m && FOUND_LEVELS.some(function (l) { return l.value === m[1]; }) ? m[1] : null;
+  }
+  // One found row → what its card shows. opts: levels (the token holds hub.levels), level (a choice not posted
+  // yet), tab (the user's tab). Strings stay plain text for textContent.
+  function foundCard(row, opts) {
+    if (!row || typeof row !== "object") return null;
+    opts = opts || {};
+    var lines = row.lines && typeof row.lines === "object" ? row.lines : null;
+    var tab = FOUND_TABS.some(function (t) { return t[0] === opts.tab; }) ? opts.tab : (row.line === "cmd" ? "cmd" : "posix");
+    var line = lines ? str(lines[tab]) || null : null;
+    var level = opts.level || levelInLine(lines && lines.posix) || "view";
+    var choice = opts.levels ? { options: FOUND_LEVELS.slice(), value: level } : null;
+    var buttons = [line ? { id: "copy", label: "Copy" } : { id: "keys", label: "Create the hub keys" },
+      { id: "check", label: "Check now" }, { id: "hide", label: "Not now" }, { id: "remove", label: "Remove" }];
+    return { name: str(row.name), title: "New machine found: " + (str(row.ssh) || str(row.name)),
+      intro: "To show its projects here, paste this line into your SSH session on that machine.",
+      levelChoice: choice, statement: choice && level === "full" ? SECURITY_TEXT : null,
+      tabs: FOUND_TABS.map(function (t) { return { id: t[0], label: t[1], on: t[0] === tab }; }),
+      line: line, needKeys: !lines, notes: FOUND_NOTES.slice(), buttons: buttons,
+      status: str(row.message) || FOUND_STATUS[str(row.result)] || "" };
+  }
+  function forgetText(machine, cmd) { return "To take the hub's keys off " + str(machine) + " too, run this there: " + str(cmd); }
+  function machineBody(op, name, level) {
+    var b = { op: op };
+    if (name !== undefined && name !== null) b.name = name;
+    if (level !== undefined && level !== null) b.level = level;
+    return b;
+  }
+  function holdsPerm(me, perm) { // me: GET /api/token/me
+    return !!(me && (me.admin === true || (Array.isArray(me.perms) && me.perms.indexOf(perm) >= 0)));
+  }
+  // A remembered machine's server card (HUB-REMOTE § 5.5): "Remove from this hub" for a token holding hub.machines;
+  // a hosts.conf host or this machine never has it. → {label, confirm, body} or null.
+  function removeButton(h, me) {
+    if (!h || h.local || h.remembered !== true || !holdsPerm(me, "hub.machines")) return null;
+    return { label: "Remove from this hub",
+      confirm: "Remove " + hostName(h) + " from this hub? Its projects no longer show here. " +
+        "It shows again as a new machine the next time you open an SSH session to it.",
+      body: machineBody("remove", str(h.name)) };
+  }
+
   var api = { roText: roText, levelOf: levelOf, canControl: canControl, runnerButtons: runnerButtons,
-              actionBody: actionBody, actionResult: actionResult, tokenFrom: tokenFrom, LEVEL_TEXT: LEVEL_TEXT, chartRows: chartRows, parseHash: parseHash, makeHash: makeHash, pace: pace,
+              actionBody: actionBody, actionResult: actionResult, tokenFrom: tokenFrom, LEVEL_TEXT: LEVEL_TEXT, chartRows: chartRows, parseHash: parseHash, makeHash: makeHash, projectUrl: projectUrl, overviewRedirect: overviewRedirect, pace: pace,
               ago: ago, frac: frac, stepRows: stepRows, RO_ALL: RO_ALL, FULL_VERBS: FULL_VERBS, verbAllowed: verbAllowed,
               settingGroups: settingGroups, settingRows: settingRows, queueRows: queueRows, requestRows: requestRows,
               overrideRows: overrideRows, appendLine: appendLine, editorVerb: editorVerb, editorAnswer: editorAnswer,
               editorBases: editorBases, problemBadge: problemBadge, hostProblems: hostProblems, problemRows: problemRows,
-              problemLabels: problemLabels };
+              problemLabels: problemLabels, foundCard: foundCard, levelInLine: levelInLine, forgetText: forgetText,
+              machineBody: machineBody, holdsPerm: holdsPerm, removeButton: removeButton, SECURITY_TEXT: SECURITY_TEXT, FOUND_LEVELS: FOUND_LEVELS };
   if (!win) return api;
 
   // ---------- page ----------
@@ -409,7 +493,8 @@
     H.busy = true;
     var ctl = typeof win.AbortController === "function" ? new win.AbortController() : null;
     H.abort = ctl; H.reqAt = nowS();
-    get("/api/hub/hosts", ctl && ctl.signal).then(function (d) {
+    loadMe();
+    get("/api/hub/hosts", ctl && ctl.signal, tokenGet()).then(function (d) { // a token with hub.machines adds `found`
       H.data = d; H.at = nowS(); setConn(true, "live");
       if (SW) SW.snapshot();
       notice(d && d.error ? "hosts.conf: " + d.error : "");
@@ -442,7 +527,111 @@
     var root = $("hub-hosts"), LV = win.LoopView, back = LV && LV.keepTableScroll ? LV.keepTableScroll(root) : null; clear(root);
     hosts.forEach(function (h) { root.appendChild(hostCard(h)); });
     if (back) back();
+    renderFound();
     tickUpdated();
+  }
+
+  // ---------- found machines (HUB-REMOTE § 1.7, § 5.5): the "New machine found" cards and the badge ----------
+  // GET /api/token/me once per token: whether the level choice shows (hub.levels).
+  function loadMe() {
+    var t = tokenGet();
+    if (!t) { H.me = null; H.meFor = ""; return; }
+    if (H.meFor === t) return;
+    H.meFor = t;
+    get("/api/token/me", null, t).then(function (d) { if (H.meFor === t) { H.me = d; renderFound(); } },
+      function () { if (H.meFor === t) H.me = null; });
+  }
+  function foundBox() {
+    var box = $("hub-found"), ro = $("hub-ro");
+    if (!box && ro && ro.parentNode) {
+      box = el("section", "hub-found"); box.id = "hub-found"; box.setAttribute("aria-label", "New machines found");
+      ro.parentNode.insertBefore(box, ro);
+    }
+    return box;
+  }
+  function machinePost(body) { return hubPost(body, true); }
+  function renderFound() {
+    var F = (H.data && H.data.found) || null, rows = F && Array.isArray(F.found) ? F.found : [];
+    var hints = F && Array.isArray(F.hints) ? F.hints : [], box = foundBox(); // the count badge: app.js, beside the Machine picker
+    if (!box) return;
+    if (!H.foundShown && rows.length && win.location.hash === "#hub-found" && box.scrollIntoView) { // the badge's link
+      H.foundShown = true; win.setTimeout(function () { box.scrollIntoView(); }, 0);
+    }
+    if (!H.found) H.found = { tab: {}, level: {}, msg: {}, forget: null };
+    var st = H.found, keep = box.contains(doc.activeElement) && doc.activeElement.tagName === "SELECT";
+    if (keep) return; // a level choice is open: draw on the next round
+    clear(box);
+    box.hidden = !rows.length && !hints.length && !st.forget;
+    if (st.forget) {
+      var fp = el("p", "hub-found-forget", st.forget), x = el("button", "chip", "Done");
+      x.type = "button"; x.addEventListener("click", function () { st.forget = null; renderFound(); });
+      fp.appendChild(doc.createTextNode(" ")); fp.appendChild(x); box.appendChild(fp);
+    }
+    if (F && F.full) box.appendChild(el("p", "muted small", "This hub remembers as many machines as it can. Remove one to add another."));
+    rows.forEach(function (r) { box.appendChild(foundCardNode(r, st)); });
+    hints.forEach(function (h) { if (h && h.text) box.appendChild(el("p", "muted small hub-found-hint", h.text)); });
+  }
+  function foundCardNode(r, st) {
+    var name = str(r.name), levels = holdsPerm(H.me, "hub.levels");
+    var v = foundCard(r, { levels: levels, level: st.level[name], tab: st.tab[name] });
+    var card = el("article", "card hub-found-card");
+    card.appendChild(el("h4", "hub-found-title", v.title));
+    card.appendChild(el("p", null, v.intro));
+    if (v.levelChoice) {
+      var lab = el("label", "hub-found-level", "How much this hub may do there "), sel = el("select");
+      v.levelChoice.options.forEach(function (o) {
+        var op = el("option", null, o.text); op.value = o.value; if (o.value === v.levelChoice.value) op.selected = true; sel.appendChild(op);
+      });
+      sel.addEventListener("change", function () {
+        st.level[name] = sel.value; st.msg[name] = "Saving the level…"; sel.blur(); renderFound();
+        machinePost(machineBody("level", name, sel.value)).then(function (res) {
+          st.msg[name] = res.ok ? "" : actionResult("Setting the level", res).text;
+          if (res.ok) delete st.level[name];
+          hostsNow(); renderFound();
+        });
+      });
+      lab.appendChild(sel); card.appendChild(lab);
+    }
+    var tabs = el("div", "hub-found-tabs"); tabs.setAttribute("role", "tablist");
+    v.tabs.forEach(function (t) {
+      var b = el("button", "chip" + (t.on ? " on" : ""), t.label); b.type = "button";
+      b.setAttribute("role", "tab"); b.setAttribute("aria-selected", t.on ? "true" : "false");
+      b.addEventListener("click", function () { st.tab[name] = t.id; renderFound(); });
+      tabs.appendChild(b);
+    });
+    card.appendChild(tabs);
+    var wrap = el("div", "hub-found-linebox");
+    if (v.line) { var pre = el("pre", "hub-found-line", v.line); wrap.appendChild(pre); }
+    else wrap.appendChild(el("p", "muted", "The hub has no keys yet. Create them first; the line shows here then."));
+    if (v.statement) wrap.appendChild(el("p", "hub-found-statement", v.statement));
+    card.appendChild(wrap);
+    v.notes.forEach(function (n) { card.appendChild(el("p", "muted small", n)); });
+    var bar_ = el("div", "hub-found-buttons");
+    v.buttons.forEach(function (b) {
+      var btn = el("button", "chip", b.label); btn.type = "button";
+      btn.addEventListener("click", function () { foundButton(b.id, name, v, st, btn); });
+      bar_.appendChild(btn);
+    });
+    card.appendChild(bar_);
+    var msg = st.msg[name] || v.status;
+    if (msg) card.appendChild(el("p", "muted small hub-found-status", msg));
+    return card;
+  }
+  function foundButton(id, name, v, st, btn) {
+    if (id === "copy") {
+      var done = function (ok) { btn.textContent = ok ? "Copied" : "Copy failed: select the line"; };
+      try { win.navigator.clipboard.writeText(v.line).then(function () { done(true); }, function () { done(false); }); } catch (e) { done(false); }
+      return;
+    }
+    if (id === "remove" && !win.confirm("Remove " + v.title.replace(/^New machine found: /, "") + " from this hub? It no longer shows here.")) return;
+    btn.disabled = true;
+    machinePost(machineBody(id, id === "keys" ? null : name)).then(function (res) {
+      btn.disabled = false;
+      var label = { keys: "Creating the hub keys", check: "Check now", hide: "Not now", remove: "Remove" }[id];
+      st.msg[name] = res.ok ? (id === "check" ? "Checking the machine now." : "") : actionResult(label, res).text;
+      if (res.ok && id === "remove" && res.data && res.data.forget) st.forget = forgetText(v.title.replace(/^New machine found: /, ""), res.data.forget);
+      hostsNow(); renderFound();
+    });
   }
   function renderChart(hosts) {
     var root = $("hub-chart"); clear(root);
@@ -485,6 +674,23 @@
       if (num(h.retry_at)) c.appendChild(el("div", "card-sub", "next try " + when(h.retry_at) + (h.platforms && h.platforms.length ? "; showing the last good data" : "")));
     }
     c.appendChild(levelLine(h));
+    var rm = removeButton(h, H.me);
+    if (rm) {
+      var rb = el("button", "chip hub-remove", rm.label); rb.type = "button";
+      rb.title = "Stops showing this machine here. Its projects stay as they are on the machine.";
+      rb.addEventListener("click", function () {
+        if (!win.confirm(rm.confirm)) return;
+        rb.disabled = true;
+        machinePost(rm.body).then(function (res) {
+          rb.disabled = false;
+          if (!res.ok) { notice(actionResult("Remove from this hub", res).text); return; }
+          if (!H.found) H.found = { tab: {}, level: {}, msg: {}, forget: null };
+          if (res.data && res.data.forget) H.found.forget = forgetText(hostName(h), res.data.forget);
+          hostsNow(); renderFound();
+        });
+      });
+      c.appendChild(el("div", "hub-host-acts")).appendChild(rb);
+    }
     var list = Array.isArray(h.platforms) ? h.platforms : [];
     if (!list.length) { c.appendChild(el("p", "muted", h.ok ? "No project with Loopster on this host." : "No data yet.")); return withSessions(c, h); }
     var t = el("table", "hub-plats"), thead = el("thead"), hr = el("tr"), LM = win.LoopMonitor, mon = !!(h.local && LM);
@@ -505,7 +711,7 @@
       }
       var b = el("button", "linkish hub-open", str(p.name) || str(p.id)); b.type = "button";
       b.title = "Open " + (str(p.name) || str(p.id)) + " on " + hostName(h) + (canControl(h) ? " (controls: " + levelOf(h) + ")" : " (read-only)");
-      b.addEventListener("click", function () { win.location.hash = makeHash(str(h.name), str(p.id)); });
+      b.addEventListener("click", function () { win.location.assign(projectUrl(str(h.name), str(p.id))); });
       name.appendChild(b);
       var pb = problemBadge(p);
       if (pb) { name.appendChild(doc.createTextNode(" ")); name.appendChild(el("span", pb.cls, pb.text)); }
@@ -545,7 +751,7 @@
   function withSessions(c, h) { // the host's accounts and sessions (4.1 S030, sessions.js), read-only
     var LS = win.LoopSessions;
     if (LS && typeof LS.hostSection === "function") {
-      c.appendChild(LS.hostSection(h, { onPlatform: function (id) { win.location.hash = makeHash(str(h.name), id); } }));
+      c.appendChild(LS.hostSection(h, { onPlatform: function (id) { win.location.assign(projectUrl(str(h.name), id)); } }));
     }
     return c;
   }
@@ -607,10 +813,11 @@
     if (H.lockMsg) root.appendChild(el("span", "lock-msg", H.lockMsg));
   }
   // POST /api/hub/action: the token header, JSON body. A rejected token is forgotten (401, FEATURES § 13.3).
-  function hubPost(body) {
+  function hubPost(body, machines) { // machines: the found machines' buttons (POST /api/hub/machines, HUB-REMOTE § 1.8)
     var t = tokenGet(), hd = { "Content-Type": "application/json", "Accept": "application/json" };
+    var url = machines ? "/api/hub/machines" : "/api/hub/action";
     if (t) hd["X-Loop-Token"] = t;
-    return win.fetch("/api/hub/action", { method: "POST", headers: hd, body: JSON.stringify(body), credentials: "same-origin" }).then(function (r) {
+    return win.fetch(url, { method: "POST", headers: hd, body: JSON.stringify(body), credentials: "same-origin" }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (d) {
         if (r.status === 401 && t) { tokenSet(""); H.lockMsg = "Locked: token rejected (server restarted or rotated?)"; renderLock(); }
         else if (r.status === 429 && d && /bad token/.test(str(d.error))) { H.lockMsg = "Too many bad tokens: wait 60 s"; renderLock(); }
@@ -1299,6 +1506,8 @@
 
   // ---------- drill-down ----------
   function route() {
+    var to = onOverview() ? overviewRedirect(win.location.pathname, win.location.hash) : null;
+    if (to) { win.location.replace(to); return; } // HUB-REMOTE § 5.1: the project opens on the main page
     var v = parseHash(win.location.hash);
     H.view = v;
     if (H.platTimer) { win.clearTimeout(H.platTimer); H.platTimer = null; }

@@ -48,7 +48,10 @@
       hint: "Colour-blind safe uses colours that people with colour blindness can tell apart." },
     live: { values: ["hidden", "button", "open"], dflt: "button", // 4.5 S009f (OWNER-UX § 6f.2)
       label: "Live screen", options: { hidden: "Hidden", button: "Button", open: "Open for the running step" },
-      hint: "The Live screen shows the running step's session as in a terminal (when the project turns it on). Hidden: no button. Button: a Live item in the panel. Open: it also opens by itself when a step starts." }
+      hint: "The Live screen shows the running step's session as in a terminal (when the project turns it on). Hidden: no button. Button: a Live item in the panel. Open: it also opens by itself when a step starts." },
+    health: { values: ["on", "off"], dflt: "on", // health in the top bar (health.js)
+      label: "Health in the top bar", options: { on: "Shown", off: "Hidden" },
+      hint: "Small figures at the top show how busy this computer is and whether Loopster is working. Click them for 24-hour graphs. Hidden removes them." }
   };
   // Status colours (OWNER-UX § 6l): one colour per step state, saved as #rrggbb under view.status.
   var STATUS = {
@@ -223,7 +226,7 @@
     var v = sanitize(view);
     return { "data-theme": resolveTheme(v.theme, osDark), "data-theme-pref": v.theme, "data-text": v.text,
       "data-density": v.density, "data-clock": v.clock, "data-motion": v.motion === "reduced" || osReduced ? "reduced" : "full",
-      "data-motion-pref": v.motion, "data-explain": v.explain, "data-palette": v.palette,
+      "data-motion-pref": v.motion, "data-explain": v.explain, "data-palette": v.palette, "data-health": v.health,
       "data-logo-glow-none": v.logo.none.on ? "on" : "off", "data-logo-glow-running": v.logo.running.on ? "on" : "off",
       "data-logo-glow-paused": v.logo.paused.on ? "on" : "off", "data-logo-glow-warn": v.logo.warn.on ? "on" : "off",
       "data-logo-glow-stopped": v.logo.stopped.on ? "on" : "off", "data-logo-glow-stopping": v.logo.stopping.on ? "on" : "off" };

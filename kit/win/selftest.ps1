@@ -2405,6 +2405,7 @@ open(o + ".any", "w").write("yes" if "instead of reading loopster/RULES.md and t
 e = os.environ
 open(o + ".env", "w").write("%s|%s|%d" % (e.get("LOOPSTER_BRIEF_FILE", "unset"), e.get("LOOPSTER_BRIEF_TOPIC", "unset"), len([k for k in e if k.startswith("LOOPSTER_BRIEF_")])))
 open(o + ".know", "w").write(e.get("LOOPSTER_KNOWLEDGE", "unset"))
+open(o + ".inh", "w").write("%s|%s|%s" % (e.get("LOOP_STEP_ID", "unset"), e.get("LOOP_BRIEF_FILE", "unset"), e.get("LOOPSTER_STEP_ID", "unset")))
 if os.path.exists(os.path.join("loopster", ".state", "brief-stale")):
     shutil.copy(os.path.join("loopster", ".state", "brief-stale"), o + ".stale")
 if os.path.exists(os.path.join("loopster", "briefs", prog + ".md")):
@@ -2462,9 +2463,14 @@ assert att == want, (att, want)
     [void](Invoke-KitScript loopster/new_program.ps1 bn (Join-Path $T 'bn.md') -NoStart)
     [void](Invoke-KitScript loopster/new_program.ps1 bo (Join-Path $T 'bo.md') -NoStart -Brief (Join-Path $T 'bo-brief.md'))
     $n0 = LogLines
-    $rc = BfRun @{ BF = $T; LOOPSTER_CLAUDE_BIN = (Join-Path $T 'bin/bf_claude.py'); LOOPSTER_BRIEF = '0' } 'bf2.out'
+    # started as if inside a worker session (4.12 S015a): the runner drops a worker's own per-step variables, both names
+    # (the worker then gets the runner's own LOOPSTER_STEP_ID under its old name LOOP_STEP_ID too, RENAME 5)
+    $rc = BfRun @{ BF = $T; LOOPSTER_CLAUDE_BIN = (Join-Path $T 'bin/bf_claude.py'); LOOPSTER_BRIEF = '0'; LOOPSTER_BRIEF_FILE = '/x'; LOOPSTER_BRIEF_TOPIC = 'T9'; LOOP_BRIEF_FILE = '/y'
+        LOOP_STEP_ID = 'S9'; LOOPSTER_TESTS_LEVEL = 'full'; LOOPSTER_GUARD_STATE = '/g'; LOOPSTER_TURN_STATE = '/t'; LOOPSTER_PARALLEL_WORKER = '1'; LOOPSTER_WORKTREE = '/w' } 'bf2.out'
     $L = @(Get-Content -LiteralPath loopster/loopster.log | Select-Object -Skip $n0)
     $AN = BfArch bn; $AO = BfArch bo
+    Check "brief: a runner started with a worker's LOOPSTER_BRIEF_FILE=/x LOOP_STEP_ID=S9 (and the other per-step variables) gives its stub worker neither (rc=$rc)" {
+        ($rc -eq 0) -and ((BfText 'bn.S001.inh') -ceq 'S001|unset|S001') -and ((BfText 'bo.S001.inh') -ceq 'S001|unset|S001') } { BfText 'bn.S001.inh'; BfText 'bo.S001.inh'; BfText 'bn.S001.env'; BfText 'bo.S001.env' }
     Check "brief: no brief: no paragraph, no LOOPSTER_BRIEF_* variable, no brief field, no Brief line; LOOPSTER_BRIEF=0: none either, brief=off; no brief log line (rc=$rc)" {
         ($rc -eq 0) -and ("$(BfText 'bn.S001.any') $(BfText 'bo.S001.any')" -ceq 'no no') -and ((BfText 'bn.S001.env') -ceq 'unset|unset|0') -and ((BfText 'bo.S001.env') -ceq 'unset|unset|0') -and
         (BfPy @((Join-Path $AN 'metrics.jsonl'), 'S001:-')) -and (BfPy @((Join-Path $AO 'metrics.jsonl'), 'S001:off')) -and -not (@(Get-Content (Join-Path $AN 'TASKS.md')) -cmatch '^Brief:') -and

@@ -83,4 +83,4 @@ Every change that a user can see needs a documentation change in the same pull r
 - Keep a pull request small enough to read in one sitting. Large changes: open an issue or a discussion first.
 - Be patient and kind with reviewers, and expect questions: the maintainers read every change with the unattended case in mind.
 
-By contributing you agree that your contribution is licensed under the [MIT License](LICENSE).
+By contributing you agree that the copyright holder may use, change and publish your contribution as part of Loopster under its [licence](LICENSE).

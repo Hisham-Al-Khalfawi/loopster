@@ -11,7 +11,8 @@ Files, all owner-only, under <web state>/channels/ (folder 0700, files 0600; <we
   <id>.queue.json  {queued: [{msg_id, content, sender, project}], sent: [times], msgs: {msg_id: project root}}:
                    the messages waiting for the server's next poll, the rate window and where replies go.
   <id>.lock        the queue lock.
-A file-backed queue lets the CLI (`loopster chat send --target channel:<id>`) and `loopster web` share it.
+A file-backed queue lets the CLI (`loopster chat send --target channel:<id>`) and `loopster web` share it; the
+4.12 channel server takes its messages from it itself (`take`, every second), so no web server is needed.
 A registration whose ppid (the Claude Code process) is dead is deleted with its queue.
 """
 import hmac

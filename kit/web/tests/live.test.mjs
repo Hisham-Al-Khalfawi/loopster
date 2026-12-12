@@ -157,3 +157,38 @@ test("prefs, hash, toggles and theme", () => {
   assert.equal(L.autoOpen("open", { state: "between" }, ""), null);
   assert.deepEqual(["system", "dark", "light", undefined].map(L.theme), ["dark", "dark", "light", "dark"]);
 });
+
+// 4.12 S010e (HUB-REMOTE.md § 2.3, § 5.3): a remote project's Live screen reads through the hub bridge
+const R = require("../remote.js");
+test("remote Live screen: follow with pins, panes and history through the hub; a local pane unchanged", () => {
+  const ctx = { h: "box", p: "demo" };
+  // a local project: the same paths as before, no pins
+  assert.equal(L.followPath("demo", "local", ["prog/S1"]), "/api/live-follow?p=demo");
+  assert.equal(L.followPath("demo", undefined, ["prog/S1"]), "/api/live-follow?p=demo");
+  assert.equal(L.livePath("demo", "active:prog", "S1", 2, 7), "/api/live?p=demo&program=active%3Aprog&step=S1&attempt=2&since=7&limit=2000");
+  assert.equal(L.livePath("demo", "active:prog", "S1", null, 0), "/api/live?p=demo&program=active%3Aprog&step=S1&since=0&limit=2000");
+  assert.equal(L.historyPath("demo", "done:1", "S2", 0, 400), "/api/live-history?p=demo&program=done%3A1&step=S2&from=0&limit=400");
+  assert.equal(R.read(L.livePath("demo", "active:prog", "S1", null, 0), {}).local, true);
+  // a remote project: follow names the pins (slug/step), deduplicated, bad ones dropped
+  const f = L.followPath("demo", "box", ["prog/S1", "prog/S1", "bad", "other/S9b"]);
+  assert.equal(f, "/api/live-follow?p=demo&pins=" + encodeURIComponent("prog/S1,other/S9b"));
+  assert.equal(L.followPath("demo", "box", []), "/api/live-follow?p=demo");
+  assert.equal(R.read(f, ctx).url, "/api/hub/live-follow?h=box&p=demo&pins=" + encodeURIComponent("prog/S1,other/S9b"));
+  const lp = L.livePath("demo", "active:prog", "S1", 1, 5);
+  assert.equal(R.read(lp, ctx).url, "/api/hub/get?h=box&path=" + encodeURIComponent(lp));
+  const hp = L.historyPath("demo", "done:1", "S2", 400, 400);
+  assert.equal(R.read(hp, ctx).url, "/api/hub/get?h=box&path=" + encodeURIComponent(hp));
+  // the screen starts over when the machine or the project changes
+  assert.notEqual(L.screenKey("local", "demo"), L.screenKey("box", "demo"));
+  assert.equal(L.screenKey(undefined, "demo"), L.screenKey("local", "demo"));
+  // the error words: the 409 refusal's own text, as the local page shows a route's error
+  assert.equal(L.errWord({ status: 404, data: {} }), "off");
+  assert.equal(L.errWord({ status: 403, data: {} }), "locked");
+  assert.equal(L.errWord({ status: 409, data: { error: "box shows only its summary.", needs: "view" } }), "box shows only its summary.");
+  assert.equal(L.errWord({ status: 502, data: {} }), "HTTP 502");
+  // the project row: the remote machine's row (its own live_view), never this machine's row of the same id
+  const local = [{ id: "demo", live_view: false }], remote = [{ id: "demo", h: "box", live_view: true }];
+  assert.equal(L.rowOf({ pid: "demo", platforms: local }, null).live_view, false);
+  assert.equal(L.rowOf({ pid: "demo", h: "box", platforms: local }, remote).live_view, true);
+  assert.equal(L.rowOf({ pid: "demo", h: "box", platforms: local }, []), null);
+});

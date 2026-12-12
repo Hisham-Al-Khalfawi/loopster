@@ -121,7 +121,7 @@ class ScheduleApiTest(base.ControlsApiBase):
                           "args": {"kind": "retry-now", "args": ["+1h"]}, "actor": "hub:h:admin"}).encode()
         code, ans = web_server._remote_run(raw, {}, None, {})
         self.assertEqual((code, ans["ok"]), (403, False), ans)
-        self.assertIn("not hub verbs", ans["error"])
+        self.assertIn("cannot schedule it", ans["error"])
 
     def test_cancel(self):
         code, r = self.add("pause-after-step", ["S001"])

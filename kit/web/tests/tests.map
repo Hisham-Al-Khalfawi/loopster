@@ -71,7 +71,7 @@ kit/engine/termcolor.py         test_termcolor,test_status_controls,test_dashboa
 kit/engine/activity.py          test_activity,test_step_report,test_live_screen
 kit/engine/step_report.py       test_step_report,test_step_report_web,test_status_report
 kit/engine/warns.py             test_warnings,test_warnings_api,test_warnings_cli
-kit/engine/health.py            test_health
+kit/engine/health.py            test_health,test_health_top
 kit/engine/deps.py              test_deps,test_schedule,test_problems_cli,test_problems_web,test_gates
 kit/engine/gates.py             @inst,test_gates,test_plan_lint,test_templates,test_deps,test_schedule,test_problems_cli,test_problems_web,test_gate_answer
 kit/engine/connectivity.py      test_connectivity
@@ -105,7 +105,8 @@ kit/win/aliases.ps1             test_aliases
 kit/engine/doctor.py            test_doctor,test_agents_qwen,test_loop_kit_cli,test_needs,test_legacy_folder
 kit/engine/init_wizard.py       test_init_wizard,test_loop_kit_cli
 kit/engine/templates.py         test_templates,test_loop_kit_cli
-kit/engine/hub.py               test_overview,test_permissions,test_hub,test_hub_action,test_loop_kit_cli,test_sessions_web,test_t3_integration,test_token_cli,test_t4_integration,test_problems_web
+kit/engine/hub.py               test_overview,test_permissions,test_hub,test_hub_reads,test_hub_stream,test_hub_action,test_hub_allow,test_loop_kit_cli,test_sessions_web,test_t3_integration,test_token_cli,test_t4_integration,test_problems_web
+kit/engine/hubfind.py           test_hub_find
 kit/engine/accounts.py          test_accounts,test_agents_qwen,test_loop_kit_cli,test_sessions_web,test_t3_integration
 kit/engine/people.py            test_people
 kit/engine/overview.py          test_overview,test_status_providers
@@ -145,8 +146,10 @@ kit/web/worktime.js             test_server
 kit/web/stepstate.js            test_server
 kit/web/panel.js                test_server
 kit/web/live.js                 test_server,test_live_screen
+kit/web/remote.js               test_server
 kit/web/monitor.js              test_server
 kit/web/brand.js                test_server
+kit/web/health.js               test_health_top
 kit/web/brand/*                 test_server
 kit/web/*                       test_server,test_drawer_page,test_status_controls,test_sessions_web
 

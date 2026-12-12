@@ -109,6 +109,81 @@ def _clean(window):
     return out
 
 
+SAME_WINDOW = 600  # two resets_at this close (seconds) name the same window
+
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _stored(path):
+    """The windows already saved in PATH (rate_limits, else the top-level pair of older records); {} if none."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(rec, dict):
+        return {}
+    src = rec.get("rate_limits") if isinstance(rec.get("rate_limits"), dict) else {
+        k: rec[k] for k in ("five_hour", "seven_day") if k in rec}
+    every = {k: _clean(w) for k, w in src.items() if isinstance(k, str) and isinstance(w, dict)}
+    return {k: w for k, w in every.items() if w}
+
+
+def _merge(old, new, now):
+    """The newest reading of every window. Each open session writes this file every refresh, and an idle one still
+    holds the figures of its last reply: saved as they are, the page jumped between an old and a new reading
+    (for example between 88% and 96%). Within one window usage only grows, so the higher figure
+    wins; a later resets_at is a newer window and wins even with a lower figure; a saved window this session does
+    not report stays until its reset passes."""
+    out = {}
+    for k in set(old) | set(new):
+        o, n = old.get(k), new.get(k)
+        if o is None:
+            out[k] = n
+            continue
+        ro = _num(o.get("resets_at"))
+        if n is None:
+            if ro is not None and ro > now:
+                out[k] = o
+            continue
+        rn = _num(n.get("resets_at"))
+        if ro is not None and rn is not None and abs(ro - rn) > SAME_WINDOW:
+            out[k] = n if rn > ro else o
+            continue
+        po, pn = _num(o.get("used_percentage")), _num(n.get("used_percentage"))
+        out[k] = o if po is not None and pn is not None and po > pn else n
+    return out
+
+
+def _save_merged(every, path, extra=None):
+    """Merge EVERY into the record at PATH under a lock beside it, then save the record."""
+    lock = os.path.join(os.path.dirname(path) or ".", "." + os.path.basename(path) + ".lock")
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        held = os_compat.lock(lock, wait=2) if os_compat is not None else None
+    except OSError:
+        held = None
+    try:
+        if held is not None:
+            held.__enter__()
+        now = int(time.time())
+        merged = _merge(_stored(path), every, now)
+        windows = {k: merged[k] for k in ("five_hour", "seven_day") if k in merged}
+        # top-level five_hour/seven_day stay for older readers (usage guard, accounts view); rate_limits holds
+        # every window received (OWNER-UX § 1: spend_limit and any unknown one too)
+        _save(dict(windows, rate_limits=merged, updated=now, **(extra or {})), path)
+    except OSError:
+        pass
+    finally:
+        if held is not None:
+            try:
+                held.__exit__(None, None, None)
+            except OSError:
+                pass
+
+
 def main():
     if os_compat is not None:
         os_compat.utf8_stdio()
@@ -123,17 +198,14 @@ def main():
     every = {k: w for k, w in every.items() if w}
     windows = {k: every[k] for k in ("five_hour", "seven_day") if k in every}
     if every:
-        # top-level five_hour/seven_day stay for older readers (usage guard, accounts view); rate_limits holds
-        # every window received (OWNER-UX § 1: spend_limit and any unknown one too)
-        record = dict(windows, rate_limits=every, updated=int(time.time()))
         legacy, label = _targets()
         if legacy:
-            _save(record, OUT)
+            _save_merged(every, OUT)
         if label:
             try:
                 d = os.path.join(_kit_home(), "plan-usage")
                 os.makedirs(d, mode=0o700, exist_ok=True)
-                _save(dict(record, account=label), os.path.join(d, label + ".json"))
+                _save_merged(every, os.path.join(d, label + ".json"), {"account": label})
             except OSError:
                 pass
     parts = []

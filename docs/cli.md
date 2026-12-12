@@ -833,7 +833,7 @@ usage: controls.py policy [-h] [--object OBJECT] [--platform PLATFORM] [--n N]
 positional arguments:
   {show,set,unset,log,runner}
   key                   max_active_workers | priority | plan_guard.weekly | plan_guard.five_hour |
-                        remote_control (off|actions|full) | channel (off|on) | warn_usage_pct
+                        remote_control (off|view|actions|full) | channel (off|on) | warn_usage_pct
                         (50-99, default 90) | warn_load_per_cpu | warn_cpu_pressure_pct |
                         warn_cpu_busy_pct | warn_free_memory_pct | warn_free_disk_gb
   values                set: the value (priority: platform ids, best first; none = empty)
@@ -940,6 +940,7 @@ options:
 ```text
 usage: server.py [-h] [--port PORT] [--root ROOT] [--start | --stop | --status | --token]
                  [--read-only] [--hub [HOSTS_CONF]] [--dump [SCOPE ...]] [--remote-action]
+                 [--user ACCOUNT]
 
 Loopster web dashboard (127.0.0.1 only; writes need the token).
 
@@ -958,6 +959,8 @@ options:
                       hub over SSH
   --remote-action     run one hub control request read from stdin and exit (the control key's
                       forced command)
+  --user ACCOUNT      with --dump or --remote-action: refuse to run under any other account than
+                      this one
 ```
 
 ### autostart: start Loopster at boot or logon
@@ -1096,7 +1099,7 @@ Subcommands:
   templates [show <t>]                                               list the templates, or print one
   demo [--port 8799] [build]                                         try the dashboards on fictional demo platforms
   web [start|stop|status|token] [--read-only]                        the web dashboard (foreground without an action)
-  hub key [--control]|test|start [<hosts.conf>]                      other machines' Loopster projects over SSH (read-only; control only where both sides allow it)
+  hub key [--control]|test|start [<hosts.conf>]|allow|forget         other machines' Loopster projects over SSH; on a machine, `allow` lets a hub in and `forget` takes it off again
   accounts list|add|remove|test [<label>]                            accounts of every agent and their plan usage
   prices [--json]                                                    the price table per provider and model (built-in, prices.conf, LOOPSTER_AGENT_PRICES)
   sessions [hooks install|remove] [--account <a>] [--json]           Claude Code sessions of every account (view); hooks: live events

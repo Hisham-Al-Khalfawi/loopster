@@ -13,7 +13,9 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/brand/icon-32.png">
 <link rel="icon" type="image/png" sizes="16x16" href="/brand/icon-16.png">
 <link rel="apple-touch-icon" sizes="180x180" href="/brand/icon-180.png">
+<script src="/remote.js" defer></script>
 <script src="/brand.js" defer></script>
+<script src="/health.js" defer></script>
 <script src="/panel.js" defer></script>
 <script src="/sessions.js" defer></script>
 </head>
@@ -21,7 +23,8 @@
 <header class="top">
   <button id="lp-open" class="chip lp-open" type="button" aria-controls="left-panel" aria-expanded="false" aria-label="Open the Page panel" title="Page: connection, Settings and links to the other pages">☰</button>
   <h1 class="brand"><button id="about-open" class="brand-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="About Loopster"><span class="logo" id="logo" data-state="none" aria-hidden="true"><span class="logo-glow logo-glow-body" data-state="none"><span class="logo-layer logo-body" data-state="none"></span></span><span class="logo-glow logo-glow-upper" data-state="none"><span class="logo-layer logo-claws logo-claw-upper" data-state="none"></span></span><span class="logo-glow logo-glow-lower" data-state="none"><span class="logo-layer logo-claws logo-claw-lower" data-state="none"></span></span></span><span class="logo-word" id="logo-word" aria-hidden="true"><span class="logo-layer logo-word-base"></span><span class="logo-glow logo-glow-o1" data-state="none"><span class="logo-layer logo-word-o logo-word-o1" data-state="none"></span></span><span class="logo-glow logo-glow-o2" data-state="none"><span class="logo-layer logo-word-o logo-word-o2" data-state="none"></span></span></span><span class="sr-only">Loopster</span></button><span class="brand-meta"><span class="brand-ver" id="brand-ver" title="Loopster version — the kit that serves this page"></span><span class="brand-by">by Hisham Al-Khalfawi</span></span></h1>
-  <span class="top-end"><a id="overview-link" class="chip top-link" href="/overview" title="Goes to the Overview: every monitored project, server, account and provider on one page">▦ Overview</a></span>
+  <span class="top-end"><span id="health-nav" class="health-nav"></span><a id="overview-link" class="chip top-link" href="/overview" title="Goes to the Overview: every monitored project, server, account and provider on one page">▦ Overview</a><span id="machine-field" class="field" hidden><span class="field-label" aria-hidden="true">Machine</span>
+    <span id="machine-dot" class="dot mdot" data-state="ok" aria-hidden="true"></span><select id="machine" aria-label="Machine" title="Choose the computer whose accounts and sessions you want to see"></select><span id="machine-level" class="m-level" hidden></span></span></span>
 </header>
 <nav id="left-panel" class="lp" aria-label="Page">
   <div id="lp-page" class="lp-page" role="group" aria-labelledby="lp-page-h">
@@ -37,6 +40,7 @@
 <main>
   <h2 class="page-title">Accounts and sessions</h2>
   <p class="hub-ro" role="note">Interactive Claude Code sessions and Loopster workers are view-only: this page never sends them anything, stops or attaches them.</p>
+  <p id="remote-lock" class="notice" role="note" hidden></p>
   <p id="notice" class="notice" hidden></p>
   <p class="sess-opts"><label class="field"><input id="sess-all" type="checkbox"> <span class="field-label">Show finished background sessions</span></label></p>
   <section id="acc-cards" class="cards acc-cards" aria-label="Accounts"></section>

@@ -194,6 +194,136 @@ class RouteTest(unittest.TestCase):
             httpd.server_close()
 
 
+HOOKEVENTS_PY = str(KIT / "engine" / "hookevents.py")
+
+
+class FileRingTest(unittest.TestCase):
+    """4.12 (HUB-REMOTE.md § 4.1): the ring file <web state>/hook-events/<account>.jsonl, written by
+    `hookevents.py append` (command hooks) and by the server's route, read by `/api/sessions/events`."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="hookring."))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        p = mock.patch.dict(os.environ, {"LOOPSTER_WEB_STATE": str(self.tmp / "state")})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def path(self, label="default"):
+        return self.tmp / "state" / "hook-events" / ("%s.jsonl" % label)
+
+    def lines(self, label="default"):
+        with open(self.path(label), encoding="utf-8") as f:
+            return [json.loads(x) for x in f if x.strip()]
+
+    def run_append(self, data, label="default"):
+        raw = data if isinstance(data, bytes) else json.dumps(data).encode()
+        env = dict(os.environ, LOOPSTER_WEB_STATE=str(self.tmp / "state"))
+        import subprocess
+        return subprocess.run([sys.executable, "-B", HOOKEVENTS_PY, "append", "--account", label], input=raw,
+                              capture_output=True, env=env, timeout=30)
+
+    def test_append_from_stdin(self):
+        r = self.run_append(ev("PreToolUse", tool_name="Bash", tool_input={"command": "cat /etc/passwd"},
+                               prompt="secret words"))
+        self.assertEqual((r.returncode, r.stdout), (0, b""))  # stdout would reach Claude as context
+        got = self.lines()
+        self.assertEqual(len(got), 1)
+        self.assertEqual({k: v for k, v in got[0].items() if k != "time"},
+                         {"event": "PreToolUse", "session_id": SID, "cwd": "/w/p", "tool": "Bash"})
+        self.assertNotIn("passwd", self.path().read_text(encoding="utf-8"))
+        self.assertEqual([e["tool"] for e in hookevents.file_events("default", SID.upper())], ["Bash"])
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(self.path().stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(self.path().parent.stat().st_mode), 0o700)
+
+    def test_append_refusals_never_block(self):
+        for raw, label in ((b"{" + b" " * (hookevents.BODY_MAX + 1) + b"}", "default"), (b"not json", "default"),
+                           (json.dumps(ev(sid="bad id/..")).encode(), "default"), (b"[1]", "default"),
+                           (json.dumps(ev("Stop")).encode(), "../x")):
+            r = self.run_append(raw, label)
+            self.assertEqual((r.returncode, r.stdout), (1, b""), raw[:20])  # exit 2 would block a tool call
+        self.assertFalse(self.path().exists())
+        self.assertFalse((self.tmp / "state" / "hook-events" / "x.jsonl").exists())
+
+    def test_caps_per_session_and_sessions(self):
+        with mock.patch.object(hookevents, "RING", 3), mock.patch.object(hookevents, "MAX_SESSIONS", 2):
+            for i in range(5):
+                self.assertIsNotNone(hookevents.append_event("default", ev("PreToolUse", tool_name="T%d" % i),
+                                                             now=1000 + i))
+            self.assertEqual([e["tool"] for e in hookevents.file_events("default", SID)], ["T2", "T3", "T4"])
+            hookevents.append_event("default", ev("Stop", sid="s1"), now=2000)
+            hookevents.append_event("default", ev("Stop", sid="s2"), now=3000)
+            self.assertEqual(hookevents.file_events("default", SID), [])   # least recently updated dropped
+            self.assertEqual(len(hookevents.file_events("default", "s2")), 1)
+        self.assertEqual(hookevents.file_events("other", SID), [])
+        self.assertEqual(hookevents.file_events("../x", SID), [])
+
+    def test_rate_per_account(self):
+        for i in range(hookevents.RATE):
+            self.assertIsNotNone(hookevents.append_event("default", ev("Stop"), now=500.0 + i / 1000))
+        self.assertIsNone(hookevents.append_event("default", ev("Stop"), now=500.5))
+        self.assertIsNotNone(hookevents.append_event("other", ev("Stop"), now=500.5))   # per account
+        self.assertIsNotNone(hookevents.append_event("default", ev("Stop"), now=501.2))  # a second later
+        self.assertEqual(len(self.lines()), hookevents.RATE + 1)
+
+    def test_ring_rotation(self):
+        with mock.patch.object(hookevents, "FILE_MAX", 4096):
+            for i in range(200):
+                hookevents.append_event("default", ev("PreToolUse", sid="s%d" % (i % 7), tool_name="T%d" % i),
+                                        now=10.0 + i)
+                self.assertLessEqual(self.path().stat().st_size, 4096 + 1024, i)
+            self.assertEqual(hookevents.file_events("default", "s3")[-1]["tool"], "T199")  # newest kept
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(self.path().stat().st_mode), 0o600)
+
+    def test_broken_lines_skipped(self):
+        hookevents.append_event("default", ev("Stop"), now=1)
+        with open(self.path(), "a", encoding="utf-8") as f:
+            f.write('[1]\n{"event": "Stop", "session_id": "../x"}\n{"event": "St')
+        self.assertEqual(len(hookevents.file_events("default", SID)), 1)
+
+    def test_server_route_writes_and_reads_the_file(self):
+        httpd = web_server.make_server(0, roots=[], token=TOKEN)
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        d = self.tmp / "state" / "hooks"
+        d.mkdir(parents=True)
+        (d / "default.secret").write_text(SECRET + "\n", encoding="utf-8")
+
+        def call(method, path, body=None):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            h = {"Host": "127.0.0.1:%d" % port}
+            if body is not None:
+                raw = json.dumps(body).encode()
+                h.update({"Content-Type": "application/json", "Content-Length": str(len(raw)),
+                          "X-Loopster-Hook": "default:" + SECRET})
+                c.request(method, path, body=raw, headers=h)
+            else:
+                h["X-Loop-Token"] = TOKEN
+                c.request(method, path, headers=h)
+            r = c.getresponse()
+            out = r.status, json.loads(r.read() or b"null")
+            c.close()
+            return out
+
+        self.assertEqual(call("POST", "/api/hooks/event", ev("PreToolUse", tool_name="Read"))[0], 200)
+        self.assertEqual([e["tool"] for e in self.lines()], ["Read"])          # the server writes the file too
+        hookevents.append_event("default", ev("Stop", sid="from-file"), now=5)  # a command hook, server memory empty
+        code, data = call("GET", "/api/sessions/events?account=default&session=FROM-FILE")
+        self.assertEqual((code, [e["event"] for e in data["events"]]), (200, ["Stop"]))
+        code, data = call("GET", "/api/sessions/events?account=default&session=" + SID)
+        self.assertEqual([e["tool"] for e in data["events"]], ["Read"])         # memory first
+
+    def test_remote_read_uses_the_file(self):
+        hookevents.append_event("default", ev("Notification", notification_type="idle", message="hi"), now=7)
+        h = web_server.RemoteHandler(None, "hub")
+        code, body = h.run_get("/api/sessions/events", {"account": ["default"], "session": [SID]}, monitored=False)
+        self.assertEqual(code, 200)
+        self.assertEqual([e["type"] for e in json.loads(body)["events"]], ["idle"])
+
+
 FAKE_CLAUDE = """#!/usr/bin/env python3
 import sys
 if sys.argv[1:] == ["--version"]:
@@ -323,6 +453,66 @@ class InstallTest(unittest.TestCase):
         rc, _, err = self.run_cli("hooks", "install", "--account", "nobody")
         self.assertEqual(rc, 1)
         self.assertIn("nobody", err)
+
+    def test_install_to_file_and_switch(self):
+        rc, out, err = self.run_cli("hooks", "install", "--account", "default", "--to", "file")
+        self.assertEqual(rc, 0, out + err)
+        s = json.loads(self.settings.read_text(encoding="utf-8"))
+        ours = self.ours(s)
+        self.assertEqual(len(ours), len(hookevents.EVENTS))
+        h = ours[0]
+        self.assertEqual(h["type"], "command")
+        kit = str(self.kit.resolve()).replace("\\", "/")
+        py = "py -3" if os.name == "nt" else "python3"
+        self.assertEqual(h["command"], '%s -B "%s/engine/hookevents.py" append --account default' % (py, kit))
+        self.assertNotIn("headers", h)
+        self.assertIn(self.foreign, s["hooks"]["PreToolUse"][0]["hooks"])
+        self.assertFalse((self.kit / "web" / "state" / "hooks" / "default.secret").exists())
+        self.assertIn("Python", out)        # the install text names the cost
+        self.assertIn("PreToolUse", out)
+        self.assertEqual(web_server.dump_hooks_state("default"), "file")
+        # switching to web replaces the command hooks, never adds a second set
+        rc, _, _ = self.run_cli("hooks", "install", "--account", "default", "--to", "web")
+        self.assertEqual(rc, 0)
+        s = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(h["type"] for h in self.ours(s)), ["http"] * len(hookevents.EVENTS))
+        self.assertEqual(web_server.dump_hooks_state("default"), "web")
+        # and back to file drops the web secret
+        rc, _, _ = self.run_cli("hooks", "install", "--account", "default", "--to", "file")
+        self.assertEqual(rc, 0)
+        s = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(h["type"] for h in self.ours(s)), ["command"] * len(hookevents.EVENTS))
+        self.assertFalse((self.kit / "web" / "state" / "hooks" / "default.secret").exists())
+        rc, _, _ = self.run_cli("hooks", "remove", "--account", "default")
+        self.assertEqual(rc, 0)
+        s = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(s["hooks"], {"PreToolUse": [{"matcher": "Bash", "hooks": [self.foreign]}]})
+        self.assertEqual(web_server.dump_hooks_state("default"), "off")
+
+    def test_file_dry_run_writes_nothing(self):
+        before = self.settings.read_bytes()
+        rc, out, _ = self.run_cli("hooks", "install", "--account", "default", "--to", "file", "--dry-run")
+        self.assertEqual(rc, 0)
+        self.assertIn("hookevents.py", out)
+        self.assertEqual(self.settings.read_bytes(), before)
+        self.assertEqual(self.backups(), [])
+
+    def test_file_refuses_unsafe_kit_path(self):
+        for bad in ("ki$t", 'ki"t', "ki%t", "ki`t"):
+            kit = self.tmp / bad
+            kit.mkdir()
+            before = self.settings.read_bytes()
+            with mock.patch.dict(os.environ, {"LOOPSTER_HOME": str(kit)}):
+                rc, out, err = self.run_cli("hooks", "install", "--account", "default", "--to", "file")
+            self.assertEqual(rc, 1, bad)
+            self.assertIn("cannot", err)
+            self.assertEqual(self.settings.read_bytes(), before)
+            self.assertEqual(self.backups(), [])
+
+    def test_bad_to_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                sessions.main(["hooks", "install", "--account", "default", "--to", "cloud"])
 
 
 if __name__ == "__main__":

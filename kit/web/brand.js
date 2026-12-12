@@ -12,7 +12,7 @@
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else { root.LoopBrand = api; api.boot(root); }
 })(typeof window !== "undefined" ? window : this, function () {
-  var NAME = "Loopster", AUTHOR = "Hisham Al-Khalfawi", LICENSE = "MIT", REPO = "";
+  var NAME = "Loopster", AUTHOR = "Hisham Al-Khalfawi", LICENSE = "Personal, non-commercial use", REPO = "";
 
   // The About rows: [label, text, href?]. version: "4.3.0" or "v4.3.0" or empty (not known yet).
   function aboutRows(version) {

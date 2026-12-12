@@ -2,6 +2,35 @@
 
 All notable changes to Loopster are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 4.12.0 — 2026-12-12
+
+One hub tab now shows every machine's Loopster projects with everything the local page offers, the hub finds your other machines by itself from your open SSH sessions, and every page shows this computer's health in the top bar.
+
+### Added
+
+- **Every machine in one tab.** On a hub, the main page has a **Machine** picker beside the **Project** picker. A project on another machine opens in the same tab and works as a local one: steps, reports, charts, warnings, the Live screen following the running step, chat, controls, stage gates and blocked steps (retry, resolve, skip), as far as the levels allow. A line under the header says where the project runs and what may be done there. The Overview opens any machine's project in the same tab, and an address `/#h=<machine>&p=<project>` can be bookmarked. The ◉ Monitor switch, the owner queue's seen mark and the Live screen layout of a remote project are kept on the hub. See [Hub](docs/hub.md#everything-a-project-on-another-machine-offers).
+- **Machines found by themselves.** The hub notices the SSH sessions you open from the hub computer (only hosts already in `known_hosts`) and shows a **New machine found** card with one line to paste into that session (Linux and macOS, Windows Command Prompt, Windows PowerShell). `loopster hub allow` on the machine adds the hub's two keys, each limited to Loopster's commands, and can set the machine's own level. The hub creates its keys on request, never replaces existing ones, uses only its own keys (never your SSH keys, agent or SSH config) and remembers allowed machines in `hub-machines.json`, apart from `hosts.conf`, until you press **Remove from this hub**. `loopster hub forget` takes the hub's keys off a machine. Machines reached through a jump host are added to `hosts.conf` by hand as before. See [Find a machine through an SSH session](docs/hub.md#find-a-machine-through-an-ssh-session).
+- **A fourth level, "See everything, change nothing".** The machine's `remote_control` setting and the hub's level per machine now take `off`, `view`, `actions` or `full`; the hub uses the lower of the two. `view` reads the Live screen, sessions, accounts, plan usage, chat, cloud sessions, controls, stage gates and problems. `full` now also covers chat messages, cloud sessions, settings, notes, new steps, the queue, the program editor, upgrades, start at boot, stage gate answers, the machine policy (except `remote_control` and `channel`) and starting the machine scheduler. Accounts, hooks and web tokens are never managed through the hub. See [Levels on both sides](docs/hub.md#levels-on-both-sides).
+- **Other machines' sessions.** The **Accounts and sessions** page has the Machine picker too: another machine's accounts with plan usage, its sessions with their live events and its cloud sessions, with the terminal commands (and a **Copy** button) for what only that machine can do.
+- **Live screen and chat from another machine.** A machine streams its Live screen to the hub over one SSH connection, and the hub sends chat messages to its projects' notes, background sessions, cloud sessions and terminal sessions.
+- **Machines that keep their web server off.** Terminal chat and the hooks that record live session events now work without the machine's `loopster web` running; live events are kept in a small ring file.
+- **New permissions.** `hub.machines` (see found machines, create the hub keys, hide or remove machines) and `hub.levels` (set how much this hub may do on a found machine, marked "runs code"). `hub.view` and `hub.full` now cover the new reads and actions. See [Tokens and the hub](docs/tokens.md#tokens-and-the-hub).
+- **Older machines.** A machine with Loopster 4.11 or older keeps what it had: its projects, their steps and the runner buttons. The new parts show "Needs Loopster 4.12 on <machine>".
+- **Health in the top bar.** Every page (main page, Overview, Accounts and sessions) shows this computer's figures as small chips: load per processor, CPU pressure (Linux) or processor use (Windows), free memory, free disk, and a runners chip. A chip turns amber at its warning level and red far past it; the runners chip turns red when a runner stopped unexpectedly. Below 1024 px the chips fold into one dot. A click opens a popover with each figure's warning level, a 24-hour graph, every monitored runner and the dashboard's uptime. The server samples every 30 seconds in the background; `GET /api/health` (no token) returns the last sample and, with `?history=1`, the last 24 hours. The View setting **Health in the top bar** hides it. See [The top bar](docs/web-dashboard.md#the-top-bar).
+
+### Fixed
+
+- **A runner started from inside a Loopster step no longer passes that step's own settings on.** A runner (or a self-test, which starts runners) started inside a worker session gave its own workers the session's brief, step id, tests level, turn and guard state, so a test project saw a brief that was not its own. The bash and PowerShell runners now drop these per-step variables, under the new and old names, when they start; settings you set for a runner stay.
+- **Plan usage no longer jumps back and forth.** Every open Claude Code session rewrote the plan-usage file, and an idle one still held old figures, so the page and the logo alternated between readings. The status line now keeps the higher figure within one usage window and a newer window wins.
+
+### Security
+
+- With full control on both sides, Claude on that machine follows the hub's instructions and can do anything the machine's user can do there. The hub's keys have no passphrase and sit in the hub user's `.ssh` folder. See [Security](docs/security.md) and [Levels on both sides](docs/hub.md#levels-on-both-sides).
+
+### Changed
+
+- **New licence.** Loopster is now free for personal, non-commercial use; copying, changing, publishing or selling it needs the copyright holder's written permission. It was MIT before. See [LICENSE](LICENSE).
+
 ## 4.11.0 — 2026-12-09
 
 The web page is fast again on large projects, Loopster tells you when a runner or the web dashboard stopped without being asked and when the computer is very busy, and API-key agents that run out of credits wait for you instead of retrying.

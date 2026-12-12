@@ -178,10 +178,11 @@ def h_web(ctx, args):
 
 
 def h_hub(ctx, args):
-    """hub key|test → engine/hub.py; hub start [<hosts.conf>] → the web server with the hub view, detached."""
-    if not args or args[0] not in ("key", "test", "start"):
+    """hub key|test|allow|forget → engine/hub.py; hub start [<hosts.conf>] → the web server with the hub view, detached."""
+    if not args or args[0] not in ("key", "test", "start", "allow", "forget"):
         return die("usage: loopster hub key [--control] [--remote-os posix|windows] | test [<hosts.conf>] | "
-                   "start [<hosts.conf>]")
+                   "start [<hosts.conf>] | allow --hub <name> --read <key> [--control <key>] [--level <level>] | "
+                   "forget --hub <name>")
     if args[0] == "start":
         p = ctx.kit_file("web", "server.py")
         err = need(p, "the web dashboard")
@@ -422,8 +423,9 @@ SUBCOMMANDS = [
     Sub("templates", "templates [show <t>]", "list the templates, or print one", h_templates),
     Sub("demo", "demo [--port 8799] [build]", "try the dashboards on fictional demo platforms", h_demo),
     Sub("web", "web [start|stop|status|token] [--read-only]", "the web dashboard (foreground without an action)", h_web),
-    Sub("hub", "hub key [--control]|test|start [<hosts.conf>]",
-        "other machines' Loopster projects over SSH (read-only; control only where both sides allow it)", h_hub),
+    Sub("hub", "hub key [--control]|test|start [<hosts.conf>]|allow|forget",
+        "other machines' Loopster projects over SSH; on a machine, `allow` lets a hub in and `forget` takes it "
+        "off again", h_hub),
     Sub("accounts", "accounts list|add|remove|test [<label>]", "accounts of every agent and their plan usage",
         engine_tool("accounts.py")),
     Sub("prices", "prices [--json]", "the price table per provider and model (built-in, prices.conf, LOOPSTER_AGENT_PRICES)",

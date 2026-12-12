@@ -76,7 +76,10 @@ class RouteTableTest(unittest.TestCase):
         self.assertEqual(needs("POST", "/api/draft/submit", {"p": "x", "target": "running"}), [])
         for verb in list(hub.ACTION_VERBS) + list(hub.FULL_VERBS):
             args = {"op": "set", "key": "PAUSE_SECONDS"} if verb == "control" else \
-                {"target": "queue"} if verb == "draft-submit" else {}
+                {"target": "queue"} if verb == "draft-submit" else \
+                {"target": "note:S001"} if verb == "chat-send" else \
+                {"action": "new"} if verb == "cloud" else \
+                {"set": {"priority": 1}} if verb == "policy-set" else {}
             self.check("/api/hub/action", {"h": "h1", "p": "x", "verb": verb, "args": args})
 
     def test_unknown_values_map_to_none(self):
@@ -111,11 +114,68 @@ class RouteTableTest(unittest.TestCase):
         self.assertIsNone(needs("POST", "/api/hub/action", {"h": "h1", "p": "x", "verb": "control",
                                                             "args": {"key": "PAUSE_SECONDS"}}))
 
+    def test_hub_new_verbs_need_their_own_permission(self):
+        # HUB-REMOTE § 3.2: the hub permission of the level, then the machine route's own one per field
+        def hub(verb, args=None):
+            got = needs("POST", "/api/hub/action", {"h": "h1", "p": "x", "verb": verb, "args": args or {}})
+            return None if got is None else [(p, h) for p, _, h in got]
+        self.assertEqual(hub("retry-now"), [("hub.actions", "h1"), ("request.retry-now", "h1")])
+        for verb in ("resolve", "skip", "gate-answer"):
+            self.assertEqual(hub(verb), [("hub.full", "h1"), ("request." + verb, "h1")])
+        self.assertEqual(hub("scheduler-start"), [("hub.full", "h1"), ("scheduler.start", "h1")])
+        for target, perm in (("note", "chat.note"), ("note:S001", "chat.note"), ("bg:abc", "chat.background"),
+                             ("cloud:abc", "chat.cloud"), ("channel:abc", "chat.channel")):
+            self.assertEqual(hub("chat-send", {"target": target, "text": "hi"}), [("hub.full", "h1"), (perm, "h1")])
+        for action, perm in (("new", "cloud.new"), ("add", "cloud.register"), ("remove", "cloud.register"),
+                             ("send", "cloud.send")):
+            self.assertEqual(hub("cloud", {"action": action}), [("hub.full", "h1"), (perm, "h1")])
+        self.assertEqual(hub("policy-set", {"set": {"priority": 1, "max_active_workers": 2}}),
+                         [("hub.full", "h1"), ("policy.max-active-workers", "h1"), ("policy.priority", "h1")])
+        # nothing a hub can never do, nor a value without a permission
+        for verb, args in (("chat-send", {}), ("chat-send", {"target": "bogus:x"}), ("chat-send", {"target": 1}),
+                           ("cloud", {}), ("cloud", {"action": "bogus"}), ("policy-set", {}),
+                           ("policy-set", {"set": {}}), ("policy-set", {"set": {"bogus": 1}})):
+            self.assertIsNone(hub(verb, args), (verb, args))
+        # the machine-only keys: hub.full only, so the route's plain refusal (403, both sides) answers (S008c)
+        for ch in ({"remote_control": "full"}, {"channel": True}, {"priority": 1, "remote_control": "full"}):
+            self.assertEqual(hub("policy-set", {"set": ch}), [("hub.full", "h1")], ch)
+
     def test_hub_draft_submit_running_ignores_a_request_field(self):
         # S055: the remote's submit_running decides note and/or append-step from the draft, not from args
         got = needs("POST", "/api/hub/action", {"h": "h1", "p": "x", "verb": "draft-submit",
                                                  "args": {"target": "running", "request": "note"}})
         self.assertEqual([p for p, _, _ in got], ["hub.full", "request.note", "request.append-step"])
+
+    def test_hub_get_by_path(self):
+        """HUB-REMOTE § 2.2: hub.view for the machine, then the read table's own permission; outside it: none."""
+        got = needs("GET", "/api/hub/get", {"h": "h1", "path": "/api/step?p=x&id=S001"})
+        self.assertEqual([(p, h) for p, _, h in got], [("hub.view", "h1")])
+        got = needs("GET", "/api/hub/get", {"h": "h1", "path": "/api/live?p=x"})
+        self.assertEqual([(p, h) for p, _, h in got], [("hub.view", "h1"), ("view.live", "h1")])
+        for route, row in hub.REMOTE_READS.items():
+            got = needs("GET", "/api/hub/get", {"h": "h1", "path": route})
+            self.assertEqual([p for p, _, _ in got], ["hub.view"] + ([row[1]] if row[1] else []), route)
+            for perm, _, _ in got:
+                self.assertIn(perm, permissions.by_id(), route)
+        for path in ("/api/tokens", "/api/config", "/api/permissions", "/events", None):
+            self.assertIsNone(needs("GET", "/api/hub/get", {"h": "h1", "path": path}), path)
+
+    def test_hub_live_follow_needs_both(self):
+        """HUB-REMOTE § 2.3: the remote Live screen needs hub.view and view.live for that machine."""
+        got = needs("GET", "/api/hub/live-follow", {"h": "h1", "p": "x"})
+        self.assertEqual([(p, h) for p, _, h in got], [("hub.view", "h1"), ("view.live", "h1")])
+        self.assertIsNone(needs("GET", "/api/hub/live-follow", {"p": "x"}))
+
+    def test_hub_machines_by_op(self):
+        for op in ("keys", "check", "hide", "remove"):
+            self.assertEqual(needs("POST", "/api/hub/machines", {"op": op, "name": "box"}), [("hub.machines", None, None)])
+        self.assertEqual(needs("POST", "/api/hub/machines", {"op": "level", "name": "box", "level": "full"}),
+                         [("hub.levels", None, "box")])
+        self.assertIsNone(needs("POST", "/api/hub/machines", {"op": "bogus"}))
+        self.assertIsNone(needs("POST", "/api/hub/machines", {"op": "level", "name": 3}))
+        cat = permissions.by_id()
+        self.assertEqual((cat["hub.machines"]["risk"], cat["hub.machines"]["scope"]), ("change", "machine"))
+        self.assertEqual((cat["hub.levels"]["risk"], cat["hub.levels"]["scope"]), ("runs code", "host"))
 
     def test_policy_needs_each_key(self):
         got = needs("POST", "/api/policy", {"set": {"priority": "x", "channel": "on"}})

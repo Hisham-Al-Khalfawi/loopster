@@ -12,12 +12,15 @@ experimental["claude/channel"], a `reply` tool, fixed instructions), notificatio
 tools/list and tools/call, and sends notifications/claude/channel {content, meta: {msg_id, sender, project}}.
 
 With the key on, initialize registers the session (engine/channels.py: <web state>/channels/<id>.json with a
-per-session secret); the server then long-polls GET /api/channel/poll on 127.0.0.1:<LOOPSTER_WEB_PORT> with the
-header X-Loopster-Channel: <id>:<secret> (back-off up to 60 s while loopster web is not running) and emits only
-what its own poll returned. The `reply` tool posts to POST /api/channel/reply with the same header. The
-registration is removed when stdin closes. The server listens on no port.
+per-session secret). File transport (4.12, HUB-REMOTE § 4.2), so terminal chat works while `loopster web` is
+off: every second the server takes its own queued messages with channels.take (under the queue lock) from the
+file channels.enqueue writes, and emits only those; the `reply` tool appends the answer to the chat log of the
+message's project with chat.channel_reply (under chat.lock, from: session, at most 4000 characters). Both files
+sit in the user's own 0700 state folder, so only the user's processes can write them. While the key is off
+nothing is delivered (queued messages are dropped) and replies are refused. A running `loopster web` sees the
+changed chat log and pings its pages. The registration is removed when stdin closes. The server listens on no
+port and opens no connection.
 """
-import http.client
 import json
 import os
 import sys
@@ -28,6 +31,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent))  # kit folder: os_compat, config, controls
 sys.path.insert(0, str(HERE.parent))         # engine folder: channels
 import channels  # noqa: E402
+import chat  # noqa: E402
 
 NAME = "loopster"
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -45,7 +49,7 @@ REPLY_TOOL = {
                                    "text": {"type": "string", "maxLength": channels.REPLY_MAX,
                                             "description": "your answer, at most %d characters" % channels.REPLY_MAX}}},
 }
-BACKOFF_MAX = 60
+TICK = 1.0                                   # seconds between two reads of the queue file
 
 
 def kit_version():
@@ -55,22 +59,14 @@ def kit_version():
         return "0"
 
 
-def web_port():
-    try:
-        import config  # noqa: E402
-        return int(config.get("LOOPSTER_WEB_PORT", warn=False) or 8765)
-    except (ImportError, ValueError, TypeError):
-        return 8765
-
-
 def log(msg):
     print("loopster channel: " + msg, file=sys.stderr, flush=True)
 
 
 class Channel:
-    def __init__(self, out, port=None):
+    def __init__(self, out, tick=TICK):
         self.out, self.wlock = out, threading.Lock()
-        self.port = port or web_port()
+        self.tick = tick
         self.cid = self.secret = None
         self.ready = False
         self.stop = threading.Event()
@@ -132,29 +128,7 @@ class Channel:
                 "serverInfo": {"name": NAME, "version": kit_version()},
                 "instructions": INSTRUCTIONS_ON if on and self.cid else INSTRUCTIONS_OFF}
 
-    # ---- loopster web -------------------------------------------------------------------------------------
-    def header(self):
-        return {channels.HEADER: "%s:%s" % (self.cid, self.secret), "Host": "127.0.0.1:%d" % self.port}
-
-    def http(self, method, path, body=None, timeout=10):
-        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
-        try:
-            h = self.header()
-            data = None
-            if body is not None:
-                data = json.dumps(body).encode("utf-8")
-                h.update({"Content-Type": "application/json", "Content-Length": str(len(data))})
-            c.request(method, path, body=data, headers=h)
-            r = c.getresponse()
-            raw = r.read(1 << 20)
-            try:
-                obj = json.loads(raw.decode("utf-8") or "{}")
-            except ValueError:
-                obj = {}
-            return r.status, obj if isinstance(obj, dict) else {}
-        finally:
-            c.close()
-
+    # ---- file transport ----------------------------------------------------------------------------------
     def start(self):
         self.ready = True
         if self.cid and self.poller is None:
@@ -162,20 +136,19 @@ class Channel:
             self.poller.start()
 
     def poll_loop(self):
-        backoff = 1
         while not self.stop.is_set():
+            cid = self.cid
+            if cid is None:
+                return
             try:
-                code, data = self.http("GET", "/api/channel/poll?id=%s&wait=%d" % (self.cid, channels.POLL_HOLD),
-                                       timeout=channels.POLL_HOLD + 15)
-            except (OSError, http.client.HTTPException):
-                code, data = 0, {}
-            if code == 200:
-                backoff = 1
-                for m in data.get("messages") or []:
-                    self.emit(m)
-                continue
-            self.stop.wait(backoff)          # loopster web not running, the key turned off, or a refusal
-            backoff = min(backoff * 2, BACKOFF_MAX)
+                if channels.on():
+                    for m in channels.take(cid):
+                        self.emit(m)
+                else:
+                    channels.drop_all()      # the key turned off: nothing queued is ever delivered
+            except OSError as e:
+                log("could not read the queue: %s" % (e.strerror or type(e).__name__))
+            self.stop.wait(self.tick)
 
     def emit(self, m):
         if not isinstance(m, dict) or not isinstance(m.get("content"), str):
@@ -195,12 +168,12 @@ class Channel:
         if len(text) > channels.REPLY_MAX:
             return False, "the reply is longer than %d characters" % channels.REPLY_MAX
         try:
-            code, data = self.http("POST", "/api/channel/reply", {"msg_id": msg_id, "text": text})
-        except (OSError, http.client.HTTPException):
-            return False, "loopster web is not running on this machine"
-        if code == 200:
-            return True, "sent to the Loopster chat log"
-        return False, str(data.get("error") or "refused (%d)" % code)[:200]
+            chat.channel_reply(self.cid, msg_id, text)
+        except chat.ChatError as e:
+            return False, str(e)[:200]
+        except OSError as e:
+            return False, "could not write the Loopster chat log: %s" % (e.strerror or type(e).__name__)
+        return True, "sent to the Loopster chat log"
 
     def close(self):
         self.stop.set()

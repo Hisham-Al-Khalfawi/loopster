@@ -55,6 +55,8 @@ if mode == "old":
 dump = {"dump": 1, "kit_version": "4.1.0", "host_label": dest, "generated": 1, "tz": None, "extra": "dropped",
         "platforms": [{"id": "plat-1a2b3c", "name": "plat", "runner": True, "done": 2, "total": 5,
                        "running": ["S003"], "secret": "dropped", "program": "p" * 9000}]}
+if conf.get("remote_api") is not None:
+    dump["remote_api"] = conf["remote_api"]
 if " platform " in cmd:
     dump.update(snapshot={"program": "p"}, tree={"programs": []}, log={"events": [], "offset": 0})
 sys.stdout.write(json.dumps(dump))
@@ -125,6 +127,43 @@ class ParseTest(unittest.TestCase):
         self.assertRaises(hub.HostsError, hub.read_hosts, os.path.join(d, "missing.conf"))
 
 
+class ViewLevelTest(unittest.TestCase):
+    """HUB-REMOTE.md § 3.1: the `view` level ("See everything, change nothing") between off and actions."""
+
+    def test_effective_level_matrix(self):
+        order = ("off", "view", "actions", "full")
+        self.assertEqual(hub.CONTROL_VALUES, order)
+        for i, a in enumerate(order):
+            for j, b in enumerate(order):
+                with self.subTest(hub=a, machine=b):
+                    self.assertEqual(hub.effective_level(a, b), order[min(i, j)])
+        for odd in (None, "bogus", "VIEW", 1):
+            self.assertEqual(hub.effective_level("view", odd), "off")
+            self.assertEqual(hub.effective_level(odd, "view"), "off")
+
+    def test_view_changes_nothing(self):
+        for verb in hub.ACTION_VERBS + hub.FULL_VERBS:
+            self.assertFalse(hub.verb_allowed(verb, "view"), verb)
+        self.assertTrue(hub.verb_allowed("pause", "actions"))
+
+    def test_older_hub_reads_view_as_off(self):
+        # a hub from before 4.12 knows only off, actions and full: a machine reporting view is off to it
+        old = {"off": 0, "actions": 1, "full": 2}
+        saved = (hub.LEVELS, hub.CONTROL_VALUES)
+        hub.LEVELS, hub.CONTROL_VALUES = old, ("off", "actions", "full")
+        try:
+            self.assertEqual(hub.effective_level("full", "view"), "off")
+            self.assertFalse(hub.verb_allowed("pause", "view"))
+        finally:
+            hub.LEVELS, hub.CONTROL_VALUES = saved
+
+    def test_hosts_conf_and_machine_policy(self):
+        self.assertEqual(hub.parse_hosts("[a]\nssh = a\ncontrol = view\n")[0]["control"], "view")
+        self.assertIn("view", hub.machine_levels())
+        self.assertEqual(tuple(hub.machine_levels()), hub.CONTROL_VALUES)
+        self.assertIn("view", hub.LEVEL_WORDS)
+
+
 class ArgvTest(unittest.TestCase):
     def test_exact_options(self):
         h = hub.parse_hosts(HOSTS)[0]
@@ -133,9 +172,70 @@ class ArgvTest(unittest.TestCase):
             "ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ForwardAgent=no",
             "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no",
             "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
-            "-o", "IdentitiesOnly=yes", "-i", os.path.expanduser("~/.ssh/loop_hub_ed25519"),
+            "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "PasswordAuthentication=no",
+            "-o", "KbdInteractiveAuthentication=no", "-o", "UpdateHostKeys=no", "-o", "RemoteCommand=none",
+            "-o", "IdentitiesOnly=yes", "-o", 'IdentityFile="%s"' % os.path.expanduser("~/.ssh/loop_hub_ed25519"),
+            "-o", "IdentityAgent=none",
             "-p", "2222", "--", "loop@build-box.example.net",
             "python3 -B ~/.claude/loop-kit/web/loop_web.py --dump summary"])
+
+    def test_identity_never_falls_back(self):
+        """HUB-REMOTE § 1.4: `-i <missing file>` makes OpenSSH add the user's default keys (~/.ssh/id_*), so the key
+        goes as `-o IdentityFile="<path>"`, which counts even when the file is missing: only that key is ever tried."""
+        h = dict(host(), identity="/no/such dir/hub%key")
+        argv = hub.ssh_argv(h, "x", ssh=["ssh"])
+        self.assertNotIn("-i", argv)
+        self.assertEqual(argv[argv.index('IdentityFile="/no/such dir/hub%%key"') - 1], "-o")
+        self.assertEqual(argv[argv.index("IdentitiesOnly=yes") - 1], "-o")
+        for bad in ('/k/a"b', "/k/a\nb", "/k/a\0b"):
+            self.assertRaises(ValueError, hub.ssh_argv, dict(h, identity=bad), "x", ["ssh"])
+        with self.assertRaises(hub.HostsError):
+            hub.parse_hosts('[b]\nssh = b\nidentity = /k/a"b\n')
+
+    def test_hardened_without_identity(self):
+        """HUB-REMOTE § 6.2: every call is hardened; a hosts.conf host without `identity` keeps the user's keys."""
+        argv = hub.ssh_argv(host(), "x", ssh=["ssh"])
+        for opt in ("ControlMaster=no", "ControlPath=none", "PasswordAuthentication=no",
+                    "KbdInteractiveAuthentication=no", "UpdateHostKeys=no", "RemoteCommand=none"):
+            self.assertEqual(argv[argv.index(opt) - 1], "-o", opt)
+        for opt in ("IdentitiesOnly=yes", "IdentityAgent=none", "-i", "-F"):
+            self.assertNotIn(opt, argv)
+        self.assertFalse([a for a in argv if a.startswith("IdentityFile")])
+
+    def test_found_machine_form(self):
+        """HUB-REMOTE § 1.4: a found machine never reads the user's SSH config (`-F none`), only the resolved values,
+        each known_hosts path double-quoted inside its `-o` value."""
+        r = {"identity": "me@10.0.0.7:2200", "user": "me", "hostname": "10.0.0.7", "port": 2200,
+             "hostkeyalias": "box", "jump": False,
+             "known_user": ["/home/me/.ssh/known_hosts", "/home/me/my keys/known"],
+             "known_global": ["/etc/ssh/ssh_known_hosts"],
+             "known_files": ["/home/me/.ssh/known_hosts", "/home/me/my keys/known", "/etc/ssh/ssh_known_hosts"]}
+        h = {"name": "box", "ssh": "ignored-alias", "port": 22, "timeout": 10, "identity": "/k/hub_ed25519",
+             "resolved": r}
+        argv = hub.ssh_argv(h, "CMD", ssh=["ssh"])
+        self.assertEqual(argv, [
+            "ssh", "-T", "-F", "none", "-l", "me", "-p", "2200", "-o", "HostKeyAlias=box",
+            "-o", 'UserKnownHostsFile="/home/me/.ssh/known_hosts" "/home/me/my keys/known"',
+            "-o", 'GlobalKnownHostsFile="/etc/ssh/ssh_known_hosts"',
+            "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ForwardAgent=no",
+            "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no",
+            "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
+            "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "PasswordAuthentication=no",
+            "-o", "KbdInteractiveAuthentication=no", "-o", "UpdateHostKeys=no", "-o", "RemoteCommand=none",
+            "-o", "IdentitiesOnly=yes", "-o", 'IdentityFile="/k/hub_ed25519"', "-o", "IdentityAgent=none",
+            "--", "10.0.0.7", "CMD"])
+        r2 = dict(r, hostkeyalias=None, port=22, known_global=[])
+        argv = hub.ssh_argv(dict(h, resolved=r2), "CMD", ssh=["ssh"])
+        self.assertNotIn("-o", argv[2:argv.index("-p")])
+        self.assertFalse([a for a in argv if a.startswith("HostKeyAlias")])
+        # an empty list reads the other one again rather than falling back to OpenSSH's defaults
+        self.assertIn('GlobalKnownHostsFile="/home/me/.ssh/known_hosts" "/home/me/my keys/known"', argv)
+        self.assertEqual(argv[argv.index("-p") + 1], "22")
+        for bad in (dict(r, known_user=['/home/me/a"b']), dict(r, known_user=[], known_global=[]),
+                    dict(r, hostname="-oProxyCommand=x"), dict(r, user="a b"), dict(r, jump=True),
+                    dict(r, hostkeyalias="a b"), dict(r, port="22; x"), dict(r, known_user=["/a\nb"])):
+            self.assertRaises(ValueError, hub.ssh_argv, dict(h, resolved=bad), "CMD", ["ssh"])
+        self.assertRaises(ValueError, hub.ssh_argv, dict(h, identity=None), "CMD", ["ssh"])
 
     def test_remote_commands(self):
         h = host()
@@ -195,6 +295,14 @@ class PollTest(FakeSsh):
         clock.t += 15
         p.cards()
         self.assertEqual(len(self.calls()), 2)
+
+    def test_card_carries_remote_api(self):
+        """The page reads `remote_api` from the card (remote.js): without it every 4.12 machine showed
+        "Needs Loopster 4.12"; an older machine's card has none."""
+        self.configure({"h1": {"remote_api": 2}})
+        self.assertEqual(hub.Poller([host()], ssh=self.ssh, clock=Clock()).cards()[0].get("remote_api"), 2)
+        self.configure({})
+        self.assertNotIn("remote_api", hub.Poller([host()], ssh=self.ssh, clock=Clock()).cards()[0])
 
     def test_platform_scope(self):
         p = hub.Poller([host()], ssh=self.ssh, clock=Clock())
@@ -311,6 +419,21 @@ def steady_tree(tree):
     build = (t.get("status") or {}).get("build")
     if isinstance(build, dict) and "projected_finish" in build:
         build["projected_finish"] = build["projected_finish"] is not None
+    usage = t.get("usage")
+    if isinstance(usage, dict):  # plan usage's age counts from now (S014: flaky under load)
+        usage.pop("age", None)
+        usage.pop("updated", None)
+
+    def drop_usage_age(node):  # every nested plan-usage view (dashboard.usage_view) too: its age counts from now
+        if isinstance(node, dict):
+            if "stale_note" in node:
+                node.pop("age", None)
+            for v in node.values():
+                drop_usage_age(v)
+        elif isinstance(node, list):
+            for v in node:
+                drop_usage_age(v)
+    drop_usage_age(t)
     return t
 
 
@@ -351,14 +474,15 @@ class DumpTest(FakeSsh):
         S = web_server.dump_scope
         self.assertEqual(S([], {}), ("summary", None))
         self.assertEqual(S(["platform", "a-1"], {}), ("platform", "a-1"))
-        self.assertEqual(S(["platform", "a b"], {}), ("summary", None))
+        self.assertEqual(S(["platform", "a b"], {}), ("bad", None))
         env = lambda c: {"SSH_ORIGINAL_COMMAND": c}  # noqa: E731
         self.assertEqual(S([], env(hub.POSIX_CMD + " platform x-1a")), ("platform", "x-1a"))
         self.assertEqual(S([], env(hub.WINDOWS_CMD + " platform x-1a")), ("platform", "x-1a"))
         self.assertEqual(S([], env(hub.POSIX_CMD + " summary")), ("summary", None))
-        for junk in ("rm -rf ~", "--dump platform x; id", "--dump platform $(id)", "--dump platform x y",
-                     "--dump tree x", "bash -i"):
+        for junk in ("rm -rf ~", "bash -i"):  # no --dump: the summary, as before
             self.assertEqual(S([], env(junk)), ("summary", None), junk)
+        for junk in ("--dump platform x; id", "--dump platform $(id)", "--dump platform x y", "--dump tree x"):
+            self.assertEqual(S([], env(junk)), ("bad", None), junk)  # 4.12: refused (test_hub_reads)
 
     def test_dump_equals_api_and_writes_nothing(self):
         before = self.tree_state()
@@ -421,7 +545,7 @@ class DumpTest(FakeSsh):
         self.assertEqual(get("/api/hub/platform?h=nope&p=x")[0], 404)
         self.assertEqual(get("/api/hub/platform?h=h1&p=a%20b")[0], 400)
         self.assertNotEqual(get("/api/hub/hosts", "POST")[0], 200)
-        self.assertEqual([r for r in web_server.POST_ROUTES if "hub" in r], ["/api/hub/action"])  # § 12.7 only
+        self.assertEqual([r for r in web_server.POST_ROUTES if "hub" in r], ["/api/hub/action", "/api/hub/machines"])  # § 12.7, HUB-REMOTE § 1.8
         plain = web_server.make_server(0, roots=[self.root])
         self.addCleanup(plain.server_close)
         self.assertIsNone(plain.hub_poller)

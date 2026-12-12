@@ -278,7 +278,7 @@ class ProblemsWebTest(base.ControlsApiBase):
         for a in ("retry-now", "resolve", "skip"):
             self.assertIn(a, web_server.FULL_ACTIONS)
             self.assertEqual(permissions.ACTION_PERM[a], "request." + a)
-            self.assertNotIn(a, hub.ACTION_VERBS + hub.FULL_VERBS)  # not hub verbs in 4.2
+            self.assertIn(a, hub.ACTION_VERBS + hub.FULL_VERBS)  # hub verbs since 4.12 (HUB-REMOTE § 3.2)
         for r in ("GET /api/problems", "GET /api/deps"):
             self.assertEqual(web_server.ROUTE_PERMS[r], "none")
 

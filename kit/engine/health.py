@@ -571,6 +571,223 @@ def doctor_event_detail(st, what="runner"):
 
 # ---- command line -------------------------------------------------------------------------------------------------
 
+# ---- the web page's top bar: figures, liveness and 24 hours of history ---------------------------------------------
+# The page shows this machine's health and the runners' liveness in its top bar. The server samples every SAMPLE_EVERY s in its own thread (never in a request) and
+# keeps KEEP_SECS; GET /api/health serves the last sample, and with ?history=1 the samples thinned to HISTORY_POINTS.
+
+SAMPLE_EVERY = 30
+KEEP_SECS = 24 * 3600
+RING_MAX = KEEP_SECS // SAMPLE_EVERY + 120
+HISTORY_POINTS = 288
+SAMPLES_FILE = "health-samples.jsonl"
+SERIES_WORST = {"load": max, "cpu": max, "busy": max, "mem": min, "disk": min, "run": min, "down": max}
+
+
+def disk_free_gb(facts):
+    """The least free space (GB, one decimal) over the disks of the monitored projects and the kit home, or None."""
+    free = [_num(d.get("free_mb")) for d in (facts or {}).get("disks") or () if isinstance(d, dict)]
+    free = [f for f in free if f is not None]
+    return round(min(free) / 1024.0, 1) if free else None
+
+
+def _state(warn, bad):
+    return "bad" if bad else ("warn" if warn else "ok")
+
+
+def figures(facts, policy):
+    """The top bar's figure chips: [{key, label, value, text, level, level_text, state}] for the figures this
+    machine has, in chip order. Amber ("warn") exactly where exceeded() warns; red ("bad") far past the level:
+    twice the level for load, CPU pressure and processor use (at most 100 %), below half of it for free memory
+    and free disk."""
+    facts = facts if isinstance(facts, dict) else {}
+    out = []
+    v, lv = _num(facts.get("load_per_cpu")), level(policy, "warn_load_per_cpu")
+    if v is not None:
+        out.append({"key": "load", "label": "Load per processor", "value": round(float(v), 2),
+                    "text": "load %s" % _fmt(round(float(v), 1)), "value_text": _fmt(round(float(v), 1)), "level": lv,
+                    "level_text": "warning at %s" % _fmt(float(lv)), "state": _state(v >= lv, v >= 2 * lv)})
+    v, lv = _num(facts.get("cpu_pressure")), level(policy, "warn_cpu_pressure_pct")
+    if v is not None:
+        out.append({"key": "cpu", "label": "CPU pressure", "value": round(float(v), 1),
+                    "text": "CPU %d %%" % round(v), "value_text": "%d %%" % round(v), "level": lv,
+                    "level_text": "warning at %s %%" % _fmt(lv), "state": _state(v >= lv, v >= min(2 * lv, 100))})
+    v, lv = _num(facts.get("cpu_busy")), level(policy, "warn_cpu_busy_pct")
+    if v is not None:
+        out.append({"key": "busy", "label": "Processors busy", "value": round(float(v), 1),
+                    "text": "CPU %d %% busy" % round(v), "value_text": "%d %%" % round(v), "level": lv,
+                    "level_text": "warning at %s %%" % _fmt(lv),
+                    "state": _state(v >= lv, v >= min(2 * lv, 100))})
+    v, lv = _num(facts.get("mem_free_pct")), level(policy, "warn_free_memory_pct")
+    if v is not None:
+        out.append({"key": "mem", "label": "Free memory", "value": round(float(v), 1),
+                    "text": "mem %d %% free" % round(v), "value_text": "%d %%" % round(v), "level": lv,
+                    "level_text": "warning below %s %%" % _fmt(lv), "state": _state(v < lv, v < lv / 2.0)})
+    v, lv = disk_free_gb(facts), level(policy, "warn_free_disk_gb")
+    if v is not None:
+        out.append({"key": "disk", "label": "Free disk", "value": v,
+                    "text": "disk %s GB" % (_fmt(v) if v < 10 else "%d" % v),
+                    "value_text": "%s GB" % (_fmt(v) if v < 10 else "%d" % v), "level": lv,
+                    "level_text": "warning below %s GB" % _fmt(lv), "state": _state(v < lv, v < lv / 2.0)})
+    return out
+
+
+def liveness(runners):
+    """The liveness chip from [{state: running | stopped | stopped_unexpectedly}]: red when a runner stopped
+    unexpectedly, green while one runs, grey ("idle") when every runner is stopped as asked or there is none."""
+    runners = runners or []
+    run = sum(1 for r in runners if r.get("state") == "running")
+    down = sum(1 for r in runners if r.get("state") == "stopped_unexpectedly")
+    if down:
+        return {"state": "bad", "text": "%d stopped" % down, "running": run, "down": down}
+    if run:
+        return {"state": "ok", "text": "%d running" % run, "running": run, "down": 0}
+    return {"state": "idle", "text": "idle" if runners else "no projects", "running": 0, "down": 0}
+
+
+def sample(facts, runners, now):
+    """One history record: t plus the figures this machine has and the runner counts."""
+    facts = facts if isinstance(facts, dict) else {}
+    rec = {"t": int(now)}
+    for key, src in (("load", "load_per_cpu"), ("cpu", "cpu_pressure"), ("busy", "cpu_busy"), ("mem", "mem_free_pct")):
+        v = _num(facts.get(src))
+        if v is not None:
+            rec[key] = round(float(v), 2)
+    d = disk_free_gb(facts)
+    if d is not None:
+        rec["disk"] = d
+    live = liveness(runners)
+    rec["run"], rec["down"] = live["running"], live["down"]
+    return rec
+
+
+def _clean_sample(rec):
+    if not isinstance(rec, dict) or _num(rec.get("t")) is None:
+        return None
+    out = {"t": int(rec["t"])}
+    for k in SERIES_WORST:
+        v = _num(rec.get(k))
+        if v is not None:
+            out[k] = v
+    return out
+
+
+def load_samples(path, now, keep=KEEP_SECS):
+    """The samples of PATH newer than NOW - KEEP, oldest first; damaged or partly written lines are skipped."""
+    out = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    rec = _clean_sample(json.loads(line))
+                except ValueError:
+                    continue
+                if rec is not None and rec["t"] > now - keep:
+                    out.append(rec)
+    except OSError:
+        return []
+    out.sort(key=lambda r: r["t"])
+    return out[-RING_MAX:]
+
+
+class Ring:
+    """The last KEEP seconds of samples, in memory (thread-safe), mirrored to a JSONL file when PATH is given: one
+    appended line per sample; the file is rewritten from memory once it holds a quarter more lines than kept."""
+
+    def __init__(self, path=None, keep=KEEP_SECS, cap=RING_MAX):
+        import collections
+        import threading
+        self.path, self.keep, self.cap = path, keep, cap
+        self._items = collections.deque(maxlen=cap)
+        self._lock = threading.Lock()
+        self._lines = 0
+
+    def load(self, now):
+        if not self.path:
+            return
+        recs = load_samples(self.path, now, self.keep)
+        with self._lock:
+            self._items.clear()
+            self._items.extend(recs)
+        self._rewrite()
+
+    def add(self, rec):
+        rec = _clean_sample(rec)
+        if rec is None:
+            return
+        with self._lock:
+            if self._items and rec["t"] <= self._items[-1]["t"]:
+                return
+            self._items.append(rec)
+            while self._items and self._items[0]["t"] <= rec["t"] - self.keep:
+                self._items.popleft()
+        if not self.path:
+            return
+        if self._lines >= self.cap + self.cap // 4:
+            self._rewrite()
+            return
+        try:
+            with open(self.path, "a", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps(rec, separators=(",", ":")) + "\n")
+            self._lines += 1
+        except OSError:
+            pass
+
+    def _rewrite(self):
+        if not self.path:
+            return
+        items = self.items()
+        tmp = self.path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                for rec in items:
+                    f.write(json.dumps(rec, separators=(",", ":")) + "\n")
+            os.replace(tmp, self.path)
+            self._lines = len(items)
+        except OSError:
+            pass
+
+    def items(self):
+        with self._lock:
+            return list(self._items)
+
+
+def thin(samples, points=HISTORY_POINTS):
+    """At most POINTS samples over the same time span: one per equal time bucket, each figure its worst value in
+    the bucket (highest load, pressure, busy and stopped count; lowest free memory, free disk and running count),
+    so a short peak stays visible; t is the bucket's last sample time."""
+    samples = [s for s in samples or () if isinstance(s, dict) and _num(s.get("t")) is not None]
+    if len(samples) <= points:
+        return [dict(s) for s in samples]
+    t0, t1 = samples[0]["t"], samples[-1]["t"]
+    width = max((t1 - t0) / float(points), 1e-9)
+    buckets = {}
+    for s in samples:
+        b = min(int((s["t"] - t0) / width), points - 1)
+        cur = buckets.get(b)
+        if cur is None:
+            buckets[b] = dict(s)
+            continue
+        cur["t"] = s["t"]
+        for k, pick in SERIES_WORST.items():
+            if _num(s.get(k)) is not None:
+                cur[k] = pick(cur[k], s[k]) if _num(cur.get(k)) is not None else s[k]
+    return [buckets[b] for b in sorted(buckets)]
+
+
+def health_answer(facts, policy, runners, read_at, web_started, now, samples=None):
+    """The GET /api/health answer (no reads here: every value is passed in)."""
+    figs = figures(facts, policy)
+    live = liveness(runners)
+    states = [f["state"] for f in figs] + [live["state"]]
+    worst = "bad" if "bad" in states else ("warn" if "warn" in states else "ok")
+    out = {"read_at": read_at, "figures": figs, "live": live, "runners": runners or [], "worst": worst,
+           "web": {"started": int(web_started), "up_secs": max(0, int(now - web_started))},
+           "every": SAMPLE_EVERY, "keep": KEEP_SECS, "system": (facts or {}).get("system")}
+    if samples is not None:
+        out["history"] = thin(samples, HISTORY_POINTS)
+    return out
+
+
 def _policy():
     """The machine policy (controls.py next to engine/), or {} when it cannot be read."""
     kit = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

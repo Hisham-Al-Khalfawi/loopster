@@ -331,5 +331,62 @@ class RoutesTest(Base):
         self.assertEqual(channels.live(), [])
 
 
+class FileTransportTest(Base):
+    """4.12 (HUB-REMOTE § 4.2): the channel server reads its own queue file and writes its replies to the chat
+    log itself, so terminal chat works while `loopster web` is off on this machine."""
+
+    def server_env(self):
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()                                # nothing listens there: no web server
+        env = dict(os.environ)
+        env.update(self.env)
+        env["LOOPSTER_WEB_PORT"] = str(port)
+        return env
+
+    def start(self):
+        h = ServerHarness(self.server_env(), self.root)
+        self.addCleanup(h.close)
+        h.call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                              "clientInfo": {"name": "test", "version": "0"}})
+        h.send("notifications/initialized", notify=True)
+        [c] = channels.live()
+        return h, c["id"]
+
+    def test_message_and_reply_without_web_server(self):
+        self.policy("on")
+        h, cid = self.start()
+        out = chat.send(self.root, "channel:" + cid, "hello offline", actor="admin")
+        self.assertNotIn("loopster web", out["result"])
+        n = h.next(timeout=10)
+        self.assertEqual(n["method"], "notifications/claude/channel")
+        self.assertEqual(n["params"]["content"], "hello offline")
+        meta = n["params"]["meta"]
+        self.assertEqual((meta["sender"], meta["project"]), ("admin", self.pid))
+        self.assertEqual(channels.take(cid), [])
+        bad = h.call("tools/call", {"name": "reply", "arguments": {"msg_id": "b" * 12, "text": "x"}})["result"]
+        self.assertTrue(bad.get("isError"))
+        res = h.call("tools/call", {"name": "reply", "arguments": {"msg_id": meta["msg_id"], "text": "back\x07 here"}})
+        self.assertFalse(res["result"].get("isError"), res)
+        last = chat.read_log(self.root, 1)[0]
+        self.assertEqual((last["from"], last["actor"], last["text"], last["target"], last["msg_id"]),
+                         ("session", "session", "back here", "channel:" + cid, meta["msg_id"]))
+        if os.name == "posix":
+            self.assertEqual(chat.log_path(self.root).stat().st_mode & 0o777, 0o600)
+
+    def test_nothing_delivered_or_replied_while_off(self):
+        self.policy("on")
+        h, cid = self.start()
+        chat.send(self.root, "channel:" + cid, "first", actor="admin")
+        meta = h.next(timeout=10)["params"]["meta"]
+        self.policy("off")
+        res = h.call("tools/call", {"name": "reply", "arguments": {"msg_id": meta["msg_id"], "text": "late"}})
+        self.assertTrue(res["result"].get("isError"))
+        self.assertIn("off", res["result"]["content"][0]["text"])
+        self.assertEqual([r.get("from") for r in chat.read_log(self.root, 0)], ["user"])   # no reply logged
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -74,6 +74,12 @@
 set -uo pipefail
 
 LOOPSTER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A runner started from inside a worker session (the self-tests start runners) must not hand that worker's own
+# per-step variables to its workers (4.12 S015a). Dropped under both names before lib.sh maps old LOOP_* names and
+# before any setting is read; settings an owner sets for a runner (LOOPSTER_TURN_BUDGET, LOOPSTER_GUARD_REPEATS …) stay.
+for _v in BRIEF_FILE BRIEF_TOPIC GUARD_STATE TURN_STATE STEP_ID TESTS_LEVEL FROM_WATCHDOG PARALLEL_WORKER WORKTREE; do
+  unset "LOOPSTER_$_v" "LOOP_$_v"
+done; unset _v
 # PATH and HOME written by loopster/autostart.sh: a runner started by the watchdog in a tmux server that
 # cron started inherits the server's minimal environment, not the watchdog's.
 # shellcheck source=/dev/null

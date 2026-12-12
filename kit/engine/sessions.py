@@ -11,7 +11,7 @@ API: collect(account, all_, roots) -> {"accounts": [{label, error, age, sessions
 normalise(raw, account); map_platform(cwd, roots); platform_roots(env); clear_cache().
 CLI (also `loopster sessions`):
   sessions.py [--account <label>] [--all] [--json]
-  sessions.py hooks install|remove --account <label> [--dry-run]   (hookevents.py, FEATURES § 12.3)
+  sessions.py hooks install|remove --account <label> [--to web|file] [--dry-run]   (hookevents.py, FEATURES § 12.3)
 """
 import argparse
 import hashlib
@@ -378,9 +378,10 @@ def main(argv=None):
         return hookevents.main(argv[1:])
     ap = argparse.ArgumentParser(prog="loopster sessions", description="Claude Code sessions of every account "
                                  "(claude agents --json). Interactive sessions and Loopster workers are view-only.",
-                                 epilog="loopster sessions hooks install|remove --account <label> [--dry-run]: "
-                                 "live events through http hooks in that account's settings.json (see "
-                                 "loopster sessions hooks --help).")
+                                 epilog="loopster sessions hooks install|remove --account <label> [--to web|file] "
+                                 "[--dry-run]: show what a session is doing right now, through hooks in that "
+                                 "account's settings.json; --to file records it even when the web page is off "
+                                 "(see loopster sessions hooks install --help).")
     ap.add_argument("--account", metavar="<label>", help="only this account (see loopster accounts list)")
     ap.add_argument("--all", action="store_true", help="also completed background sessions")
     ap.add_argument("--json", action="store_true", help='{"accounts": [{"label", "error", "age", "sessions"}]}')

@@ -95,8 +95,9 @@
       current: cur, pace: paceText(c.pace), finish: num(c.finish) && fmtTime ? fmtTime(c.finish) : "–",
       tokens: c.tokens === null ? "n/a" : tokensText(c.tokens), cost: c.tokens === null ? "n/a" : costText(c.cost),
       costTitle: costTitle(c.cost), providers: Array.isArray(c.providers) ? c.providers.map(str) : [],
-      href: local ? "/?p=" + encodeURIComponent(str(c.id)) : null,
-      hash: local ? null : "#h=" + encodeURIComponent(str(c.server)) + "&p=" + encodeURIComponent(str(c.id))
+      // HUB-REMOTE § 5.1: a remote project opens in the main page, in the same tab
+      href: local ? "/?p=" + encodeURIComponent(str(c.id)) : "/#h=" + encodeURIComponent(str(c.server)) + "&p=" + encodeURIComponent(str(c.id)),
+      hash: null
     };
   }
   function loopsText(l) {
@@ -394,7 +395,12 @@
     return { mode: mode, lines: lines, current: current };
   }
 
-  var api = { apiQuery: apiQuery, withFilter: withFilter, paceText: paceText, tokensText: tokensText, costText: costText,
+  // The count beside the Server picker (HUB-REMOTE § 5.5): "" when the hub found no new machine.
+  function foundBadgeText(n) {
+    n = typeof n === "number" && isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    return n ? n + (n === 1 ? " new machine found" : " new machines found") : "";
+  }
+  var api = { foundBadgeText: foundBadgeText, apiQuery: apiQuery, withFilter: withFilter, paceText: paceText, tokensText: tokensText, costText: costText,
               sortCards: sortCards, cardView: cardView, serverView: serverView, machineText: machineText, usageRows: usageRows,
               accountView: accountView, unmonitoredText: unmonitoredText, loopsText: loopsText,
               TABLES: TABLES, DEFAULT_SORT: DEFAULT_SORT, columns: columns, rowCells: rowCells, sortRows: sortRows,
@@ -651,10 +657,7 @@
     var tc = el("div", "card-sub", "tokens " + v.tokens + " · cost " + v.cost); tc.title = v.costTitle;
     a.appendChild(tc);
     chips(a, v.providers);
-    function open() {
-      if (v.href) win.location.assign(v.href);
-      else win.location.hash = v.hash; // hub.js opens the server's project detail (§ 12.7 controls)
-    }
+    function open() { win.location.assign(v.href); }
     a.addEventListener("click", open);
     a.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
     return a;

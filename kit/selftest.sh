@@ -216,6 +216,9 @@ chmod +x "$T/bin/fake-claude"
 export LOOPSTER_CLAUDE_BIN="$T/bin/fake-claude" FAKE_LOG="$T/fake.log" PAUSE_SECONDS=0
 # A loop worker running this self-test has the runner's worker keys in its environment: never inherit them.
 unset LOOPSTER_TURN_BUDGET LOOPSTER_MAX_CONTINUES LOOPSTER_TURN_STATE LOOPSTER_STEP_ID LOOPSTER_WORKER_LEAN LOOPSTER_WORKER_MCP LOOPSTER_WORKER_CLAUDEAI LOOPSTER_WORKER_MEMORY LOOPSTER_WORKER_HOOKS LOOPSTER_WORKER_PLUGINS_DROP
+# … nor the watchdog's flag (a runner the watchdog started passed it on before 4.12 S015a; start.sh then never clears
+# the stop flag), nor the old LOOP_* names, which lib.sh would map back to the new ones
+unset LOOPSTER_FROM_WATCHDOG LOOP_FROM_WATCHDOG LOOP_TURN_BUDGET LOOP_MAX_CONTINUES LOOP_TURN_STATE LOOP_STEP_ID
 # Nor the Claude Code session keys (a lean worker has CLAUDE_CODE_DISABLE_AUTO_MEMORY=1), as selftest.ps1 strips them.
 for _k in $(compgen -e | grep '^CLAUDE_CODE_'); do unset "$_k"; done; unset _k
 # Nor any old LOOP_* name: lib.sh would read it as its LOOPSTER_* name (RENAME.md § 5).  names: old
@@ -2677,6 +2680,7 @@ case "$*" in *"Brief mode: this program has a brief (loopster/briefs/$p.md). In 
 case "$*" in *"instead of reading loopster/RULES.md and the TASKS header"*) echo yes ;; *) echo no ;; esac >"$o.any" # the runner paragraph, not PROMPT.md's "Brief mode" section
 printf '%s|%s|%s\n' "${LOOPSTER_BRIEF_FILE-unset}" "${LOOPSTER_BRIEF_TOPIC-unset}" "$(env | grep -c '^LOOPSTER_BRIEF_')" >"$o.env"
 printf '%s\n' "${LOOPSTER_KNOWLEDGE-unset}" >"$o.know"
+printf '%s|%s|%s\n' "${LOOP_STEP_ID-unset}" "${LOOP_BRIEF_FILE-unset}" "${LOOPSTER_STEP_ID-unset}" >"$o.inh"
 cp loopster/.state/brief-stale "$o.stale" 2>/dev/null
 [ -f loopster/briefs/$p.md ] && python3 -B loopster/engine/brief.py topic "$step" >"$o.topic" 2>&1
 files=""
@@ -2718,9 +2722,15 @@ bf_steps "$T/bo.md" bo '' '## T1 — O' '' '- [ ] **S001** {rung:opus-high} O on
 bf_brief "$T/bo.md" bo "$T/bo-brief.md"
 loopster/new_program.sh bn "$T/bn.md" --no-start >/dev/null 2>&1; loopster/new_program.sh bo "$T/bo.md" --no-start --brief "$T/bo-brief.md" >/dev/null 2>&1
 n0="$(wc -l <loopster/loopster.log)"
-env BF="$T/bf" LOOPSTER_CLAUDE_BIN="$T/bin/bf-claude" LOOPSTER_BRIEF=0 loopster/runner.sh >/dev/null 2>&1; rc=$?
+# started as if inside a worker session (4.12 S015a): the runner drops a worker's own per-step variables, both names
+# (the worker then gets the runner's own LOOPSTER_STEP_ID under its old name LOOP_STEP_ID too, RENAME.md § 5)
+env BF="$T/bf" LOOPSTER_CLAUDE_BIN="$T/bin/bf-claude" LOOPSTER_BRIEF=0 LOOPSTER_BRIEF_FILE=/x LOOPSTER_BRIEF_TOPIC=T9 LOOP_BRIEF_FILE=/y \
+  LOOP_STEP_ID=S9 LOOPSTER_TESTS_LEVEL=full LOOPSTER_GUARD_STATE=/g LOOPSTER_TURN_STATE=/t LOOPSTER_PARALLEL_WORKER=1 LOOPSTER_WORKTREE=/w \
+  loopster/runner.sh >/dev/null 2>&1; rc=$?
 tail -n +$((n0 + 1)) loopster/loopster.log >"$T/bf2.log"
 AN="$(ls -d loopster/archive/*-bn 2>/dev/null | head -n 1)"; AO="$(ls -d loopster/archive/*-bo 2>/dev/null | head -n 1)"
+f0=$fails; check "brief: a runner started with a worker's LOOPSTER_BRIEF_FILE=/x LOOP_STEP_ID=S9 (and the other per-step variables) gives its stub worker neither (rc=$rc)" bash -c "[ $rc -eq 0 ] &&
+  [ \"\$(cat '$T/bf.bn.S001.inh')\" = 'S001|unset|S001' ] && [ \"\$(cat '$T/bf.bo.S001.inh')\" = 'S001|unset|S001' ]"; [ "$fails" = "$f0" ] || show "$T/bf.bn.S001.inh" "$T/bf.bo.S001.inh"
 f0=$fails; check "brief: no brief: no paragraph, no LOOPSTER_BRIEF_* variable, no brief field, no Brief line; LOOPSTER_BRIEF=0: none either, brief=off; no brief log line (rc=$rc)" bash -c "[ $rc -eq 0 ] &&
   [ \"\$(cat '$T/bf.bn.S001.any' '$T/bf.bo.S001.any' | tr '\\n' ' ')\" = 'no no ' ] && [ \"\$(cat '$T/bf.bn.S001.env')\" = 'unset|unset|0' ] && [ \"\$(cat '$T/bf.bo.S001.env')\" = 'unset|unset|0' ] &&
   python3 -B '$T/bf_check.py' x '$AN/metrics.jsonl' S001:- && python3 -B '$T/bf_check.py' x '$AO/metrics.jsonl' S001:off && ! grep -q '^Brief:' '$AN/TASKS.md' && [ ! -e '$AN/brief.md' ] && [ -e '$AO/brief.md' ] &&

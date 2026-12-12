@@ -263,8 +263,11 @@ class PageTest(unittest.TestCase):
         # the one write: POST /api/cloud with the token (4.1 S031, § 12.5); sessions are never written to
         self.assertEqual(re.findall(r'fetch\("(/api/[a-z/]+)", \{ method: "POST"', js), ["/api/cloud"])
         self.assertEqual(js.count('method: "POST"'), 1)
+        # /api/hub/hosts: the Machine picker's list on a hub (4.12 S010g); a machine's reads go through remote.js;
+        # /api/sessions/events: another machine's live events of one session (4.12 S010h)
         self.assertEqual(sorted(set(re.findall(r'"(/api/[a-z/]+)', js))), ["/api/accounts", "/api/cloud", "/api/config",
-                                                                          "/api/sessions"])
+                                                                          "/api/hub/hosts", "/api/sessions",
+                                                                          "/api/sessions/events"])
         self.assertIn("view-only", js)
 
     def test_dashboard_and_hub_link_the_view(self):

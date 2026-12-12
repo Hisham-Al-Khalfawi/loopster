@@ -109,7 +109,88 @@
     if (!e || !num(e.last_sent) && !e.last_result) return "never sent";
     return (num(e.last_sent) ? "last send " + when(e.last_sent) : "no send yet") + (e.last_result ? " · " + str(e.last_result) : "");
   }
-  var api = { usageRows: usageRows, usageText: usageText, stateText: stateText, viewOnly: viewOnly,
+  // ---------- another machine's accounts and sessions (4.12 S010g, HUB-REMOTE.md § 5.4) ----------
+  // The page's address names the machine: /sessions#h=<machine> (none, or "local" = this machine).
+  var LOCAL = "local", NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
+  function LR() { // remote.js: window.LoopRemote in the browser, the module in Node tests
+    if (win && win.LoopRemote) return win.LoopRemote;
+    try { return typeof require === "function" ? require("./remote.js") : null; } catch (e) { return null; }
+  }
+  function isLocal(h) { return !h || h === LOCAL; }
+  function hashParts(hash) { return str(hash).replace(/^#/, "").split("&").filter(function (x) { return x; }); }
+  function machineOf(hash) {
+    var h = LOCAL;
+    hashParts(hash).forEach(function (kv) {
+      if (kv.indexOf("h=") !== 0) return;
+      var v = kv.slice(2); try { v = decodeURIComponent(v); } catch (e) { v = ""; }
+      h = NAME_RE.test(v) ? v : LOCAL;
+    });
+    return h;
+  }
+  function machineHash(hash, h) { // the address for machine h: h first, the rest of the address kept
+    var rest = hashParts(hash).filter(function (kv) { return !/^h(=|$)/.test(kv); });
+    var parts = isLocal(h) ? rest : ["h=" + encodeURIComponent(h)].concat(rest);
+    return parts.length ? "#" + parts.join("&") : "";
+  }
+  // GET path for machine h: unchanged for this machine, else through the hub's /api/hub/get (remote.js)
+  function readUrl(path, h) {
+    var R = LR();
+    if (isLocal(h) || !R) return path;
+    return R.read(path, { h: h }).url || path;
+  }
+  // What the page shows for a machine picker row (remote.js machineRows): this machine everything; another machine
+  // its accounts, sessions and cloud list at `view` with Loopster 4.12, else one lock line; cloud changes at `full`
+  // (S010h), else `cloudLock` says what to change.
+  function remoteView(row) {
+    if (!row || isLocal(row.h)) return { remote: false, lock: null, accounts: true, sessions: true, cloud: true, cloudLock: null, cloudWrite: true };
+    var R = LR(), name = str(row.name || row.h);
+    var lock = R ? R.lockText("sessions", row.level, row.remoteApi, name) : null;
+    var cloudLock = lock ? null : R ? R.lockText("cloud", row.level, row.remoteApi, name) : null;
+    return { remote: true, lock: lock, accounts: !lock, sessions: !lock, cloud: !lock, cloudLock: cloudLock, cloudWrite: !lock && !cloudLock };
+  }
+  // A cloud change (POST /api/cloud) for machine h: this machine's own route (ctx null), else the hub's `cloud` verb
+  // on one of that machine's projects (the machine files `new` and `add` under it): the chosen one, else the first.
+  function cloudCall(body, h, projects) {
+    if (isLocal(h)) return { path: "/api/cloud", ctx: null };
+    var ids = (Array.isArray(projects) ? projects : []).map(function (p) { return p && str(p.id); }).filter(function (id) { return ID_RE.test(id); });
+    var want = body && typeof body.project === "string" && ids.indexOf(body.project) >= 0 ? body.project : ids[0];
+    if (!want) return { path: "/api/cloud", ctx: null, error: "No project on " + h + " to send this through." };
+    return { path: "/api/cloud", ctx: { h: h, p: want } };
+  }
+  // Commands the user copies to run on another machine: built from this page's own templates; a label from that
+  // machine goes in only when it matches accounts.py LABEL_RE, else no command (a lying machine plants no shell text).
+  var LABEL_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/, SESSION_RE = /^[A-Za-z0-9_-]{1,100}$/;
+  var ADD_ACCOUNT = { what: "Add an account on that machine (put in a short name and the account's folder)",
+                      cmd: "loopster accounts add <name> <folder>" };
+  function accountCommands(label, hooks) {
+    if (typeof label !== "string" || !LABEL_RE.test(label)) return [];
+    var out = [hooks
+      ? { what: "Turn off live events for this account", cmd: "loopster sessions hooks remove --account " + label }
+      : { what: "Turn on live events for this account", cmd: "loopster sessions hooks install --account " + label }];
+    if (label !== "default") out.push({ what: "Remove this account from Loopster (its folder stays)", cmd: "loopster accounts remove " + label });
+    return out;
+  }
+  function hookText(on) {
+    return on ? "Live events: on. Each session's latest step shows as it happens."
+      : "Live events: off. Turn them on to see what each session is doing as it happens.";
+  }
+  // GET one session's live events (server.py api_session_events) on machine h; null for names that fail the checks
+  function eventsUrl(label, sid, h) {
+    if (typeof label !== "string" || !LABEL_RE.test(label) || typeof sid !== "string" || !SESSION_RE.test(sid)) return null;
+    return readUrl("/api/sessions/events?account=" + label + "&session=" + sid, h);
+  }
+  function eventLine(e) {
+    var o = e && typeof e === "object" ? e : {};
+    var t = str(o.event) + (o.tool ? " " + str(o.tool) : "") + (o.message ? ": " + str(o.message) : "") + (o.reason ? " (" + str(o.reason) + ")" : "");
+    return { time: num(o.time) ? o.time : null, text: t || "–" };
+  }
+  function remoteHeading(row) {
+    return !row || isLocal(row.h) ? "Accounts and sessions" : "Accounts and sessions on " + str(row.name || row.h);
+  }
+  var api = { machineOf: machineOf, machineHash: machineHash, readUrl: readUrl, remoteView: remoteView,
+              remoteHeading: remoteHeading, LOCAL: LOCAL, cloudCall: cloudCall, accountCommands: accountCommands,
+              ADD_ACCOUNT: ADD_ACCOUNT, hookText: hookText, eventsUrl: eventsUrl, eventLine: eventLine,
+              usageRows: usageRows, usageText: usageText, stateText: stateText, viewOnly: viewOnly,
               accessText: accessText, eventText: eventText, platformId: platformId, join: join, ago: ago, when: when,
               VIEW_ONLY: VIEW_ONLY, NOT_REPORTED: NOT_REPORTED, NOT_SHARED: NOT_SHARED,
               cloudLink: cloudLink, cloudResult: cloudResult, CLOUD_ID_RE: CLOUD_ID_RE };
@@ -146,7 +227,38 @@
     }
     return td;
   }
-  function sessionRow(s, opts) {
+  // Another machine's session: a button that reads its live events (S010h); the list stays open across redraws.
+  function eventsCell(td, label, s, ev) {
+    var key = label + "/" + str(s.id), open = ev.open[key];
+    var b = el("button", "chip", open ? "Hide events" : "Show events"); b.type = "button";
+    b.addEventListener("click", function () { ev.toggle(label, str(s.id)); });
+    td.appendChild(b);
+    if (!open) return;
+    if (open.error) { td.appendChild(el("div", "hub-err", open.error)); return; }
+    if (!open.events) { td.appendChild(el("div", "muted", "Reading…")); return; }
+    if (!open.events.length) { td.appendChild(el("div", "muted", "No events yet.")); return; }
+    var ul = el("ul", "sess-events");
+    open.events.slice(-20).reverse().forEach(function (e) {
+      var l = eventLine(e), li = el("li");
+      li.appendChild(el("span", "muted mono", when(l.time) + " ")); li.appendChild(el("span", null, l.text)); ul.appendChild(li);
+    });
+    td.appendChild(ul);
+  }
+  // A command to run on another machine, with a Copy button (the text is this page's own, see accountCommands)
+  function commandBox(c) {
+    var box = el("div", "sess-cmd");
+    box.appendChild(el("div", "card-sub", c.what));
+    var row = el("div", "sess-cmd-row"), code = el("code", "mono", c.cmd), b = el("button", "chip", "Copy");
+    b.type = "button";
+    b.addEventListener("click", function () {
+      var cb = win.navigator && win.navigator.clipboard;
+      if (!cb || !cb.writeText) { b.textContent = "Select the text to copy"; return; }
+      cb.writeText(c.cmd).then(function () { b.textContent = "Copied"; }, function () { b.textContent = "Copy failed: select the text"; });
+    });
+    row.appendChild(code); row.appendChild(b); box.appendChild(row);
+    return box;
+  }
+  function sessionRow(s, opts, label) {
     var tr = el("tr", "sess-row" + (s.status === "waiting" || s.state === "blocked" ? " sess-wait" : ""));
     var nm = el("td");
     nm.appendChild(el("div", null, str(s.name) || (s.id ? str(s.id) : "(no name)")));
@@ -158,6 +270,7 @@
     tr.appendChild(el("td", "num", when(s.started)));
     var ev = el("td", null, eventText(s.last_event));
     if (s.last_event && num(s.last_event.time)) ev.appendChild(el("div", "card-sub", ago(nowS() - s.last_event.time)));
+    if (opts && opts.events && label !== undefined) eventsCell(ev, label, s, opts.events);
     tr.appendChild(ev);
     var acc = el("td");
     acc.appendChild(el("span", viewOnly(s) ? "badge sess-ro" : "badge", accessText(s)));
@@ -184,6 +297,14 @@
     });
     if (rows.length && e.plan_usage && num(e.plan_usage.age)) u.appendChild(el("div", "card-sub", "recorded " + ago(e.plan_usage.age)));
     c.appendChild(u);
+    if (opts && opts.machine && e.claude !== false) { // another machine (S010h): its hook state and the commands for it
+      var hk = el("div", "acc-hooks");
+      hk.appendChild(el("p", "card-sub", hookText(e.hooks)));
+      var cmds = accountCommands(e.label, e.hooks);
+      if (cmds.length) hk.appendChild(el("p", "card-sub", "To change this, run on " + opts.machine + ":"));
+      cmds.forEach(function (x) { hk.appendChild(commandBox(x)); });
+      c.appendChild(hk);
+    }
     if (e.error) c.appendChild(el("div", "hub-err", "Sessions: " + e.error + (num(e.age) ? " (list from " + ago(e.age) + ")" : "")));
     if (e.claude === false) { c.appendChild(el("p", "muted", "Sessions are listed for Claude accounts only.")); return c; }
     if (e.sessions === null) {
@@ -195,7 +316,7 @@
     ["Session", "State", "Waiting for", "Project or folder", "Started", "Last event", "Access"].forEach(function (k) { hr.appendChild(el("th", null, k)); });
     thead.appendChild(hr); t.appendChild(thead);
     var tb = el("tbody");
-    e.sessions.forEach(function (s) { tb.appendChild(sessionRow(s, opts)); });
+    e.sessions.forEach(function (s) { tb.appendChild(sessionRow(s, opts, e.label)); });
     t.appendChild(tb); c.appendChild(el("div", "tscroll")).appendChild(t); // sticky header scroller (4.5 S009h)
     if (e.truncated) c.appendChild(el("p", "muted", "More than 500 sessions: the rest are not shown."));
     return c;
@@ -210,6 +331,12 @@
     var list = join(accounts, sessions);
     if (!list.length) { container.appendChild(el("p", "muted", (opts && opts.emptyText) || "No account.")); return; }
     list.forEach(function (e) { container.appendChild(accountCard(e, opts)); });
+    if (opts && opts.machine) { // adding an account is per machine, not per card
+      var add = el("article", "card acc-card acc-add");
+      add.appendChild(el("h3", "acc-name", "Another account on " + opts.machine));
+      add.appendChild(commandBox(ADD_ACCOUNT));
+      container.appendChild(add);
+    }
   }
   // A hub host card's section: "not reported" when the host's dump has no `accounts` key (a 4.0 kit).
   function hostSection(h, opts) {
@@ -225,7 +352,15 @@
   api.hostSection = hostSection;
 
   // ---------- the /sessions page ----------
-  var P = { accounts: null, sessions: null, all: false, busy: false };
+  var P = { accounts: null, sessions: null, all: false, busy: false, open: {} };
+  // the Machine picker (hub mode only): M.h the chosen machine, M.hosts the last /api/hub/hosts answer
+  var M = { on: false, h: LOCAL, want: LOCAL, hosts: null };
+  function curRow() { // the chosen machine's picker row; null for this machine
+    if (isLocal(M.h)) return null;
+    var R = LR(), rows = R && M.hosts ? R.machineRows(M.hosts) : [];
+    return rows.filter(function (r) { return r.h === M.h; })[0] ||
+      { h: M.h, name: M.h, level: "off", levelWords: "", remoteApi: 1, state: "wait" };
+  }
   function $(id) { return doc.getElementById(id); }
   function get(path) {
     var t = tokenGet(), h = { "Accept": "application/json" };
@@ -250,16 +385,46 @@
   function draw() {
     var a = P.accounts || {}, errs = Array.isArray(a.errors) ? a.errors : [];
     var n = $("notice"); n.hidden = !errs.length; n.textContent = errs.map(str).join(" · ");
-    render($("acc-cards"), a.accounts, P.sessions ? P.sessions.accounts : null, {});
+    render($("acc-cards"), a.accounts, P.sessions ? P.sessions.accounts : null, isLocal(M.h) ? {} :
+      { emptyText: "No account on " + M.h + ".", machine: str((curRow() || {}).name || M.h), events: { open: P.open, toggle: toggleEvents } });
     fillAccounts();
+  }
+  // Opens or closes one session's live events on the chosen machine (another machine only)
+  function toggleEvents(label, sid) {
+    var key = label + "/" + sid, h = M.h;
+    if (P.open[key]) { delete P.open[key]; draw(); return; }
+    var u = eventsUrl(label, sid, h);
+    P.open[key] = u ? { events: null } : { error: "This session's name cannot be read safely." };
+    draw();
+    if (!u) return;
+    get(u).then(function (d) {
+      if (h !== M.h || !P.open[key]) return;
+      P.open[key] = { events: d && Array.isArray(d.events) ? d.events : [] }; draw();
+    }, function (e) {
+      if (h !== M.h || !P.open[key]) return;
+      P.open[key] = { error: "Events: " + str(e && e.message) }; draw();
+    });
+  }
+  function drawMachine() { // heading, lock line and cloud card for the chosen machine
+    var row = curRow(), v = remoteView(row), t = doc.querySelector(".page-title");
+    if (t) t.textContent = remoteHeading(row);
+    var lock = $("remote-lock"); if (lock) { lock.hidden = !v.lock; lock.textContent = v.lock || ""; }
+    var cc = $("cloud-card"); if (cc) cc.hidden = !v.cloud;
+    if (cc) drawLock();
+    $("sess-all").parentNode.parentNode.hidden = !v.sessions;
+    return v;
   }
   function load() {
     if (P.busy) return;
+    var h = M.h, v = drawMachine();
+    if (!v.accounts) { clear($("acc-cards")); $("notice").hidden = true; return; } // the lock line says why
     P.busy = true;
-    get("/api/accounts").then(function (a) {
+    get(readUrl("/api/accounts", h)).then(function (a) {
+      if (h !== M.h) return null; // the machine changed meanwhile: the next load draws it
       P.accounts = a; draw();
-      return get("/api/sessions" + (P.all ? "?all=1" : ""));
+      return get(readUrl("/api/sessions" + (P.all ? "?all=1" : ""), h));
     }).then(function (s) {
+      if (h !== M.h || !s) return;
       P.sessions = s; draw();
       setConn(true, "connected"); $("updated").textContent = "updated " + when(nowS());
     }).catch(function (e) {
@@ -270,8 +435,58 @@
         setConn(true, e.status === 401 ? "locked" : "no permission");
         return;
       }
+      if (h !== M.h) return;
+      if (!isLocal(h)) { var box2 = $("acc-cards"); clear(box2); box2.appendChild(el("p", "hub-err", str(e && e.message))); }
       setConn(false, "error: " + str(e && e.message));
     }).then(function () { P.busy = false; });
+  }
+  // ---------- the Machine picker (hub mode, 4.12 S010g, HUB-REMOTE.md § 5.4): as on the main page ----------
+  function chooseMachine(h) {
+    h = isLocal(h) ? LOCAL : h;
+    if (h === M.h) return;
+    M.h = h; P.accounts = null; P.sessions = null; P.open = {}; CL.data = null; clear($("acc-cards"));
+    if ($("cloud-card")) drawCloud();
+    var want = machineHash(win.location.hash, h);
+    try { win.history.replaceState(null, "", win.location.pathname + win.location.search + want); } catch (e) { /* keep the address */ }
+    renderMachines();
+    if ($("cloud-card")) { cloudMsg("", false); if (remoteView(curRow()).cloud) loadCloud(); }
+    P.busy = false; load();
+  }
+  function renderMachines() {
+    var R = LR(), sel = $("machine"); if (!R || !sel) return;
+    var rows = R.machineRows(M.hosts), cur = M.h;
+    if (!rows.some(function (r) { return r.h === cur; })) rows.push({ h: cur, name: cur, state: "wait", level: "off",
+      levelWords: R.LEVEL_WORDS.off, title: cur + ": not in this hub's list" });
+    clear(sel);
+    rows.forEach(function (r) {
+      var mark = r.state === "ok" ? "● " : r.state === "error" ? "✕ " : "○ ";
+      var o = el("option", null, mark + r.name + (r.levelWords ? " · " + r.levelWords : ""));
+      o.value = r.h; o.title = r.title; sel.appendChild(o);
+    });
+    sel.value = cur;
+    var row = rows.filter(function (r) { return r.h === cur; })[0], dot = $("machine-dot"), lv = $("machine-level");
+    dot.setAttribute("data-state", row.state); dot.title = row.title;
+    sel.title = row.title + " — choose another machine";
+    lv.hidden = !row.levelWords; lv.textContent = row.levelWords || "";
+    lv.setAttribute("data-level", row.level || ""); lv.title = row.levelWords ? "What this hub may do on " + row.name : "";
+    drawMachine();
+  }
+  function loadMachines() {
+    get("/api/hub/hosts").then(function (body) {
+      var first = !M.hosts;
+      M.hosts = body && typeof body === "object" ? body : {};
+      renderMachines();
+      if (first && !isLocal(M.want)) chooseMachine(M.want);
+    }).catch(function () { /* the picker keeps the last list */ });
+  }
+  function initMachines() {
+    var field = $("machine-field");
+    if (M.on || !LR() || !field) return;
+    M.on = true; field.hidden = false;
+    $("machine").addEventListener("change", function () { chooseMachine($("machine").value); });
+    win.addEventListener("hashchange", function () { if (M.hosts) chooseMachine(machineOf(win.location.hash)); });
+    renderMachines(); loadMachines();
+    win.setInterval(loadMachines, 20000);
   }
   // ---------- cloud sessions card (FEATURES § 12.5): GET /api/cloud; changes POST /api/cloud with the token ----------
   // The write token lives only in memory and this tab's sessionStorage, as on the dashboard (app.js).
@@ -301,6 +516,7 @@
     var t = tokenGet(), h = { "Content-Type": "application/json", "Accept": "application/json" };
     if (!t) { cloudMsg("Unlock with the write token first.", true); return win.Promise.resolve(null); }
     h["X-Loop-Token"] = t;
+    if (!isLocal(M.h)) return remoteCloudPost(body, h);
     CL.busy = true; drawLock();
     return win.fetch("/api/cloud", { method: "POST", headers: h, body: JSON.stringify(body), credentials: "same-origin" }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (d) {
@@ -312,12 +528,27 @@
       CL.busy = false; drawLock(); loadCloud(); return d;
     });
   }
+  // A cloud change on another machine: the hub's `cloud` verb (remote.js request), answered as the local route is
+  function remoteCloudPost(body, headers) {
+    var R = LR(), c = cloudCall(body, M.h, CL.data && CL.data.projects), mh = M.h;
+    if (!remoteView(curRow()).cloudWrite) { cloudMsg(remoteView(curRow()).cloudLock || "Not allowed on " + mh + ".", true); return win.Promise.resolve(null); }
+    if (c.error || !R) { cloudMsg(c.error || "This page cannot reach other machines.", true); return win.Promise.resolve(null); }
+    headers["Content-Type"] = "application/json";
+    CL.busy = true; drawLock();
+    return R.request(function (u, init) { return win.fetch(u, init); }, "POST", c.path, body, c.ctx, headers).then(function (r) {
+      if (r.status === 401) { tokenSet(""); cloudMsg("Locked: the token was rejected.", true); return null; }
+      var d = r.data || {};
+      if (!r.ok && !("result" in d) && !("id" in d)) { cloudMsg(str(d.error) || "HTTP " + r.status, true); return null; }
+      return d;
+    }).then(function (d) { CL.busy = false; drawLock(); if (mh === M.h) loadCloud(); return d; });
+  }
   function drawLock() {
-    var on = !!tokenGet();
+    var on = !!tokenGet(), v = remoteView(curRow()); // another machine below Full control: the list only (S010h)
     $("cloud-unlock").hidden = on; $("cloud-token").hidden = on; $("cloud-relock").hidden = !on;
-    $("cloud-lockstate").textContent = on ? "Unlocked in this tab." : "Locked: unlock with the write token to create, register, send or remove.";
+    $("cloud-lockstate").textContent = v.cloudLock ? "Changes are locked. " + v.cloudLock
+      : on ? "Unlocked in this tab." : "Locked: unlock with the write token to create, register, send or remove.";
     var forms = doc.querySelectorAll("#cloud-card button[type=submit], #cloud-list button");
-    for (var i = 0; i < forms.length; i++) forms[i].disabled = !on || CL.busy;
+    for (var i = 0; i < forms.length; i++) forms[i].disabled = !on || !v.cloudWrite || CL.busy;
   }
   function fillSelect(sel, items, keep) {
     var old = sel.value;
@@ -391,7 +622,9 @@
     fillSelect($("cloud-add-account"), accs, true);
   }
   function loadCloud() {
-    return get("/api/cloud").then(function (d) { CL.data = d; drawCloud(); }, function (e) { cloudMsg("Cloud sessions: " + str(e && e.message), true); });
+    var h = M.h; // another machine's list through the hub (S010h)
+    return get(readUrl("/api/cloud", h)).then(function (d) { if (h === M.h) { CL.data = d; drawCloud(); } },
+      function (e) { if (h === M.h) cloudMsg("Cloud sessions: " + str(e && e.message), true); });
   }
   function startCloud() {
     if (!$("cloud-card")) return;
@@ -430,7 +663,10 @@
       var v = $("brand-ver"); if (v && cfg && cfg.version) v.textContent = "v" + cfg.version;
     }).catch(function () {});
     var hl = $("hub-link"); // 🖧 Hosts in the Page group, only on a hub server (as on the dashboard)
-    get("/api/config").then(function (cfg) { if (hl && cfg && cfg.hub === true) hl.hidden = false; }).catch(function () {});
+    M.want = machineOf(win.location.hash); // /sessions#h=<machine>: shown once this server says it is a hub
+    get("/api/config").then(function (cfg) {
+      if (cfg && cfg.hub === true) { if (hl) hl.hidden = false; initMachines(); }
+    }).catch(function () {});
     if (win.LoopPanel) win.LoopPanel.mount({ page: "sessions", pageOnly: true }); // the Page group (OWNER-UX § 6k.3 4)
     var all = $("sess-all");
     all.addEventListener("change", function () { P.all = all.checked; load(); });

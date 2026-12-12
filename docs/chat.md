@@ -1,10 +1,10 @@
 # Chat
 
-The chat box sends one message to work that is running in one project. Use it to tell the next step something it should know, to give a finished background session one more task, or to message a cloud session. It works on the web dashboard and in the terminal, on this computer only. This page lists the targets, the limits, the preview channel into terminal sessions, and the permissions.
+The chat box sends one message to work that is running in one project. Use it to tell the next step something it should know, to give a finished background session one more task, or to message a cloud session. It works on the web dashboard and in the terminal, and on a hub for the projects of your other machines. This page lists the targets, the limits, the preview channel into terminal sessions, and the permissions.
 
 Before you start: a project with Loopster installed ([Install](install.md)). The web part needs `loopster web` and the write token ([Web dashboard](web-dashboard.md)). Sessions and accounts are explained in [Accounts and sessions](sessions.md).
 
-Contents: [Targets](#targets) · [Send a message in the terminal](#send-a-message-in-the-terminal) · [Send a message on the web page](#send-a-message-on-the-web-page) · [Limits](#limits) · [Chat into a terminal session (preview)](#chat-into-a-terminal-session-preview) · [What is kept](#what-is-kept) · [Permissions](#permissions) · [If something goes wrong](#if-something-goes-wrong)
+Contents: [Targets](#targets) · [Send a message in the terminal](#send-a-message-in-the-terminal) · [Send a message on the web page](#send-a-message-on-the-web-page) · [Chat with another machine](#chat-with-another-machine) · [Limits](#limits) · [Chat into a terminal session (preview)](#chat-into-a-terminal-session-preview) · [What is kept](#what-is-kept) · [Permissions](#permissions) · [If something goes wrong](#if-something-goes-wrong)
 
 ## Targets
 
@@ -59,6 +59,16 @@ A note sent while the runner works is added between two attempts. A note under t
 3. Type the message and send it. The box says how long a message may be for that target.
 
 What you see: the message in the conversation, with its result. Replies from terminal sessions appear in the same list. A cloud session's answers are not shown: use its "Open on claude.ai" link. A server started read-only shows the conversation but cannot send.
+
+## Chat with another machine
+
+On a [hub](hub.md), open a project of another machine. The chat box shows that machine's targets and conversation, as on its own page.
+
+1. Check the level: reading the conversation needs "See everything, change nothing", and sending needs "Full control" on both sides ([Levels on both sides](hub.md#levels-on-both-sides)). Below that, a lock line says what is needed.
+2. Unlock the hub page with a token that may send chat messages.
+3. Pick the target and send the message as above.
+
+What you see: the message and its result in that machine's conversation. The machine applies its own limits and rules, shared with its own page and terminal, such as the Windows `claude.cmd` rule. The hub sends the text inside the request, never on a command line. The hub's audit log keeps only the target kind and the length of each message. Terminal sessions there take messages only when that machine's own chat channel is on, and only someone on that machine can turn it on.
 
 ## Limits
 
@@ -121,7 +131,7 @@ Each project keeps its conversation in `loopster/.state/chat.jsonl`, readable on
 
 Reading the chat needs a token, because the log holds message text. A scoped web token needs "read a project's chat targets and log" to see the panel. Each kind of target has its own permission to send. All four are marked as able to run code, because a worker or a session acts on the message.
 
-Turning the channel on or off needs the machine-policy permission. The hub cannot send chat messages at any control level. See [Tokens and permissions](tokens.md).
+Turning the channel on or off needs the machine-policy permission, and a hub can never do it. A hub sends chat messages to another machine only at Full control on both sides, with the same send permissions. See [Tokens and permissions](tokens.md).
 
 ## If something goes wrong
 

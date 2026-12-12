@@ -64,6 +64,8 @@ Which projects appear:
 
 See [Configuration](configuration.md).
 
+Your other computers' projects can show on this page too, in the same tab. Run the dashboard as a [hub](hub.md) and open an SSH session to each computer once. A **Machine** picker then appears beside the project picker.
+
 ## The page at a glance
 
 From top to bottom:
@@ -85,6 +87,22 @@ The page updates itself through a live connection (Server-Sent Events) about onc
 - **The logo** shows the state of your projects by its colour (see [The logo](#the-logo)). Click it for **About**: the Loopster version, the author, the licence and the source link. Beside it, an ⓘ button says why the logo has its colour.
 - **▦ Overview** goes to the Overview page: every monitored project, server, account and provider on one page ([The Overview page](overview.md)).
 - **Project** picks the project the page shows, one at a time. Each project has a dot in its state colour, with a word for the state. A hollow ring means monitoring is off for that project ([Monitoring](#monitoring)).
+- **Health chips** show how busy this computer is: see [Health in the top bar](#health-in-the-top-bar).
+
+### Health in the top bar
+
+The top bar of every page (the main page, the Overview and Accounts and sessions) shows small chips with this computer's health. Each chip shows the figures this system provides:
+
+- **Load**: how many tasks wait for each processor; 1 means fully used (Linux, macOS).
+- **CPU pressure**: the share of time tasks waited for a processor (Linux), or **processors busy** (Windows).
+- **Memory** and **disk**: how much is still free.
+- **Runners**: how many Loopster runners are running on this computer, or "idle" when none is.
+
+A chip turns amber when the figure passes its warning level. It turns red when it is far past it: twice the level for load and processors, or half of it for free memory and disk. The runners chip turns red when a runner stopped unexpectedly. You change the warning levels in **⚙ Settings › Machine** ([Machine-load warning levels](configuration.md#machine-load-warning-levels)).
+
+Click a chip to open a panel with every figure, its warning level and a graph of the last 24 hours. It also lists every monitored runner (for one that stopped unexpectedly, why and when it was last seen) and how long the dashboard has run. Escape or a click outside closes it. In a window narrower than 1024 px the chips fold into one dot in the colour of the worst one.
+
+The server reads the figures every 30 seconds in the background, so the page never waits for them. Programs can read them too: `GET /api/health` needs no token and returns the last reading; `GET /api/health?history=1` adds the last 24 hours. To hide the chips, set **Health in the top bar** to Hidden in the display settings.
 
 ## The left panel
 
@@ -183,6 +201,7 @@ These settings are kept in this browser only. Another browser or computer starts
 | **Explanations** | Off, Short (default), Full | How much text explains each chart ([Explanations and tips](#explanations-and-tips)). |
 | **Chart colours** | Default, Colour-blind safe | Colour-blind safe uses colours that people with colour blindness can tell apart. |
 | **Live screen** | Hidden, Button (default), Open for the running step | Hidden: no Live screen item. Button: an item in the left panel. Open: the screen also opens by itself when a step starts ([Live screen](#live-screen)). |
+| **Health in the top bar** | Shown (default), Hidden | The health chips at the top of every page ([Health in the top bar](#health-in-the-top-bar)). |
 | **Status colours** | A colour for each state | The colours of the step states: **Finished** (green), **Running** (teal), **Retry** (yellow) and **Halted** (red). They colour the state badges, dots and bars. |
 
 The default status colours are light. If badge text is hard to read on a white background, pick darker ones. Status colours have their own reset.

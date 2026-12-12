@@ -4,7 +4,7 @@ Loopster can use more than one Claude account on one computer, and it can show e
 
 Before you start: Loopster installed ([Install](install.md)) and Claude Code signed in at least once. The web pages need `loopster web` running ([Web dashboard](web-dashboard.md)).
 
-Contents: [Accounts](#accounts) · [Add an account](#add-an-account) · [Choose the account a project uses](#choose-the-account-a-project-uses) · [Plan usage per account](#plan-usage-per-account) · [See your sessions](#see-your-sessions) · [Live events through hooks](#live-events-through-hooks) · [Cloud sessions](#cloud-sessions) · [Why claude.ai chats are not supported](#why-claudeai-chats-are-not-supported) · [People](#people) · [Permissions](#permissions) · [If something goes wrong](#if-something-goes-wrong)
+Contents: [Accounts](#accounts) · [Add an account](#add-an-account) · [Choose the account a project uses](#choose-the-account-a-project-uses) · [Plan usage per account](#plan-usage-per-account) · [See your sessions](#see-your-sessions) · [Live events through hooks](#live-events-through-hooks) · [Cloud sessions](#cloud-sessions) · [Sessions on other machines](#sessions-on-other-machines) · [Why claude.ai chats are not supported](#why-claudeai-chats-are-not-supported) · [People](#people) · [Permissions](#permissions) · [If something goes wrong](#if-something-goes-wrong)
 
 ## Accounts
 
@@ -169,6 +169,16 @@ A **cloud session** is a Claude Code session that runs on claude.ai/code instead
 Loopster cannot see a cloud session's status or its replies, because Claude Code offers no way to read them from a script. Open the link on claude.ai to read them. `loopster cloud remove <id>` drops the session from Loopster's list; the session itself stays on claude.ai.
 
 Creating cloud sessions needs a claude.ai sign-in, and your organisation must allow remote sessions. It does not work when Claude Code uses Amazon Bedrock, Google Vertex or Microsoft Foundry.
+
+## Sessions on other machines
+
+On a [hub](hub.md), the **Accounts and sessions** page has a **Machine** picker, as the main page has. Pick another machine to see its accounts with their plan usage, its sessions with their live events, and its cloud sessions. What you can see and do depends on the level both sides allow ([Levels on both sides](hub.md#levels-on-both-sides)):
+
+- **Summary only:** nothing on this page; a lock line says which level is needed.
+- **See everything, change nothing:** the accounts, plan usage, sessions (with "all") and live events, and the list of cloud sessions.
+- **Full control:** also the cloud card: start a cloud session, add one, send it a message or remove it.
+
+Accounts and hooks are never changed through the hub. For each account of that machine, the page shows its hook state and the exact commands to add or remove an account and to install or remove hooks there. Press **Copy**, then run the command in a terminal on that machine. A machine with an older Loopster shows "Needs Loopster 4.12" instead.
 
 ## Why claude.ai chats are not supported
 

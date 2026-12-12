@@ -223,6 +223,57 @@ class UsageDataTest(unittest.TestCase):
     def test_no_rate_limits_writes_nothing(self):
         self.assertIsNone(self.run_statusline({"model": {"display_name": "M"}}))
 
+    def run_sessions(self, *inputs):
+        """Each input is one session's status-line call, in order, all writing the same plan-usage.json."""
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "plan-usage.json")
+            env = dict(os.environ, LOOPSTER_PLAN_USAGE=out, LOOPSTER_CONFIG=os.path.join(d, "none.env"))
+            for data in inputs:
+                subprocess.run([sys.executable, "-B", str(KIT / "statusline.py")], input=json.dumps(data),
+                               capture_output=True, text=True, encoding="utf-8", env=env, check=True)
+            with open(out, encoding="utf-8") as f:
+                return json.load(f)
+
+    def test_idle_session_does_not_roll_usage_back(self):
+        # The page's usage reading jumped between 88% and 96%. Three open sessions
+        # wrote the file in turn; the idle ones still had the figures of their last reply.
+        week, five = 2000300000, 2000000000
+        fresh = {"rate_limits": {"five_hour": {"used_percentage": 53, "resets_at": five},
+                                 "seven_day": {"used_percentage": 96, "resets_at": week}}}
+        idle = {"rate_limits": {"five_hour": {"used_percentage": 23, "resets_at": five},
+                                "seven_day": {"used_percentage": 93, "resets_at": week}}}
+        older = {"rate_limits": {"seven_day": {"used_percentage": 88, "resets_at": week}}}  # 5h window gone
+        rec = self.run_sessions(fresh, idle, older)
+        self.assertEqual(rec["seven_day"], {"used_percentage": 96, "resets_at": week})
+        self.assertEqual(rec["five_hour"], {"used_percentage": 53, "resets_at": five})
+        self.assertEqual(rec["rate_limits"]["seven_day"]["used_percentage"], 96)
+        self.assertEqual(rec["rate_limits"]["five_hour"]["used_percentage"], 53)
+
+    def test_higher_reading_in_the_same_window_wins(self):
+        week = 2000300000
+        rec = self.run_sessions({"rate_limits": {"seven_day": {"used_percentage": 88, "resets_at": week}}},
+                                {"rate_limits": {"seven_day": {"used_percentage": 97, "resets_at": week}}})
+        self.assertEqual(rec["seven_day"]["used_percentage"], 97)
+
+    def test_new_window_replaces_the_old_one(self):
+        # after a reset the figure drops: the later resets_at is the newer window, even with a lower figure
+        rec = self.run_sessions({"rate_limits": {"seven_day": {"used_percentage": 96, "resets_at": 2000300000}}},
+                                {"rate_limits": {"seven_day": {"used_percentage": 4, "resets_at": 2000904800}}})
+        self.assertEqual(rec["seven_day"], {"used_percentage": 4, "resets_at": 2000904800})
+        # and a session still holding the old window does not bring it back
+        rec = self.run_sessions({"rate_limits": {"seven_day": {"used_percentage": 4, "resets_at": 2000904800}}},
+                                {"rate_limits": {"seven_day": {"used_percentage": 96, "resets_at": 2000300000}}})
+        self.assertEqual(rec["seven_day"], {"used_percentage": 4, "resets_at": 2000904800})
+
+    def test_window_past_its_reset_is_not_kept(self):
+        rec = self.run_sessions({"rate_limits": {"five_hour": {"used_percentage": 70, "resets_at": 1000},
+                                                 "seven_day": {"used_percentage": 50, "resets_at": 2000300000}}},
+                                {"rate_limits": {"seven_day": {"used_percentage": 51, "resets_at": 2000300000}}})
+        self.assertNotIn("five_hour", rec)
+        self.assertNotIn("five_hour", rec["rate_limits"])
+
     def test_usage_view_rows_labels_and_order(self):
         now = 1000000
         rec = {"updated": now - 180, "rate_limits": {

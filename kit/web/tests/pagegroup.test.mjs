@@ -54,18 +54,23 @@ test("the top bar keeps only ☰, the brand, the Overview link and (on /) the se
     const ids = [...top.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
     const allowed = new Set(["lp-open", "about-open", "logo", "logo-word", "brand-ver", "platform", "runner-dot",
       "platform-btn", "platform-name", "platform-list", // the picker (§ 6k.3 5, S009r)
-      "overview-link"]); // 4.8 S009 (FEATURES § 19.1): the Overview link before the picker
+      "overview-link", // 4.8 S009 (FEATURES § 19.1): the Overview link before the picker
+      "health-nav", // the top bar's health chips (health.js)
+      "machine-field", "machine-dot", "machine", "machine-level"]); // 4.12 S010b: the hub's Machine picker (hidden)
     for (const id of ids) assert.ok(allowed.has(id), `${f}: #${id} must not be in the top bar`);
     if (p === "index") {
       const end = top.match(/<span class="top-end">([\s\S]*?)<\/span>\s*$/);
       assert.ok(end, "top-end is the last item");
-      assert.deepEqual([...end[1].matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]), ["overview-link", "platform-btn", "runner-dot", "platform-name", "platform", "platform-list"]);
+      assert.deepEqual([...end[1].matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]), ["health-nav", "overview-link", "machine-field", "machine-dot", "machine", "machine-level", "platform-btn", "runner-dot", "platform-name", "platform", "platform-list"]);
       assert.match(end[1], /id="platform-btn"[^>]*aria-haspopup="listbox"[^>]*aria-expanded="false"/);
       assert.match(end[1], /id="platform"[^>]*hidden/, "the native select stays for its value and change event, hidden");
       assert.match(end[1], /id="platform-list"[^>]*role="listbox"[^>]*hidden/);
     } else {
       assert.doesNotMatch(top, /id="platform"/, f);
     }
+    // every page: the health chips first in the right end, and health.js loaded
+    assert.match(top, /<span class="top-end"><span id="health-nav" class="health-nav"><\/span>/, f + ": health chips");
+    assert.match(html, /<script src="\/health\.js" defer><\/script>/, f + " loads health.js");
   }
 });
 
