@@ -2292,6 +2292,22 @@ def render_running(out, d):
                 "Expected time", "% of expected", "Tokens so far", "Projected end"], rows)
 
 
+def capacity_lines(loop_dir, d):
+    """4.13 (CAPACITY.md § 7.3): how many steps fit now and why, and the heavy jobs; [] when steps run one at a time.
+    Only for the CLI views: it looks at the computer, so collect() leaves it to the caller."""
+    cap = None if d["archived"] else _w_engine("capacity")
+    if not hasattr(cap, "project_lines"):
+        return []
+    try:
+        return cap.project_lines(os.path.dirname(os.path.abspath(loop_dir)), len(d.get("running") or []))
+    except Exception:  # noqa: BLE001 — these lines never break the status
+        return []
+
+
+def capacity_rows(d):
+    return ["- **%s:** %s" % tuple(line.split(": ", 1)) for line in d.get("capacity_lines") or []]
+
+
 def render_current(out, d, paint=None):
     if len(d.get("running") or []) > 1:
         first = len(out) + 5
@@ -2534,6 +2550,7 @@ def render_steps(d, all_steps=False, paint=None):
             out.append(pcolour(step_line("  %s- %s%s — %s%s%s" % ("  " * dep, x["id"], pb, short_name(x["name"]) or "—",
                                                                  " · " + when if when else "", nest_suffix(ti, sid)),
                                          key, paint), pb, key, paint))
+    out += capacity_rows(d)
     c = d["current"]
     run = d.get("running") or []
     if len(run) > 1:  # parallel mode: every running step, each with its worker and own clock
@@ -2632,6 +2649,9 @@ def render(d, all_steps=False, paint=None):
     render_done_by_person(out, d)
     render_usage(out, d)
     render_done_steps(out, d, all_steps, paint)
+    rows = capacity_rows(d)
+    if rows:
+        out += [""] + rows
     render_current(out, d, paint)
     render_remaining(out, d)
     render_remaining_by_rung(out, d)
@@ -2787,6 +2807,7 @@ def main(argv):
         return 1
     # § 6k.2: warnings only for the CLI views (collect() stays as cheap for the web server); --steps skips git
     d["warnings"] = [] if prog else warnings_of(loop_dir, d, d["generated"], quick=steps_view)
+    d["capacity_lines"] = capacity_lines(loop_dir, d)
     if steps_view and not as_json:
         hm = _w_engine("health")
         d["health_lines"] = hm.status_lines(loop_dir) if hm is not None and hasattr(hm, "status_lines") else []

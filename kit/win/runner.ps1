@@ -43,7 +43,7 @@ if ($StartEnv -and [System.IO.File]::Exists($startEnvFile)) {
 # A runner started from inside a worker session (the self-tests start runners) must not hand that worker's own
 # per-step variables to its workers (4.12 S015a). Dropped under both names before lib.ps1 maps old LOOP_* names and
 # before any setting is read; settings an owner sets for a runner (LOOPSTER_TURN_BUDGET, LOOPSTER_GUARD_REPEATS …) stay.
-foreach ($v in 'BRIEF_FILE', 'BRIEF_TOPIC', 'GUARD_STATE', 'TURN_STATE', 'STEP_ID', 'TESTS_LEVEL', 'FROM_WATCHDOG', 'PARALLEL_WORKER', 'WORKTREE') {
+foreach ($v in 'BRIEF_FILE', 'BRIEF_TOPIC', 'GUARD_STATE', 'TURN_STATE', 'STEP_ID', 'TESTS_LEVEL', 'FROM_WATCHDOG', 'PARALLEL_WORKER', 'WORKTREE', 'HEAVY_JOB') {
     Remove-Item -LiteralPath "Env:LOOPSTER_$v", "Env:LOOP_$v" -ErrorAction SilentlyContinue   # removed: [Environment]::SetEnvironmentVariable(k, $null) leaves an empty one on Linux
 }
 $env:LOOPSTER_DIR = $PSScriptRoot
@@ -74,9 +74,11 @@ $runnerDefaults = [ordered]@{
     LOOPSTER_RUN_WINDOWS = ''; LOOPSTER_RUN_TZ = ''; LOOPSTER_DIAGNOSE = '1'
     LOOPSTER_PROGRAM_TOKEN_BUDGET = '0'; LOOPSTER_PROGRAM_COST_BUDGET = '0'; LOOPSTER_DAY_TOKEN_CAP = '0'; LOOPSTER_DAY_COST_CAP = '0'
     LOOPSTER_GUARD_WEEKLY = '0'; LOOPSTER_GUARD_5H = '0'; LOOPSTER_GUARD_MAX_AGE = '30m'
-    LOOPSTER_RELATIVE_CAP = '0'; LOOPSTER_RELATIVE_CAP_FLOOR = '20m'; LOOPSTER_STEP_TOKEN_CAP = '0'; LOOPSTER_PARALLEL = '1'; LOOPSTER_WORKTREE_KEEP = '0'
+    LOOPSTER_RELATIVE_CAP = '0'; LOOPSTER_RELATIVE_CAP_FLOOR = '20m'; LOOPSTER_STEP_TOKEN_CAP = '0'; LOOPSTER_PARALLEL = 'auto'; LOOPSTER_WORKTREE_KEEP = '0'
     LOOPSTER_LIMIT_FALLBACK = ''; LOOPSTER_LIMIT_FALLBACK_MAX_RUNG = 'sonnet-high'; LOOPSTER_AGENT_PRICES = ''; LOOPSTER_ACCOUNTS = ''
     LOOPSTER_NOTIFY = 'off'
+    # Full-test time limit (kit 4.12.1, FULL-TEST-CAP.md): the safety cap of an attempt whose tests level is full; empty = ITERATION_TIMEOUT.
+    LOOPSTER_FULL_TEST_TIMEOUT = ''
     # Blocked steps and skip-ahead (kit 4.2, FEATURES 14.2-14.5): 0 = off, the 4.1 waits and step order.
     LOOPSTER_BLOCK_AFTER = '5m'
     # Step work view (kit 4.5, OWNER-UX 6f): each attempt's stream kept under loopster/.state/activity/ (engine/activity.py).
@@ -511,6 +513,7 @@ function load_controls {
     foreach ($k in $out.Keys) { if ($script:CONTROL_KEYS -ccontains $k) { Set-Ctl $k $out[$k] } }
     if ($script:LOOPSTER_TURN_BUDGET -cnotmatch '^[0-9]+$') { $script:LOOPSTER_TURN_BUDGET = '50' }
     if ($script:LOOPSTER_MAX_CONTINUES -cnotmatch '^[0-9]+$') { $script:LOOPSTER_MAX_CONTINUES = '4' }
+    if ("$($script:LOOPSTER_PARALLEL)" -ieq 'auto') { $script:LOOPSTER_PARALLEL = 'auto' }
     if ($script:LOOPSTER_RUNG_TRIAL -cnotin 'off', 'alternate', 'all') { $script:LOOPSTER_RUNG_TRIAL = 'off' }
     if ($script:LOOPSTER_GUARD -cnotin '0', '1') { $script:LOOPSTER_GUARD = '1' }
     if ($script:LOOPSTER_GUARD_REPEATS -cnotmatch '^[0-9]+$') { $script:LOOPSTER_GUARD_REPEATS = '3' }
@@ -832,6 +835,23 @@ function verify_reopen_others {
     }
 }
 
+# Room on this computer (kit 4.13, CAPACITY.md 3, 4; runner.sh cap_*): every attempt is an entry in the
+# register all Loopsters of this computer share, from before its worker starts until it ended. An entry a killed runner
+# leaves behind goes away by itself once its process has ended.
+function cap_on { return ($script:HAVE_PY -and [System.IO.File]::Exists((engine_path 'capacity.py'))) }
+function cap_py { param([string]$Cmd, [string[]]$A) return (Invoke-Py (engine_path 'capacity.py') (@($Cmd, '--repo', $script:REPO_ROOT) + $A)) }
+function cap_done { # <job id, may be empty> [<exit code>]: the attempt ended; its place is free
+    param([string]$Job, [string]$Rc = '')
+    if (-not $Job) { return }
+    $a = @('--job', $Job); if ($Rc) { $a += @('--exit', $Rc) }
+    [void](cap_py 'done' $a)
+}
+function cap_main_tree { # a step on the main tree is registered without asking; it never waits and never logs (4.2)
+    $script:CAP_JOB = ''
+    if (-not (cap_on)) { return }
+    $r = cap_py 'take' @('--step', $(if ($script:next_step) { $script:next_step } else { 'none' }), '--pid', "$PID", '--always')
+    foreach ($l in ("$($r.Out)" -split "`r?`n")) { if ($l.StartsWith('id=')) { $script:CAP_JOB = $l.Substring(3) } }
+}
 # run_worker <output file> <model> <effort> [<resume session id>] -> exit status (124 = safety cap).
 # One process per attempt (WINDOWS.md 3.3-3.6): arguments through ArgumentList, the prompt on stdin, stdout
 # copied raw into the output file (stream-json), stderr appended after exit; one poll loop logs the soft limit
@@ -931,22 +951,26 @@ function run_worker {
         else { try { if ($tIn.Wait(2000)) { & $close_in } } catch { & $close_in } }
 
         $t0 = [DateTime]::UtcNow
+        if ($script:CAP_JOB) { [void](cap_py 'bind' @('--job', $script:CAP_JOB, '--pid', "$($p.Id)")) }   # kit 4.13: its memory is measured from now on
         $soft = $false; $capped = $false
         $script:WATCH_NEXT_TOK = $script:start + (int_of $script:TOKEN_CAP_EVERY 30); $script:WATCH_BAD = ''; $script:GUARD_SEEN = ''
         $watchOn = [System.IO.File]::Exists($script:KILL_FILE) -or $script:WATCH_REL -gt 0 -or $script:WATCH_TOK -gt 0
+        # kit 4.12.1: the attempt's safety cap (attempt_cap; ITERATION_TIMEOUT when no attempt_cap ran)
+        $capSecs = if ($script:ATTEMPT_CAP_SECS -gt 0) { $script:ATTEMPT_CAP_SECS } else { $script:TIMEOUT_SECS }
+        $capTxt = if ($script:ATTEMPT_CAP) { $script:ATTEMPT_CAP } else { $script:ITERATION_TIMEOUT }
         while ($true) {
             $el = ([DateTime]::UtcNow - $t0).TotalSeconds
             $next = 2.0
             if (-not $soft -and $script:SOFT_SECS -gt 0) { $next = [Math]::Min($next, $script:SOFT_SECS - $el) }
-            if ($script:TIMEOUT_SECS -gt 0) { $next = [Math]::Min($next, $script:TIMEOUT_SECS - $el) }
+            if ($capSecs -gt 0) { $next = [Math]::Min($next, $capSecs - $el) }
             if ($p.WaitForExit([int][Math]::Max(50, [Math]::Ceiling($next * 1000)))) { break }
             if ($inOpen -and ($null -eq $tIn -or $tIn.IsCompleted)) { & $close_in }
             $el = ([DateTime]::UtcNow - $t0).TotalSeconds
             if (-not $soft -and $script:SOFT_SECS -gt 0 -and $el -ge $script:SOFT_SECS) {
                 $soft = $true
-                loop_log "step $(if ($script:next_step) { $script:next_step } else { '?' }) still running after $($script:SOFT_LIMIT); letting it finish (safety cap $($script:ITERATION_TIMEOUT))$($script:WSFX)"
+                loop_log "step $(if ($script:next_step) { $script:next_step } else { '?' }) still running after $($script:SOFT_LIMIT); letting it finish (safety cap $capTxt)$($script:WSFX)"
             }
-            if ($script:TIMEOUT_SECS -gt 0 -and $el -ge $script:TIMEOUT_SECS) {
+            if ($capSecs -gt 0 -and $el -ge $capSecs) {
                 Stop-WorkerTree $p $job
                 $capped = $true
                 break
@@ -1168,6 +1192,19 @@ function tests_resolve {
     $r = Invoke-Py $tp $pa
     $o = "$($r.Out)".Trim()
     if ($r.Code -eq 0 -and $o -match '^(\S+) (\S+)$') { $script:TESTS_LEVEL = $Matches[1]; $script:TESTS_FROM = $Matches[2] }
+}
+# attempt_cap (kit 4.12.1, FULL-TEST-CAP.md 3; runner.sh attempt_cap): the safety cap of the attempt
+# about to start, right after tests_resolve (serial and each parallel dispatch): LOOPSTER_FULL_TEST_TIMEOUT when the
+# step's level is full and the setting is longer than ITERATION_TIMEOUT; else ITERATION_TIMEOUT (TIMEOUT_SECS stays
+# the plain value).
+$script:ATTEMPT_CAP = ''; $script:ATTEMPT_CAP_SECS = 0; $script:ATTEMPT_FULL = 0
+function attempt_cap {
+    $script:ATTEMPT_CAP = $script:ITERATION_TIMEOUT; $script:ATTEMPT_CAP_SECS = $script:TIMEOUT_SECS; $script:ATTEMPT_FULL = 0
+    if ("$($script:TESTS_LEVEL)" -cne 'full' -or -not "$($script:LOOPSTER_FULL_TEST_TIMEOUT)") { return }
+    $s = to_seconds $script:LOOPSTER_FULL_TEST_TIMEOUT
+    if ($s -le $script:TIMEOUT_SECS) { return }
+    $script:ATTEMPT_CAP = $script:LOOPSTER_FULL_TEST_TIMEOUT; $script:ATTEMPT_CAP_SECS = $s; $script:ATTEMPT_FULL = 1
+    loop_log "full-test step $(if ($script:next_step) { $script:next_step } else { '?' }): safety cap $($script:ATTEMPT_CAP) (LOOPSTER_FULL_TEST_TIMEOUT)$($script:WSFX)"
 }
 function tests_apply {
     param([string]$Level, [string]$From)
@@ -1754,6 +1791,10 @@ $script:TESTS_LEVEL = ''; $script:TESTS_FROM = ''   # kit 4.7 (6n.1): read by re
 # steps dispatched into their kept worktree next (PAR_REUSE), the probe of the last recorded handoff (PAR_PROBE)
 $script:PAR_CLK = ''; $script:PAR_CLK_UNTIL = 0L; $script:PAR_CLK_T0 = 0L; $script:PAR_CLK_KIND = ''; $script:PAR_CLK_FAULT = ''; $script:PAR_CLK_REASON = ''
 $script:PAR_CLK_PROBE = ''; $script:PAR_REUSE = @(); $script:PAR_PROBE = ''
+# kit 4.13 (CAPACITY.md 4): the attempt's entry in the machine's register of running jobs; the last answer of
+# capacity.py take; what the log said last; a first worker the machine policy refused; no worktree for lack of disk
+$script:CAP_JOB = ''; $script:TAKE_JOB = ''; $script:TAKE_TOTAL = ''; $script:TAKE_MORE = 0; $script:TAKE_REASON = ''; $script:TAKE_TEXT = ''; $script:TAKE_FLOOR = 0
+$script:PAR_SAID = ''; $script:PAR_FULL = $false; $script:PAR_WAIT = $false; $script:PAR_DISK_UNTIL = 0L
 function engine_path { param([string]$Name) return [System.IO.Path]::Combine($script:LOOPSTER_DIR, 'engine', $Name) }
 function block_secs { return [long](to_seconds "$($script:LOOPSTER_BLOCK_AFTER)") }
 function block_on {
@@ -2058,7 +2099,6 @@ function block_pick {
 # steps an open `continue` gate holds (SG_HELD, SG_STEPS: deps/schedule --held, the skip-ahead clause), or wait
 # (wait kind `gate`). A program without a gate step never calls Python here (sg_on fails on the file scan).
 $script:SG_HELD = ''; $script:SG_STEPS = ''; $script:SG_WAIT = ''; $script:SG_UNTIL = 0L; $script:SG_SIG = ''; $script:SG_HELD_LAST = ''
-$script:SG_NEXT_CHECK = 0L; $script:SG_GO = $true
 $script:SG_RE = '\{([^}]* )?gate( [^}]*)?\}'
 function sg_on {
     if (-not [System.IO.File]::Exists($script:TASKS_FILE)) { return $false }
@@ -2832,7 +2872,8 @@ function recover_interrupted {
     untick_uncommitted $cStep
     $bStep = if ($cStep.EndsWith('dx')) { $cStep.Substring(0, $cStep.Length - 2) } else { $cStep }
     $cd = [System.IO.Path]::Combine($script:STATE_DIR, 'current.dirty')
-    if ((@(Read-LoopLines $script:BASELINE_FILE) | Select-Object -First 1) -cne "# program=$cProg step=$bStep" -and [System.IO.File]::Exists($cd)) {
+    # (a parallel worker has its own worktree and leaves nothing on the main tree)
+    if (-not (kv 'worker' $cur) -and (@(Read-LoopLines $script:BASELINE_FILE) | Select-Object -First 1) -cne "# program=$cProg step=$bStep" -and [System.IO.File]::Exists($cd)) {
         $sb = [System.Text.StringBuilder]::new("# program=$cProg step=$bStep`n# started=$(kv 'started' $cur)`n")
         foreach ($l in (Read-LoopLines $cd)) { if ($l.Length -ge 3 -and -not (loop_owned $l.Substring(3))) { [void]$sb.Append("$(hash_of $l.Substring(3)) $l`n") } }
         Write-LoopFile $script:BASELINE_FILE $sb.ToString()
@@ -3238,6 +3279,7 @@ function ratio_of { param([string]$V) $d = 0.0; [void][double]::TryParse($V, [Gl
 # safety cap; WATCH_TOK = N x est_tokens (0 = off).
 function watch_caps {
     $script:WATCH_REL = 0; $script:WATCH_TOK = 0; $script:WATCH_REL_TXT = ''
+    if ($script:ATTEMPT_FULL -eq 1) { return }   # kit 4.12.1: a full-test attempt with its own cap: neither cap stops it
     $st = if ($script:next_step) { $script:next_step } else { '?' }
     if (is_ratio $script:LOOPSTER_RELATIVE_CAP) {
         $e = int_of $script:est_secs 0
@@ -3319,11 +3361,14 @@ function kill_reason_text {
 }
 
 # ---- parallel steps (kit 4.1, FEATURES 5.3-5.7; the runner.sh par_* twins) ------------------------------
-# Only when LOOPSTER_PARALLEL > 1 (and Python): at the default 1 the scheduler is never called and nothing below runs.
+# Only when LOOPSTER_PARALLEL is auto or above 1 (and Python): at 1 the scheduler is never called and nothing below runs.
 # Each running step has a worker id w<n>, a file loopster/.state/workers/w<n> (the fields of .state/current plus
 # worker=, worktree=, parallel=, iteration=, before_sha=), its worktree loopster/.worktrees/<id> on branch loopster/<id> and
 # a host process (this script with -ParWorker) that runs the attempt there with its own caps and writes w<n>.rc.
 # The runner alone writes TASKS.md and PROGRESS.md: from each worker's handoff file, in one runner commit.
+# Kit 4.13 (CAPACITY.md 4): before each dispatch engine/capacity.py is asked whether this computer has
+# room for one more worker. Running workers are never stopped for lack of room. In auto a step that is ready alone also
+# takes the serial path, so a program whose steps all follow each other runs as at 1.
 function par_engine { param([string]$Name, [string[]]$A) return (Invoke-Py ([System.IO.Path]::Combine($script:LOOPSTER_DIR, 'engine', "$Name.py")) $A) }
 function par_wf { param([string]$W) return [System.IO.Path]::Combine($script:WORKERS_DIR, $W) }
 function jget { param($O, [string]$K) if ($null -ne $O -and $O.PSObject.Properties.Name -contains $K) { return $O.$K }; return $null }   # a list comes unrolled: @(jget ...)
@@ -3340,9 +3385,11 @@ function par_running { # [<worker to leave out>]: the running steps, comma-separ
     param([string]$Skip = '')
     return (@(foreach ($w in $script:PAR_WIDS) { if ($w -cne $Skip) { kv 'step' (par_wf $w) } }) -join ',')
 }
-function par_ready { # <slots>: the ready steps up to the first barrier, one id per pipeline object
-    param([int]$Slots)
-    $a = @('ready', '--tasks', $script:TASKS_FILE, "--running=$(par_running)", '--slots', "$Slots", '--json')
+function par_ready { # [<at most>]: the ready steps up to the first barrier, one id per pipeline object
+    param([int]$Most = [int]::MaxValue)
+    $a = @('ready', '--tasks', $script:TASKS_FILE, "--running=$(par_running)", '--slots', 'auto', '--json')
+    # kit 4.13: a step whose work is parked (loopster/parked/<id>) gets it back on the main tree only: never listed
+    $parked = @("$((Invoke-Git @('for-each-ref', '--format=%(refname:lstrip=4)', 'refs/heads/loopster/parked')).Out)" -split "`r?`n")
     # kit 4.2 (14.5): blocked steps and the steps they hold up are never ready (no log call here: the output = ids)
     if ((block_on) -and [System.IO.File]::Exists($script:BLOCKED_FILE)) {
         $bl = "$((Invoke-Py (engine_path 'blocked.py') @('ids', '--state', $script:BLOCKED_FILE, '--program', $script:program)).Out)".Trim()
@@ -3350,15 +3397,14 @@ function par_ready { # <slots>: the ready steps up to the first barrier, one id 
     }
     # kit 4.7 (OWNER-UX 6.4): open `continue` stage gates hold their steps (--held); a gate is never dispatched
     if ($script:SG_HELD) { $a += "--held=$($script:SG_HELD)" }
-    $a[5] = "$([Math]::Max(8, $Slots))"
     $r = par_engine 'schedule' $a
     try { $o = $r.Out | ConvertFrom-Json -ErrorAction Stop } catch { return }
     $k = 0
     foreach ($s in @(jget $o 'steps')) {
         if ($null -eq $s) { continue }
         if ((jget $s 'kind') -ceq 'barrier') { break }
-        if ((jget $s 'kind') -ceq 'gate') { continue }
-        if ($k -ge $Slots) { break }
+        if ((jget $s 'kind') -ceq 'gate' -or $parked -ccontains [string](jget $s 'id')) { continue }
+        if ($k -ge $Most) { break }
         [string](jget $s 'id'); $k++
     }
 }
@@ -3377,12 +3423,10 @@ function par_keep {
     foreach ($x in @($script:PAR_CLK) + @($script:PAR_REUSE) + @(par_returning)) { if ($x -and -not $ids.Contains($x)) { $ids.Add($x) } }
     return ($ids -join ',')
 }
-# par_order <slots>: the ready steps, an unblocked (returning) one first (14.5 "Return"), at most <slots>
+# par_order: the ready steps, an unblocked (returning) one first (14.5 "Return")
 function par_order {
-    param([int]$Slots)
-    $ready = @(par_ready 8); $ret = @(par_returning)
-    $o = @($ready | Where-Object { $ret -ccontains $_ }) + @($ready | Where-Object { $ret -cnotcontains $_ })
-    return @($o | Select-Object -First $Slots)
+    $ready = @(par_ready); $ret = @(par_returning)
+    return @(@($ready | Where-Object { $ret -ccontains $_ }) + @($ready | Where-Object { $ret -cnotcontains $_ }))
 }
 # par_clock: 14.5 "Clock" at LOOPSTER_PARALLEL > 1. After a par step's step-scope fault (par_finish) its block clock runs
 # while dispatch is held (one tick when its hold ends, as env_fault_wait ticks). At LOOPSTER_BLOCK_AFTER the step is
@@ -3417,14 +3461,80 @@ function par_clock {
     }
     $script:next_step = $sv
 }
-function par_mode { # LOOPSTER_PARALLEL > 1 and the engine is installed
-    if ("$($script:LOOPSTER_PARALLEL)" -cnotmatch '^[0-9]+$' -or (int_of $script:LOOPSTER_PARALLEL 1) -le 1 -or -not $script:HAVE_PY) { return $false }
-    foreach ($n in 'schedule.py', 'worktrees.py') { if (-not [System.IO.File]::Exists([System.IO.Path]::Combine($script:LOOPSTER_DIR, 'engine', $n))) { return $false } }
+function par_mode { # LOOPSTER_PARALLEL is auto or above 1, and the engine is installed
+    if ($script:LOOPSTER_PARALLEL -ceq 'auto') { if (-not (cap_on) -or (int_of $script:POL_MAX 0) -eq 1) { return $false } }   # one step at a time anyway: no separate copies
+    elseif ("$($script:LOOPSTER_PARALLEL)" -cnotmatch '^[0-9]+$' -or (int_of $script:LOOPSTER_PARALLEL 1) -le 1) { return $false }
+    if (-not $script:HAVE_PY) { return $false }
+    foreach ($n in 'schedule.py', 'worktrees.py') { if (-not [System.IO.File]::Exists((engine_path $n))) { return $false } }
     return $true
 }
-function par_wanted { # parallel mode applies now: par_mode and a par step is ready
-    if (-not (par_mode)) { return $false }
+function par_wanted { # parallel mode applies now: par_mode and a par step is ready (auto: par_fan)
+    if (-not (par_mode) -or (now_s) -lt $script:PAR_DISK_UNTIL -or (par_main_open)) { return $false }
+    if ($script:LOOPSTER_PARALLEL -ceq 'auto') { return (par_fan @(par_ready 2)) }
     return (@(par_ready 1).Count -gt 0)
+}
+function par_fan { # <ready step ids>: auto: two steps are ready, or one with a worktree (kept, or left by a killed runner:
+    # par_recover); one alone runs on the main tree
+    param([AllowEmptyCollection()][string[]]$Ids)
+    $n = @($Ids).Count
+    return ($n -ge 2 -or ($n -eq 1 -and [System.IO.Directory]::Exists([System.IO.Path]::Combine($script:REPO_ROOT, 'loopster', '.worktrees', @($Ids)[0]))))
+}
+function par_main_open { # a step begun on the main tree is still open: its half-work is there, so it is finished there first
+    $b = "$(@(Read-LoopLines $script:BASELINE_FILE) | Select-Object -First 1)"; $h = "# program=$($script:program) step="
+    return ($b.Length -gt $h.Length -and $b.StartsWith($h, [StringComparison]::Ordinal) -and (step_line_is $b.Substring($h.Length) ' '))
+}
+function par_free { # how many more workers the setting and the machine policy leave; this computer is asked in par_take
+    if (-not (par_mode)) { return 0 }   # the owner set 1 meanwhile: the running workers finish, then the main loop goes on
+    $most = if ($script:LOOPSTER_PARALLEL -ceq 'auto') { unchecked_in $script:TASKS_FILE } else { int_of $script:LOOPSTER_PARALLEL 1 }
+    $pol = int_of $script:POL_MAX 0
+    if ($pol -gt 0 -and $pol -lt $most) { $most = $pol }
+    return ($most - $script:PAR_WIDS.Count)
+}
+# par_take [<has a kept worktree>]: ask this computer for room for next_step (CAPACITY.md 4.2). $true = it may start:
+# TAKE_JOB (its entry in the register), TAKE_TOTAL (how many fit at once); $false = no room now: TAKE_REASON, TAKE_TEXT.
+function par_take {
+    param([bool]$Kept = $false)
+    $script:TAKE_JOB = ''; $script:TAKE_TOTAL = ''; $script:TAKE_MORE = 0; $script:TAKE_REASON = ''; $script:TAKE_TEXT = ''; $script:TAKE_FLOOR = 0
+    if (-not (cap_on)) { return $true }   # a number without capacity.py: as in 4.12
+    $n = $script:PAR_WIDS.Count
+    $a = @('--step', $script:next_step, '--pid', "$PID", '--limit', "$($script:LOOPSTER_PARALLEL)", '--running', "$n", '--policy-max', "$(int_of $script:POL_MAX 0)")
+    if (-not $Kept) { $a += @('--disk', "$(int_of $script:LOOPSTER_MIN_FREE_MB 0)") }
+    $r = cap_py 'take' $a
+    foreach ($l in ("$($r.Out)" -split "`r?`n")) {
+        $i = $l.IndexOf('='); if ($i -lt 1) { continue }
+        $v = $l.Substring($i + 1)
+        switch -CaseSensitive ($l.Substring(0, $i)) {
+            'id' { $script:TAKE_JOB = $v } 'total' { $script:TAKE_TOTAL = $v } 'more' { $script:TAKE_MORE = int_of $v 0 }
+            'floor' { $script:TAKE_FLOOR = int_of $v 0 } 'reason' { $script:TAKE_REASON = $v } 'text' { $script:TAKE_TEXT = $v }
+        }
+    }
+    if ($r.Code -gt 1 -or $r.Code -lt 0 -or -not $script:TAKE_REASON) {   # no answer: one at a time, as when the figures cannot be read
+        $script:TAKE_JOB = ''; $script:TAKE_TOTAL = '1'; $script:TAKE_MORE = 0; $script:TAKE_REASON = 'unreadable'; $script:TAKE_TEXT = "this computer's figures cannot be read, so one at a time"
+        return ($n -eq 0)
+    }
+    return ($r.Code -eq 0)
+}
+# par_say <started|refused>: the log line about room, only when the number or the reason is not the one last written
+function par_say {
+    param([string]$What)
+    if (-not $script:TAKE_REASON) { return }
+    $n = $script:PAR_WIDS.Count
+    if ($What -ceq 'refused') {
+        if ($script:PAR_SAID -cne "$n $($script:TAKE_REASON)") { loop_log "no more steps start for now: $($script:TAKE_TEXT) ($n running)" }
+        $script:PAR_SAID = "$n $($script:TAKE_REASON)"; $script:PAR_FULL = $true
+    } elseif ($n -eq 0) {
+        $said = "$($script:TAKE_TOTAL) $($script:TAKE_REASON)"
+        if ($script:PAR_SAID -cne $said) {
+            $fit = if ($script:TAKE_REASON -ceq 'unreadable') { $script:TAKE_TEXT }
+            elseif ($script:TAKE_FLOOR -eq 1) { "one at a time for now: $($script:TAKE_TEXT)" }
+            else { "$($script:TAKE_TOTAL) $(if ($script:TAKE_TOTAL -ceq '1') { 'fits' } else { 'fit' }) now, then $($script:TAKE_TEXT)" }
+            loop_log "parallel steps run; $(if ($script:LOOPSTER_PARALLEL -ceq 'auto') { 'automatic' } else { "at most $($script:LOOPSTER_PARALLEL) at once" }): $fit"
+        }
+        $script:PAR_SAID = $said; $script:PAR_FULL = $false
+    } elseif ($script:PAR_FULL -and $script:TAKE_MORE -gt 0) {
+        loop_log "room again: steps start as they become ready ($n running)"
+        $script:PAR_SAID = 'room'; $script:PAR_FULL = $false
+    }
 }
 function par_current { # loopster/.state/current names the oldest running step (3.x readers); none running: removed
     $best = ''; $bs = 0L
@@ -3434,23 +3544,29 @@ function par_current { # loopster/.state/current names the oldest running step (
 }
 function par_files_rm { # <worker file>: the worker's own state files
     param([string]$F)
-    foreach ($x in '', '.tmp', '.rc', '.rc.tmp', '.kill', '.kill.tmp', '.turn', '.ctl', '.ctl.tmp') { Remove-Item -LiteralPath "$F$x" -Force -ErrorAction SilentlyContinue }
+    foreach ($x in '', '.tmp', '.rc', '.rc.tmp', '.kill', '.kill.tmp', '.turn', '.ctl', '.ctl.tmp', '.host', '.host.tmp') { Remove-Item -LiteralPath "$F$x" -Force -ErrorAction SilentlyContinue }
 }
-function par_dispatch { # <step id>: start the step on the lowest free worker id, in its own worktree; $false = not started
+function par_dispatch { # <step id>: start the step on the lowest free worker id, in its own worktree.
+    # 0 = started (or set aside); 1 = no worktree or no host process; 2 = no room on this computer now (kit 4.13)
     param([string]$Id)
     $n = 1; while ($script:PAR_WIDS -ccontains "w$n") { $n++ }
     $w = "w$n"; $script:next_step = $Id
+    $reuse = @((par_keep) -split ',') -ccontains $Id   # a kept worktree (14.3): dispatched into it again
+    # kit 4.13: asked before the model is chosen: a refused step is asked again every 5 s, and that choice may write to the log
+    if (-not (par_take ($reuse -and [System.IO.Directory]::Exists([System.IO.Path]::Combine($script:REPO_ROOT, 'loopster', '.worktrees', $Id))))) { par_say 'refused'; return 2 }
+    $job = $script:TAKE_JOB
     choose_rung
     # kit 4.8 (21.4): no candidate fits: set aside like the serial path, never dispatched on a wrong agent
-    if ($script:VENDOR_DEFER) { vendor_block $Id; $script:FORCE_RUNG = ''; return $true }
+    if ($script:VENDOR_DEFER) { cap_done $job; vendor_block $Id; $script:FORCE_RUNG = ''; return 0 }
     $ca = @('create', '--repo', $script:REPO_ROOT, '--step', $Id)
-    if (@((par_keep) -split ',') -ccontains $Id) { $ca += '--reuse' }   # a kept worktree (14.3): dispatched into it again
+    if ($reuse) { $ca += '--reuse' }
     $r = par_engine 'worktrees' $ca
     $wt = last_line $r.Out
     if ($r.Code -ne 0 -or -not $wt) {
+        cap_done $job
         $script:PAR_HOLD_UNTIL = (now_s) + 60
         loop_log "dispatch: $Id has no worktree ($(cut_text (last_line "$($r.Out)`n$($r.Err)") 200)); no new dispatch for 1 min"
-        return $false
+        return 1
     }
     $script:iteration++
     $script:PAR_REUSE = @($script:PAR_REUSE | Where-Object { $_ -cne $Id })
@@ -3473,24 +3589,27 @@ function par_dispatch { # <step id>: start the step on the lowest free worker id
     # kit 4.2 (15.2): the brief's stale check for this step; the worktree gets the stale report
     $wsfx0 = $script:WSFX; $script:WSFX = " $([char]0xB7) worker=$w"; brief_prepare; $script:WSFX = $wsfx0
     tests_resolve   # kit 4.7 (6n): the worker process applies it from tests=/tests_from= below
+    $wsfx0 = $script:WSFX; $script:WSFX = " $([char]0xB7) worker=$w"; attempt_cap; $script:WSFX = $wsfx0   # kit 4.12.1: this dispatch's safety cap
     $bstale = [System.IO.Path]::Combine($script:STATE_DIR, 'brief-stale'); $wstale = [System.IO.Path]::Combine($wt, 'loopster', '.state', 'brief-stale')
     if ([System.IO.File]::Exists($bstale)) { [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($wstale)); Copy-Item -LiteralPath $bstale -Destination $wstale -Force }
     else { Remove-Item -LiteralPath $wstale -Force -ErrorAction SilentlyContinue }
     $script:start = now_s
     $before = (Invoke-Native 'git' @('-C', $wt, 'rev-parse', 'HEAD')).Out.Trim()
+    $par = "$($script:LOOPSTER_PARALLEL)"; if ($par -ceq 'auto') { $par = if ($script:TAKE_TOTAL) { $script:TAKE_TOTAL } else { "$($script:PAR_WIDS.Count + 1)" } }   # metrics.py reads a whole number
     Write-LoopFile $f ("program=$($script:program)`nstep=$Id`nrung=$($script:RUNG)`nbase_rung=$($script:BASE_RUNG)`nattempt=$($script:ATTEMPT)`nresumed=0`nstarted=$($script:start)`n" +
         "est_secs=$($script:est_secs)`nest_tokens=$($script:est_tokens)`nest_source=$($script:est_src)`nboot_id=$(boot_id)`nplanned_rung=$($script:PLANNED_RUNG)`n" +
-        "trial_arm=$($script:TRIAL_ARM)`nworker=$w`nworktree=$wt`nparallel=$($script:LOOPSTER_PARALLEL)`niteration=$($script:iteration)`nbefore_sha=$before`nreturned=$ret`n" +
+        "trial_arm=$($script:TRIAL_ARM)`nworker=$w`nworktree=$wt`nparallel=$par`niteration=$($script:iteration)`nbefore_sha=$before`nreturned=$ret`n" +
         $(if ($script:BRIEF_REC.Count) { "$($script:BRIEF_REC[0])`n" }) + $(if ($script:BRIEF_ENV.Count) { "brief_file=$($script:BRIEF_ENV['LOOPSTER_BRIEF_FILE'])`nbrief_topic=$($script:BRIEF_ENV['LOOPSTER_BRIEF_TOPIC'])`n" }) +
-        "tests=$($script:TESTS_LEVEL)`ntests_from=$($script:TESTS_FROM)`n")
+        "tests=$($script:TESTS_LEVEL)`ntests_from=$($script:TESTS_FROM)`ncap=$($script:ATTEMPT_CAP)`njob=$job`n" + $(if ($script:ATTEMPT_FULL -eq 1) { "cap_full=1`n" }))
     # the host process gets the runner's settings as they are now (a bash subshell inherits them): the control keys,
     # the caps and the attempt watchdog's limits; it reads them as data
     watch_caps
     $sb = [System.Text.StringBuilder]::new()
-    foreach ($k in @($script:CONTROL_KEYS) + @('TIMEOUT_SECS', 'SOFT_SECS', 'WATCH_REL', 'WATCH_TOK', 'WATCH_REL_TXT')) {
+    foreach ($k in @($script:CONTROL_KEYS) + @('TIMEOUT_SECS', 'SOFT_SECS', 'WATCH_REL', 'WATCH_TOK', 'WATCH_REL_TXT', 'ATTEMPT_CAP', 'ATTEMPT_CAP_SECS', 'ATTEMPT_FULL')) {
         [void]$sb.Append("$k=$((Get-Ctl $k) -replace "`r?`n", ' ')`n")
     }
     Write-LoopFile "$f.ctl" $sb.ToString()
+    par_say 'started'
     loop_log "dispatch: $Id $([char]0x2192) $w ($($script:RUNG))"
     loop_log "--- iteration $($script:iteration) [$($script:program)]: step $Id ($(unchecked_in $script:TASKS_FILE) unchecked) on $($script:RUNG), attempt $($script:ATTEMPT) --- $([char]0xB7) worker=$w"
     $psi = [System.Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
@@ -3499,14 +3618,15 @@ function par_dispatch { # <step id>: start the step on the lowest free worker id
     try { $p = [System.Diagnostics.Process]::Start($psi); try { $p.StandardInput.Close() } catch { } }
     catch {
         loop_log "dispatch: $Id could not start its worker host ($(cut_text $_.Exception.Message 200)); no new dispatch for 1 min $([char]0xB7) worker=$w"
-        par_files_rm $f; drop_raw $out; $script:PAR_HOLD_UNTIL = (now_s) + 60
+        cap_done $job; par_files_rm $f; drop_raw $out; $script:PAR_HOLD_UNTIL = (now_s) + 60
         [void](par_engine 'worktrees' @('remove', '--repo', $script:REPO_ROOT, '--step', $Id))
-        return $false
+        return 1
     }
+    Write-LoopFile "$f.host" "$($p.Id)`n"   # kit 4.13: a runner that takes over ends this process first (par_orphans)
     $script:PAR_PROCS[$w] = $p; $script:PAR_OUTS[$w] = $out
     $script:PAR_WIDS.Add($w)
     par_current
-    return $true
+    return 0
 }
 # par_worker_host <w> <raw output file>: the body of a -ParWorker process: one attempt in the worktree, its exit
 # status in w<n>.rc (runner.sh: the subshell of par_dispatch).
@@ -3514,9 +3634,11 @@ function par_worker_host {
     param([string]$W, [string]$Out)
     $f = par_wf $W
     foreach ($l in (Read-LoopLines "$f.ctl")) { $i = $l.IndexOf('='); if ($i -gt 0) { Set-Variable -Name $l.Substring(0, $i) -Value $l.Substring($i + 1) -Scope Script } }
-    foreach ($k in 'TIMEOUT_SECS', 'SOFT_SECS', 'WATCH_REL', 'WATCH_TOK') { Set-Variable -Name $k -Value (int_of (Get-Ctl $k) 0) -Scope Script }
+    foreach ($k in 'TIMEOUT_SECS', 'SOFT_SECS', 'WATCH_REL', 'WATCH_TOK', 'ATTEMPT_CAP_SECS', 'ATTEMPT_FULL') { Set-Variable -Name $k -Value (int_of (Get-Ctl $k) 0) -Scope Script }
     $c = [string]::Join("`n", @(Read-LoopLines $f))
     $id = kv_text $c 'step'; $wt = kv_text $c 'worktree'
+    if (-not $id -or -not $wt) { return }   # its runner was killed and the next one has cleared the attempt already
+    $script:CAP_JOB = kv_text $c 'job'
     $script:program = kv_text $c 'program'; $script:next_step = $id; $script:RUNG = kv_text $c 'rung'
     $script:start = int_of (kv_text $c 'started') (now_s); $script:est_secs = kv_text $c 'est_secs'; $script:est_tokens = kv_text $c 'est_tokens'
     $script:CURRENT_FILE = $f; $script:TURN_STATE = "$f.turn"; $script:KILL_REASON_FILE = "$f.kill"; $script:WSFX = " $([char]0xB7) worker=$W"
@@ -3644,10 +3766,24 @@ function par_reopen { # <worktree>: a DONE step whose verification failed is not
     $kept = par_json (par_engine 'worktrees' @('discard', '--repo', $script:REPO_ROOT, '--step', $id, '--json')).Out 'branch'
     loop_log "verify failed: $id $($script:EM) $($script:VERIFY_REASON); reopened, not merged$(if ($kept) { " (work kept on branch $kept)" })$($script:WSFX)"
 }
+function par_orphans { # kit 4.13: the workers a killed runner left behind end now, before their worktrees go; their places are free
+    foreach ($x in @(Get-ChildItem -LiteralPath $script:WORKERS_DIR -File -Filter 'w*' -ErrorAction SilentlyContinue)) {
+        if ($x.Name.Contains('.')) { continue }
+        $f = $x.FullName
+        # first the worker's host process, or it reports the end (w<n>.rc) to this runner
+        $hp = "$(@(Read-LoopLines "$f.host") | Select-Object -First 1)".Trim()
+        if ($hp -and (kv 'boot_id' $f) -ceq (boot_id) -and (pid_runs $hp '-ParWorker')) {
+            try { $q = Get-Process -Id ([int]$hp) -ErrorAction Stop; $q.Kill(); [void]$q.WaitForExit(5000) } catch { }
+        }
+        kill_orphan_worker (kv 'worker_pid' $f) (kv 'boot_id' $f) (kv 'step' $f)
+        cap_done (kv 'job' $f); drop_raw (kv 'out' $f); par_files_rm $f
+    }
+}
 function par_recover { # crash recovery (5.3) before dispatching: a worktree left with a DONE handoff merges back now (no
     # new attempt, nothing in metrics: the attempt's numbers died with the old runner); the others go (engine recover),
     # except the worktree of a step blocked.json lists (kit 4.2, 14.3: par_keep)
     $script:WSFX = ''
+    par_orphans
     $r = par_engine 'worktrees' @('recover', '--repo', $script:REPO_ROOT, "--live=$(par_running)", "--keep=$(par_keep)", '--json')
     try { $o = $r.Out | ConvertFrom-Json -ErrorAction Stop } catch { return }
     foreach ($x in @(jget $o 'recovered')) {
@@ -3682,6 +3818,7 @@ function par_finish { # <worker id>: its session ended; record the attempt, merg
     $script:ATTEMPT_ACCOUNT = kv_text $c 'account'; if (-not $script:ATTEMPT_ACCOUNT) { $script:ATTEMPT_ACCOUNT = 'default' }
     $out = kv_text $c 'out'; if (-not $out -and $script:PAR_OUTS.ContainsKey($W)) { $out = $script:PAR_OUTS[$W] }
     $rcl = @(Read-LoopLines "$f.rc"); $script:rc = [int](int_of $(if ($rcl.Count) { $rcl[0].Trim() } else { '' }) 1)
+    cap_done (kv_text $c 'job') "$($script:rc)"   # kit 4.13: its place on this computer is free
     $script:resume_used = 0; $script:elapsed = (now_s) - $script:start; $script:WSFX = " $md worker=$W"; $script:MERGE_SECS = ''; $script:PAR_PROBE = ''
     $GUARD_STATE = [System.IO.Path]::Combine($script:STATE_DIR, "guard-$W.json")   # this worker's loop guard state (18.2), read by record_attempt (dynamic scope)
     $rt = kv_text $c 'returned'; $script:RET_REC = if ($rt) { @('returned=1', "blocked_secs=$rt", 'unparked=0') } else { @() }
@@ -3701,7 +3838,11 @@ function par_finish { # <worker id>: its session ended; record the attempt, merg
     $txtText = if ($out -and [System.IO.File]::Exists($txt)) { [System.IO.File]::ReadAllText($txt, $script:Utf8NoBom) } else { '' }
     Add-LoopText $script:LOG_FILE ("----- worker output (iteration $it, $W, step $id, exit $($script:rc), $($script:elapsed)s) -----`n" + $txtText + "----- end worker output -----`n")
     if ($killReason) { loop_log "iteration ${it}: worker killed by the attempt watchdog ($killReason) after $($script:elapsed)s.$($script:WSFX)" }
-    elseif ($script:rc -eq 124) { loop_log "iteration $it hit the $($script:ITERATION_TIMEOUT) limit (safety cap; session killed) after $($script:elapsed)s.$($script:WSFX)" }
+    elseif ($script:rc -eq 124) {
+        $cap = kv_text $c 'cap'; if (-not $cap) { $cap = $script:ITERATION_TIMEOUT }
+        $capw = if ((kv_text $c 'cap_full') -eq '1') { ' LOOPSTER_FULL_TEST_TIMEOUT' } else { '' }
+        loop_log "iteration $it hit the $cap limit (safety cap$capw; session killed) after $($script:elapsed)s.$($script:WSFX)"
+    }
     elseif ($script:rc -ne 0) { loop_log "iteration ${it}: claude exited with status $($script:rc) after $($script:elapsed)s.$($script:WSFX)" }
     else { loop_log "iteration $it finished in $($script:elapsed)s.$($script:WSFX)" }
     $status = ''
@@ -3811,8 +3952,11 @@ function par_finish { # <worker id>: its session ended; record the attempt, merg
     if ($why) { step_stuck $id $why }
     $script:WSFX = ''; $script:RET_REC = @()
 }
-function par_run { # dispatch ready steps while slots are free; return when no worker runs and no par step is ready (a dispatch hold is waited out here)
+function par_run { # dispatch ready steps while there is room; return when no worker runs and no par step is ready (auto:
+    # fewer than two, par_fan). A dispatch hold, or a first worker the machine policy refuses, is waited out here.
+    $look = $true; $nextLook = 0L; $sig = ''; $waited = $false
     par_recover
+    $script:PAR_WAIT = $false
     while ($true) {
         $fin = $false
         foreach ($w in @($script:PAR_WIDS)) {
@@ -3823,7 +3967,7 @@ function par_run { # dispatch ready steps while slots are free; return when no w
                 # the host process ended without a status (it died): the attempt failed
                 if (-not [System.IO.File]::Exists("$f.rc")) { Write-LoopFile "$f.rc" "1`n" }
             }
-            par_finish $w; $fin = $true
+            par_finish $w; $fin = $true; $look = $true
         }
         # kit 4.2 (14.5): the block clock of a faulted par step; the re-check of blocked steps after every finished worker
         par_clock
@@ -3832,27 +3976,46 @@ function par_run { # dispatch ready steps while slots are free; return when no w
         # graceful stop, iteration cap, usage-limit or fault hold: no new dispatch, running workers finish
         if (-not (stop_requested) -and $now -ge $script:PAR_HOLD_UNTIL -and ($maxIt -le 0 -or $script:iteration -lt $maxIt)) {
             apply_owner_requests; load_controls
-            $lp = int_of $script:LOOPSTER_PARALLEL 1
-            $free = $lp - $script:PAR_WIDS.Count
-            $pm = int_of $script:POL_MAX 0
-            if ($pm -gt 0 -and $pm -lt $lp) { $free = $pm - $script:PAR_WIDS.Count }
-            if ($free -gt 0 -and (pre_attempt_gate)) {
-                # kit 4.7 (OWNER-UX 6.4): stage gates between dispatches (after a finished worker, else every 5 s)
-                if ($fin -or $now -ge $script:SG_NEXT_CHECK) {
-                    $script:SG_GO = stage_gate_check 'parallel' (par_running); $script:SG_NEXT_CHECK = $now + 5
+            # kit 4.13: auto nearly always has a free place, so the gates, the scheduler and the computer are asked after a
+            # finished worker, when the steps or the blocked ones changed, and otherwise every 5 s
+            $s = (@(foreach ($x in $script:TASKS_FILE, $script:BLOCKED_FILE) { $fi = [System.IO.FileInfo]::new($x); if ($fi.Exists) { "$($fi.LastWriteTimeUtc.Ticks) $($fi.Length)" } else { '-' } }) -join '|')
+            if ($s -cne $sig -or $now -ge $nextLook) { $look = $true }
+            if ($look) {
+                $look = $false; $sig = $s; $nextLook = $now + 5; $script:PAR_WAIT = $false; $drc = 0
+                $free = par_free
+                # kit 4.7 (OWNER-UX 6.4): stage gates between dispatches
+                if ($free -gt 0 -and (pre_attempt_gate) -and (stage_gate_check 'parallel' (par_running))) {
+                    $ready = @(par_order)
+                    # auto: one ready step and nothing running: it runs on the main tree (the main loop)
+                    if ($script:LOOPSTER_PARALLEL -ceq 'auto' -and $script:PAR_WIDS.Count -eq 0 -and -not (par_fan $ready)) { $ready = @() }
+                    foreach ($id in $ready) {
+                        # starting many takes a while: a stop and MAX_ITERATIONS count from one to the next
+                        if ($free -le 0 -or (stop_requested) -or ($maxIt -gt 0 -and $script:iteration -ge $maxIt)) { break }
+                        if (needs_gate $id) { continue }   # 4.7 S006: unmet needs: blocked before any session
+                        $drc = @(par_dispatch $id)[-1]
+                        if ($drc -ne 0) { break }
+                        $free--
+                    }
+                    if ($drc -eq 2 -and $script:PAR_WIDS.Count -eq 0) {
+                        # not even the first one: without disk space for a worktree the steps go on one by one on the main
+                        # tree; the machine policy's places are taken by other projects: wait for one here
+                        if ($script:TAKE_REASON -ceq 'disk') { $script:PAR_DISK_UNTIL = (now_s) + 60 }
+                        else { $script:PAR_WAIT = $true; $waited = $true; wait_state_set 'slot' '0' $script:TAKE_TEXT }
+                    }
                 }
-                if ($script:SG_GO) { foreach ($id in @(par_order $free)) { if (needs_gate $id) { continue }; if (-not (par_dispatch $id)) { break } } }   # 4.7 S006: unmet needs: blocked before any session
             }
         }
+        if ($waited -and -not $script:PAR_WAIT) { $waited = $false; wait_state_clear }
         if ($script:PAR_WIDS.Count -eq 0) {
-            # nothing runs and only a dispatch hold keeps the next step back: wait here in 1 s ticks (no engine calls)
+            # nothing runs and only a dispatch hold (or the machine policy) keeps the next step back: wait here in 1 s ticks (no engine calls)
             # rather than return, or the main loop re-runs recovery, controls, the gate and the scheduler every round
             # for the whole hold. Ends at once on the stop flag or MAX_ITERATIONS (ps1 has no signal trap); then dispatch.
             $maxIt = int_of $script:MAX_ITERATIONS 0
-            if ((stop_requested) -or (now_s) -ge $script:PAR_HOLD_UNTIL -or ($maxIt -gt 0 -and $script:iteration -ge $maxIt)) { break }
+            if ((stop_requested) -or (-not $script:PAR_WAIT -and (now_s) -ge $script:PAR_HOLD_UNTIL) -or ($maxIt -gt 0 -and $script:iteration -ge $maxIt)) { break }
         }
         Start-Sleep -Seconds 1
     }
+    if ($waited) { wait_state_clear }
     try { [System.IO.Directory]::Delete($script:WORKERS_DIR) } catch { }   # only when empty
 }
 
@@ -3906,7 +4069,7 @@ try {
     $timeoutImpl = if ($IsWindows) { if (Initialize-WorkerJob) { 'job object' } else { 'taskkill' } } else { 'process tree kill' }
     $ladderTxt = 'off'; if ($script:LOOPSTER_MODEL_SELECTION -eq '1') { $ladderTxt = "on, default $($script:LOOPSTER_DEFAULT_RUNG)" }
     $metricsTxt = if ($script:HAVE_PY) { 'on' } else { 'off (no python3)' }
-    loop_log "=== Loopster start: repo=$($script:REPO_ROOT) soft limit=$($script:SOFT_LIMIT), safety cap=$($script:ITERATION_TIMEOUT) ($timeoutImpl) push disabled while running; model ladder $ladderTxt; metrics $metricsTxt ==="
+    loop_log "=== Loopster start: repo=$($script:REPO_ROOT) soft limit=$($script:SOFT_LIMIT), safety cap=$($script:ITERATION_TIMEOUT)$(if ($script:LOOPSTER_FULL_TEST_TIMEOUT) { ", full-test cap=$($script:LOOPSTER_FULL_TEST_TIMEOUT)" }) ($timeoutImpl) push disabled while running; model ladder $ladderTxt; metrics $metricsTxt ==="
     if ((Invoke-Git @('status', '--short')).Out.Trim()) { loop_log 'note: working tree is not clean at start; the first worker will inspect it' }
     $script:RESUME_STEP = ''; $script:RESUME_RUNG = ''; $script:RESUME_STARTED = ''; $script:RESUME_DETECTED = ''; $script:RESUME_OF_RUNG = ''
     $script:KILL_NOTE_STEP = ''; $script:KILL_NOTE_REASON = ''
@@ -3972,7 +4135,7 @@ try {
             continue
         }
         if ($script:GATE_SIG) { $script:GATE_SIG = ''; wait_state_clear }
-        # Parallel steps (kit 4.1): only above LOOPSTER_PARALLEL=1, only while a `par`/`after:` step is ready
+        # Parallel steps (kit 4.1): not at LOOPSTER_PARALLEL=1, only while a `par`/`after:` step is ready (auto: two)
         $script:SKIP_PROMPT = ''; $script:SKIP_REC = @(); $script:RET_REC = @(); $script:BRIEF_PROMPT = ''; $script:BRIEF_ENV = [ordered]@{}; $script:BRIEF_REC = @(); $script:TESTS_LEVEL = ''; $script:TESTS_FROM = '' 
         # kit 4.2 (14.4): re-check blocked steps - all at runner start and after a finished step, else the due ones
         problem_actions   # kit 4.2 (14.7): the owner's retry-now, resolve and skip, handed over by apply_owner_requests
@@ -3982,7 +4145,6 @@ try {
         $sgMode = if (par_mode) { 'parallel' } else { 'serial' }
         if (-not (stage_gate_check $sgMode)) { slot_release; stage_gate_wait; continue }
         if ($script:SG_SIG) { $script:SG_SIG = ''; wait_state_clear }
-        $script:SG_NEXT_CHECK = 0L
         if (par_wanted) { par_run; slot_release; $script:BLOCK_RECHECK = 'all'; if (stop_check) { $script:ALIVE_RC = 7; exit 7 }; continue }
         $iteration++
 
@@ -4075,12 +4237,13 @@ try {
         Remove-Item -LiteralPath $script:KILL_FILE, $script:KILL_REASON_FILE -Force -ErrorAction SilentlyContinue
         brief_prepare   # kit 4.2 (15.3): the stale check, prompt paragraph and environment of a program with a brief
         tests_resolve; tests_apply $script:TESTS_LEVEL $script:TESTS_FROM   # kit 4.7 (6n): the step's tests level
+        attempt_cap   # kit 4.12.1: the attempt's safety cap (LOOPSTER_FULL_TEST_TIMEOUT for a full-test step)
         $script:start = now_s
         $cur = "program=$($script:program)`nstep=$($script:next_step)`nrung=$($script:RUNG)`nbase_rung=$($script:BASE_RUNG)`nattempt=$($script:ATTEMPT)`nresumed=$($script:resume_used)`nstarted=$($script:start)`nest_secs=$($script:est_secs)`nest_tokens=$($script:est_tokens)`nest_source=$($script:est_src)`nboot_id=$(boot_id)`nplanned_rung=$($script:PLANNED_RUNG)`ntrial_arm=$($script:TRIAL_ARM)`n"
         if ($script:RUNG.Contains(':')) { $cur += "agent=$($script:RUNG.Split(':')[0])`n" }
         if ($script:TIER) { $cur += "tier=$($script:TIER)`n" }   # kit 4.8 (21.1)
         if ($script:SKIP_PROMPT) { $cur += "skip_ahead=1`nblocked=$($script:SKIP_REC[1].Substring(11))`n" }
-        $cur += "tests=$($script:TESTS_LEVEL)`ntests_from=$($script:TESTS_FROM)`n"   # kit 4.7 (6n, 6n.1)
+        $cur += "tests=$($script:TESTS_LEVEL)`ntests_from=$($script:TESTS_FROM)`ncap=$($script:ATTEMPT_CAP)`n"   # kit 4.7 (6n, 6n.1); cap: 4.12.1
         Write-LoopFile $script:CURRENT_FILE $cur
         $ladderNote = ''
         if ($script:LOOPSTER_MODEL_SELECTION -eq '1') { $ladderNote = " on $($script:RUNG), attempt $($script:ATTEMPT)$(if ($resume) { ', resumed' })" }
@@ -4090,7 +4253,9 @@ try {
         $model = if ($i -ge 0) { $script:RUNG.Substring(0, $i) } else { $script:RUNG }
         $effort = if ($i -ge 0) { $script:RUNG.Substring($i + 1) } else { $script:RUNG }
         watch_caps
+        cap_main_tree
         $script:rc = run_worker $out $model $effort $resume
+        cap_done $script:CAP_JOB "$($script:rc)"; $script:CAP_JOB = ''
         slot_release   # before the post-attempt work: a long apply or commit never holds a machine slot
         $script:elapsed = (now_s) - $script:start
         $killReason = ''; $l = @(Read-LoopLines $script:KILL_REASON_FILE); if ($l.Count) { $killReason = $l[0] }
@@ -4119,7 +4284,10 @@ try {
         if (-not $script:LOOPSTER_LOG_QUIET) { @(Read-LoopLines $txt) | Select-Object -Last 3 | ForEach-Object { Write-Host $_ } }
 
         if ($killReason) { loop_log "iteration ${iteration}: worker killed by the attempt watchdog ($killReason) after $($script:elapsed)s." }
-        elseif ($script:rc -eq 124) { loop_log "iteration $iteration hit the $($script:ITERATION_TIMEOUT) limit (safety cap; session killed) after $($script:elapsed)s." }
+        elseif ($script:rc -eq 124) {
+            $capw = if ($script:ATTEMPT_FULL -eq 1) { ' LOOPSTER_FULL_TEST_TIMEOUT' } else { '' }
+            loop_log "iteration $iteration hit the $($script:ATTEMPT_CAP) limit (safety cap$capw; session killed) after $($script:elapsed)s."
+        }
         elseif ($script:rc -ne 0) { loop_log "iteration ${iteration}: claude exited with status $($script:rc) after $($script:elapsed)s." }
         else { loop_log "iteration $iteration finished in $($script:elapsed)s." }
         if ($script:next_step) { untick_uncommitted $script:next_step }

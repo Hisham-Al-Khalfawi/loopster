@@ -102,6 +102,11 @@ def _notify(loop_dir, detail):
     return False
 
 
+def _capacity():
+    import capacity
+    return capacity.show()
+
+
 def _disk_free_mb(path):
     try:
         return shutil.disk_usage(path).free // (1024 * 1024)
@@ -136,6 +141,7 @@ class Env:
         self.web_state = lambda state_dir: health.web_state(str(state_dir))
         self.machine_facts = lambda paths, kit_home: health.machine_facts(paths, kit_home)
         self.policy = health._policy
+        self.capacity = _capacity
         self.notify = _notify
 
     def kit_home(self):
@@ -810,10 +816,20 @@ class Doctor:
         else:
             self.add("machine", OK, health.summary_line(facts))
 
+    def check_capacity(self):
+        """CAPACITY.md § 7.5: how many steps fit now; no row when every known project runs one at a time."""
+        import capacity
+        settings = [self.platform_values(r)[0].get("LOOPSTER_PARALLEL") for r in self._roots()]
+        if settings and not any(capacity.side_by_side(s) for s in settings):
+            return
+        ok, detail, fix = capacity.doctor_row(self.env.capacity())
+        self.add("parallel steps", OK if ok else WARN, detail, fix)
+
     def run_all(self):
         for f in (self.check_shell, self.check_git, self.check_python, self.check_node, self.check_runner_tools,
                   self.check_claude, self.check_config, self.check_platforms, self.check_port,
-                  self.check_secret_files, self.check_t3, self.check_desktop, self.check_health):
+                  self.check_secret_files, self.check_t3, self.check_desktop, self.check_health,
+                  self.check_capacity):
             try:
                 f()
             except Exception as ex:  # noqa: BLE001 — one broken check never hides the others

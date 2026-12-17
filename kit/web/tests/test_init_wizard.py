@@ -95,11 +95,11 @@ class InitWizardTest(unittest.TestCase):
         (self.home).mkdir()
         (self.home / "config.env").write_text("# mine\nLOOPSTER_WEB_PORT=8799\nLOOPSTER_TZ=local\n", encoding="utf-8")
         # install yes, sandbox off, verify full, notify none, autostart no, zone, plan review on,
-        # parallel: 9 is refused and asked again, then 3
-        answers = "y\noff\nfull\n\nno\nEurope/Berlin\non\n9\n3\n"
+        # steps at once: 65 is refused and asked again, then 3
+        answers = "y\noff\nfull\n\nno\nEurope/Berlin\non\n65\n3\n"
         r = self.run_wiz("--interactive", "--repo", str(self.repo), stdin=answers)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("a whole number from 1 to 8", r.stdout)
+        self.assertIn("auto or a whole number from 1 to 64", r.stdout)
         c = self.conf()
         self.assertEqual((c["LOOPSTER_VERIFY"], c["LOOPSTER_PLAN_REVIEW"], c["LOOPSTER_PARALLEL"]), ("full", "on", "3"))
         self.assertNotIn("LOOPSTER_NOTIFY", c)
@@ -157,8 +157,32 @@ class InitWizardTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("not a git repository", r.stderr)
         self.assertFalse((self.repo / ".git").exists())
-        r = self.run_wiz("--yes", "--parallel", "0", str(self.repo))
-        self.assertEqual(r.returncode, 2)
+        for bad in ("0", "65", "many"):
+            r = self.run_wiz("--yes", "--parallel", bad, str(self.repo))
+            self.assertEqual(r.returncode, 2, bad)
+
+    def test_parallel_automatic_is_the_default_and_a_number_stays(self):
+        r = self.run_wiz("--yes", str(self.repo))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("LOOPSTER_PARALLEL", self.conf())     # auto = the kit default: nothing to write
+        r = self.run_wiz("--yes", "--parallel", "1", str(self.repo))
+        self.assertEqual(self.conf()["LOOPSTER_PARALLEL"], "1", r.stdout + r.stderr)
+        r = self.run_wiz("--yes", str(self.repo))
+        self.assertEqual(self.conf()["LOOPSTER_PARALLEL"], "1", r.stdout + r.stderr)
+        r = self.run_wiz("--yes", "--parallel", "AUTO", str(self.repo))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.conf()["LOOPSTER_PARALLEL"], "auto")
+
+    def test_parallel_of_an_older_loopster_stays_a_number(self):     # before 4.13: 1 to 8, default 1
+        sys.path.insert(0, str(WIZ.parent))
+        import init_wizard as W
+        self.assertTrue(W.takes_auto(KIT))
+        (self.repo / "controls.py").write_text('"LOOPSTER_PARALLEL": _k("Throughput", "int", "1", lo=1, hi=8)\n', encoding="utf-8")
+        self.assertFalse(W.takes_auto(self.repo))
+        self.assertEqual(W.parallel_old("8"), "8")
+        for v in ("auto", "9", "0"):
+            with self.assertRaises(ValueError):
+                W.parallel_old(v)
 
 
 if __name__ == "__main__":

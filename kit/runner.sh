@@ -77,7 +77,7 @@ LOOPSTER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # A runner started from inside a worker session (the self-tests start runners) must not hand that worker's own
 # per-step variables to its workers (4.12 S015a). Dropped under both names before lib.sh maps old LOOP_* names and
 # before any setting is read; settings an owner sets for a runner (LOOPSTER_TURN_BUDGET, LOOPSTER_GUARD_REPEATS …) stay.
-for _v in BRIEF_FILE BRIEF_TOPIC GUARD_STATE TURN_STATE STEP_ID TESTS_LEVEL FROM_WATCHDOG PARALLEL_WORKER WORKTREE; do
+for _v in BRIEF_FILE BRIEF_TOPIC GUARD_STATE TURN_STATE STEP_ID TESTS_LEVEL FROM_WATCHDOG PARALLEL_WORKER WORKTREE HEAVY_JOB; do
   unset "LOOPSTER_$_v" "LOOP_$_v"
 done; unset _v
 # PATH and HOME written by loopster/autostart.sh: a runner started by the watchdog in a tmux server that
@@ -103,6 +103,8 @@ done < <(compgen -e)
 
 SOFT_LIMIT="${SOFT_LIMIT:-15m}"
 ITERATION_TIMEOUT="${ITERATION_TIMEOUT:-60m}"
+# kit 4.12.1 (FULL-TEST-CAP.md): the safety cap of an attempt whose tests level is full; empty = ITERATION_TIMEOUT
+LOOPSTER_FULL_TEST_TIMEOUT="${LOOPSTER_FULL_TEST_TIMEOUT:-}"
 MAX_ITERATIONS="${MAX_ITERATIONS:-0}"
 STALL_LIMIT="${STALL_LIMIT:-3}"
 LIMIT_FALLBACK_WAIT="${LIMIT_FALLBACK_WAIT:-30m}"
@@ -129,8 +131,9 @@ LOOPSTER_RELATIVE_CAP="${LOOPSTER_RELATIVE_CAP:-0}"
 LOOPSTER_RELATIVE_CAP_FLOOR="${LOOPSTER_RELATIVE_CAP_FLOOR:-20m}"
 LOOPSTER_STEP_TOKEN_CAP="${LOOPSTER_STEP_TOKEN_CAP:-0}"
 TOKEN_CAP_EVERY="${LOOPSTER_TOKEN_CAP_EVERY:-30}"
-# Parallel steps (kit 4.1, FEATURES § 5.8): 1 = the 3.x serial order (`par` and `after:` ignored).
-LOOPSTER_PARALLEL="${LOOPSTER_PARALLEL:-1}"
+# Parallel steps (kit 4.1, FEATURES § 5.8): 1 = the 3.x serial order (`par` and `after:` ignored); a number up to 64
+# = the most steps at once; auto (kit 4.13, the default) = as many as fit on this computer (engine/capacity.py).
+LOOPSTER_PARALLEL="${LOOPSTER_PARALLEL:-auto}"
 LOOPSTER_WORKTREE_KEEP="${LOOPSTER_WORKTREE_KEEP:-0}"
 # Other agents (kit 4.1, FEATURES §§ 6.5, 6.8): empty LOOPSTER_LIMIT_FALLBACK = a Claude usage limit is waited out
 # (3.x); a rung runs eligible steps on that agent during the wait.
@@ -194,7 +197,7 @@ LOOPSTER_TESTS_AT_REVIEW=${LOOPSTER_TESTS_AT_REVIEW:-full}"
 # Controls (kit 3.7): every key below is re-read before every attempt by load_controls, from
 # `controls.py env` (kit default < environment < models.conf < overlay), else (no python3) from CONTROL_BASE
 # (kit default < environment) and models.conf. Only these names are ever assigned from that output.
-RUNNER_KEYS="SOFT_LIMIT ITERATION_TIMEOUT PAUSE_SECONDS STALL_LIMIT MAX_ITERATIONS LIMIT_FALLBACK_WAIT LIMIT_MAX_WAITS FABLE_FALLBACK_WAIT ENV_BACKOFF_MAX LOOPSTER_MIN_FREE_MB LOOPSTER_LADDER LOOPSTER_DEFAULT_RUNG LOOPSTER_FLOOR_RUNG LOOPSTER_ESCALATE LOOPSTER_FABLE_FALLBACK LOOPSTER_MODEL_SELECTION LOOPSTER_RUN_WINDOWS LOOPSTER_RUN_TZ LOOPSTER_DIAGNOSE LOOPSTER_PROGRAM_TOKEN_BUDGET LOOPSTER_PROGRAM_COST_BUDGET LOOPSTER_DAY_TOKEN_CAP LOOPSTER_DAY_COST_CAP LOOPSTER_GUARD_WEEKLY LOOPSTER_GUARD_5H LOOPSTER_GUARD_MAX_AGE LOOPSTER_RELATIVE_CAP LOOPSTER_RELATIVE_CAP_FLOOR LOOPSTER_STEP_TOKEN_CAP LOOPSTER_PARALLEL LOOPSTER_WORKTREE_KEEP LOOPSTER_LIMIT_FALLBACK LOOPSTER_LIMIT_FALLBACK_MAX_RUNG LOOPSTER_AGENT_PRICES LOOPSTER_ACCOUNTS LOOPSTER_NOTIFY LOOPSTER_BLOCK_AFTER LOOPSTER_ACTIVITY_MAX_MB LOOPSTER_ACTIVITY_KEEP_DAYS LOOPSTER_LIVE_PARTIAL LOOPSTER_GATE_STRATEGY LOOPSTER_GATE_TIMEOUT LOOPSTER_PITFALLS LOOPSTER_PITFALLS_PROPOSE LOOPSTER_GUARD LOOPSTER_GUARD_REPEATS LOOPSTER_GUARD_NUDGES LOOPSTER_GUARD_STOP LOOPSTER_VENDOR_POLICY LOOPSTER_RUNG_TRIAL_VENDORS LOOPSTER_ADOPT"
+RUNNER_KEYS="SOFT_LIMIT ITERATION_TIMEOUT LOOPSTER_FULL_TEST_TIMEOUT PAUSE_SECONDS STALL_LIMIT MAX_ITERATIONS LIMIT_FALLBACK_WAIT LIMIT_MAX_WAITS FABLE_FALLBACK_WAIT ENV_BACKOFF_MAX LOOPSTER_MIN_FREE_MB LOOPSTER_LADDER LOOPSTER_DEFAULT_RUNG LOOPSTER_FLOOR_RUNG LOOPSTER_ESCALATE LOOPSTER_FABLE_FALLBACK LOOPSTER_MODEL_SELECTION LOOPSTER_RUN_WINDOWS LOOPSTER_RUN_TZ LOOPSTER_DIAGNOSE LOOPSTER_PROGRAM_TOKEN_BUDGET LOOPSTER_PROGRAM_COST_BUDGET LOOPSTER_DAY_TOKEN_CAP LOOPSTER_DAY_COST_CAP LOOPSTER_GUARD_WEEKLY LOOPSTER_GUARD_5H LOOPSTER_GUARD_MAX_AGE LOOPSTER_RELATIVE_CAP LOOPSTER_RELATIVE_CAP_FLOOR LOOPSTER_STEP_TOKEN_CAP LOOPSTER_PARALLEL LOOPSTER_WORKTREE_KEEP LOOPSTER_LIMIT_FALLBACK LOOPSTER_LIMIT_FALLBACK_MAX_RUNG LOOPSTER_AGENT_PRICES LOOPSTER_ACCOUNTS LOOPSTER_NOTIFY LOOPSTER_BLOCK_AFTER LOOPSTER_ACTIVITY_MAX_MB LOOPSTER_ACTIVITY_KEEP_DAYS LOOPSTER_LIVE_PARTIAL LOOPSTER_GATE_STRATEGY LOOPSTER_GATE_TIMEOUT LOOPSTER_PITFALLS LOOPSTER_PITFALLS_PROPOSE LOOPSTER_GUARD LOOPSTER_GUARD_REPEATS LOOPSTER_GUARD_NUDGES LOOPSTER_GUARD_STOP LOOPSTER_VENDOR_POLICY LOOPSTER_RUNG_TRIAL_VENDORS LOOPSTER_ADOPT"
 CONTROL_KEYS="$RUNNER_KEYS $WORKER_KEYS"
 CONTROL_BASE="$WORKER_ENV_DEFAULTS"
 for k in $RUNNER_KEYS; do CONTROL_BASE+=$'\n'"$k=${!k//$'\n'/ }"; done
@@ -864,6 +867,7 @@ load_controls() {
   done <<<"$out"
   case "$LOOPSTER_TURN_BUDGET" in ''|*[!0-9]*) LOOPSTER_TURN_BUDGET=50 ;; esac
   case "$LOOPSTER_MAX_CONTINUES" in ''|*[!0-9]*) LOOPSTER_MAX_CONTINUES=4 ;; esac
+  case "$LOOPSTER_PARALLEL" in [Aa][Uu][Tt][Oo]) LOOPSTER_PARALLEL=auto ;; esac
   case "$LOOPSTER_RUNG_TRIAL" in off|alternate|all) ;; *) LOOPSTER_RUNG_TRIAL=off ;; esac
   case "$LOOPSTER_GUARD" in 0|1) ;; *) LOOPSTER_GUARD=1 ;; esac
   case "$LOOPSTER_GUARD_REPEATS" in ''|*[!0-9]*) LOOPSTER_GUARD_REPEATS=3 ;; esac
@@ -1167,6 +1171,21 @@ except Exception: pass' 2>/dev/null)"
   return 1
 }
 
+# Room on this computer (kit 4.13, CAPACITY.md §§ 3, 4): every attempt is an entry in the register all
+# Loopsters of this computer share, from before its worker starts until it ended. An entry a killed runner leaves
+# behind goes away by itself once its process has ended.
+cap_on() { [ "$HAVE_PY" = 1 ] && [ -f "$LOOPSTER_DIR/engine/capacity.py" ]; }
+cap_py() { python3 -B "$LOOPSTER_DIR/engine/capacity.py" "$1" --repo "$REPO_ROOT" "${@:2}" 2>/dev/null </dev/null 6>&- 9>&-; }
+cap_done() { # <job id, may be empty> [<exit code>]: the attempt ended; its place is free
+  [ -n "$1" ] && cap_py done --job "$1" ${2:+--exit "$2"}
+  return 0
+}
+cap_main_tree() { # a step on the main tree is registered without asking; it never waits and never logs (§ 4.2)
+  CAP_JOB=""
+  cap_on && CAP_JOB="$(cap_py take --step "${next_step:-none}" --pid "$$" --always | sed -n 's/^id=//p')"
+  return 0
+}
+
 # run_worker <output file> <model> <effort> [resume session id] -> exit status of claude (124 = safety cap).
 # The worker runs in the background so the runner can log the soft limit; a signal to the runner
 # interrupts `wait`, so it waits again until the worker really exits (graceful stop). With python3 it
@@ -1202,7 +1221,7 @@ run_worker() {
   full=("${cmd[@]}" -p "$prompt" ${WORKER_SKIP[@]+"${WORKER_SKIP[@]}"} ${args[@]+"${args[@]}"}) ;;
   esac
   if [ -n "$TIMEOUT_BIN" ]; then
-    ( account_apply; exec "$TIMEOUT_BIN" --kill-after=30s "$ITERATION_TIMEOUT" \
+    ( account_apply; exec "$TIMEOUT_BIN" --kill-after=30s "${ATTEMPT_CAP:-$ITERATION_TIMEOUT}" \
       "${full[@]}" ) <"$stdin_src" >"$out" 2>&1 6>&- 9>&- &
     pid=$!
     echo "worker_pid=$pid" >>"$CUR_FILE"
@@ -1210,18 +1229,19 @@ run_worker() {
     ( account_apply; exec "${full[@]}" ) <"$stdin_src" >"$out" 2>&1 6>&- 9>&- &
     pid=$!
     echo "worker_pid=$pid" >>"$CUR_FILE"
-    ( sleep "$TIMEOUT_SECS"
+    ( sleep "${ATTEMPT_CAP_SECS:-$TIMEOUT_SECS}"
       if kill -0 "$pid" 2>/dev/null; then kill -TERM "$pid" 2>/dev/null; sleep 30; kill -KILL "$pid" 2>/dev/null; fi
     ) 6>&- 9>&- &
     watchdog=$!
   fi
   ( sleep "$SOFT_SECS"
-    kill -0 "$pid" 2>/dev/null && loop_log "step ${next_step:-?} still running after $SOFT_LIMIT; letting it finish (safety cap $ITERATION_TIMEOUT)$WSFX"
+    kill -0 "$pid" 2>/dev/null && loop_log "step ${next_step:-?} still running after $SOFT_LIMIT; letting it finish (safety cap ${ATTEMPT_CAP:-$ITERATION_TIMEOUT})$WSFX"
   ) 6>&- 9>&- &
   notifier=$!
   watch_caps
   ( attempt_watchdog "$pid" "$out" ) 6>&- 9>&- &
   guard=$!
+  [ -n "$CAP_JOB" ] && cap_py bind --job "$CAP_JOB" --pid "$pid"   # kit 4.13: its memory is measured from now on
   wait "$pid"; rc=$?
   while kill -0 "$pid" 2>/dev/null; do wait "$pid"; rc=$?; done
   kill "$notifier" 2>/dev/null; wait "$notifier" 2>/dev/null
@@ -1371,12 +1391,17 @@ WORKERS_DIR="$STATE_DIR/workers"; PAR_WIDS=""; PAR_HOLD_UNTIL=0; PAR_HOLD_LINE="
 # the steps dispatched into their kept worktree next (PAR_REUSE), the probe of the last recorded handoff (PAR_PROBE)
 PAR_CLK=""; PAR_CLK_UNTIL=0; PAR_CLK_T0=0; PAR_CLK_KIND=""; PAR_CLK_FAULT=""; PAR_CLK_REASON=""; PAR_CLK_PROBE=""
 PAR_REUSE=""; PAR_PROBE=""
+# kit 4.13 (CAPACITY.md § 4): the attempt's entry in the machine's register of running jobs; the last answer of
+# capacity.py take; what the log said last; a first worker the machine policy refused; no worktree for lack of disk
+CAP_JOB=""; TAKE_JOB=""; TAKE_TOTAL=""; TAKE_MORE=0; TAKE_REASON=""; TAKE_TEXT=""; TAKE_FLOOR=0
+PAR_SAID=""; PAR_FULL=0; PAR_WAIT=0; PAR_DISK_UNTIL=0
 KILL_NOTE_STEP=""; KILL_NOTE_REASON=""; WATCH_NOEST_LOGGED=0
 is_ratio() { case "$1" in ''|*[!0-9.]*|*.*.*|.) return 1 ;; esac; awk -v v="$1" 'BEGIN { exit !(v + 0 > 0) }'; }
 # watch_caps: the caps of the attempt about to start, from the values load_controls read and its estimate:
 # WATCH_REL = max(floor, k × est_secs), never above the safety cap; WATCH_TOK = N × est_tokens (0 = off).
 watch_caps() {
   WATCH_REL=0; WATCH_TOK=0; WATCH_REL_TXT=""
+  [ "${ATTEMPT_FULL:-0}" = 1 ] && return 0   # kit 4.12.1: a full-test attempt with its own cap: neither cap stops it
   if is_ratio "$LOOPSTER_RELATIVE_CAP"; then
     if [ -n "${est_secs:-}" ] && [ "$est_secs" -gt 0 ] 2>/dev/null; then
       WATCH_REL="$(awk -v k="$LOOPSTER_RELATIVE_CAP" -v e="$est_secs" -v f="$(to_seconds "$LOOPSTER_RELATIVE_CAP_FLOOR")" -v c="$TIMEOUT_SECS" \
@@ -1503,6 +1528,19 @@ brief_prepare() {
 # and each parallel dispatch): engine/testlevel.py resolves the step's level (an owner override of the step, its
 # topic or the program from loopster/.state/controls.json (§ 6n.1), else its {tests:…} tag, else LOOPSTER_TESTS_AT_REVIEW for a review or release step, else LOOPSTER_TESTS); the worker gets it in its environment
 # (LOOPSTER_TESTS_LEVEL) and as one prompt line, carried on BRIEF_ENV and BRIEF_PROMPT. Without python3: LOOPSTER_TESTS.
+# attempt_cap (kit 4.12.1, FULL-TEST-CAP.md § 3): the safety cap of the attempt about to start, right
+# after tests_prepare (serial and each parallel dispatch): LOOPSTER_FULL_TEST_TIMEOUT when the step's level is full
+# and the setting is longer than ITERATION_TIMEOUT; else ITERATION_TIMEOUT (TIMEOUT_SECS stays the plain value).
+attempt_cap() {
+  local s
+  ATTEMPT_CAP="$ITERATION_TIMEOUT"; ATTEMPT_CAP_SECS="$TIMEOUT_SECS"; ATTEMPT_FULL=0
+  [ "${TESTS_LEVEL:-}" = full ] && [ -n "${LOOPSTER_FULL_TEST_TIMEOUT:-}" ] || return 0
+  s="$(to_seconds "$LOOPSTER_FULL_TEST_TIMEOUT" 2>/dev/null)"; case "$s" in ''|*[!0-9]*) s=0 ;; esac
+  case "$TIMEOUT_SECS" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$s" -gt "$TIMEOUT_SECS" ] || return 0
+  ATTEMPT_CAP="$LOOPSTER_FULL_TEST_TIMEOUT"; ATTEMPT_CAP_SECS="$s"; ATTEMPT_FULL=1
+  loop_log "full-test step ${next_step:-?}: safety cap $ATTEMPT_CAP (LOOPSTER_FULL_TEST_TIMEOUT)$WSFX"
+}
 tests_prepare() {
   local out=""
   TESTS_LEVEL="${LOOPSTER_TESTS:-smart}"; TESTS_FROM=LOOPSTER_TESTS
@@ -2321,7 +2359,7 @@ block_pick() {
 # `check` what to do: apply answers (or the recommended ones at the default time), open a gate it reached, hold the
 # steps an open `continue` gate holds (SG_HELD, SG_STEPS: deps/schedule --held, the skip-ahead clause), or wait
 # (wait kind `gate`). A program without a gate step never calls python here (sg_on fails on the grep).
-SG_HELD=""; SG_STEPS=""; SG_WAIT=""; SG_UNTIL=0; SG_SIG=""; SG_HELD_LAST=""; SG_NEXT_CHECK=0; SG_GO=1
+SG_HELD=""; SG_STEPS=""; SG_WAIT=""; SG_UNTIL=0; SG_SIG=""; SG_HELD_LAST=""
 sg_on() {
   [ -f "$TASKS_FILE" ] && grep -qE '^- \[.\] \*\*S[0-9a-z]+\*\*.*\{([^}]* )?gate( [^}]*)?\}' "$TASKS_FILE" || return 1
   [ "$HAVE_PY" = 1 ] && [ -f "$LOOPSTER_DIR/engine/gates.py" ] && [ -f "$LOOPSTER_DIR/engine/deps.py" ]
@@ -2795,8 +2833,9 @@ recover_interrupted() {
   fi
   # ticked but not committed: the step is not done; the next attempt verifies it again and ticks it
   untick_uncommitted "$c_step"
-  # no baseline for this step (kit upgrade): what was dirty when the attempt began is the best guess
-  if [ "$(head -n 1 "$BASELINE_FILE" 2>/dev/null)" != "# program=$c_prog step=${c_step%dx}" ] && [ -f "$STATE_DIR/current.dirty" ]; then
+  # no baseline for this step (kit upgrade): what was dirty when the attempt began is the best guess; a parallel worker
+  # has its own worktree and leaves nothing on the main tree
+  if [ -z "$(kv worker "$cur")" ] && [ "$(head -n 1 "$BASELINE_FILE" 2>/dev/null)" != "# program=$c_prog step=${c_step%dx}" ] && [ -f "$STATE_DIR/current.dirty" ]; then
     { echo "# program=$c_prog step=${c_step%dx}"; echo "# started=$(kv started "$cur")"
       while IFS= read -r l; do loop_owned "${l:3}" || printf '%s %s\n' "$(git hash-object -- "${l:3}" 2>/dev/null || echo -)" "$l"; done <"$STATE_DIR/current.dirty"
     } >"$BASELINE_FILE"
@@ -2876,13 +2915,16 @@ else HAVE_CONTROLS=1; fi
 load_controls
 
 # ---- parallel steps (kit 4.1, FEATURES §§ 5.2–5.7) ---------------------------------------------------
-# Only when LOOPSTER_PARALLEL > 1 (and python3): at the default 1 the scheduler is never called and nothing below
+# Only when LOOPSTER_PARALLEL is auto or above 1 (and python3): at 1 the scheduler is never called and nothing below
 # runs, so the 3.x order, log, metrics and files stay byte-identical. The runner dispatches the ready `par` /
 # `after:` steps to workers w1..wN, each in its own worktree loopster/.worktrees/<id> on branch loopster/<id>
 # (engine/worktrees.py), each with its own output, safety cap, soft-limit line and watchdog. Workers never write
 # loopster/TASKS.md or loopster/PROGRESS.md: the runner rebases a DONE branch onto HEAD, fast-forwards the main tree and
 # applies the worker's handoff file in one `chore(loopster): record <id> [<id>]` commit. A barrier waits until no
 # worker runs and then goes through the serial path, alone, on the main tree.
+# Kit 4.13 (CAPACITY.md § 4): before each dispatch engine/capacity.py is asked whether this computer has
+# room for one more worker. Running workers are never stopped for lack of room. In auto a step that is ready alone also
+# takes the serial path, so a program whose steps all follow each other runs as at 1.
 par_engine() { python3 -B "$LOOPSTER_DIR/engine/$1.py" "${@:2}"; }
 par_count() { set -- $PAR_WIDS; echo "$#"; }
 par_running() { # [<worker to leave out>]: the running steps, comma-separated
@@ -2890,12 +2932,15 @@ par_running() { # [<worker to leave out>]: the running steps, comma-separated
   for w in $PAR_WIDS; do [ "$w" = "${1:-}" ] || ids+="${ids:+,}$(kv step "$WORKERS_DIR/$w")"; done
   printf '%s' "$ids"
 }
-par_ready() { # <slots>: the ready steps up to the first barrier, one id per line (none: a barrier or nothing is next)
-  local bl=""   # kit 4.2 (§ 14.5): blocked steps and the steps they hold up are never ready (no log call here: stdout = ids)
+par_ready() { # [<at most>]: the ready steps up to the first barrier, one id per line (none: a barrier or nothing is next)
+  # kit 4.13: a step whose work is parked (loopster/parked/<id>) gets it back on the main tree only: never listed
+  local bl="" parked
+  parked="$(git -C "$REPO_ROOT" for-each-ref --format='%(refname:lstrip=4)' refs/heads/loopster/parked 2>/dev/null)"
+  # kit 4.2 (§ 14.5): blocked steps and the steps they hold up are never ready (no log call here: stdout = ids)
   block_on && [ -f "$BLOCKED_FILE" ] && bl="$(blocked_py ids)"
   # kit 4.7 (OWNER-UX § 6.4): open `continue` stage gates hold their steps (--held); a gate is never dispatched
   par_engine schedule ready --tasks "$TASKS_FILE" --running "$(par_running)" ${bl:+--blocked "$bl"} ${SG_HELD:+--held "$SG_HELD"} \
-    --slots "$(( $1 < 8 ? 8 : $1 ))" --json 2>/dev/null | python3 -c '
+    --slots auto --json 2>/dev/null | python3 -c '
 import json, sys
 try:
     o = json.load(sys.stdin)
@@ -2904,8 +2949,8 @@ except ValueError:
 for s in o.get("steps") or []:
     if s.get("kind") == "barrier":
         break
-    if s.get("kind") != "gate":
-        print(s["id"])' | head -n "$1"
+    if s.get("kind") != "gate" and s["id"] not in sys.argv[1].split():
+        print(s["id"])' "$parked" | head -n "${1:-9999}"
 }
 # par_keep: the steps whose worktree stays through recovery and is reused at dispatch (§ 14.3, § 14.5): blocked ones,
 # the one whose block clock runs, the ones released from it and the returning ones (unblocked, not yet dispatched).
@@ -2917,15 +2962,15 @@ par_keep() {
   for r in $PAR_CLK $PAR_REUSE $r; do case ",$ids," in *",$r,"*) ;; *) ids="${ids:+$ids,}$r" ;; esac; done
   printf '%s' "$ids"
 }
-# par_order <slots>: the ready steps, an unblocked (returning) one first (§ 14.5 "Return"), at most <slots>
+# par_order: the ready steps, an unblocked (returning) one first (§ 14.5 "Return")
 par_order() {
   local ready ret id out=""
-  ready="$(par_ready 8)"
+  ready="$(par_ready)"
   ret=" $(awk -v p="$program" '$1==p {printf "%s ", $2}' "$RETURN_FILE" 2>/dev/null)"
   for id in $ready; do case "$ret" in *" $id "*) out="$out $id" ;; esac; done
   for id in $ready; do case "$ret" in *" $id "*) ;; *) out="$out $id" ;; esac; done
   # shellcheck disable=SC2086  # step ids
-  [ -n "$out" ] && printf '%s\n' $out | head -n "$1"
+  [ -n "$out" ] && printf '%s\n' $out
   return 0
 }
 # par_clock: § 14.5 "Clock" at LOOPSTER_PARALLEL > 1. After a par step's step-scope fault (par_finish) its block clock
@@ -2958,12 +3003,77 @@ par_clock() {
   next_step="$sv"
   return 0
 }
-par_mode() { # LOOPSTER_PARALLEL > 1 and the engine is installed
-  case "$LOOPSTER_PARALLEL" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$LOOPSTER_PARALLEL" -gt 1 ] && [ "$HAVE_PY" = 1 ] && [ -f "$LOOPSTER_DIR/engine/schedule.py" ] && [ -f "$LOOPSTER_DIR/engine/worktrees.py" ]
+par_mode() { # LOOPSTER_PARALLEL is auto or above 1, and the engine is installed
+  case "$LOOPSTER_PARALLEL" in
+    auto) cap_on && [ "${POL_MAX:-0}" -ne 1 ] || return 1 ;;   # one step at a time anyway: no separate copies
+    ''|*[!0-9]*) return 1 ;;
+    *) [ "$LOOPSTER_PARALLEL" -gt 1 ] || return 1 ;;
+  esac
+  [ "$HAVE_PY" = 1 ] && [ -f "$LOOPSTER_DIR/engine/schedule.py" ] && [ -f "$LOOPSTER_DIR/engine/worktrees.py" ]
 }
-par_wanted() { # parallel mode applies now: par_mode and a par step is ready
-  par_mode && [ -n "$(par_ready 1)" ]
+par_wanted() { # parallel mode applies now: par_mode and a par step is ready (auto: par_fan)
+  par_mode && [ "$(date +%s)" -ge "$PAR_DISK_UNTIL" ] && ! par_main_open || return 1
+  # shellcheck disable=SC2046  # step ids
+  if [ "$LOOPSTER_PARALLEL" = auto ]; then par_fan $(par_ready 2); else [ -n "$(par_ready 1)" ]; fi
+}
+par_fan() { # <ready step id>…: auto: two steps are ready, or one with a worktree (kept, or left by a killed runner:
+  # par_recover); one alone runs on the main tree
+  [ $# -ge 2 ] || { [ $# -eq 1 ] && [ -d "$REPO_ROOT/loopster/.worktrees/$1" ]; }
+}
+par_main_open() { # a step begun on the main tree is still open: its half-work is there, so it is finished there first
+  local b
+  b="$(head -n 1 "$BASELINE_FILE" 2>/dev/null)"
+  case "$b" in "# program=$program step="?*) grep -q "^- \[ \] \*\*${b#"# program=$program step="}\*\*" "$TASKS_FILE" ;; *) return 1 ;; esac
+}
+par_free() { # how many more workers the setting and the machine policy leave; this computer is asked in par_take
+  local n most pol="${POL_MAX:-0}"
+  par_mode || { echo 0; return 0; }   # the owner set 1 meanwhile: the running workers finish, then the main loop goes on
+  n="$(par_count)"
+  if [ "$LOOPSTER_PARALLEL" = auto ]; then most="$(unchecked_in "$TASKS_FILE")"; else most="$LOOPSTER_PARALLEL"; fi
+  [ "$pol" -gt 0 ] && [ "$pol" -lt "$most" ] && most="$pol"
+  echo $(( most - n ))
+}
+# par_take [<kept worktree>]: ask this computer for room for next_step (CAPACITY.md § 4.2). 0 = it may start: TAKE_JOB
+# (its entry in the register), TAKE_TOTAL (how many fit at once); 1 = no room now: TAKE_REASON, TAKE_TEXT.
+par_take() {
+  local out rc l n
+  TAKE_JOB=""; TAKE_TOTAL=""; TAKE_MORE=0; TAKE_REASON=""; TAKE_TEXT=""; TAKE_FLOOR=0
+  cap_on || return 0   # a number without capacity.py: as in 4.12
+  n="$(par_count)"
+  out="$(cap_py take --step "$next_step" --pid "$$" --limit "$LOOPSTER_PARALLEL" --running "$n" --policy-max "${POL_MAX:-0}" \
+    $([ -n "${1:-}" ] || echo "--disk ${LOOPSTER_MIN_FREE_MB:-0}"))"; rc=$?
+  while IFS= read -r l; do
+    case "$l" in
+      id=*) TAKE_JOB="${l#id=}" ;; total=*) TAKE_TOTAL="${l#total=}" ;; more=*) TAKE_MORE="${l#more=}" ;;
+      floor=*) TAKE_FLOOR="${l#floor=}" ;; reason=*) TAKE_REASON="${l#reason=}" ;; text=*) TAKE_TEXT="${l#text=}" ;;
+    esac
+  done <<<"$out"
+  if [ "$rc" -gt 1 ] || [ -z "$TAKE_REASON" ]; then   # no answer: one at a time, as when the figures cannot be read
+    TAKE_JOB=""; TAKE_TOTAL=1; TAKE_MORE=0; TAKE_REASON=unreadable; TAKE_TEXT="this computer's figures cannot be read, so one at a time"
+    [ "$n" -eq 0 ]; return
+  fi
+  return "$rc"
+}
+# par_say <started|refused>: the log line about room, only when the number or the reason is not the one last written
+par_say() {
+  local n fit
+  [ -n "$TAKE_REASON" ] || return 0
+  n="$(par_count)"
+  if [ "$1" = refused ]; then
+    [ "$PAR_SAID" = "$n $TAKE_REASON" ] || loop_log "no more steps start for now: $TAKE_TEXT ($n running)"
+    PAR_SAID="$n $TAKE_REASON"; PAR_FULL=1
+  elif [ "$n" -eq 0 ]; then
+    if [ "$PAR_SAID" != "$TAKE_TOTAL $TAKE_REASON" ]; then
+      if [ "$TAKE_REASON" = unreadable ]; then fit="$TAKE_TEXT"
+      elif [ "$TAKE_FLOOR" = 1 ]; then fit="one at a time for now: $TAKE_TEXT"
+      else fit="$TAKE_TOTAL $([ "$TAKE_TOTAL" = 1 ] && echo fits || echo fit) now, then $TAKE_TEXT"; fi
+      loop_log "parallel steps run; $([ "$LOOPSTER_PARALLEL" = auto ] && echo automatic || echo "at most $LOOPSTER_PARALLEL at once"): $fit"
+    fi
+    PAR_SAID="$TAKE_TOTAL $TAKE_REASON"; PAR_FULL=0
+  elif [ "$PAR_FULL" = 1 ] && [ "$TAKE_MORE" -gt 0 ]; then
+    loop_log "room again: steps start as they become ready ($n running)"
+    PAR_SAID=room; PAR_FULL=0
+  fi
 }
 par_current() { # loopster/.state/current names the oldest running step (3.x readers); none running: removed
   local w best="" bs=0 s
@@ -2975,14 +3085,19 @@ par_files_rm() { # <worker file>: the worker's own state files
   rm -f "$1" "$1.rc" "$1.rc.t" "$1.kill" "$1.kill.tmp" "$1.turn"
 }
 par_dispatch() { # <step id>: start the step on the lowest free worker id, in its own worktree (a kept one, § 14.3)
-  local n=1 w wt raw reuse="" ret=""
+  # 1 = no worktree; 2 = no room on this computer now (kit 4.13)
+  local n=1 w wt raw reuse="" ret="" job par
   while case " $PAR_WIDS " in *" w$n "*) true ;; *) false ;; esac; do n=$((n + 1)); done
   w="w$n"; next_step="$1"
+  case ",$(par_keep)," in *",$next_step,"*) reuse=--reuse ;; esac
+  # kit 4.13: asked before the model is chosen: a refused step is asked again every 5 s, and that choice may write to the log
+  if ! par_take "$([ -n "$reuse" ] && [ -d "$REPO_ROOT/loopster/.worktrees/$next_step" ] && echo kept)"; then par_say refused; return 2; fi
+  job="$TAKE_JOB"
   choose_rung
   # kit 4.8 (§ 21.4): no candidate fits: set aside like the serial path, never dispatched on a wrong agent
-  if [ -n "$VENDOR_DEFER" ]; then vendor_block "$next_step"; FORCE_RUNG=""; return 0; fi
-  case ",$(par_keep)," in *",$next_step,"*) reuse=--reuse ;; esac
+  if [ -n "$VENDOR_DEFER" ]; then cap_done "$job"; vendor_block "$next_step"; FORCE_RUNG=""; return 0; fi
   if ! wt="$(par_engine worktrees create --repo "$REPO_ROOT" --step "$next_step" $reuse 2>&1)"; then
+    cap_done "$job"
     PAR_HOLD_UNTIL=$(( $(date +%s) + 60 ))
     loop_log "dispatch: $next_step has no worktree ($(printf '%s' "$wt" | tail -n 1 | head -c 200)); no new dispatch for 1 min"
     return 1
@@ -3001,19 +3116,23 @@ par_dispatch() { # <step id>: start the step on the lowest free worker id, in it
   mkdir -p "$WORKERS_DIR"; par_files_rm "$WORKERS_DIR/$w"
   local wsfx0="$WSFX"; WSFX=" · worker=$w"; brief_prepare; WSFX="$wsfx0"   # kit 4.2 (§ 15.2): the worktree gets the stale report
   tests_prepare   # kit 4.7 (OWNER-UX § 6n): the step's tests level, in the prompt and the environment
+  wsfx0="$WSFX"; WSFX=" · worker=$w"; attempt_cap; WSFX="$wsfx0"   # kit 4.12.1: this dispatch's safety cap
   if [ -f "$STATE_DIR/brief-stale" ]; then mkdir -p "$wt/loopster/.state" && cp -f "$STATE_DIR/brief-stale" "$wt/loopster/.state/brief-stale"
   else rm -f "$wt/loopster/.state/brief-stale"; fi
   start=$(date +%s)
+  par="$LOOPSTER_PARALLEL"; [ "$par" = auto ] && par="${TAKE_TOTAL:-$(( $(par_count) + 1 ))}"   # metrics.py reads a whole number
   printf 'program=%s\nstep=%s\nrung=%s\nbase_rung=%s\nattempt=%s\nresumed=0\nstarted=%s\nest_secs=%s\nest_tokens=%s\nest_source=%s\nboot_id=%s\nplanned_rung=%s\ntrial_arm=%s\nworker=%s\nworktree=%s\nparallel=%s\niteration=%s\nbefore_sha=%s\nreturned=%s\n' \
     "$program" "$next_step" "$RUNG" "$BASE_RUNG" "$ATTEMPT" "$start" "$est_secs" "$est_tokens" "$est_src" "$(boot_id)" "$PLANNED_RUNG" \
-    "$TRIAL_ARM" "$w" "$wt" "$LOOPSTER_PARALLEL" "$iteration" "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" "$ret" >"$WORKERS_DIR/$w"
+    "$TRIAL_ARM" "$w" "$wt" "$par" "$iteration" "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" "$ret" >"$WORKERS_DIR/$w"
   [ "${#BRIEF_REC[@]}" -gt 0 ] && echo "${BRIEF_REC[0]}" >>"$WORKERS_DIR/$w"
-  printf 'tests=%s\ntests_from=%s\n' "$TESTS_LEVEL" "$TESTS_FROM" >>"$WORKERS_DIR/$w"
+  printf 'tests=%s\ntests_from=%s\ncap=%s\njob=%s\n' "$TESTS_LEVEL" "$TESTS_FROM" "$ATTEMPT_CAP" "$job" >>"$WORKERS_DIR/$w"
+  [ "$ATTEMPT_FULL" = 1 ] && echo "cap_full=1" >>"$WORKERS_DIR/$w"
+  par_say started
   loop_log "dispatch: $next_step → $w ($RUNG)"
   loop_log "--- iteration $iteration [$program]: step $next_step ($(unchecked_in "$TASKS_FILE") unchecked) on $RUNG, attempt $ATTEMPT --- · worker=$w"
   ( cd "$wt" || exit 1
     CUR_FILE="$WORKERS_DIR/$w"; TURN_STATE="$WORKERS_DIR/$w.turn"; KILL_REASON_FILE="$WORKERS_DIR/$w.kill"; WSFX=" · worker=$w"
-    GUARD_STATE="$STATE_DIR/guard-$w.json"
+    GUARD_STATE="$STATE_DIR/guard-$w.json"; CAP_JOB="$job"
     PAR_ENV=("LOOPSTER_PARALLEL_WORKER=1" "LOOPSTER_STEP_ID=$next_step" "LOOPSTER_WORKTREE=$wt")
     PAR_PROMPT="$(printf '\n\n## Parallel mode: this session\n\nYou are parallel worker %s. Your step is step %s (not the first unchecked step). Your working directory is the git worktree %s on branch loopster/%s. Follow the "Parallel mode" section above: commit your code there, never edit loopster/TASKS.md or loopster/PROGRESS.md, and finish with the handoff file loopster/.state/handoff/%s.md.\n' \
       "$w" "$next_step" "$wt" "$next_step" "$next_step")"
@@ -3112,10 +3231,23 @@ par_reopen() { # <worktree>: a DONE step whose verification failed is not merged
   kept="$(par_engine worktrees discard --repo "$REPO_ROOT" --step "$next_step" --json 2>/dev/null | par_json branch)"
   loop_log "verify failed: $next_step — $VERIFY_REASON; reopened, not merged${kept:+ (work kept on branch $kept)}$WSFX"
 }
+par_orphans() { # kit 4.13: the workers a killed runner left behind end now, before their worktrees go; their places are free
+  local f p
+  for f in "$WORKERS_DIR"/w*; do
+    case "${f##*/}" in *.*) continue ;; esac
+    [ -f "$f" ] || continue
+    # first the killed runner's own child that waits for this worker, or it reports the end (w<n>.rc) to this runner
+    p="$(kv worker_pid "$f")"; [ -n "$p" ] && [ "$(kv boot_id "$f")" = "$(boot_id)" ] && p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')" || p=""
+    [ -n "$p" ] && [ "$p" -gt 1 ] && pid_runs "$p" runner.sh && kill -KILL "$p" 2>/dev/null
+    kill_orphan_worker "$(kv worker_pid "$f")" "$(kv boot_id "$f")" "$(kv step "$f")"
+    cap_done "$(kv job "$f")"; drop_raw "$(kv out "$f")"; par_files_rm "$f"
+  done
+}
 par_recover() { # crash recovery (§ 5.3) before dispatching: a worktree left with a DONE handoff merges back now (no new
   # attempt, nothing in metrics: the attempt's numbers died with the old runner); the others go (engine recover),
   # except the worktree of a step blocked.json lists (kit 4.2, § 14.3: par_keep)
   local id wt WSFX=""
+  par_orphans
   while read -r id wt; do
     [ -n "$id" ] || continue
     next_step="$id"
@@ -3153,12 +3285,13 @@ par_record() { # <worktree> <msg>: apply the handoff to the main tree's loop fil
   if loop_commit "$2" $files; then runner_commit_end; else loop_log "could not commit the handoff of $next_step ($files)$WSFX"; fi
 }
 par_finish() { # <worker id>: its session ended; record the attempt, merge and apply the handoff, free the worker
-  local w="$1" f="$WORKERS_DIR/$1" wt it par hres status="" outcome="" cnt last noprog waits conts why="" wait_s ahead=0 mrc hold
+  local w="$1" f="$WORKERS_DIR/$1" wt it par hres status="" outcome="" cnt last noprog waits conts why="" wait_s ahead=0 mrc hold cap capw
   program="$(kv program "$f")"; next_step="$(kv step "$f")"; RUNG="$(kv rung "$f")"; BASE_RUNG="$(kv base_rung "$f")"
   ATTEMPT="$(kv attempt "$f")"; start="$(kv started "$f")"; PLANNED_RUNG="$(kv planned_rung "$f")"; TRIAL_ARM="$(kv trial_arm "$f")"
   est_secs="$(kv est_secs "$f")"; est_tokens="$(kv est_tokens "$f")"; est_src="$(kv est_source "$f")"
   wt="$(kv worktree "$f")"; it="$(kv iteration "$f")"; par="$(kv parallel "$f")"; out="$(kv out "$f")"
   rc="$(cat "$f.rc" 2>/dev/null)"; case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
+  cap_done "$(kv job "$f")" "$rc"   # kit 4.13: its place on this computer is free
   ATTEMPT_ACCOUNT="$(kv account "$f")"; [ -n "$ATTEMPT_ACCOUNT" ] || ATTEMPT_ACCOUNT=default
   resume_used=0; elapsed=$(( $(date +%s) - start )); WSFX=" · worker=$w"; MERGE_SECS=""; PAR_PROBE=""
   local GUARD_STATE="$STATE_DIR/guard-$w.json"   # the worker's loop guard state (FEATURES § 18.2), read by record_attempt
@@ -3173,7 +3306,9 @@ par_finish() { # <worker id>: its session ended; record the attempt, merge and a
   { printf '%s\n' "----- worker output (iteration $it, $w, step $next_step, exit $rc, ${elapsed}s) -----"
     cat "$txt" 2>/dev/null; printf '%s\n' "----- end worker output -----"; } >>"$LOG_FILE"
   if [ -n "$kill_reason" ]; then loop_log "iteration $it: worker killed by the attempt watchdog ($kill_reason) after ${elapsed}s.$WSFX"
-  elif [ "$rc" -eq 124 ]; then loop_log "iteration $it hit the $ITERATION_TIMEOUT limit (safety cap; session killed) after ${elapsed}s.$WSFX"
+  elif [ "$rc" -eq 124 ]; then
+    cap="$(kv cap "$f")"; capw=""; [ "$(kv cap_full "$f")" = 1 ] && capw=" LOOPSTER_FULL_TEST_TIMEOUT"
+    loop_log "iteration $it hit the ${cap:-$ITERATION_TIMEOUT} limit (safety cap$capw; session killed) after ${elapsed}s.$WSFX"
   elif [ "$rc" -ne 0 ]; then loop_log "iteration $it: claude exited with status $rc after ${elapsed}s.$WSFX"
   else loop_log "iteration $it finished in ${elapsed}s.$WSFX"; fi
   hres="$(par_engine worktrees handoff --worktree "$wt" --step "$next_step" 2>/dev/null)" && status="${hres#* }"
@@ -3279,12 +3414,14 @@ par_finish() { # <worker id>: its session ended; record the attempt, merge and a
   WSFX=""; RET_REC=()
   return 0
 }
-par_run() { # dispatch ready steps while slots are free; return when no worker runs and no par step is ready (a dispatch hold is waited out here)
-  local w free id now fin
+par_run() { # dispatch ready steps while there is room; return when no worker runs and no par step is ready (auto: fewer
+  # than two, par_fan). A dispatch hold, or a first worker the machine policy refuses, is waited out here.
+  local w free id now fin ready rc look=1 next_look=0 sig="" s waited=0
   par_recover
+  PAR_WAIT=0
   while :; do
     fin=0
-    for w in $PAR_WIDS; do [ -f "$WORKERS_DIR/$w.rc" ] && { par_finish "$w"; fin=1; }; done
+    for w in $PAR_WIDS; do [ -f "$WORKERS_DIR/$w.rc" ] && { par_finish "$w"; fin=1; look=1; }; done
     # kit 4.2 (§ 14.5): the block clock of a faulted par step; the re-check of blocked steps after every finished worker
     par_clock
     [ "$fin" = 1 ] && [ -f "$BLOCKED_FILE" ] && block_recheck all
@@ -3293,30 +3430,48 @@ par_run() { # dispatch ready steps while slots are free; return when no worker r
     if [ ! -f "$STOP_FILE" ] && [ "$stop_signal" -eq 0 ] && [ "$now" -ge "$PAR_HOLD_UNTIL" ] \
       && { [ "$MAX_ITERATIONS" -le 0 ] || [ "$iteration" -lt "$MAX_ITERATIONS" ]; }; then
       apply_owner_requests; load_controls
-      free=$(( ${LOOPSTER_PARALLEL:-1} - $(par_count) ))
-      if [ "${POL_MAX:-0}" -gt 0 ] && [ "$POL_MAX" -lt "${LOOPSTER_PARALLEL:-1}" ]; then free=$(( POL_MAX - $(par_count) )); fi
-      if [ "$free" -gt 0 ] && pre_attempt_gate; then
-        # kit 4.7 (OWNER-UX § 6.4): stage gates between dispatches (after a finished worker, else every 5 s)
-        if [ "$fin" = 1 ] || [ "$now" -ge "$SG_NEXT_CHECK" ]; then
-          SG_GO=0; stage_gate_check parallel "$(par_running)" && SG_GO=1; SG_NEXT_CHECK=$((now + 5))
-        fi
-        if [ "$SG_GO" = 1 ]; then
-          for id in $(par_order "$free"); do
+      # kit 4.13: auto nearly always has a free place, so the gates, the scheduler and the computer are asked after a
+      # finished worker, when the steps or the blocked ones changed, and otherwise every 5 s
+      s="$(for id in "$TASKS_FILE" "$BLOCKED_FILE"; do stat -c '%i %Y %s' "$id" 2>/dev/null || stat -f '%i %m %z' "$id" 2>/dev/null || echo -; done)"
+      if [ "$s" != "$sig" ] || [ "$now" -ge "$next_look" ]; then look=1; fi
+      if [ "$look" = 1 ]; then
+        look=0; sig="$s"; next_look=$((now + 5)); PAR_WAIT=0; rc=0
+        free="$(par_free)"
+        # kit 4.7 (OWNER-UX § 6.4): stage gates between dispatches
+        if [ "$free" -gt 0 ] && pre_attempt_gate && stage_gate_check parallel "$(par_running)"; then
+          ready="$(par_order)"
+          # auto: one ready step and nothing running: it runs on the main tree (the main loop)
+          # shellcheck disable=SC2086  # step ids
+          if [ "$LOOPSTER_PARALLEL" = auto ] && [ -z "$PAR_WIDS" ] && ! par_fan $ready; then ready=""; fi
+          for id in $ready; do
+            # starting many takes a while: a stop and MAX_ITERATIONS count from one to the next
+            [ "$free" -gt 0 ] && [ ! -f "$STOP_FILE" ] && [ "$stop_signal" -eq 0 ] \
+              && { [ "$MAX_ITERATIONS" -le 0 ] || [ "$iteration" -lt "$MAX_ITERATIONS" ]; } || break
             needs_gate "$id" && continue   # kit 4.7 (OWNER-UX § 6d.2): unmet needs: blocked before any session
-            par_dispatch "$id" || break
+            par_dispatch "$id"; rc=$?
+            [ "$rc" -eq 0 ] || break
+            free=$((free - 1))
           done
+          if [ "$rc" -eq 2 ] && [ -z "$PAR_WIDS" ]; then
+            # not even the first one: without disk space for a worktree the steps go on one by one on the main tree; the
+            # machine policy's places are taken by other projects: wait for one here
+            if [ "$TAKE_REASON" = disk ]; then PAR_DISK_UNTIL=$((now + 60))
+            else PAR_WAIT=1; waited=1; wait_state_set slot 0 "$TAKE_TEXT"; fi
+          fi
         fi
       fi
     fi
+    if [ "$waited" = 1 ] && [ "$PAR_WAIT" = 0 ]; then waited=0; wait_state_clear; fi
     if [ -z "$PAR_WIDS" ]; then
-      # nothing runs and only a dispatch hold keeps the next step back: wait here in 1 s ticks (no engine calls)
-      # rather than return, or the main loop re-runs recovery, controls, the gate and the scheduler every round
-      # for the whole hold. Ends at once on the stop flag, a stop signal or MAX_ITERATIONS; then dispatch as above.
-      [ ! -f "$STOP_FILE" ] && [ "$stop_signal" -eq 0 ] && [ "$(date +%s)" -lt "$PAR_HOLD_UNTIL" ] \
+      # nothing runs and only a dispatch hold (or the machine policy) keeps the next step back: wait here in 1 s ticks
+      # (no engine calls) rather than return, or the main loop re-runs recovery, controls, the gate and the scheduler every
+      # round for the whole hold. Ends at once on the stop flag, a stop signal or MAX_ITERATIONS; then dispatch as above.
+      [ ! -f "$STOP_FILE" ] && [ "$stop_signal" -eq 0 ] && { [ "$PAR_WAIT" = 1 ] || [ "$(date +%s)" -lt "$PAR_HOLD_UNTIL" ]; } \
         && { [ "$MAX_ITERATIONS" -le 0 ] || [ "$iteration" -lt "$MAX_ITERATIONS" ]; } || break
     fi
     sleep 1
   done
+  [ "$waited" = 1 ] && wait_state_clear
   rmdir "$WORKERS_DIR" 2>/dev/null
   return 0
 }
@@ -3324,7 +3479,7 @@ par_run() { # dispatch ready steps while slots are free; return when no worker r
 # ---- main loop -----------------------------------------------------------------------------
 ladder_txt="off"; [ "$LOOPSTER_MODEL_SELECTION" = "1" ] && ladder_txt="on, default $LOOPSTER_DEFAULT_RUNG"
 metrics_txt="off (no python3)"; [ "$HAVE_PY" = 1 ] && metrics_txt="on"
-loop_log "=== Loopster start: repo=$REPO_ROOT soft limit=$SOFT_LIMIT, safety cap=$ITERATION_TIMEOUT (${TIMEOUT_BIN:-bash watchdog}) push disabled while running; model ladder $ladder_txt; metrics $metrics_txt ==="
+loop_log "=== Loopster start: repo=$REPO_ROOT soft limit=$SOFT_LIMIT, safety cap=$ITERATION_TIMEOUT${LOOPSTER_FULL_TEST_TIMEOUT:+, full-test cap=$LOOPSTER_FULL_TEST_TIMEOUT} (${TIMEOUT_BIN:-bash watchdog}) push disabled while running; model ladder $ladder_txt; metrics $metrics_txt ==="
 [ -z "$(git status --short 2>/dev/null)" ] || loop_log "note: working tree is not clean at start; the first worker will inspect it"
 complete_runner_commit
 recover_interrupted
@@ -3382,7 +3537,7 @@ while :; do
     continue
   fi
   if [ -n "$GATE_SIG" ]; then GATE_SIG=""; wait_state_clear; fi
-  # Parallel steps (kit 4.1): only above LOOPSTER_PARALLEL=1, only while a `par`/`after:` step is ready
+  # Parallel steps (kit 4.1): not at LOOPSTER_PARALLEL=1, only while a `par`/`after:` step is ready (auto: two)
   SKIP_PROMPT=""; SKIP_REC=(); RET_REC=(); BRIEF_PROMPT=""; BRIEF_ENV=(); BRIEF_REC=(); TESTS_LEVEL=""; TESTS_FROM=""
   # kit 4.2 (§ 14.4): re-check blocked steps — all at runner start and after a finished step, else the due ones
   problem_actions   # kit 4.2 (§ 14.7): the owner's retry-now, resolve and skip, handed over by apply_owner_requests
@@ -3392,7 +3547,6 @@ while :; do
   sg_mode=serial; par_mode && sg_mode=parallel
   if ! stage_gate_check "$sg_mode"; then slot_release; stage_gate_wait; continue; fi
   if [ -n "$SG_SIG" ]; then SG_SIG=""; wait_state_clear; fi
-  SG_NEXT_CHECK=0
   if par_wanted; then par_run; slot_release; BLOCK_RECHECK=all; stop_check; continue; fi
   iteration=$((iteration + 1))
 
@@ -3477,16 +3631,19 @@ while :; do
   rm -f "$KILL_FILE" "$KILL_REASON_FILE"   # an owner kill left for an earlier attempt never hits this one
   brief_prepare   # kit 4.2 (§ 15.3): the stale check, prompt paragraph and environment of a program with a brief
   tests_prepare   # kit 4.7 (OWNER-UX § 6n): the step's tests level, in the prompt and the environment
+  attempt_cap     # kit 4.12.1: the attempt's safety cap (LOOPSTER_FULL_TEST_TIMEOUT for a full-test step)
   start=$(date +%s)
   printf 'program=%s\nstep=%s\nrung=%s\nbase_rung=%s\nattempt=%s\nresumed=%s\nstarted=%s\nest_secs=%s\nest_tokens=%s\nest_source=%s\nboot_id=%s\nplanned_rung=%s\ntrial_arm=%s\n' \
     "$program" "$next_step" "$RUNG" "$BASE_RUNG" "$ATTEMPT" "$resume_used" "$start" "$est_secs" "$est_tokens" "$est_src" "$(boot_id)" "$PLANNED_RUNG" "$TRIAL_ARM" >"$STATE_DIR/current"
-  printf 'tests=%s\ntests_from=%s\n' "$TESTS_LEVEL" "$TESTS_FROM" >>"$STATE_DIR/current"   # kit 4.7 (§ 6n, § 6n.1)
+  printf 'tests=%s\ntests_from=%s\ncap=%s\n' "$TESTS_LEVEL" "$TESTS_FROM" "$ATTEMPT_CAP" >>"$STATE_DIR/current"   # kit 4.7 (§ 6n, § 6n.1); cap: 4.12.1
   case "$RUNG" in *:*) echo "agent=${RUNG%%:*}" >>"$STATE_DIR/current" ;; esac
   [ -n "$TIER" ] && echo "tier=$TIER" >>"$STATE_DIR/current"   # kit 4.8 (§ 21.1)
   [ -n "$SKIP_PROMPT" ] && printf 'skip_ahead=1\nblocked=%s\n' "${SKIP_REC[1]#blocked_by=}" >>"$STATE_DIR/current"
   ladder_note=""; [ "$LOOPSTER_MODEL_SELECTION" = "1" ] && ladder_note=" on $RUNG, attempt $ATTEMPT${resume:+, resumed}"
   loop_log "--- iteration $iteration [$program]: step ${next_step:-?} ($remaining unchecked)$ladder_note ---"
+  cap_main_tree
   run_worker "$out" "${RUNG%%-*}" "${RUNG#*-}" "$resume"; rc=$?
+  cap_done "$CAP_JOB" "$rc"; CAP_JOB=""
   slot_release   # before the post-attempt work: a long apply or commit never holds a machine slot
   elapsed=$(( $(date +%s) - start ))
   kill_reason="$(head -n 1 "$KILL_REASON_FILE" 2>/dev/null)"; kill_outcome=""; kill_mode=""
@@ -3521,7 +3678,8 @@ while :; do
   if [ -n "$kill_reason" ]; then
     loop_log "iteration $iteration: worker killed by the attempt watchdog ($kill_reason) after ${elapsed}s."
   elif [ "$rc" -eq 124 ]; then
-    loop_log "iteration $iteration hit the $ITERATION_TIMEOUT limit (safety cap; session killed) after ${elapsed}s."
+    capw=""; [ "$ATTEMPT_FULL" = 1 ] && capw=" LOOPSTER_FULL_TEST_TIMEOUT"
+    loop_log "iteration $iteration hit the $ATTEMPT_CAP limit (safety cap$capw; session killed) after ${elapsed}s."
   elif [ "$rc" -ne 0 ]; then
     loop_log "iteration $iteration: claude exited with status $rc after ${elapsed}s."
   else

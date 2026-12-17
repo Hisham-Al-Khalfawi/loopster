@@ -33,7 +33,8 @@ Before you start: nothing. If you have never used Loopster, follow "New user" fr
 - [Start Loopster at boot](autostart.md): cron, systemd, launchd, Task Scheduler.
 - [Sandboxed workers](sandbox.md), [Verification](verification.md), [Plan checker](plan-checker.md), [Undo](undo.md): the safety features, all off by default.
 - [Other AI agents and providers](agents.md) and [Costs and prices](costs.md): let other agents run steps, and what each one costs.
-- [Parallel steps](parallel.md): several independent steps at once.
+- [Parallel steps](parallel.md): as many independent steps at once as the computer has room for.
+- [Heavy jobs](heavy-jobs.md): run big tests and builds without running out of memory.
 - [Accounts and sessions](sessions.md): several Claude accounts and their sessions.
 - [Tokens and permissions](tokens.md) and [The hub](hub.md): what other people and other computers may do.
 
@@ -85,7 +86,8 @@ More screenshots: [every page](#every-page) below shows its own. All screenshots
 | [Step order, blocked steps and problems](dependencies.md) | What a step depends on, blocked steps, skip ahead, problems and the dependency map. |
 | [Briefs, knowledge files and learned pitfalls](briefs-and-knowledge.md) | The notes that help each step start faster: phase briefs, project knowledge files, learned mistakes. |
 | [The Overview page and which AI did each step](overview.md) | Every project, server, account, model and person on one page, and the provider badges on each step. |
-| [Parallel steps](parallel.md) | Run several independent steps at once; kill one, merge conflicts. |
+| [Parallel steps](parallel.md) | How many independent steps run at once and why; your own number, kill one, merge conflicts. |
+| [Heavy jobs](heavy-jobs.md) | Start big tests and builds when the computer has room for them. |
 | [Notifications](notifications.md) | Messages by ntfy, Telegram, e-mail, desktop or webhook; every event. |
 | [The hub](hub.md) | See and control the projects of your other computers over SSH. |
 | [Accounts and sessions](sessions.md) | Several Claude accounts, plan usage, Claude Code and cloud sessions, who did what. |

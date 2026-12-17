@@ -18,7 +18,7 @@ tail -n 40 loopster/loopster.log
 Get-Content loopster\loopster.log -Tail 40
 ```
 
-Contents: [The runner does not start](#the-runner-does-not-start) · [A step is stuck or keeps failing](#a-step-is-stuck-or-keeps-failing) · [A step shows Looping](#a-step-shows-looping) · [Reading and working show n/a](#reading-and-working-show-na) · [Loopster waits for a usage limit](#loopster-waits-for-a-usage-limit) · [Loopster waits for an environment fault](#loopster-waits-for-an-environment-fault) · [The web page does not load](#the-web-page-does-not-load) · [No write controls on the web page](#no-write-controls-on-the-web-page) · [Windows: scripts are blocked](#windows-scripts-are-blocked) · [Windows: Python opens the Microsoft Store](#windows-python-opens-the-microsoft-store) · [Line endings (CRLF)](#line-endings-crlf) · [macOS: bash 3.2 errors](#macos-bash-32-errors) · [The runner stopped after a reboot](#the-runner-stopped-after-a-reboot) · [The computer is very busy](#the-computer-is-very-busy) · [A health chip in the top bar is amber or red](#a-health-chip-in-the-top-bar-is-amber-or-red) · [The sandbox cannot start](#the-sandbox-cannot-start)
+Contents: [The runner does not start](#the-runner-does-not-start) · [A step is stuck or keeps failing](#a-step-is-stuck-or-keeps-failing) · [A step shows Looping](#a-step-shows-looping) · [Reading and working show n/a](#reading-and-working-show-na) · [Loopster waits for a usage limit](#loopster-waits-for-a-usage-limit) · [Loopster waits for an environment fault](#loopster-waits-for-an-environment-fault) · [The web page does not load](#the-web-page-does-not-load) · [No write controls on the web page](#no-write-controls-on-the-web-page) · [Windows: scripts are blocked](#windows-scripts-are-blocked) · [Windows: Python opens the Microsoft Store](#windows-python-opens-the-microsoft-store) · [Line endings (CRLF)](#line-endings-crlf) · [macOS: bash 3.2 errors](#macos-bash-32-errors) · [The runner stopped after a reboot](#the-runner-stopped-after-a-reboot) · [The computer is very busy](#the-computer-is-very-busy) · [A health chip in the top bar is amber or red](#a-health-chip-in-the-top-bar-is-amber-or-red) · [Only one step runs at a time](#only-one-step-runs-at-a-time) · [A heavy job waits](#a-heavy-job-waits) · [The sandbox cannot start](#the-sandbox-cannot-start)
 
 ## The runner does not start
 
@@ -300,7 +300,7 @@ Select-String -Path loopster\loopster.log -Pattern watchdog | Select-Object -Las
 
 ## The computer is very busy
 
-Loopster watches how busy the computer is: the load on its processors, the memory and disk space still free, and (Linux) how long tasks wait for a processor. When a figure passes its warning level, it warns you. It never stops or slows steps because of it.
+Loopster watches how busy the computer is: the load on its processors, the memory and disk space still free, and (Linux) how long tasks wait for a processor. When a figure passes its warning level, it warns you. The warning itself stops nothing: running steps go on. Apart from the warning, Loopster starts no more steps side by side while the computer has no room ([Parallel steps](parallel.md#how-many-run-at-once)).
 
 **What you see.** "Machine: very busy (…). Steps may run slowly." in `loopster/start.sh --status` and `status.py --steps`; a `machine` warn line in `loopster doctor`; "Machine overloaded" in the web page's Warnings list. The figures say which level was passed, for example "load 1.8 per processor (warning at 1.5)" or "6 % of memory free (warning below 10 %)".
 
@@ -323,6 +323,40 @@ loopster/start.sh
 ```powershell
 .\loopster\start.ps1
 ```
+
+## Only one step runs at a time
+
+**Cause.** Either the steps need each other, or the computer has no room, or the project is set to one at a time.
+
+**Check.** Run these in the project folder:
+
+```bash
+loopster capacity
+python3 loopster/controls.py get LOOPSTER_PARALLEL
+```
+
+```powershell
+loopster capacity
+python loopster\controls.py get LOOPSTER_PARALLEL
+```
+
+**Fix.**
+
+1. The second command prints `1`: the project runs one step at a time. Run `python3 loopster/controls.py set LOOPSTER_PARALLEL auto` to let Loopster decide.
+2. The line "Steps:" says why no more fit, for example "the processors are busy". The table in [Parallel steps](parallel.md#see-how-many-fit-and-why-no-more) says what you can do for each reason. A program outside Loopster can be the cause.
+3. The line says that more steps fit: the next steps wait for each other. A step without `after:` or `par` in its tag runs alone, and so do planning, review and release steps ([Which steps may run together](parallel.md#which-steps-may-run-together)).
+
+## A heavy job waits
+
+**Cause.** A test run or a build was started through `loopster/heavy.sh`, and the computer has no room for it yet. Or it is a `solo` job, and another `solo` job of the project still runs.
+
+**Check.** The job prints the reason, for example `heavy: waiting for room: memory allows no more (2 heavy jobs running)`. `loopster capacity` lists the jobs that run and wait.
+
+**Fix.** Usually nothing: it starts by itself when there is room. If it waits too long:
+
+- Close programs that use a lot of memory.
+- Say how much memory the job needs, for example `--mem 900M`. Without that, a job counts as 3 GB until it has run once ([How Loopster learns the size](heavy-jobs.md#how-loopster-learns-the-size)).
+- Use `shared` instead of `solo` when the job shares no port, database or folder with others.
 
 ## The sandbox cannot start
 

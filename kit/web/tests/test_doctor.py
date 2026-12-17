@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
@@ -53,6 +54,8 @@ class Base(unittest.TestCase):
         self.home = Path(self.tmp.name)
         self.kit_home = self.home / "kit"
         self.kit_home.mkdir()
+        self.capacity = {"worker": {"more": 6, "floor": False, "reason": "memory", "readable": True, "keep_mb": 3095},
+                         "figures": {"mem_free_mb": 7990}, "jobs": []}
 
     def doctor(self, machine=None, os_name="linux", environ=None, py=(3, 12, 1), port_free=True, kit_server=False,
                platforms=(), free_mb=50000, crontab="", tweak=None):
@@ -68,6 +71,7 @@ class Base(unittest.TestCase):
         env.platforms = list(platforms)
         env.crontab = crontab
         env.now = getattr(m, "now", env.now)
+        env.capacity = lambda: self.capacity
         self.machine = m
         if tweak:
             tweak(env)
@@ -541,6 +545,38 @@ class HealthRows(Base):
                                       "6 % of memory free (warning below 10 %)")
         self.assertIn("most steps at once", r["fix"])
         self.assertEqual(doctor.exit_code(self.results), 0)
+
+    def test_parallel_steps_row(self):
+        r = self.doctor(tweak=self.tweak())["parallel steps"]
+        self.assertEqual((r["status"], r["detail"]),
+                         ("ok", "6 steps fit now, then memory allows no more (7.8 GB free, 3.0 GB stay free)"))
+        self.capacity["jobs"] = [{"kind": "worker", "state": "running"}]
+        self.capacity["worker"].update(more=1)
+        self.assertEqual(self.doctor(tweak=self.tweak())["parallel steps"]["detail"],
+                         "1 more step fits now, then memory allows no more (7.8 GB free, 3.0 GB stay free)")
+        self.capacity["worker"].update(more=0, reason="cpu", floor=True)
+        r = self.doctor(tweak=self.tweak())["parallel steps"]
+        self.assertEqual((r["status"], r["detail"]),
+                         ("ok", "one step at a time for now: the processors are busy (7.8 GB free, 3.0 GB stay free)"))
+        self.capacity["worker"].update(floor=False, reason="policy")
+        self.assertEqual(self.doctor(tweak=self.tweak())["parallel steps"]["detail"],
+                         "no more steps fit now: the machine policy allows no more (7.8 GB free, 3.0 GB stay free)")
+
+    def test_parallel_steps_row_without_figures(self):
+        self.capacity = {"worker": {"more": 0, "floor": True, "reason": "unreadable", "readable": False,
+                                    "keep_mb": None}, "figures": {}, "jobs": []}
+        r = self.doctor(tweak=self.tweak())["parallel steps"]
+        self.assertEqual((r["status"], r["detail"], r["fix"]),
+                         ("warn", "this computer's figures cannot be read, so steps run one at a time",
+                          "report this as a kit bug"))
+
+    def test_no_parallel_steps_row_when_every_project_runs_one_at_a_time(self):
+        one, auto = self.make_platform("one"), self.make_platform("auto")
+        (one / "loopster" / "models.conf").write_text("LOOPSTER_PARALLEL=1\n", encoding="utf-8")
+        with mock.patch.dict(os.environ):
+            os.environ.pop("LOOPSTER_PARALLEL", None)
+            self.assertNotIn("parallel steps", self.doctor(platforms=[str(one)], tweak=self.tweak()))
+            self.assertIn("parallel steps", self.doctor(platforms=[str(one), str(auto)], tweak=self.tweak()))
 
     def test_stale_runner_row_and_event_sent_once(self):
         root = self.make_platform()

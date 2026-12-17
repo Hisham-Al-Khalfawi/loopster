@@ -265,6 +265,7 @@ Every key is on [Controls](controls.md). A project that runs an older kit shows 
 **Settings › Machine** holds the machine policy: limits shared by every project on this machine.
 
 - The most workers active at once, and the slots in use.
+- **Memory to keep free** and **Load that stops new starts**: how much room must be left before another step or heavy job starts ([Room for steps and heavy jobs](configuration.md#room-for-steps-and-heavy-jobs)).
 - The plan guard: pause new steps above a used % of the weekly or 5-hour window.
 - The order of projects (**Up** / **Down**). A project on an older kit shows "not bound by policy".
 
@@ -311,7 +312,7 @@ Every table keeps its header row in place while its rows scroll: on the page, in
 
 | Card | What it shows |
 |---|---|
-| **Runner** | `● running`, `● between steps`, `◐ waiting` or `○ stopped`; the stop flag (`⚑ stop requested (ends after this step)`); a wait with its reason and countdown (usage limit, hold, budget, run window); how many steps are deferred and which; an interrupted step; autostart. |
+| **Runner** | `● running`, `● between steps`, `◐ waiting` or `○ stopped`; the stop flag (`⚑ stop requested (ends after this step)`); a wait with its reason and countdown (usage limit, hold, budget, run window); how many steps are deferred and which; an interrupted step; autostart. Unless the project runs one step at a time, two more lines: **Steps at once** (how many run, how many more fit and why no more) and, when there are any, **Heavy jobs** ([Parallel steps](parallel.md#see-how-many-fit-and-why-no-more)). They are checked every 30 seconds. |
 | **Phase** | The running phase, "#n of total" in the queue, wall-clock and working time since it started, steps done of total with a bar. |
 | **Current step** | `▶ <step id>`, its title, rung, attempt number and rungs already tried; a clock against the expected time with a bar; tokens so far against the expected tokens. Between steps it names the next step. |
 | **Completion** (one phase) or **Build** (several phases) | Percent done, steps done of total, the projected finish time with a countdown, expected time left and time left at the measured pace. |
@@ -615,6 +616,7 @@ The drawer head repeats the lock and the runner's state line. It has the quick a
 | Panel | What it holds |
 |---|---|
 | **Runner** | The state line and facts: stop flag, stop after phase, pause, kill pending, upgrade, autostart, and **why waiting** with a live countdown. See the buttons below the table. |
+| **Steps at once** | How many steps may run side by side: **Automatic** (as many as the computer has room for) or **A number** from 1 to 64 ([Parallel steps](parallel.md#set-your-own-number)). |
 | **Questions** | The open questions of a stage gate, to answer on the page ([Writing programs](writing-programs.md)). |
 | **Schedule** | Pauses and other controls planned for a later time ([Scheduled controls](scheduled-controls.md)). |
 | **Tasks and queue** | **Note for every remaining step**; **Append step** (text, rung, `est`, `tok`, `Verify:`, with a preview of the line); **Queued phases** with **Up** / **Down**, **Hold** / **Release**, **Remove…** / **Restore**; **Queue phase** (a name and its steps). |

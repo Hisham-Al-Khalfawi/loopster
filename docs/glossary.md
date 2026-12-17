@@ -61,6 +61,8 @@ Before you start: nothing. Read [Concepts](concepts.md) for how the pieces work 
 | **Stage gate** | The first step of a topic, tagged `{gate}`, that holds that topic's planning questions until Loopster reaches it. See [Stage gates](writing-programs.md#stage-gates). | `{gate}` |
 | **Owner action** | Something only you can do (install a package, sign in, give a credential), recorded by a worker so Loopster can go on with other steps. See [Owner actions](writing-programs.md#when-a-step-needs-you-owner-actions). | `- Kind: owner` |
 | **Parallel steps** | Independent steps run at the same time, each in its own git worktree. See [Parallel steps](parallel.md). | parallel mode |
+| **Automatic (steps at once)** | Loopster itself decides how many steps run at once, from the memory, processors and disk space that are free at that moment. See [How many run at once](parallel.md#how-many-run-at-once). | `LOOPSTER_PARALLEL=auto` |
+| **Heavy job** | A big command, such as a full test run or a build, that waits until the computer has room for it. `shared` jobs run side by side, `solo` jobs one at a time per project. See [Heavy jobs](heavy-jobs.md). | `loopster/heavy.sh` |
 | **Fallback** | Moving a step to another agent or provider when your Claude plan's usage limit is reached. See [When Claude hits a usage limit](agents.md#when-claude-hits-a-usage-limit). | limit fallback |
 | **Provider badge** | The small mark on a step that says which AI did it, when a project uses more than one. See [Overview](overview.md#which-ai-did-each-step). | provider badge |
 | **Overview** | The web page with every project, server, account, model and person on one page. See [Overview](overview.md). | overview |

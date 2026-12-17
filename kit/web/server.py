@@ -83,6 +83,7 @@ import os_compat  # noqa: E402  (Windows seams, WINDOWS § 5)
 import status as S  # noqa: E402
 import dashboard as D  # noqa: E402
 from engine import aliases  # noqa: E402  (the 4.x loop/ folder until it migrates, RENAME.md § 5)  names: old
+from engine import capacity  # noqa: E402  (how many steps fit now, CAPACITY.md § 7.3; asked by HealthMonitor only)
 from engine import health  # noqa: E402  (the web marker of an unexpected stop, HEALTH.md § 2)
 
 HOST = "127.0.0.1"
@@ -663,6 +664,7 @@ class Platform:
     """One platform (project with Loopster): a repository root with loopster/runner.sh. Every method only reads."""
 
     overview_rows = None  # the registry's OverviewCache rows: the snapshot's providers/models/accounts/people (§ 19.3)
+    capacity_lines = ()  # how many steps fit now and why: HealthMonitor's last sample (CAPACITY.md § 7.3)
     warn_source = None  # the registry's Warnings.summary: the snapshot's `warnings` (OWNER-UX § 6k.2)
 
     def __init__(self, root, found):
@@ -915,6 +917,7 @@ class Platform:
             else:
                 snap = dict(snap, generated=int(now))
         snap = dict(snap)
+        snap["capacity_lines"] = [] if snap.get("archived") else list(self.capacity_lines)
         if self.warn_source is not None:  # every project's and the machine's: the page refetches on a new sig
             snap["warnings"] = self.warn_source()
         return snap
@@ -1543,7 +1546,7 @@ class Watch:
         st = os.path.join(self.plat.loop, ".state")
         files = self.plat.watched_files() + [D.PLAN_FILE, os.path.join(st, "wait"), os.path.join(st, "blocked.json"),
                                                          os.path.join(st, "guard.json")]   # § 18.3: live looping
-        return (tuple(_stat_key(f) for f in files), active), _stat_key(self.log_path())
+        return (tuple(_stat_key(f) for f in files), active, self.plat.capacity_lines), _stat_key(self.log_path())
 
     def start(self, snap):
         """Baseline at the first client: the keys now, the log tail at the snapshot's offset."""
@@ -5545,6 +5548,27 @@ class HealthMonitor:
         runners = self.runners(plats)
         self.last = (facts, health._policy(), runners, now)
         self.ring.add(health.sample(facts, runners, now))
+        self.capacity(plats)
+
+    @staticmethod
+    def capacity(plats):
+        """Each project's lines about how many steps fit now. This computer's figures are read once, and only when
+        a project runs steps side by side; a project whose own Loopster is older than 4.13 has no lines."""
+        from pathlib import Path
+        from engine import init_wizard
+        figs = None
+        for p in plats.values():
+            lines = ()
+            try:
+                setting = kit_controls().get_value(p.loop, "LOOPSTER_PARALLEL") if init_wizard.takes_auto(Path(p.loop)) else "1"
+                if capacity.side_by_side(setting):
+                    figs = figs or capacity.figures(p.root)
+                    active = p.runner_active()
+                    running = len(p.shared_status(active).get("running") or []) if active else 0
+                    lines = tuple(capacity.view_lines(capacity.show(p.root, figs=figs, running=running, setting=setting)))
+            except Exception:  # noqa: BLE001 — these lines never fail the sample
+                pass
+            p.capacity_lines = lines
 
     def _run(self):
         while not self._halt.is_set():

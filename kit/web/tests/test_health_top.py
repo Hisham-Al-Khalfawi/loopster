@@ -158,8 +158,12 @@ class HealthApiTest(unittest.TestCase):
         self.envpatch = mock.patch.dict(os.environ, {
             "LOOPSTER_WEB_STATE": os.path.join(self.tmp, "webstate"),
             "LOOPSTER_PLAN_USAGE": os.path.join(self.tmp, "no-plan.json"),
-            "LOOPSTER_HOME": os.path.join(self.tmp, "kithome")})
+            "LOOPSTER_HOME": os.path.join(self.tmp, "kithome"),
+            "LOOPSTER_CAPACITY_FIGURES": os.path.join(self.tmp, "figures.json")})
         self.envpatch.start()
+        os.environ.pop("LOOPSTER_PARALLEL", None)     # a worker session may carry its own
+        with open(os.path.join(self.tmp, "figures.json"), "w", encoding="utf-8") as f:
+            json.dump({"cpus": 64, "mem_total_mb": 16000, "mem_free_mb": 9200, "load1": 1.0, "disk_free_mb": 90000}, f)
         self.a = make_plat(self.tmp, "alpha")
         self.b = make_plat(self.tmp, "beta")
         self.httpd = web_server.make_server(0, roots=[self.a, self.b], read_only=True)
@@ -249,6 +253,63 @@ class HealthApiTest(unittest.TestCase):
         c.close()
         self.assertEqual(r.status, 200)
         self.assertIn(b"LoopHealth", body)
+
+    # ---- how many steps fit now (4.13, CAPACITY.md § 7.3) ----
+
+    def knows_auto(self, root, conf=None):
+        """Make ROOT's own Loopster one that knows the automatic setting (4.13), with CONF in its models.conf."""
+        with open(os.path.join(root, "loopster", "controls.py"), "w", encoding="utf-8") as f:
+            f.write('"LOOPSTER_PARALLEL": _k("Throughput", "auto_int", "auto")\n')
+        if conf is not None:
+            with open(os.path.join(root, "loopster", "models.conf"), "a", encoding="utf-8") as f:
+                f.write("\n" + conf + "\n")
+
+    def lines(self, root):
+        code, d = self.get("/api/snapshot?p=" + web_server.platform_id(os.path.realpath(root)))
+        self.assertEqual(code, 200, d)
+        return d["capacity_lines"]
+
+    def test_the_snapshot_says_how_many_steps_fit(self):
+        self.knows_auto(self.a)
+        self.knows_auto(self.b, "LOOPSTER_PARALLEL=1")
+        self.assertEqual(self.lines(self.a), [])           # no sample yet
+        self.httpd.health.tick(now=1000)
+        with mock.patch.object(web_server.capacity, "show", side_effect=AssertionError("a request looked")), \
+                mock.patch.object(web_server.capacity, "figures", side_effect=AssertionError("a request looked")):
+            got = self.lines(self.a)
+            self.assertEqual(self.lines(self.b), [])       # one at a time: nothing to say
+        self.assertEqual(len(got), 1)
+        self.assertRegex(got[0], r"^Steps at once: automatic · none running, \d+ fit now, then memory allows no more$")
+        _code, d = self.get("/api/health")
+        self.assertNotIn("Steps at once", json.dumps(d))
+
+    def test_an_older_project_shows_no_line(self):
+        self.httpd.health.tick(now=1000)                   # no own controls.py that knows `auto`
+        self.assertEqual(self.lines(self.a), [])
+
+    def test_figures_are_read_once_per_sample(self):
+        self.knows_auto(self.a)
+        self.knows_auto(self.b)
+        real = web_server.capacity.figures
+        with mock.patch.object(web_server.capacity, "figures", side_effect=real) as figs:
+            self.httpd.health.tick(now=1000)
+        self.assertEqual(figs.call_count, 1)
+
+    def test_a_failing_capacity_check_shows_nothing(self):
+        self.knows_auto(self.a)
+        self.httpd.health.tick(now=1000)
+        with mock.patch.object(web_server.capacity, "show", side_effect=OSError("x")):
+            self.httpd.health.tick(now=1030)
+        self.assertEqual(self.lines(self.a), [])
+        self.assertIsNotNone(self.httpd.health.last)
+
+    def test_a_new_answer_reaches_the_open_page(self):
+        self.knows_auto(self.a)
+        plat = self.httpd.registry.get(web_server.platform_id(os.path.realpath(self.a)))
+        before = plat.watch.state()
+        self.httpd.health.tick(now=1000)
+        self.assertNotEqual(plat.watch.state()[0], before[0])
+
 
 
 if __name__ == "__main__":

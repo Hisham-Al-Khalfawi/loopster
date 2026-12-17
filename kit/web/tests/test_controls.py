@@ -68,6 +68,16 @@ class TypeTests(unittest.TestCase):
         self.ok("LOOPSTER_ESCALATE_BY", "2")
         self.bad("LOOPSTER_ESCALATE_BY", "3")
 
+    def test_auto_int(self):     # 4.13: LOOPSTER_PARALLEL = auto or a whole number 1-64
+        for v, want in (("auto", "auto"), ("AUTO", "auto"), ("1", "1"), ("8", "8"), ("064", "64")):
+            self.ok("LOOPSTER_PARALLEL", v, want)
+        for v in ("0", "65", "many", "", "-1", "2.5", "auto 3"):
+            with self.assertRaises(controls.ControlError) as e:
+                check("LOOPSTER_PARALLEL", v)
+            self.assertIn("must be auto or a whole number from 1 to 64", str(e.exception), v)
+        spec = controls.CATALOGUE["LOOPSTER_PARALLEL"]
+        self.assertEqual((spec["default"], spec["label"], spec["help"]["range"]), ("auto", "Steps at once", "auto, or 1-64"))
+
     def test_ratio(self):
         for v in ("0", "1.0", "1", "20", "2.5"):
             self.ok("LOOPSTER_RELATIVE_CAP", v)
@@ -164,6 +174,39 @@ class TypeTests(unittest.TestCase):
             self.assertEqual(check(key, entry["default"]), entry["default"], key)
 
 
+class CapacityPolicyTests(unittest.TestCase):
+    def test_keys_in_and_out_of_range(self):     # 4.13: memory kept free, load that stops new starts
+        for k, good, want in (("keep_free_memory_gb", "1", 1), ("keep_free_memory_gb", "2.5", 2.5),
+                              ("keep_free_memory_gb", "512", 512), ("start_max_load_per_cpu", "0.5", 0.5),
+                              ("start_max_load_per_cpu", "10", 10)):
+            self.assertEqual(controls.policy_cli_changes(k, [good]), {k: want})
+            self.assertEqual(controls.validate_policy({k: want}), {k: want})
+        for k, v in (("keep_free_memory_gb", "0.9"), ("keep_free_memory_gb", "513"), ("keep_free_memory_gb", "2.55"),
+                     ("keep_free_memory_gb", "x"), ("start_max_load_per_cpu", "0.4"),
+                     ("start_max_load_per_cpu", "10.1"), ("start_max_load_per_cpu", "")):
+            with self.assertRaises(controls.ControlError, msg=(k, v)):
+                controls.policy_cli_changes(k, [v])
+            with self.assertRaises(controls.ControlError, msg=(k, v)):
+                controls.validate_policy({k: v})
+        with self.assertRaises(controls.ControlError):
+            controls.policy_cli_changes("keep_free_memory_gb", ["1", "2"])
+
+    def test_labels_and_help(self):
+        for k, (label, default, lo, hi) in controls.CAPACITY_LEVELS.items():
+            rec = controls.help_record(k)[2]
+            self.assertRegex(label, r"^[A-Za-z ]+$")
+            self.assertEqual(controls.ACTION_HELP[k]["label"], label)
+            self.assertIn(f"{lo}-{hi}", rec["range"])
+        self.assertEqual(controls.CAPACITY_LEVELS["start_max_load_per_cpu"][1], 1.25)
+        self.assertTrue(controls.help_record("keep_free_memory_gb")[2]["default"].startswith("not set"))
+
+    def test_same_ranges_as_the_capacity_check(self):     # it reads the policy itself and repeats them
+        sys.path.insert(0, str(Path(controls.__file__).parent / "engine"))
+        import capacity
+        self.assertEqual(capacity.POLICY_RANGE, {k: v[2:] for k, v in controls.CAPACITY_LEVELS.items()})
+        self.assertEqual(capacity.LOAD_FULL, controls.CAPACITY_LEVELS["start_max_load_per_cpu"][1])
+
+
 class PlatformCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="loopctl."))
@@ -209,6 +252,18 @@ class CrossKeyTests(PlatformCase):
         with self.assertRaises(controls.ControlError):
             controls.set_value(self.loop, "LOOPSTER_RELATIVE_CAP_FLOOR", "3h", environ=self.env)
 
+    def test_full_test_timeout(self):   # 4.12.1: empty default, never below ITERATION_TIMEOUT
+        self.assertEqual(controls.validate_value("LOOPSTER_FULL_TEST_TIMEOUT", ""), "")
+        controls.set_value(self.loop, "LOOPSTER_FULL_TEST_TIMEOUT", "8h", environ=self.env)
+        with self.assertRaisesRegex(controls.ControlError, "must not be below ITERATION_TIMEOUT"):
+            controls.set_value(self.loop, "LOOPSTER_FULL_TEST_TIMEOUT", "30m", environ=self.env)
+        with self.assertRaises(controls.ControlError):   # below the 5m minimum
+            controls.set_value(self.loop, "LOOPSTER_FULL_TEST_TIMEOUT", "2m", environ=self.env)
+        with self.assertRaisesRegex(controls.ControlError, "must not be below ITERATION_TIMEOUT"):
+            controls.set_value(self.loop, "ITERATION_TIMEOUT", "9h", environ=self.env)
+        controls.unset_value(self.loop, "LOOPSTER_FULL_TEST_TIMEOUT", environ=self.env)
+        controls.set_value(self.loop, "ITERATION_TIMEOUT", "9h", environ=self.env)   # empty = no rule
+
     def test_unset_checks_rules(self):
         controls.set_value(self.loop, "ITERATION_TIMEOUT", "2h", environ=self.env)
         controls.set_value(self.loop, "SOFT_LIMIT", "90m", environ=self.env)
@@ -231,6 +286,15 @@ class PrecedenceTests(PlatformCase):
         controls.set_value(self.loop, "SOFT_LIMIT", "30m", environ=self.env)
         self.assertEqual(self.eff()["SOFT_LIMIT"], ("30m", "overlay"))
         self.assertEqual(controls.get_value(self.loop, "SOFT_LIMIT", environ=self.env), "30m")
+
+    def test_parallel_number_already_set_stays(self):     # 4.13: only the default became automatic
+        self.assertEqual(self.eff()["LOOPSTER_PARALLEL"], ("auto", "default"))
+        self.conf('LOOPSTER_PARALLEL="1"\n')
+        self.assertEqual(self.eff()["LOOPSTER_PARALLEL"], ("1", "models.conf"))
+        controls.set_value(self.loop, "LOOPSTER_PARALLEL", "AUTO", environ=self.env)
+        self.assertEqual(self.eff()["LOOPSTER_PARALLEL"], ("auto", "overlay"))
+        controls.set_value(self.loop, "LOOPSTER_PARALLEL", "1", environ=self.env)
+        self.assertEqual(self.eff()["LOOPSTER_PARALLEL"], ("1", "overlay"))
 
     def test_models_conf_not_given_env_values(self):
         # The environment does not leak into the models.conf layer.

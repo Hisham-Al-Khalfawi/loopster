@@ -40,7 +40,7 @@ class LoopKitCli(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="lk-cli-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.kit = self.tmp / "home" / "loopster"
-        for rel in ("engine/doctor.py", "engine/init_wizard.py", "engine/templates.py", "engine/notify.py", "engine/hub.py",
+        for rel in ("engine/doctor.py", "engine/capacity.py", "engine/init_wizard.py", "engine/templates.py", "engine/notify.py", "engine/hub.py",
                     "engine/accounts.py", "engine/sessions.py", "engine/cloud.py", "engine/scheduler.py", "engine/tokens.py",
                     "engine/sandbox.py", "demo/make_demo.py", "web/server.py"):
             put(self.kit / rel, PY_FAKE)
@@ -82,7 +82,7 @@ class LoopKitCli(unittest.TestCase):
 
     # --- help and errors ---------------------------------------------------------------------------
     def test_help_lists_every_subcommand(self):
-        want = ["doctor", "init", "new", "templates", "demo", "web", "hub", "accounts", "prices", "sessions", "cloud", "chat", "token", "start", "stop", "status", "steps",
+        want = ["doctor", "capacity", "init", "new", "templates", "demo", "web", "hub", "accounts", "prices", "sessions", "cloud", "chat", "token", "start", "stop", "status", "steps",
                 "problems", "gate", "deps", "brief", "knowledge", "adopt", "pitfalls", "dashboard", "controls", "tiers", "schedule", "scheduler", "notify", "sandbox", "update", "uninstall", "version"]
         self.assertEqual([s.name for s in loopkit.SUBCOMMANDS], want)
         for shell in ("bash", "pwsh"):
@@ -106,6 +106,9 @@ class LoopKitCli(unittest.TestCase):
     def test_machine_wrappers(self):
         e = self.kit / "engine"
         self.assertCall(self.called("doctor", "--json"), e / "doctor.py", ["--json"])
+        self.assertCall(self.called("capacity", "--json"), e / "capacity.py", ["show", "--repo", str(self.repo), "--json"])
+        self.assertCall(self.called("capacity", "fit", "--mem", "3G", "--max", "4"), e / "capacity.py",
+                        ["fit", "--mem", "3G", "--max", "4"])
         self.assertCall(self.called("init", "/x", "--yes"), e / "init_wizard.py", ["/x", "--yes"])
         self.assertCall(self.called("new", "--template", "feature", "--set", "GOAL=x"), e / "templates.py",
                         ["new", "--template", "feature", "--set", "GOAL=x"])

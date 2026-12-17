@@ -12,7 +12,7 @@ Created by Hisham Al-Khalfawi.
 What it covers:
 
 - **Planning.** Ask Claude Code for the work, and the [loopster-program skill](docs/claude-code.md) asks your decisions once, then writes the steps with an expected time and size each. Or [write the plan yourself](docs/writing-programs.md), start from a [template](docs/templates.md) or use the [Program editor](docs/program-editor.md) in the browser. A [plan checker](docs/plan-checker.md) catches mistakes before a plan runs.
-- **Running.** A runner starts [one fresh session per step](docs/concepts.md#one-fresh-session-per-step) and retries a failed step [one level stronger](docs/concepts.md#escalation-and-retries). It resumes after a reboot, runs [independent steps in parallel](docs/parallel.md), and [sets a blocked step aside](docs/dependencies.md) while the others go on. It never stops to ask you anything.
+- **Running.** A runner starts [one fresh session per step](docs/concepts.md#one-fresh-session-per-step) and retries a failed step [one level stronger](docs/concepts.md#escalation-and-retries). It resumes after a reboot, runs [independent steps in parallel](docs/parallel.md), as many as the computer has room for, and [sets a blocked step aside](docs/dependencies.md) while the others go on. It never stops to ask you anything.
 - **Agents and tiers.** Steps run on [Claude Code, OpenAI Codex CLI, Gemini CLI, Qwen Code, any OpenAI-compatible provider or a local model](docs/agents.md). A plan names a tier (how hard a step is), and each project decides which agent and model does each tier. Another agent can take over when one hits its usage limit. [Costs](docs/costs.md) shows what each step would cost.
 - **Knowledge and briefs.** [Knowledge files and briefs](docs/briefs-and-knowledge.md) describe the project and the plan, so each fresh session starts faster. Loopster writes them by itself for older projects, and remembers mistakes that happened more than once.
 - **Safety and verification.** Workers can run [in a sandbox](docs/sandbox.md) that keeps them inside the project. The runner can [check each step's proof itself](docs/verification.md), and you can [undo a step](docs/undo.md). [Tokens](docs/tokens.md) let other people do only what you allow.
@@ -67,7 +67,8 @@ New in 4.0. Each is a setting whose default keeps the earlier behaviour, so noth
 Added in 4.1–4.10:
 
 - **[Other AI agents](docs/agents.md)**: Codex CLI, Gemini CLI, Qwen Code or a local model can run steps by tier, and take over when your Claude plan hits a usage limit. [Costs and prices](docs/costs.md) shows what each step would cost at public prices.
-- **[Parallel steps](docs/parallel.md)**: independent steps run at the same time, each in its own git worktree.
+- **[Parallel steps](docs/parallel.md)**: independent steps run at the same time, each in its own git worktree. Before each one, Loopster checks memory, processors and disk and starts as many as fit.
+- **[Heavy jobs](docs/heavy-jobs.md)**: big test runs and builds wait until the computer has room, so they do not push each other out of memory.
 - **[Step order and blocked steps](docs/dependencies.md)**: steps name what they depend on (`after:`); a step with a problem of its own is set aside while the others go on, with a problems list and a dependency map.
 - **[Briefs and knowledge files](docs/briefs-and-knowledge.md)**: short notes about the phase and the project so each fresh session starts faster, written by Loopster itself for older projects, plus learned pitfalls.
 - **[The Overview](docs/overview.md)**: every project, server, account, model and person on one page, and a badge on each step for the AI that did it.
@@ -203,7 +204,7 @@ Workers run unattended. With `LOOPSTER_SANDBOX=off` (the default) they run with 
 | [Other AI agents](docs/agents.md) · [Costs and prices](docs/costs.md) | Codex, Gemini, Qwen, local models; tiers, fallback, prices |
 | [Step order and blocked steps](docs/dependencies.md) | Dependencies, blocked and parked steps, problems, the dependency map |
 | [Briefs and knowledge files](docs/briefs-and-knowledge.md) | Briefs, knowledge files, learned pitfalls |
-| [Overview](docs/overview.md) · [Parallel steps](docs/parallel.md) · [Hub](docs/hub.md) | Every project on one page, steps at the same time, other computers |
+| [Overview](docs/overview.md) · [Parallel steps](docs/parallel.md) · [Heavy jobs](docs/heavy-jobs.md) · [Hub](docs/hub.md) | Every project on one page, steps at the same time, big tests and builds, other computers |
 | [Notifications](docs/notifications.md) · [Scheduled controls](docs/scheduled-controls.md) · [Chat](docs/chat.md) | Messages, controls later, messages to running work |
 | [Accounts and sessions](docs/sessions.md) · [Tokens and permissions](docs/tokens.md) | Several accounts, sessions, scoped tokens |
 | [Templates](docs/templates.md) · [Program editor](docs/program-editor.md) · [The loopster command](docs/loopster-cli.md) | Ready-made phases, writing in the browser, every subcommand |

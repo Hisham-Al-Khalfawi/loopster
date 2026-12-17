@@ -276,6 +276,7 @@
   function movedPanelTab(panel) { // the Settings tab that holds a drawer panel that moved there (null = still in the drawer)
     panel = String(panel || "");
     if (Object.prototype.hasOwnProperty.call(MOVED_PANELS, panel)) return MOVED_PANELS[panel];
+    if (panel === "form-Parallel") return null; // 4.13: the drawer's own form
     if (panel.indexOf("form-") === 0) return panel === "form-Notifications" ? "notifications" : "project";
     return null;
   }

@@ -103,12 +103,12 @@ try {
     }
 
     # The same lists as install.sh, plus the PowerShell set (and install.sh copies the PowerShell set too).
-    $files = @('lib.sh', 'aliases.sh', 'runner.sh', 'start.sh', 'watchdog.sh', 'autostart.sh', 'new_program.sh', 'detach.sh', 'waitpid.sh', 'turn_budget.sh', 'guard.sh',
+    $files = @('lib.sh', 'aliases.sh', 'runner.sh', 'start.sh', 'watchdog.sh', 'autostart.sh', 'new_program.sh', 'detach.sh', 'waitpid.sh', 'heavy.sh', 'turn_budget.sh', 'guard.sh',
         'metrics.py', 'os_compat.py', 'lean_settings.py', 'status.py', 'dashboard.py', 'controls.py', 'config.py', 'upgrade_helper.sh', 'PROMPT.md',
         'PROGRESS.template.md', 'TASKS.template.md', 'models.conf.template',
-        'lib.ps1', 'aliases.ps1', 'runner.ps1', 'start.ps1', 'new_program.ps1', 'detach.ps1', 'waitpid.ps1', 'turn_budget.ps1', 'guard.ps1', 'autostart.ps1',
+        'lib.ps1', 'aliases.ps1', 'runner.ps1', 'start.ps1', 'new_program.ps1', 'detach.ps1', 'waitpid.ps1', 'heavy.ps1', 'turn_budget.ps1', 'guard.ps1', 'autostart.ps1',
         'watchdog.ps1', 'upgrade_helper.ps1', 'engine/__init__.py', 'engine/common.py', 'engine/aliases.py', 'engine/sandbox.py', 'engine/verify.py', 'engine/plan_lint.py', 'engine/needs.py', 'engine/signin.py', 'engine/testlevel.py', 'engine/fulltest.py', 'engine/pitfalls.py', 'engine/guard.py', 'engine/plan_review.py', 'engine/schedule.py', 'engine/deps.py', 'engine/gates.py', 'engine/connectivity.py', 'engine/blocked.py', 'engine/parking.py', 'engine/problems.py',
-        'engine/worktrees.py', 'engine/fallback.py', 'engine/notify.py', 'engine/scheduled.py', 'engine/brief.py', 'engine/knowledge.py', 'engine/adopt.py', 'engine/readwork.py', 'engine/attempts.py', 'engine/accounts.py', 'engine/people.py', 'engine/overview.py', 'engine/prices.py', 'engine/activity.py', 'engine/warns.py', 'engine/health.py', 'engine/step_report.py', 'engine/termcolor.py', 'engine/nesting.py', 'engine/worktime.py', 'engine/stepstate.py', 'engine/tiers.py', 'tiers.conf.template', 'engine/agents/__init__.py', 'engine/agents/base.py', 'engine/agents/claude.py',
+        'engine/worktrees.py', 'engine/fallback.py', 'engine/notify.py', 'engine/scheduled.py', 'engine/brief.py', 'engine/knowledge.py', 'engine/adopt.py', 'engine/readwork.py', 'engine/attempts.py', 'engine/accounts.py', 'engine/people.py', 'engine/overview.py', 'engine/prices.py', 'engine/activity.py', 'engine/warns.py', 'engine/health.py', 'engine/capacity.py', 'engine/step_report.py', 'engine/termcolor.py', 'engine/nesting.py', 'engine/worktime.py', 'engine/stepstate.py', 'engine/tiers.py', 'tiers.conf.template', 'engine/agents/__init__.py', 'engine/agents/base.py', 'engine/agents/claude.py',
         'engine/agents/cli.py', 'engine/agents/codex.py', 'engine/agents/gemini.py', 'engine/agents/qwen.py', 'engine/agents/custom.py', 'VERIFY_PROMPT.md')
     $execs = @($files | Where-Object { ($_ -like '*.sh' -or $_ -like '*.py') -and $_ -notlike 'engine/*' })
     $src = @{}
@@ -126,6 +126,20 @@ try {
     if (-not $IsWindows) {
         foreach ($f in $execs) { [System.IO.File]::SetUnixFileMode([System.IO.Path]::Combine($stage, $f), [System.IO.UnixFileMode]'UserRead, UserWrite, UserExecute, GroupRead, GroupExecute, OtherRead, OtherExecute') }
     }
+    # A gate for heavy jobs the project wrote itself (CAPACITY.md 5.7) is kept under another name, once, and committed.
+    $kept = @()
+    foreach ($f in 'heavy.sh', 'heavy.ps1') {
+        $mine = [System.IO.Path]::Combine($loop, $f)
+        if (-not [System.IO.File]::Exists($mine) -or @(Get-Content -LiteralPath $mine -TotalCount 5) -clike '# Loopster kit file: heavy*') { continue }
+        $bytes = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($mine)); $ext = [System.IO.Path]::GetExtension($f); $own = "heavy.project$ext"
+        for ($n = 2; [System.IO.File]::Exists([System.IO.Path]::Combine($loop, $own)) -and $bytes -cne [Convert]::ToBase64String([System.IO.File]::ReadAllBytes([System.IO.Path]::Combine($loop, $own))); $n++) { $own = "heavy.project.$n$ext" }
+        if (-not [System.IO.File]::Exists([System.IO.Path]::Combine($loop, $own))) { [System.IO.File]::Copy($mine, [System.IO.Path]::Combine($loop, $own)) }
+        $kept += "loopster/$f", "loopster/$own"
+        "kept your own loopster/$f as loopster/$own; Loopster's $f replaces it (same command form)"
+    }
+    # Automatic steps at once came with 4.13 (CAPACITY.md 9): did the Loopster that is replaced know it?
+    $ctl = [System.IO.Path]::Combine($loop, 'controls.py')
+    $newAuto = $upgrade -and -not ([System.IO.File]::Exists($ctl) -and [System.IO.File]::ReadAllText($ctl).Contains('"auto_int"'))
     $moves = @($files); if ($kv) { $moves += 'KIT_VERSION' }
     foreach ($f in $moves) { [System.IO.File]::Move([System.IO.Path]::Combine($stage, $f), [System.IO.Path]::Combine($loop, $f), $true) }
     [System.IO.Directory]::Delete($stage, $true)
@@ -181,6 +195,7 @@ try {
     $paths += '.gitattributes'
 
     $xpaths = @($execs | ForEach-Object { "loopster/$_" })
+    if ($kept.Count) { $paths += $kept; [void](Invoke-Git (@('add', '-f', '--') + $kept)) }   # also when it was ignored
     [void](Invoke-Git (@('add', '--') + $paths))
     [void](Invoke-Git (@('update-index', '--chmod=+x', '--') + $xpaths))
     # Commit through a temporary index (HEAD + the kit paths), not `git commit -- <paths>`: that form re-reads the
@@ -203,6 +218,7 @@ try {
             [void](Invoke-Git @('reset', '-q', 'HEAD', '--', '.', ':(exclude)loop', ':(exclude)loopster', ':(exclude).gitignore', ':(exclude).gitattributes'))  # names: old
         }
         elseif ((Invoke-Git @('rev-parse', '--verify', '-q', 'HEAD')).Code -eq 0) { [void](Invoke-Git @('read-tree', 'HEAD')) }
+        if ($kept.Count) { [void](Invoke-Git (@('add', '-f', '--') + $kept)) }
         [void](Invoke-Git (@('add', '--') + $paths))
         [void](Invoke-Git (@('update-index', '--chmod=+x', '--') + $xpaths))
         $same = if ($migrating) { (Invoke-Git @('diff', '--cached', '--quiet', 'HEAD')).Code -eq 0 } else { (Invoke-Git (@('diff', '--cached', '--quiet', '--') + $paths)).Code -eq 0 }
@@ -232,6 +248,16 @@ try {
 finally {
     if ([System.IO.Directory]::Exists($stage)) { try { [System.IO.Directory]::Delete($stage, $true) } catch { } }
     start_unlock
+}
+# Said once, at the upgrade that brings it, and only to a project without a number of its own.
+if ($newAuto) {
+    $np = @(Get-LoopPython)
+    if ($np.Count) {
+        $na = @(); if ($np.Count -gt 1) { $na = @($np[1..($np.Count - 1)]) }
+        $now = "$(& $np[0] @na -B $ctl --loop-dir $loop get LOOPSTER_PARALLEL 2>$null)".Trim()
+        $global:LASTEXITCODE = 0
+        if ($now -ceq 'auto') { 'Steps that do not depend on each other now run side by side when this computer has room. To keep one at a time: python3 loopster/controls.py set LOOPSTER_PARALLEL 1' }
+    }
 }
 # Adoption notice (FEATURES 22.7): upgrade only; adopt.py plan is read-only (writes nothing, takes no lock) and
 # prints nothing when adoption is off or nothing would be adopted at the next program start.

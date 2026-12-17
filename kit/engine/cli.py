@@ -142,6 +142,15 @@ def engine_tool(script, *pre):
     return h
 
 
+def h_capacity(ctx, args):
+    """`loopster capacity [--json]` = `capacity.py show` for the current project; other commands go through as given."""
+    if args and not args[0].startswith("-") or any(a in ("-h", "--help") for a in args):
+        return engine_tool("capacity.py")(ctx, args)
+    repo, rest = take_opt(args, "--repo")
+    repo = repo or git_top(os.getcwd())
+    return engine_tool("capacity.py", "show", *(["--repo", repo] if repo else []))(ctx, rest)
+
+
 def h_new(ctx, args):
     return engine_tool("templates.py", "new")(ctx, args)
 
@@ -418,6 +427,8 @@ def h_version(ctx, args):
 
 SUBCOMMANDS = [
     Sub("doctor", "doctor [--json] [--needs <a,b>]", "check this machine for what Loopster needs (or only those step prerequisites)", engine_tool("doctor.py")),
+    Sub("capacity", "capacity [--json]", "how many more steps and heavy jobs this computer has room for now, and why no more",
+        h_capacity),
     Sub("init", "init [<repo>] [--yes …]", "set up a repository for Loopster (wizard)", h_init),
     Sub("new", "new [--template <t>] [--set K=V …] [--out <f>] [--queue]", "write a steps file from a template", h_new),
     Sub("templates", "templates [show <t>]", "list the templates, or print one", h_templates),

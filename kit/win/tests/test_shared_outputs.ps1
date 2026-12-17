@@ -60,13 +60,18 @@ function Get-SharedOutputs {
         'controls.py show --json' = @('-B', "$Root/loopster/controls.py", '--loop-dir', "$Root/loopster", 'show', '--json')
         '/api/tree' = @('-B', '-c', $script:SharedTreeNorm, "$script:KitDir/web", $Root, $base)
     }
+    # This computer's own plan usage, room and running jobs change between the two readings: made-up ones instead
+    $own = [ordered]@{ LOOPSTER_PLAN_USAGE = "$base/no-usage.json"; LOOPSTER_CAPACITY_DIR = "$base/capacity"; LOOPSTER_CAPACITY_FIGURES = "$base/figures.json" }
+    [System.IO.File]::WriteAllText($own.LOOPSTER_CAPACITY_FIGURES, '{"cpus": 32, "load1": 3, "mem_total_mb": 131072, "mem_free_mb": 110000}')
+    $was = @{}; foreach ($n in $own.Keys) { $was[$n] = [Environment]::GetEnvironmentVariable($n); Set-Item "Env:$n" $own[$n] }
     $out = [ordered]@{}
-    foreach ($k in $runs.Keys) {
+    try { foreach ($k in $runs.Keys) {
         $r = Invoke-Native $py $runs[$k] -WorkingDirectory $Root
         Assert-Equal 0 $r.Code "$k exit (stderr: $($r.Err))"
         Assert-True ($r.Out.Trim().Length -gt 0) "$k printed something"
         $out[$k] = & $mask $r.Out
-    }
+    } }
+    finally { foreach ($n in $was.Keys) { if ($null -eq $was[$n]) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue } else { Set-Item "Env:$n" $was[$n] } } }
     return $out
 }
 

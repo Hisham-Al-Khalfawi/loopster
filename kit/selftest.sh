@@ -17,7 +17,7 @@
 set -u
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ST_SELF="$KIT/$(basename "${BASH_SOURCE[0]}")"
-SECTIONS="install runner escalation lean sandbox metrics watchdog autostart migrate resume faults blocked skipahead owneraction needs signin health pitfalls guard guardpit tests gates brief stuck status markers status-data texts web controls kill upgrade policy web-server config verification parallel agents billing vendors providers notify schedule tokens adopt"
+SECTIONS="install runner escalation lean sandbox metrics watchdog autostart migrate resume faults blocked skipahead owneraction needs signin health pitfalls guard guardpit tests gates brief stuck status markers status-data texts web controls kill fullcap upgrade policy web-server config verification parallel agents billing vendors providers notify schedule tokens adopt heavy fit"
 
 st_desc() {
   case "$1" in
@@ -52,6 +52,7 @@ st_desc() {
     web) echo 'web dashboard: unit tests and a real server (3u)' ;;
     controls) echo 'runner reads the controls, owner holds, model policy, budget guards (3.7a-3.7d)' ;;
     kill) echo 'attempt watchdog: kill now / after the step (3.7e)' ;;
+    fullcap) echo 'full-test time limit: LOOPSTER_FULL_TEST_TIMEOUT is the safety cap of a full-test attempt (4.12.1 S002)' ;;
     upgrade) echo 'upgrade at a step or program boundary (3.7f)' ;;
     policy) echo 'machine policy and worker slots (3.7g)' ;;
     web-server) echo 'server.py server integration against fixture roots (6)' ;;
@@ -64,6 +65,8 @@ st_desc() {
     notify) echo 'notification hooks: asynchronous emit, events, LOOPSTER_NOTIFY=off makes no call (5e notify)' ;;
     schedule) echo 'scheduled controls in the runner: after-step rules, time rules in a wait (5f schedule)' ;;
     tokens) echo 'token CLI: create, list, revoke; a revoked token refused by a test server (5h tokens)' ;;
+    heavy) echo 'heavy.sh, the gate for big jobs: output and exit codes, waiting for room, solo turns, nested calls, worktrees, without Python, own scope (4.13 S005)' ;;
+    fit) echo 'as many steps at once as fit on this computer: 12, 3, 1; figures that change; policy, disk, killed runner; a chain in auto (4.13 S006)' ;;
     adopt) echo 'adopting older projects: knowledge bootstrap first, brief step S000b, new_program queues for adoption, LOOPSTER_ADOPT=off (4.10 S005)' ;;
   esac
 }
@@ -233,6 +236,12 @@ export LOOPSTER_CONFIG="$T/no-config.env"
 export SIGNIN_CHECK=0
 # Kit 4.10 (FEATURES § 22): adoption off, so every section keeps its 4.9 programs and log; section adopt turns it on.
 export LOOPSTER_ADOPT=off
+# Kit 4.13 (CAPACITY.md § 8): a register of its own and a large made-up computer, so a busy machine changes no result
+# and no job lands in the real register. cap_use <cpus> <load> <total MB> <free MB> makes up another one.
+export LOOPSTER_CAPACITY_DIR="$T/capacity" LOOPSTER_CAPACITY_FIGURES="$T/figures.json"
+unset LOOPSTER_HEAVY_JOB
+cap_use() { printf '{"cpus": %s, "load1": %s, "mem_total_mb": %s, "mem_free_mb": %s}\n' "$@" >"$T/figures.json.t" && mv -f "$T/figures.json.t" "$T/figures.json"; }
+cap_use 32 3.0 131072 110000
 
 # Each repo pushes to a local bare remote, so a push WOULD succeed unless the runner blocks it.
 newrepo() { mkdir -p "$1" && git init -q --bare "$1.remote.git" && (cd "$1" && git init -q && git config user.email selftest@example.invalid \
@@ -382,6 +391,33 @@ check "install ignores the overlay and the queue folders" bash -c "cd '$T/a/app'
 env -i HOME="$T/a" PATH="$PATH" LOOPSTER_CLAUDE_BIN=false "$T/a/app/loopster/start.sh" --controls >"$T/controls.out" 2>&1
 # 4.10: a setting with a label prints "Label (KEY)" first (controls.display_name); every other row starts with its key
 check "start.sh --controls lists the keys with source default" bash -c "grep -Eq '^MAX_ITERATIONS +default ' '$T/controls.out' && grep -Eq '^PAUSE_SECONDS +default ' '$T/controls.out' && grep -Eq '^LOOPSTER_LADDER +models\.conf ' '$T/controls.out' && grep -Eq '^Live screen \(LOOPSTER_LIVE_VIEW\) +default ' '$T/controls.out' && ! grep -Evq '^([A-Za-z][A-Za-z ]* \()?[A-Za-z_][A-Za-z0-9_.]*\)? +(default|models\.conf)( |\$)' '$T/controls.out'"
+
+# 1c. kit 4.13 (CAPACITY.md § 5.7): the gate for heavy jobs is shipped; a project's own heavy.sh is kept once, committed
+check "install ships heavy.sh, executable and committed" bash -c "cd '$T/a/app' && [ -x loopster/heavy.sh ] && git ls-files --error-unmatch loopster/heavy.sh && [ ! -e loopster/heavy.project.sh ]"
+newrepo "$T/own/app"; "$KIT/install.sh" "$T/own/app" >/dev/null 2>&1
+own_put() { printf '#!/bin/sh\necho own %s\n' "$1" >"$T/own/app/loopster/heavy.sh"; }
+own_ok() { # <file> <text>: kept, committed, the kit's file in place, clean tree
+  (cd "$T/own/app" && grep -qx "echo own $2" "loopster/$1" && git ls-files --error-unmatch "loopster/$1" && cmp -s loopster/heavy.sh "$KIT/heavy.sh" &&
+    grep -qxF "kept your own loopster/heavy.sh as loopster/$1; Loopster's heavy.sh replaces it (same command form)" "$T/own.out" && [ -z "$(git status --short)" ]); }
+(cd "$T/own/app" && git rm -q --cached loopster/heavy.sh && git commit -qm untrack && echo loopster/heavy.sh >>.git/info/exclude); own_put one
+"$KIT/install.sh" "$T/own/app" >"$T/own.out" 2>&1
+check "install keeps a project's own heavy.sh (never tracked) as heavy.project.sh and says so" own_ok heavy.project.sh one
+"$KIT/install.sh" "$T/own/app" >"$T/own.out" 2>&1
+check "a second install changes nothing" bash -c "grep -q 'already up to date' '$T/own.out' && ! grep -q 'kept your own' '$T/own.out' && [ \"\$(ls '$T/own/app/loopster' | grep -c '^heavy\.')\" = 3 ]"
+own_put two; "$KIT/install.sh" "$T/own/app" >"$T/own.out" 2>&1
+check "another own heavy.sh becomes heavy.project.2.sh" own_ok heavy.project.2.sh two
+own_put one; "$KIT/install.sh" "$T/own/app" >"$T/own.out" 2>&1
+check "an identical copy is not made twice" bash -c "! [ -e '$T/own/app/loopster/heavy.project.3.sh' ] && cmp -s '$T/own/app/loopster/heavy.sh' '$KIT/heavy.sh'"
+
+# 1d. CAPACITY.md § 9: the upgrade from a Loopster without automatic steps says so once, not to a project with its own number
+auto_up() { # [<its own number>]: the installed copy becomes an older one, then an upgrade and one more install
+  (cd "$T/own/app" && sed 's/"auto_int"/"int"/' loopster/controls.py >"$T/c.py" && cat "$T/c.py" >loopster/controls.py && git commit -qam older
+   if [ -n "${1:-}" ]; then echo "LOOPSTER_PARALLEL=$1" >>loopster/models.conf; git commit -qam number; fi)
+  for i in 1 2; do env -u LOOPSTER_PARALLEL "$KIT/install.sh" "$T/own/app" >"$T/auto$i.out" 2>&1; done
+}
+AUTO_SAYS="Steps that do not depend on each other now run side by side when this computer has room. To keep one at a time: python3 loopster/controls.py set LOOPSTER_PARALLEL 1"
+auto_up; check "the upgrade to automatic steps says so once" bash -c "grep -qxF '$AUTO_SAYS' '$T/auto1.out' && ! grep -q 'side by side' '$T/auto2.out'"
+auto_up 2; check "a project with its own number hears nothing and keeps it" bash -c "! grep -q 'side by side' '$T/auto1.out' '$T/auto2.out' && cd '$T/own/app' && [ \"\$(env -u LOOPSTER_PARALLEL python3 -B loopster/controls.py get LOOPSTER_PARALLEL)\" = 2 ]"
 
 # 2. validation, S000 insertion, queueing, running, archive, push guard
 cd "$T/a/app" || exit 1
@@ -1503,6 +1539,7 @@ cd "$T/a/app" || exit 1
 sec_blocked() {
 base_repo
 section_env 5
+export LOOPSTER_PARALLEL=1   # file order on the main tree (4.13: the default is auto)
 # FEATURES §§ 14.2–14.4: S001 faults (LOOPSTER_ENV_FAULT, then a failing probe), S002 after:S001, S003 independent.
 # LOOPSTER_BLOCK_AFTER=5s: S001 is blocked, its own file parked on loopster/parked/S001, S003 runs (skip ahead) before
 # S001 and S002; the re-check after S003 unblocks S001 and its parked file comes back. LOOPSTER_BLOCK_AFTER=0: the 4.1
@@ -1654,6 +1691,7 @@ cd "$T/a/app" || exit 1
 # ==== section skipahead: skip-ahead integration on a 6-step program: diamond, independent branch (4.2 S012)
 sec_skipahead() {
 section_env 5
+export LOOPSTER_PARALLEL=1   # file order on the main tree (4.13: the default is auto)
 # FEATURES §§ 14.2–14.5 end to end. S001 (top of a diamond S001 → S002, S003 → S004) faults with a probe that
 # passes only once S006 has run; S005 → S006 is an independent branch. LOOPSTER_BLOCK_AFTER=5s: S001 is blocked and
 # its two attempt files parked, S005 and S006 run (skip ahead), the re-check after S006 unblocks S001, its files
@@ -1767,6 +1805,7 @@ cd "$T" || exit 1
 # ==== section owneraction: owner-action faults (OWNER-UX § 6d.1, 4.7 S005)
 sec_owneraction() {
 section_env 5
+export LOOPSTER_PARALLEL=1   # file order on the main tree (4.13: the default is auto)
 # S001 reports an ENV_FAULT with `Kind: owner` and a probe: the runner sets it aside at once (LOOPSTER_BLOCK_AFTER=1h, so
 # no clock could have done it), parks its attempt file, holds S002 (after:S001) and runs S003 and S004 (skip ahead).
 # The probe passes only after S004 has run and one re-check has failed: the loop then has nothing ready, holds with
@@ -1932,6 +1971,7 @@ cd "$T" || exit 1
 # ==== section needs: step prerequisites (OWNER-UX § 6d.2, 4.7 S006)
 sec_needs() {
 section_env 5
+export LOOPSTER_PARALLEL=1   # file order on the main tree (4.13: the default is auto)
 # S001 needs file:widget.txt, which is missing: the runner blocks it before any session (kind needs, nothing parked),
 # holds S002 (after:S001) and runs S003 (skip ahead), which provides the file. The re-check after S003 runs the
 # needs check (the block's probe): it passes, S001 runs, then S002. S001 gets exactly one session.
@@ -2477,6 +2517,7 @@ cd "$T" || exit 1
 # ==== section gates: stage gates in the bash runner — wait-then-default, wait, continue; new_program refuses gates on a loop older than 4.7 (4.7 S002)
 sec_gates() {
 section_env 5
+export LOOPSTER_PARALLEL=1   # file order on the main tree (4.13: the default is auto)
 # OWNER-UX § 6.4 (4.7 S002): stage gates in the bash runner with a stand-in claude, one repository per strategy.
 # Each program: S001, the gate S002 (Q1 affects S003), S003, S004 (independent), S005 (barrier). No worker session
 # ever runs S002. wait-then-default: a helper moves the default time to the past once the runner waits (wait kind
@@ -2784,6 +2825,7 @@ cd "$T" || exit 1
 sec_stuck() {
 base_repo
 section_env 5
+export LOOPSTER_PARALLEL=1   # file order on the main tree (4.13: the default is auto)
 # 3h. kit 3.0: stuck steps, part 1. A step that still fails on the top rung, has STALL_LIMIT attempts
 # without progress, or whose worker prints LOOPSTER_STUCK gets a diagnose step <id>dx (top rung) inserted
 # directly before it; after the diagnosis it gets one more attempt on the top rung. No exit 4.
@@ -3231,6 +3273,7 @@ for args, build in (([], None), (["--build", "fx-"], "fx-"), (["--program", "fx-
     for cmd in ([kit + "/status.py", "--loop", loop], [loop + "/status.py"])[:2 if os.path.isdir(loop + "/engine") else 1]:
         cli = json.loads(subprocess.run([sys.executable] + cmd + ["--json"] + args, capture_output=True, text=True).stdout)
         cli.pop("warnings", None)   # § 6k.2: the CLI's own field (main() adds it; collect() stays cheap for the server)
+        cli.pop("capacity_lines", None)   # 4.13, CAPACITY.md § 7.3: the same
         for x in cli.get("done_steps") or ():  # § 6f.1: main() attaches the step reports; collect() does not
             x.pop("report", None)
             x.pop("how", None)
@@ -3558,6 +3601,7 @@ fi
 sec_controls() {
 base_repo
 section_env 6
+export LOOPSTER_PARALLEL=1   # file order on the main tree (4.13: the default is auto)
 # 3.7a. kit 3.7 runner reads the controls (S009, CONTROLS § 2.1): before every attempt the runner takes its
 # values from `controls.py env` (default < env < models.conf < overlay), so an overlay change made during
 # attempt 1 drives attempt 2; an empty overlay decides exactly as a runner without controls.py; owner
@@ -3758,6 +3802,7 @@ cd "$T" || exit 1
 sec_kill() {
 base_repo
 section_env 6
+export LOOPSTER_PARALLEL=1   # file order on the main tree (4.13: the default is auto)
 # 3.7e. attempt watchdog (S013, CONTROLS §§ 2.5, 3): kill now (`.state/owner_kill` naming the running attempt,
 # mode retry|escalate|defer|stop), the relative cap (k x the step's expected time, floor) and the per-step
 # token cap (N x expected tokens, from `metrics.py live`) kill the worker's whole tree; the outcome is
@@ -3825,6 +3870,72 @@ kt_out="$(bash -c '. "$1/loopster/lib.sh"; bash -c "sleep 60 & sleep 60; : kt-ma
 check "watchdog: kill_tree without a process group of its own ends the worker and its children, not the caller ($kt_out)" test "$kt_out" = "tree=3 alive=0"
 cd "$T" || exit 1
 
+}
+
+# ==== section fullcap: full-test time limit (4.12.1 S002, FULL-TEST-CAP.md § 7)
+sec_fullcap() {
+section_env 6
+export LOOPSTER_PARALLEL=1   # file order on the main tree (4.13: the default is auto)
+# An attempt whose tests level is full gets LOOPSTER_FULL_TEST_TIMEOUT as its safety cap (never below
+# ITERATION_TIMEOUT); the relative cap and the token cap per step leave it alone; every other attempt keeps
+# ITERATION_TIMEOUT. Values: ITERATION_TIMEOUT=2s, LOOPSTER_FULL_TEST_TIMEOUT=6s. The stand-in sleeps FC_SLEEP s on
+# the first attempt of each step only (a retry after a kill finishes at once), records "<id> <n> <level> <cap line>",
+# then finishes the step (serial: the JSON stand-in; parallel: a commit and the handoff file).
+cat >"$T/bin/fc-claude" <<'EOF'
+#!/usr/bin/env bash
+id="${LOOPSTER_STEP_ID:-$(grep -m1 '^- \[ \]' loopster/TASKS.md | grep -o 'S[0-9a-z]*' | head -n 1)}"
+n=$(( $(cat "$FC_DIR/n-$id" 2>/dev/null || echo 0) + 1 )); echo $n >"$FC_DIR/n-$id"
+if [ "${LOOPSTER_PARALLEL_WORKER:-}" = 1 ]; then
+  cap="$(for f in "$LOOPSTER_WORKTREE"/../../.state/workers/w*; do grep -qx "step=$id" "$f" 2>/dev/null && grep '^cap=' "$f"; done)"
+else cap="$(grep '^cap=' loopster/.state/current)"; fi
+echo "$id $n ${LOOPSTER_TESTS_LEVEL:-} $cap" >>"$FC_DIR/args"
+[ -n "${FC_TOK:-}" ] && printf '{"type":"assistant","message":{"id":"msg_f%s","model":"m-main","content":[],"usage":{"input_tokens":5000,"output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}},"parent_tool_use_id":null}\n' "$$"
+[ "$n" = 1 ] && sleep "${FC_SLEEP:-0}"
+if [ "${LOOPSTER_PARALLEL_WORKER:-}" = 1 ]; then
+  echo "$id" >"out-$id.txt"; git add "out-$id.txt" && git commit -qm "feat: $id [$id]"
+  mkdir -p loopster/.state/handoff
+  printf 'status: DONE\nmarker: STEP_DONE %s\n--- progress\n### %s — DONE — 2026-12-13 10:12 UTC\n- Did: out-%s.txt\n- Verified: true\n- Commit: see git log\n- Handoff: none\n' "$id" "$id" "$id" >"loopster/.state/handoff/$id.md"
+  echo "STEP_DONE $id"; exit 0
+fi
+exec "$JSON_CLAUDE" "$@"
+EOF
+chmod +x "$T/bin/fc-claude"
+# fc_run <dir> <tasks lines> [env …]: a new repository with program fc (the given step lines), the runner run with
+# the stand-in and the given environment. Result: $T/<dir>.rc, the log in <dir>/loopster/loopster.log.
+fc_run() {
+  local d="$T/$1" steps="$2"; shift 2
+  ovrepo "$d"; mkdir -p "$d.fc"
+  printf '# Loop tasks — fc\n\n## Context loading\n- none\n\n## T1\n\n%s\n' "$steps" >"$d.md"
+  (cd "$d" && loopster/new_program.sh fc "$d.md" --no-start >/dev/null 2>&1
+   env -u LOOPSTER_FULL_TEST_TIMEOUT -u LOOPSTER_TESTS_AT_REVIEW LOOPSTER_TESTS=changed ITERATION_TIMEOUT=2s \
+     LOOPSTER_CLAUDE_BIN="$T/bin/fc-claude" JSON_CLAUDE="$T/bin/json-claude" FC_DIR="$d.fc" FC_SLEEP=4 "$@" \
+     loopster/runner.sh >/dev/null 2>&1; echo $? >"$d.rc")
+}
+fc_log() { cat "$T/$1/loopster/loopster.log" 2>/dev/null; }
+# 1. a {tests:full} step runs past ITERATION_TIMEOUT and finishes under the full-test cap
+fc_run f1 '- [ ] **S001** {rung:opus-high tests:full} Full test. Verify: true' LOOPSTER_FULL_TEST_TIMEOUT=6s
+f0=$fails; check "fullcap: a full-test step runs past the 2s cap and finishes under its 6s cap, one attempt, cap=6s in the state file (rc=$(cat "$T/f1.rc"))" bash -c "[ \"\$(cat '$T/f1.rc')\" = 0 ] && grep -q 'full-test step S001: safety cap 6s (LOOPSTER_FULL_TEST_TIMEOUT)' '$T/f1/loopster/loopster.log' && ! grep -q 'hit the' '$T/f1/loopster/loopster.log' && [ \"\$(cat '$T/f1.fc/args')\" = 'S001 1 full cap=6s' ]"; [ "$fails" = "$f0" ] || show "$T/f1/loopster/loopster.log" "$T/f1.fc/args"
+check "fullcap: the start line names the full-test cap" grep -q 'safety cap=2s, full-test cap=6s' "$T/f1/loopster/loopster.log"
+# 2. an ordinary step keeps ITERATION_TIMEOUT: killed at 2s, the kill line unchanged, then done on the retry
+fc_run f2 '- [ ] **S001** {rung:opus-high} Ordinary. Verify: true' LOOPSTER_FULL_TEST_TIMEOUT=6s
+f0=$fails; check "fullcap: an ordinary step is killed at the 2s cap, the kill line unchanged (rc=$(cat "$T/f2.rc"))" bash -c "[ \"\$(cat '$T/f2.rc')\" = 0 ] && grep -q 'hit the 2s limit (safety cap; session killed)' '$T/f2/loopster/loopster.log' && ! grep -q 'full-test step' '$T/f2/loopster/loopster.log' && head -n 1 '$T/f2.fc/args' | grep -qx 'S001 1 changed cap=2s'"; [ "$fails" = "$f0" ] || show "$T/f2/loopster/loopster.log" "$T/f2.fc/args"
+# 3. the setting empty: a full-test step is killed at ITERATION_TIMEOUT as before
+fc_run f3 '- [ ] **S001** {rung:opus-high tests:full} Full test. Verify: true'
+f0=$fails; check "fullcap: without the setting a full-test step is killed at the 2s cap, no full-test line (rc=$(cat "$T/f3.rc"))" bash -c "[ \"\$(cat '$T/f3.rc')\" = 0 ] && grep -q 'hit the 2s limit (safety cap; session killed)' '$T/f3/loopster/loopster.log' && ! grep -q 'full-test' '$T/f3/loopster/loopster.log'"; [ "$fails" = "$f0" ] || show "$T/f3/loopster/loopster.log"
+# 4. a full-test step past its own cap is killed, and the kill line names the full-test cap
+fc_run f4 '- [ ] **S001** {rung:opus-high tests:full} Full test. Verify: true' LOOPSTER_FULL_TEST_TIMEOUT=4s FC_SLEEP=8
+f0=$fails; check "fullcap: a full-test step past its 4s cap is killed, the line names the full-test cap (rc=$(cat "$T/f4.rc"))" bash -c "[ \"\$(cat '$T/f4.rc')\" = 0 ] && grep -q 'hit the 4s limit (safety cap LOOPSTER_FULL_TEST_TIMEOUT; session killed)' '$T/f4/loopster/loopster.log'"; [ "$fails" = "$f0" ] || show "$T/f4/loopster/loopster.log"
+# 5. the relative cap and the token cap per step leave a full-test attempt alone (est 1s, 1k tokens, the stand-in
+#    reports 5001 tokens and sleeps 4s; an ordinary step would be killed by either cap)
+fc_run f5 '- [ ] **S001** {rung:opus-high tests:full est:1s tok:1k} Full test. Verify: true' LOOPSTER_FULL_TEST_TIMEOUT=6s \
+  LOOPSTER_RELATIVE_CAP=1 LOOPSTER_RELATIVE_CAP_FLOOR=1s LOOPSTER_STEP_TOKEN_CAP=1 LOOPSTER_TOKEN_CAP_EVERY=1 FC_TOK=1
+f0=$fails; check "fullcap: the relative cap and the token cap do not stop a full-test attempt (rc=$(cat "$T/f5.rc"))" bash -c "[ \"\$(cat '$T/f5.rc')\" = 0 ] && ! grep -qE 'relative cap .*reached|token cap .*reached|hit the' '$T/f5/loopster/loopster.log' && [ \"\$(wc -l <'$T/f5.fc/args')\" -eq 1 ]"; [ "$fails" = "$f0" ] || show "$T/f5/loopster/loopster.log"
+# 6. parallel: each dispatch resolves its own cap; the full one finishes, the other is killed at 2s
+fc_run f6 '- [ ] **S001** {rung:opus-high tests:full par} Full test. Verify: true
+- [ ] **S002** {rung:opus-high par} Ordinary. Verify: true' LOOPSTER_FULL_TEST_TIMEOUT=6s LOOPSTER_PARALLEL=2
+f0=$fails; check "fullcap: parallel: the full-test worker finishes under 6s, the other is killed at 2s, each worker file names its cap (rc=$(cat "$T/f6.rc"))" bash -c "L='$T/f6/loopster/loopster.log'; [ \"\$(cat '$T/f6.rc')\" = 0 ] && grep -q 'full-test step S001: safety cap 6s (LOOPSTER_FULL_TEST_TIMEOUT) · worker=w' \"\$L\" && grep -q 'hit the 2s limit (safety cap; session killed) after .* · worker=w' \"\$L\" && [ \"\$(grep -c 'hit the' \"\$L\")\" -eq 1 ] && grep -qx 'S001 1 full cap=6s' '$T/f6.fc/args' && grep -qx 'S002 1 changed cap=2s' '$T/f6.fc/args'"; [ "$fails" = "$f0" ] || show "$T/f6/loopster/loopster.log" "$T/f6.fc/args"
+# The bash watchdog (no GNU timeout on PATH) is not forced here: it sleeps ATTEMPT_CAP_SECS, checked by reading.
+cd "$T" || exit 1
 }
 
 # ==== section upgrade: upgrade at a step or program boundary (3.7f)
@@ -4190,7 +4301,7 @@ section_env 6
 # at once, each in its worktree, told its step and worktree in the prompt and the environment; the runner records each
 # handoff in a `chore(loopster): record <id> [<id>]` commit, logs `dispatch:` and ` · worker=w<n>` lines and writes the
 # worker fields into metrics; a barrier then runs alone on the main tree. Each worker has its own safety cap. At the
-# default LOOPSTER_PARALLEL=1 the same program runs in 3.x order: no dispatch line, no worker suffix, no worktree.
+# LOOPSTER_PARALLEL=1 the same program runs in 3.x order: no dispatch line, no worker suffix, no worktree.
 cat >"$T/bin/par-claude" <<'EOF'
 #!/usr/bin/env bash
 if [ "${LOOPSTER_PARALLEL_WORKER:-}" != 1 ]; then echo "serial $(grep -m1 '^- \[ \]' loopster/TASKS.md | grep -o 'S[0-9]*' | head -n 1)" >>"$FAKE_ARGS"; v="FAKE_SECS_$(grep -m1 '^- \[ \]' loopster/TASKS.md | grep -o 'S[0-9]*' | head -n 1)"; [ -n "${!v:-${FAKE_STEP_SECS:-}}" ] && sleep "${!v:-$FAKE_STEP_SECS}"; exec "$FAKE_CLAUDE" "$@"; fi
@@ -4230,12 +4341,12 @@ par_repo "$T/pcap/app" pcap
 CL="$T/pcap/app/loopster/loopster.log"; CA="$(ls -d "$T"/pcap/app/loopster/archive/*-pcap 2>/dev/null | head -n 1)"; CM="$CA/metrics.jsonl"
 check "parallel: the safety cap kills one worker only; its step runs again and finishes (rc=$rc)" bash -c "[ $rc -eq 0 ] && grep -q 'hit the 6s limit (safety cap; session killed) after .* · worker=w2\$' '$CL' && grep -q 'step done: S001 .* · worker=w1\$' '$CL' && [ \"\$(grep -c '^S002 start' '$FAKE_ARGS')\" -eq 2 ] && grep -q '^- \\[x\\] \\*\\*S003\\*\\*' '$CA/TASKS.md'" || show "$CL"
 check "parallel: the killed attempt is recorded for its worker" met "$CM" "any(x['step']=='S002' and x['outcome']=='killed' and x.get('worker')=='w2' for x in r) and [x['outcome'] for x in r if x['step']=='S002'][-1]=='done'" || show "$CM"
-# default LOOPSTER_PARALLEL=1: par tags ignored, 3.x order, no new line, field or file
+# LOOPSTER_PARALLEL=1: par tags ignored, 3.x order, no new line, field or file
 par_repo "$T/pser/app" pser
 : >"$FAKE_ARGS"
-(cd "$T/pser/app" && LOOPSTER_CLAUDE_BIN="$T/bin/par-claude" loopster/runner.sh >/dev/null 2>&1); rc=$?
+(cd "$T/pser/app" && LOOPSTER_PARALLEL=1 LOOPSTER_CLAUDE_BIN="$T/bin/par-claude" loopster/runner.sh >/dev/null 2>&1); rc=$?
 SL="$T/pser/app/loopster/loopster.log"; SA="$(ls -d "$T"/pser/app/loopster/archive/*-pser 2>/dev/null | head -n 1)"
-check "parallel: LOOPSTER_PARALLEL=1 runs par steps in 3.x order with no dispatch, worker suffix, field or worktree (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(cat '$FAKE_ARGS' | tr '\n' ' ')\" = 'serial S001 serial S002 serial S003 ' ] && ! grep -qE 'dispatch:|worker=|record S00' '$SL' && ! grep -q '\"worker\"' '$SA/metrics.jsonl' && [ ! -e '$T/pser/app/loopster/.worktrees' ] && [ ! -e '$T/pser/app/loopster/.state/workers' ]" || show "$SL" "$FAKE_ARGS"
+check "parallel: LOOPSTER_PARALLEL=1 runs par steps in 3.x order with no dispatch, worker suffix, field or worktree (rc=$rc)" bash -c "[ $rc -eq 0 ] && [ \"\$(cat '$FAKE_ARGS' | tr '\n' ' ')\" = 'serial S001 serial S002 serial S003 ' ] && ! grep -qE 'dispatch:|worker=|record S00|parallel steps run|no more steps|room again' '$SL' && ! grep -q '\"worker\"' '$SA/metrics.jsonl' && [ ! -e '$T/pser/app/loopster/.worktrees' ] && [ ! -e '$T/pser/app/loopster/.state/workers' ]" || show "$SL" "$FAKE_ARGS"
 # merge-back (S004, FEATURES § 5.5): a forced conflict (both steps write shared.txt; S002 lands second) aborts S002's
 # rebase, logs `merge conflict:`, keeps loopster/conflict/S002, adds the runner's note in its own commit and re-runs S002
 # alone on the main tree; the merge_conflict outcome is not a counted attempt.
@@ -4303,7 +4414,7 @@ dia_repo() { # <dir> <program>: an installed repository holding the diamond prog
 }
 dia_repo "$T/dser/app" dser
 : >"$FAKE_ARGS"; t0=$(date +%s)
-(cd "$T/dser/app" && FAKE_STEP_SECS=1 FAKE_SECS_S002=40 FAKE_SECS_S003=40 LOOPSTER_CLAUDE_BIN="$T/bin/par-claude" loopster/runner.sh >/dev/null 2>&1); rc=$?
+(cd "$T/dser/app" && LOOPSTER_PARALLEL=1 FAKE_STEP_SECS=1 FAKE_SECS_S002=40 FAKE_SECS_S003=40 LOOPSTER_CLAUDE_BIN="$T/bin/par-claude" loopster/runner.sh >/dev/null 2>&1); rc=$?
 TS=$(( $(date +%s) - t0 )); DSA="$(cat "$FAKE_ARGS" | tr '\n' ' ')"
 check "integration: the diamond runs serially in file order at LOOPSTER_PARALLEL=1 (rc=$rc, ${TS}s)" bash -c "[ $rc -eq 0 ] && [ '$DSA' = 'serial S001 serial S002 serial S003 serial S004 ' ]" || show "$T/dser/app/loopster/loopster.log" "$FAKE_ARGS"
 dia_repo "$T/dpar/app" dpar
@@ -4428,6 +4539,7 @@ unset LOOPSTER_HOME
 sec_billing() {
 c_repo
 section_env 6
+export LOOPSTER_PARALLEL=1   # file order on the main tree (4.13: the default is auto)
 # A stub custom agent rung (mixed ladder). S001 on it prints OpenRouter's documented 402 "Insufficient credits" text and
 # exits 1: the runner sets S001 aside at once as an owner action ("top up credits for stub"), one owner-queue line,
 # no escalation, no failed attempt, no usage-limit wait. S002 (skip ahead) fails on the stub with a text no pattern
@@ -4482,6 +4594,7 @@ unset LOOPSTER_HOME
 
 # ==== section vendors: vendor-neutral mapping in the runner (4.8 S022, FEATURES § 21.3–21.4)
 sec_vendors() {
+export LOOPSTER_PARALLEL=1   # file order on the main tree (4.13: the default is auto)
 # A fake Claude and a fake local agent `stub` (agents.conf, cost = local, caps = browser) behind a tier map with
 # stub second in t2 and t4. Under LOOPSTER_VENDOR_POLICY=switch-first: S001 (tier:t2 vendors:stub) starts on stub:m1
 # (vendor switch, not allowed: vendors); S002 (caps:images) fits no candidate: blocked at once, owner-queue line,
@@ -5031,6 +5144,240 @@ ad_h() { grep -qx 'Adoption (Loopster 4.10, LOOPSTER_ADOPT=on): at the next prog
   ! grep -q 'Adoption' "$T/ad-h2.out" && ! grep -q 'Adoption' "$T/ad-h3.out"; }
 f0=$fails; check "adopt: install over an existing loop prints the read-only notice; TASKS, RULES, PROGRESS and the queue unchanged; none when off or fresh" ad_h; [ "$fails" = "$f0" ] || show "$T/ad-h.out" "$T/ad-h2.out" "$T/ad-h3.out"
 unset AD_PYLOG
+}
+
+# ==== section heavy: heavy.sh, the gate for big jobs (4.13 S005, CAPACITY.md § 5)
+sec_heavy() {
+c_repo; hv="$T/c/app/loopster/heavy.sh"
+hv_jobs() { ls "$T/capacity/jobs" 2>/dev/null | wc -l | tr -d ' '; }
+hv_state() { cat "$T"/capacity/jobs/* 2>/dev/null | grep -qx "$1"; }
+# hv_hold <name> <heavy.sh words…>: a job in the background that runs until the file <name>.go exists (or 60 s).
+# Each call takes a new <name>.
+hv_hold() { local n="$1"; shift
+  "$@" sh -c 'echo >"$0.up"; i=0; while [ ! -e "$0.go" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done' "$T/$n" 2>"$T/$n.err" & hold=$!
+  waitfor 20 test -e "$T/$n.up"; }
+hv_free() { : >"$T/$1.go"; wait "$hold"; }
+
+# the command's own input, output and exit code
+hv_pass() { [ "$(echo in | "$hv" shared sh -c 'cat; echo err >&2' 2>"$T/h.err")" = in ] && [ "$(cat "$T/h.err")" = err ] &&
+  "$hv" solo true; [ $? = 0 ] || return 1
+  "$hv" shared sh -c 'exit 3'; [ $? = 3 ] || return 1
+  "$hv" shared sh -c 'kill -TERM $$'; [ $? = 143 ] || return 1
+  "$hv" shared no-such-command-here 2>/dev/null; [ $? = 127 ] || return 1
+  [ "$("$hv" shared printf '%s|' '$HOME' 'a  b' '')" = '$HOME|a  b||' ] || return 1
+  "$hv" both true 2>/dev/null; [ $? = 64 ] && [ "$(hv_jobs)" = 0 ]; }
+check "heavy: input, output and exit code (0, 3, a signal, 127, 64) pass through, nothing stays registered" hv_pass
+
+# a computer with room for one: the second waits, then starts
+cap_use 8 1.6 15474 9200
+hv_hold a "$hv" --name first shared
+"$hv" -w 1 shared touch "$T/no" 2>"$T/h75.err"; rc=$?
+check "heavy: no room within -w gives 75 and starts nothing (rc=$rc)" bash -c "[ $rc = 75 ] && [ ! -e '$T/no' ] && grep -qxF 'heavy: waiting for room: memory allows no more (1 heavy job running)' '$T/h75.err' && grep -qxF 'heavy: no room after 1 s: memory allows no more. Nothing was started.' '$T/h75.err'" || show "$T/h75.err"
+"$hv" shared touch "$T/yes" 2>/dev/null & second=$!
+waitfor 20 hv_state state=waiting; w1=$?; [ -e "$T/yes" ]; w2=$?
+hv_free a; wait "$second"; rc=$?
+check "heavy: the second job waits and starts after the first" bash -c "[ $w1 = 0 ] && [ $w2 = 1 ] && [ $rc = 0 ] && [ -e '$T/yes' ]"
+
+# solo: one per project, two projects together
+cap_use 32 3.0 131072 110000
+hv_hold b "$hv" solo
+"$hv" -w 1 solo true 2>"$T/hsolo.err"; r1=$?; "$hv" -w 0 shared true; r2=$?
+newrepo "$T/c/two"; "$KIT/install.sh" "$T/c/two" >/dev/null 2>&1
+"$T/c/two/loopster/heavy.sh" -w 0 solo true; r3=$?
+check "heavy: one solo job per project ($r1), a shared job beside it ($r2), another project's solo beside it ($r3)" bash -c "[ $r1 = 75 ] && [ $r2 = 0 ] && [ $r3 = 0 ] && grep -qxF 'heavy: waiting for its turn: another solo job of this project is running' '$T/hsolo.err'" || show "$T/hsolo.err"
+# a worktree has the same turn as its main checkout
+git worktree add -q "$T/c/wt" >/dev/null 2>&1
+"$T/c/wt/loopster/heavy.sh" -w 0 solo true 2>/dev/null; r1=$?; hv_free b
+"$T/c/wt/loopster/heavy.sh" -w 0 solo true; r2=$?
+check "heavy: a worktree shares the turn of its main checkout (held $r1, free $r2)" bash -c "[ $r1 = 75 ] && [ $r2 = 0 ] && [ ! -e '$T/c/wt/loopster/.state/heavy.lock' ]"
+
+# nested calls run at once, on a computer with room for one
+cap_use 8 1.0 15474 3300
+hv_nest() { local o i; for o in shared solo; do for i in shared solo; do
+  [ "$("$hv" "$o" "$hv" -w 0 "$i" echo in 2>&1)" = in ] || { echo "$o $i"; return 1; }; done; done; }
+check "heavy: a call inside a heavy job runs at once (shared and solo, both ways)" hv_nest
+cap_use 32 3.0 131072 110000
+
+# a process the job leaves behind
+left="$("$hv" solo sh -c 'sleep 60 >/dev/null 2>&1 & echo $!')"; "$hv" -w 0 solo true; rc=$?; kill "$left" 2>/dev/null
+check "heavy: a process the job leaves behind does not hold the turn (rc=$rc)" test "$rc" = 0
+
+# its own scope, where systemd-run works
+if [ "$(systemd-run --user --scope --quiet --collect -- echo ok 2>/dev/null)" = ok ]; then
+  check "heavy: the job runs in a scope of its own" bash -c "'$hv' shared cat /proc/self/cgroup | grep -q '/loopster-heavy-shared-[0-9-]*\.scope\$'"
+else echo "skip: systemd-run --user --scope does not work here"; fi
+
+# without Python: one at a time, shared and solo alike; a nested call still runs
+mkdir -p "$T/nopy"
+for c in bash sh env git flock dirname basename uname mkdir rm cat sleep nice echo true touch date ps grep sed awk tr cksum cut; do
+  p="$(command -v "$c")"; case "$p" in /*) ln -sf "$p" "$T/nopy/$c" ;; *) ln -sf "/usr/bin/$c" "$T/nopy/$c" ;; esac
+done
+nopy() { env PATH="$T/nopy" "$@"; }
+hv_nopy() { # <name> [LOOPSTER_NO_FLOCK=1]
+  local n="$1"; shift
+  nopy "$@" "$hv" shared sh -c 'exit 3'; [ $? = 3 ] || return 1
+  [ "$(nopy "$@" "$hv" solo "$hv" -w 0 shared echo in 2>&1)" = in ] || return 1
+  hv_hold "$n" nopy "$@" "$hv" shared
+  nopy "$@" "$hv" -w 1 shared touch "$T/no" 2>"$T/hnopy.err"; r1=$?
+  hv_free "$n"
+  nopy "$@" "$hv" -w 5 solo true || return 1
+  [ "$r1" = 75 ] && [ ! -e "$T/no" ] && grep -qxF 'heavy: Python is missing, so heavy jobs run one at a time' "$T/hnopy.err" &&
+    grep -qF 'heavy: no room after 1 s:' "$T/hnopy.err"; }
+check "heavy: without Python one heavy job at a time" hv_nopy n1 || show "$T/hnopy.err"
+check "heavy: without Python and without flock too" hv_nopy n2 LOOPSTER_NO_FLOCK=1 || show "$T/hnopy.err"
+check "heavy: no job stays registered, and the project's tree is clean" bash -c "[ \"\$(ls '$T/capacity/jobs' | wc -l | tr -d ' ')\" = 0 ] && [ -z \"\$(git -C '$T/c/app' status --short)\" ]"
+}
+
+# ==== section fit: as many steps at once as fit on this computer (4.13 S006, CAPACITY.md § 4)
+sec_fit() {
+c_repo
+section_env 6
+# Stand-in worker: "+ <id>" and "- <id>" in $FIT_LOG around its work (a step on the main tree: "main <id>"). With
+# $FIT_GO set it works until the file $FIT_GO or $FIT_GO.<id> exists (or 120 s), then $FIT_SECS more.
+cat >"$T/bin/fit-claude" <<'EOS'
+#!/usr/bin/env bash
+id="${LOOPSTER_STEP_ID:-}"
+if [ "${LOOPSTER_PARALLEL_WORKER:-}" != 1 ]; then id="$(grep -m1 '^- \[ \]' loopster/TASKS.md | grep -o 'S[0-9]*' | head -n 1)"; echo "main $id" >>"$FIT_LOG"; exec "$FAKE_CLAUDE" "$@"; fi
+echo "+ $id" >>"$FIT_LOG"
+i=0; while [ -n "${FIT_GO:-}" ] && [ ! -e "$FIT_GO" ] && [ ! -e "$FIT_GO.$id" ] && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i + 1)); done
+sleep "${FIT_SECS:-0}"
+echo "$id" >"out-$id.txt"; git add "out-$id.txt" && git commit -qm "feat: $id [$id]"
+mkdir -p loopster/.state/handoff
+printf 'status: DONE\nmarker: STEP_DONE %s\n--- progress\n### %s — DONE — 2026-12-05 10:12 UTC\n- Did: out-%s.txt\n- Verified: true\n- Commit: see git log\n- Handoff: none\n' "$id" "$id" "$id" >"loopster/.state/handoff/$id.md"
+echo "- $id" >>"$FIT_LOG"
+echo "STEP_DONE $id"
+EOS
+chmod +x "$T/bin/fit-claude"
+# fit_repo <name> <tag of step 1> <tag of step 2> …: a copy of the installed repository with one step per tag
+fit_repo() { local n="$1" i=0 t; shift
+  mkdir -p "$T/$n" && cp -R "$T/c/app" "$T/$n/app"
+  { printf '# Loop tasks — %s\n\n## Context loading\n- none\n\n## T1\n\n' "$n"
+    for t in "$@"; do i=$((i + 1)); printf -- '- [ ] **S%03d** {rung:sonnet-high est:1m%s} Work. Verify: true\n' "$i" "${t:+ $t}"; done; } >"$T/$n.md"
+  cd "$T/$n/app" && loopster/new_program.sh "$n" "$T/$n.md" --no-start >/dev/null 2>&1
+  FL="$T/$n/app/loopster/loopster.log"; FIT_LOG="$T/$n.fit"; : >"$FIT_LOG"; export FIT_LOG; }
+fit_run() { env "$@" LOOPSTER_CLAUDE_BIN="$T/bin/fit-claude" timeout 400 loopster/runner.sh >/dev/null 2>&1; }
+fit_most() { awk '$1=="+"{n++; if (n>m) m=n} $1=="-"{n--} END{print m+0}' "$FIT_LOG"; }   # the most workers at one time
+fit_started() { [ "$(grep -c '^+' "$FIT_LOG")" -ge "$1" ]; }
+fit_done() { [ "$(cat loopster/archive/*/TASKS.md | grep -c '^- \[x\]')" = "$1" ] && [ -z "$(git status --short)" ]; }
+fit_empty() { [ -z "$(ls -A "$T/capacity/jobs" 2>/dev/null)" ]; }
+fit_lines() { grep -oE 'parallel steps run; .*|no more steps start for now: .*|room again: .*' "$FL" | paste -sd '|' -; }
+fit_check() { local f0=$fails; check "$@"; [ "$fails" = "$f0" ] || show "$FL" "$FIT_LOG"; }
+p4="par par par par"
+
+# a large computer: all 12 ready steps at the same time (no fixed 8), each registered with its own process
+# shellcheck disable=SC2086  # tags
+fit_repo fl $p4 $p4 $p4
+fit_run FIT_GO="$T/fl.go" & run=$!
+waitfor 100 fit_started 12; up=$?
+sleep 2   # each worker names its own process
+jobs="$(cat "$T"/capacity/jobs/* | grep -c '^kind=worker')"; pids="$(sed -n 's/^pid=//p' "$T"/capacity/jobs/* | sort -u | wc -l | tr -d ' ')"
+: >"$T/fl.go"; wait "$run"; rc=$?
+fit_check "fit: 12 ready steps run at the same time on a large computer, each in the register ($(fit_most) at once, $jobs jobs, $pids processes, rc=$rc)" bash -c "[ $rc = 0 ] && [ $up = 0 ] && [ $jobs = 12 ] && [ $pids = 12 ]"
+fit_check "fit: the log says how many fit, once: $(fit_lines)" bash -c "[ '$(fit_lines)' = 'parallel steps run; automatic: 148 fit now, then the processors are busy' ]"
+fl_end() { fit_done 12 && fit_empty && met 'all(type(x["parallel"]) is int and x["parallel"] > 1 for x in r if x.get("worker"))'; }
+met() { python3 -c "import glob,json,sys; r=[json.loads(l) for f in glob.glob('loopster/archive/*/metrics.jsonl') for l in open(f) if l.strip()]; sys.exit(0 if ($1) else 1)"; }
+fit_check "fit: all 12 done and merged, the register is empty, the metrics hold whole numbers" fl_end
+
+# room for three, for one, and figures that cannot be read
+cap_use 8 1.0 15474 4700
+# shellcheck disable=SC2086
+fit_repo f3 $p4 $p4; fit_run FIT_SECS=6; rc=$?
+f3_ok() { [ "$rc" = 0 ] && [ "$(fit_most)" = 3 ] && fit_done 8 && fit_empty && [ "$(fit_lines)" = 'parallel steps run; automatic: 3 fit now, then memory allows no more' ]; }
+fit_check "fit: room for three: never more than 3 at once, all 8 done ($(fit_most) at once, rc=$rc; $(fit_lines))" f3_ok
+cap_use 8 1.0 15474 3300
+fit_repo f1 par par par; fit_run FIT_SECS=4; rc=$?
+f1_ok() { [ "$rc" = 0 ] && [ "$(fit_most)" = 1 ] && fit_done 3 && fit_empty && [ "$(fit_lines)" = "parallel steps run; automatic: $1" ]; }
+fit_check "fit: a full computer runs one step at a time ($(fit_most) at once, rc=$rc; $(fit_lines))" f1_ok 'one at a time for now: memory allows no more'
+echo '{}' >"$T/figures.json"
+fit_repo f0 par par par; fit_run FIT_SECS=4; rc=$?
+fit_check "fit: figures that cannot be read: one at a time ($(fit_most) at once, rc=$rc; $(fit_lines))" f1_ok "this computer's figures cannot be read, so one at a time"
+# a computer that has no answer at all (capacity.py fails) counts as one whose figures cannot be read
+fit_repo fx par par; printf 'import sys\nsys.exit(4)\n' >loopster/engine/capacity.py; git commit -qm broken -- loopster/engine/capacity.py
+fit_run FIT_SECS=4; rc=$?
+fx_ok() { [ "$rc" = 0 ] && [ "$(fit_most)" = 1 ] && fit_done 2; }
+fit_check "fit: without an answer about room: one at a time ($(fit_most) at once, rc=$rc)" fx_ok
+
+# the figures get worse while steps run: nobody is stopped and nothing starts; better again: the rest starts
+cap_use 32 3.0 131072 110000
+fit_repo fs par par after:S001 after:S001 after:S001
+fit_run FIT_GO="$T/fs.go" & run=$!
+waitfor 60 fit_started 2; cap_use 8 1.0 15474 3300; : >"$T/fs.go.S001"
+waitfor 60 grep -q 'no more steps start for now' "$FL"; sleep 7
+held="$(tr '\n' ' ' <"$FIT_LOG")"
+cap_use 32 3.0 131072 110000; waitfor 60 fit_started 5; : >"$T/fs.go"; wait "$run"; rc=$?
+fit_check "fit: worse figures stop no worker and start none ($held)" test "$held" = '+ S001 + S002 - S001 '
+fs_ok() { [ "$rc" = 0 ] && fit_done 5 && fit_empty && ! grep -q 'killed' "$FL" && [ "$(fit_lines)" = 'parallel steps run; automatic: 148 fit now, then the processors are busy|no more steps start for now: memory allows no more (1 running)|room again: steps start as they become ready (1 running)' ]; }
+fit_check "fit: one log line per change; with room again the rest runs (rc=$rc; $(fit_lines))" fs_ok
+
+# auto with steps that follow each other: the main tree, as at 1; the same two logs, apart from times and commits
+fit_repo fc par after:S001 after:S002; fit_run; rc=$?
+plain() { sed -E 's/^\[[^]]*\] //; s#archive/[0-9]+-[0-9]+-#archive/N-#; s/[0-9]+s/Ns/g; s/\b[0-9a-f]{7,40}\b/SHA/g; s/pid [0-9]+/pid N/g' "$1" | grep -v '^Running\|^ok'; }
+plain "$FL" | sed "s/\bfc\b/P/g; s#$T/fc#R#g" >"$T/fc.log"; fc1="$(tr '\n' ' ' <"$FIT_LOG")"
+fc_ok() { [ "$rc" = 0 ] && [ "$fc1" = 'main S001 main S002 main S003 ' ] && fit_done 3 && fit_empty && [ ! -e loopster/.worktrees ] && [ -z "$(fit_lines)" ]; }
+fit_check "fit: in auto a chain of steps runs on the main tree, without a worktree or a line about room (rc=$rc)" fc_ok
+fit_repo fo par par par; fit_run LOOPSTER_PARALLEL=1; rc=$?; fc1="$(tr '\n' ' ' <"$FIT_LOG")"
+fit_check "fit: at 1 independent steps run one by one on the main tree (rc=$rc)" fc_ok
+plain "$FL" | sed "s/\bfo\b/P/g; s#$T/fo#R#g" >"$T/fo.log"
+diff "$T/fc.log" "$T/fo.log" >"$T/fc.diff"
+check "fit: a chain in auto writes the same log as at 1 ($(head -c 400 "$T/fc.diff" | tr '\n' ' '))" test ! -s "$T/fc.diff"
+
+# a number above 8 is a limit, not a wish
+# shellcheck disable=SC2086
+fit_repo fn $p4 $p4 $p4; fit_run FIT_GO="$T/fn.go" LOOPSTER_PARALLEL=10 & run=$!
+waitfor 100 fit_started 10; sleep 3; most="$(fit_most)"; : >"$T/fn.go"; wait "$run"; rc=$?
+fn_ok() { [ "$rc" = 0 ] && [ "$most" = 10 ] && fit_done 12 && fit_empty && [ "$(fit_lines)" = 'parallel steps run; at most 10 at once: 10 fit now, then your setting allows no more' ]; }
+fit_check "fit: a number above 8 works and is the most ($most at once, rc=$rc; $(fit_lines))" fn_ok
+
+# the runner is killed while three steps run. The next one ends the workers it left, frees their places and finishes
+# the program: S001 is done already and is merged, not run again
+fit_repo fk par par par
+FIT_GO="$T/fk.go" LOOPSTER_CLAUDE_BIN="$T/bin/fit-claude" loopster/runner.sh >/dev/null 2>&1 & run=$!
+waitfor 60 fit_started 3; sleep 2; kill -9 "$run" 2>/dev/null; wait "$run" 2>/dev/null
+left="$(ls "$T/capacity/jobs" | wc -l | tr -d ' ')"; : >"$T/fk.go.S001"; waitfor 20 grep -qx -- '- S001' "$FIT_LOG"; sleep 1
+fit_run; rc=$?
+fk_ok() { [ "$rc" = 0 ] && [ "$left" = 3 ] && fit_done 3 && fit_empty && [ "$(grep -c 'killed orphan worker' "$FL")" = 2 ] && grep -q 'recover: S001 merged' "$FL" && [ "$(grep -c S001 "$FIT_LOG")" = 2 ] && [ "$(ps -A -o args= | grep -c '[f]it-claude')" = 0 ]; }
+fit_check "fit: after a killed runner the next one ends its workers, merges what was done and finishes ($left jobs left by the kill, rc=$rc)" fk_ok
+# the same with one step left, already done in its worktree: merged, not run again
+fit_repo fr par after:S001
+(W="$(python3 -B loopster/engine/worktrees.py create --repo . --step S001)" && cd "$W" && echo S001 >out-S001.txt && git add out-S001.txt && git commit -qm 'feat: S001 [S001]' && mkdir -p loopster/.state/handoff \
+  && printf 'status: DONE\nmarker: STEP_DONE S001\n--- progress\n### S001 — DONE — 2026-12-05 10:12 UTC\n- Did: out-S001.txt\n- Verified: true\n- Commit: see git log\n- Handoff: none\n' >loopster/.state/handoff/S001.md)
+fit_run; rc=$?
+fr_ok() { [ "$rc" = 0 ] && grep -q 'recover: S001 merged' "$FL" && [ "$(cat "$FIT_LOG")" = 'main S002' ] && fit_done 2; }
+fit_check "fit: in auto a step finished before a crash is merged, not run again, also when it is the only one ready (rc=$rc)" fr_ok
+
+# no disk space for a worktree: the steps go on one by one on the main tree
+printf '{"cpus": 32, "load1": 3.0, "mem_total_mb": 131072, "mem_free_mb": 110000, "disk_free_mb": 100}\n' >"$T/figures.json"
+fit_repo fd par par; fit_run LOOPSTER_MIN_FREE_MB=200; rc=$?
+fd_ok() { [ "$rc" = 0 ] && [ "$(tr '\n' ' ' <"$FIT_LOG")" = 'main S001 main S002 ' ] && fit_done 2 && fit_empty && [ "$(fit_lines)" = 'no more steps start for now: disk space allows no more (0 running)' ]; }
+fit_check "fit: without disk space for a copy the steps run on the main tree (rc=$rc; $(fit_lines))" fd_ok
+cap_use 32 3.0 131072 110000
+
+# a step begun on the main tree is finished there before others run beside each other; parked work comes back there too
+fit_repo fb par par par; printf '# program=fb step=S001\n# started=1\n' >loopster/.state/baseline.dirty
+fit_run; rc=$?
+fb_ok() { [ "$rc" = 0 ] && [ "$(head -n 1 "$FIT_LOG")" = 'main S001' ] && grep -qx '+ S002' "$FIT_LOG" && grep -qx '+ S003' "$FIT_LOG" && fit_done 3; }
+fit_check "fit: a step begun on the main tree is finished there first (rc=$rc)" fb_ok
+fit_repo fp par par par; git branch loopster/parked/S002; fit_run; rc=$?
+fp_ok() { [ "$rc" = 0 ] && grep -qx 'main S002' "$FIT_LOG" && ! grep -qx '+ S002' "$FIT_LOG" && grep -qx '+ S001' "$FIT_LOG" && grep -qx '+ S003' "$FIT_LOG" && fit_done 3; }
+fit_check "fit: a step with parked work runs on the main tree, the others beside each other (rc=$rc)" fp_ok
+
+# the machine policy wins when it is stricter, and counts the steps of every project
+echo '{"version": 1, "max_active_workers": 2}' >"$T/fit-policy.json"
+cap() { python3 -B "$KIT/engine/capacity.py" "$@"; }
+sleep 300 & other=$!
+for i in 1 2; do cap take --repo "$T/c/app" --step "S90$i" --pid "$other" --always | sed -n 's/^id=//p' >"$T/other.$i"; done
+fit_repo fq par par par par
+fit_run FIT_SECS=4 LOOPSTER_POLICY="$T/fit-policy.json" & run=$!
+waitfor 60 grep -qsx 'reason=the machine policy allows no more' loopster/.state/wait; cp loopster/.state/wait "$T/fq.wait" 2>/dev/null
+sleep 6; held="$(cat "$FIT_LOG")"
+for i in 1 2; do cap done --job "$(cat "$T/other.$i")"; done; kill "$other" 2>/dev/null; wait "$run"; rc=$?
+fq_ok() { [ "$rc" = 0 ] && grep -qx kind=slot "$T/fq.wait" && [ -z "$held" ] && [ "$(fit_most)" = 2 ] && fit_done 4 && fit_empty && [ ! -e loopster/.state/wait ]; }
+fit_check "fit: the machine policy counts other projects' steps and wins: waits, then at most 2 ($(fit_most) at once, rc=$rc; $(fit_lines))" fq_ok
+echo '{"version": 1, "max_active_workers": 1}' >"$T/fit-policy.json"
+fit_repo fw par par; fit_run LOOPSTER_POLICY="$T/fit-policy.json"; rc=$?; fc1="$(tr '\n' ' ' <"$FIT_LOG")"
+fw_ok() { [ "$rc" = 0 ] && [ "$fc1" = 'main S001 main S002 ' ] && fit_done 2 && fit_empty; }
+fit_check "fit: in auto a policy of one step for the whole computer needs no separate copies (rc=$rc)" fw_ok
+cd "$T" || exit 1
 }
 
 st_section "$SECTION"

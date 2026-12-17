@@ -90,6 +90,13 @@ class FromHelpRecords(unittest.TestCase):
             self.assertEqual(cells[3], "`%s`" % default, key)
             self.assertTrue(cells[4].startswith(G.cell(C.ACTION_HELP[key]["what"])), (key, cells[4]))
 
+    def test_capacity_keys_in_policy_table(self):
+        gen = G.generate()     # 4.13: memory kept free and the load that stops new starts
+        for key, (label, _default, lo, hi) in C.CAPACITY_LEVELS.items():
+            cells = row(gen, "`%s` (%s)" % (key, label))
+            self.assertIn("%s–%s" % (lo, hi), cells[2], key)
+            self.assertTrue(cells[4].startswith(G.cell(C.ACTION_HELP[key]["what"])), (key, cells[4]))
+
     def test_check_names_a_key_without_record(self):
         spec = {k: v for k, v in C.CATALOGUE["LOOPSTER_SANDBOX"].items() if k != "help"}
         err = io.StringIO()

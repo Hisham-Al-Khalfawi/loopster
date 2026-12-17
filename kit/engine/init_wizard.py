@@ -2,7 +2,7 @@
 """`loopster init`: set up a repository for Loopster (FEATURES § 8.3).
 
 Asks, in order: the repository (offers `git init`), installing Loopster, sandbox mode, runner verification,
-notifications, autostart at boot, the time zone for displayed times, the plan review step, parallel workers,
+notifications, autostart at boot, the time zone for displayed times, the plan review step, steps at once,
 when Claude asks the planning questions (all up front, or at stage gates with a strategy and a timeout) and the
 scheduled full test step of new programs (LOOPSTER_TESTS_FINAL).
 Every question has a flag; `--yes` takes the recommended answer for each question no flag answers, so scripts
@@ -49,7 +49,7 @@ FLAGS = """flags (each answers one question; --yes takes the recommended answer 
   --autostart / --no-autostart  6 start the runner at boot
   --tz local|<zone>|<offset>    7 time zone for displayed times (machine-wide)
   --plan-review off|on          8 plan review step for new programs
-  --parallel 1-8                8 parallel workers
+  --parallel auto|1-64          8 steps at once (auto: as many as the computer has room for)
   --questions upfront|gates     9 when Claude asks a new program's planning questions (gates: at each stage)
   --gate-strategy wait-then-default|wait|continue   9 what the loop does while a stage's questions are open
   --gate-timeout <duration>     9 how long it waits before it takes the recommended answers (e.g. 12h)
@@ -145,13 +145,25 @@ def yn(b):
 
 
 def parallel(v):
-    try:
-        n = int(str(v).strip())
-    except ValueError:
-        raise ValueError("a whole number from 1 to 8") from None
-    if not 1 <= n <= 8:
-        raise ValueError("a whole number from 1 to 8")
-    return str(n)
+    v = str(v).strip().lower()
+    if v == "auto":
+        return v
+    if not re.match(r"^[0-9]{1,3}\Z", v) or not 1 <= int(v) <= 64:
+        raise ValueError("auto or a whole number from 1 to 64")
+    return str(int(v))
+
+
+def parallel_old(v):
+    """The answer for a Loopster older than 4.13: a whole number from 1 to 8."""
+    v = str(v).strip()
+    if not re.match(r"^[0-9]{1,3}\Z", v) or not 1 <= int(v) <= 8:
+        raise ValueError("a whole number from 1 to 8 (automatic needs a newer Loopster: run loopster update)")
+    return str(int(v))
+
+
+def takes_auto(loop):
+    """Whether this project's own Loopster knows LOOPSTER_PARALLEL=auto (4.13)."""
+    return '"auto_int"' in (loop / "controls.py").read_text(encoding="utf-8")
 
 
 def gate_timeout(v):
@@ -388,11 +400,13 @@ def wizard(args, a):
     new_tz = a.question(7, "Time zone for displayed times", old_tz, tz, args.tz,
                         hint="local, a zone such as Europe/Berlin, or +03:00")
     if vals:
-        # 8 plan review, parallel workers
+        # 8 plan review, steps at once
         want["LOOPSTER_PLAN_REVIEW"] = a.question(8, "Plan review step for new programs", cur("LOOPSTER_PLAN_REVIEW", "off"),
                                               choice(ONOFF), args.plan_review)
-        want["LOOPSTER_PARALLEL"] = a.question(8, "Parallel workers", cur("LOOPSTER_PARALLEL", "1"), parallel,
-                                           args.parallel, hint="1 to 8")
+        auto = takes_auto(loop)
+        want["LOOPSTER_PARALLEL"] = a.question(8, "Steps at once", cur("LOOPSTER_PARALLEL", "auto" if auto else "1"),
+                                           parallel if auto else parallel_old, args.parallel,
+                                           hint="auto, or 1 to 64" if auto else "1 to 8")
         # 9 planning questions: all up front, or at stage gates (a loop older than 4.7 has no such keys)
         if "LOOPSTER_QUESTIONS" in vals:
             want["LOOPSTER_QUESTIONS"] = mode = a.question(

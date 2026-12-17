@@ -39,7 +39,7 @@ class Catalogue(unittest.TestCase):
             self.assertEqual(e["admin_only"], e["risk"] == "admin only")
             for i in e["implies"]:
                 self.assertIn(i, self.ids)
-        self.assertEqual(len(self.cat), 72)  # hub.machines, hub.levels (HUB-REMOTE § 1.8) + FEATURES § 13.4 table + request.retry-now/resolve/skip (§ 14.7) + view.monitor (OWNER-UX § 6c.2 D) + settings.warnings, queue.seen (§ 6k.2) + policy.warn-usage-pct (S009t) + request.gate-answer (OWNER-UX § 6.7) + policy.warn-health (4.11 S010)
+        self.assertEqual(len(self.cat), 73)  # hub.machines, hub.levels (HUB-REMOTE § 1.8) + FEATURES § 13.4 table + request.retry-now/resolve/skip (§ 14.7) + view.monitor (OWNER-UX § 6c.2 D) + settings.warnings, queue.seen (§ 6k.2) + policy.warn-usage-pct (S009t) + request.gate-answer (OWNER-UX § 6.7) + policy.warn-health (4.11 S010) + policy.capacity (4.13 S004)
 
     def test_admin_only(self):
         self.assertEqual(sorted(e["id"] for e in self.cat if e["admin_only"]), ["admin.rotate", "admin.tokens"])
@@ -88,6 +88,9 @@ class Catalogue(unittest.TestCase):
         self.assertEqual(set(controls.POLICY_KEYS), set(permissions.POLICY_PERM))
         for p in permissions.POLICY_PERM.values():
             self.assertEqual(self.ids[p]["scope"], "machine")
+        for k in controls.CAPACITY_LEVELS:
+            self.assertEqual(permissions.POLICY_PERM[k], "policy.capacity")
+        self.assertEqual(self.ids["policy.capacity"]["risk"], self.ids["policy.warn-health"]["risk"])
 
     def test_chat_kinds_cloud_draft(self):
         self.assertEqual(set(permissions.CHAT_PERM), set(chat.KINDS))

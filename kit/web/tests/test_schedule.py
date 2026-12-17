@@ -187,9 +187,18 @@ class Slots(unittest.TestCase):
         self.assertEqual(schedule.slots(2, 2), 0)
         self.assertEqual(schedule.slots(2, 5), 0)
 
-    def test_parallel_clamped_1_to_8(self):
-        self.assertEqual(schedule.slots(20, 0), schedule.MAX_PARALLEL)
+    def test_parallel_clamped_1_to_64(self):
+        self.assertEqual(schedule.MAX_PARALLEL, 64)                                # CAPACITY.md § 4.1 (kit 4.13)
+        self.assertEqual(schedule.slots(64, 0), 64)
+        self.assertEqual(schedule.slots(99, 0), 64)
+        self.assertEqual(schedule.slots(20, 3), 17)
         self.assertEqual(schedule.slots(0, 0), 1)
+
+    def test_auto_sets_no_limit_of_its_own(self):
+        self.assertEqual(schedule.slots("auto", 0, open_steps=100), 100)
+        self.assertEqual(schedule.slots("auto", 4, open_steps=100), 96)            # running steps are still open
+        self.assertEqual(schedule.slots("auto", 1, policy_max=3, policy_busy=1, open_steps=100), 2)
+        self.assertEqual(schedule.slots("auto", 0, open_steps=0), 0)
 
     def test_policy_free_slots_cap(self):
         self.assertEqual(schedule.slots(4, 0, policy_max=0, policy_busy=7), 4)     # 0 = no machine limit
@@ -246,6 +255,15 @@ class Fallback(unittest.TestCase):
         self.assertEqual([s.id for s in schedule.next_steps(t, parallel=2)], ["S2", "S3"])
         self.assertEqual([s.id for s in schedule.next_steps(t, parallel=2, running=["S2"])], ["S3"])
         self.assertEqual([s.id for s in schedule.next_steps(t, parallel=4, policy_max=2, policy_busy=1)], ["S2"])
+        self.assertEqual([s.id for s in schedule.next_steps(t, parallel="auto")], ["S2", "S3"])
+        self.assertEqual([s.id for s in schedule.next_steps(t, parallel="auto", policy_max=2, policy_busy=1)], ["S2"])
+
+    def test_more_than_eight(self):
+        many = prog(*[step("S%d" % n, "par") for n in range(1, 101)])
+        self.assertEqual(len(schedule.next_steps(many, parallel="auto")), 100)
+        self.assertEqual(len(schedule.next_steps(many, parallel=12)), 12)
+        self.assertEqual(len(schedule.next_steps(many, parallel=99)), 64)
+        self.assertEqual(len(schedule.ready(many)), 64)
 
 
 class Cli(unittest.TestCase):
@@ -277,6 +295,15 @@ class Cli(unittest.TestCase):
         rc, out, _ = self.run_cli("ready", "--tasks", str(self.tasks), "--parallel", "3", "--policy-max", "2",
                                   "--policy-busy", "0", "--json")
         self.assertEqual((rc, json.loads(out)["ready"]), (0, ["S2", "S3"]))
+
+    def test_ready_auto(self):
+        for args in (["--parallel", "auto"], ["--slots", "auto"]):
+            rc, out, _ = self.run_cli("ready", "--tasks", str(self.tasks), *args, "--running", "S2", "--json")
+            obj = json.loads(out)
+            self.assertEqual((rc, obj["ready"], obj["slots"]), (0, ["S3", "S4"], 2), args)
+        rc, out, _ = self.run_cli("ready", "--tasks", str(self.tasks), "--parallel", "auto", "--policy-max", "1", "--json")
+        self.assertEqual((rc, json.loads(out)["ready"]), (0, ["S2"]))
+        self.assertEqual(self.run_cli("ready", "--tasks", str(self.tasks), "--parallel", "many")[0], common.USAGE)
 
     def test_serial_dir_default_next_to_tasks(self):
         (self.d / "loopster" / ".state" / "serial" / "S2").write_text("", encoding="utf-8")

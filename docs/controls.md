@@ -185,7 +185,7 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 
 ## Settings
 
-100 settings in 10 groups. **Applies** says when a change takes effect. **Web** names the form of the web page's ⚙ Settings window that edits the key; every key is also in its **All settings** table. A name in brackets after a key is the name the dashboard and the terminal show for it.
+101 settings in 10 groups. **Applies** says when a change takes effect. **Web** names the form of the web page's ⚙ Settings window that edits the key; every key is also in its **All settings** table. A name in brackets after a key is the name the dashboard and the terminal show for it.
 
 ### Time
 
@@ -193,6 +193,7 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 |---|---|---|---|---|---|---|---|
 | `SOFT_LIMIT` | How long a step may run before the runner writes in its log that the step is running long. | duration | 1m–24h | `15m` | ≤3.0 | attempt start | Time settings |
 | `ITERATION_TIMEOUT` | The safety cap of one attempt: a worker still running after this long is killed. Caution: A killed attempt loses its unsaved work in progress and the tokens it used. | duration | 5m–24h | `60m` | ≤3.0 | attempt start | Time settings |
+| `LOOPSTER_FULL_TEST_TIMEOUT` (Full test time limit) | The safety cap of an attempt that runs every test suite in full; empty uses ITERATION_TIMEOUT. Caution: A hung full-test session is only stopped at this limit. | duration | 5m–24h | empty | 4.12.1 | attempt start | Time settings |
 | `LOOPSTER_RELATIVE_CAP` | Kills an attempt that runs this many times longer than its step's expected time (`est:`); 0 turns it off. Caution: A killed attempt loses its unsaved work in progress. | ratio | 0, 1.0–20.0 | `0` | 3.7 | attempt start | Time settings |
 | `LOOPSTER_RELATIVE_CAP_FLOOR` | The shortest run time the relative cap (LOOPSTER_RELATIVE_CAP) ever allows an attempt. | duration | 1m–24h | `20m` | 3.7 | attempt start | Time settings |
 | `PAUSE_SECONDS` | Seconds the runner rests between the end of one attempt and the start of the next. | int | 0–3600 | `2` | ≤3.0 | next attempt | Time settings |
@@ -309,7 +310,7 @@ The part from [Settings](#settings) to the end is generated. After a change to `
 |---|---|---|---|---|---|---|---|
 | `LOOPSTER_RUNG_TRIAL_VENDORS` | Lets the rung trial compare vendors: an eligible step runs every second time on the next candidate of another vendor in its tier (loopster/tiers.conf) instead of one rung down. Caution: A trial attempt on another vendor that fails retries on the tier's first candidate, which costs time. | bool | `0`, `1` | `0` | 4.8 | next attempt | Vendors settings |
 | `LOOPSTER_VENDOR_POLICY` | Where a retry goes when the tier map (loopster/tiers.conf) lists more than one vendor: `same-vendor-first` climbs the same vendor's ladder, then the next tier's first allowed candidate; `switch-first` first tries another vendor in the same tier that the step has not failed on; `pinned` never leaves the first vendor and waits out its usage limit. Caution: Switching vendors mid-step can change how a step is done; pinned steps wait out usage limits. | enum | `same-vendor-first`, `switch-first`, `pinned` | `same-vendor-first` | 4.8 | next attempt | Vendors settings |
-| `LOOPSTER_PARALLEL` | How many steps may run at once, each in its own copy of the repository (only steps tagged `par` or `after:`); 1 runs one step at a time in file order. Caution: More steps at once use the plan faster and may meet merge conflicts. | int | 1–8 | `1` | 4.1 | next attempt | All settings (read only) |
+| `LOOPSTER_PARALLEL` (Steps at once) | How many steps may run at the same time. Automatic looks at the free memory, processors and disk before each step and starts as many as fit. A number is the most at once; the computer is still checked. 1 runs one step after the other. Caution: More steps at once use the plan allowance faster. | auto_int | `auto`, 1–64 | `auto` | 4.1 | next attempt | All settings (read only) |
 | `LOOPSTER_WORKTREE_KEEP` | Whether a parallel step's working copy and branch are kept after it is merged (1). Caution: Kept copies take disk space until you remove them. | bool | `0`, `1` | `0` | 4.1 | next attempt | All settings (read only) |
 | `LOOPSTER_LIMIT_FALLBACK` | Another agent's rung that runs cheap, checkable steps while Claude waits out a usage limit; empty means wait. Caution: The other agent's usage may cost money. | agentrung | — | empty | 4.1 | next attempt | Vendors settings |
 | `LOOPSTER_LIMIT_FALLBACK_MAX_RUNG` | The highest planned rung a step may have to run on the limit fallback agent. | rung | a ladder rung | `sonnet-high` | 4.1 | next attempt | Vendors settings |
@@ -345,6 +346,7 @@ Every value is stored as text. No value may hold a line break, `"`, `` ` ``, `$`
 |---|---|
 | `accounts` | Space-separated `<agent>=<label>` items, labels from `loopster accounts list`; empty = each agent's default account. |
 | `agentrung` | A rung of any agent, `[<agent>:]<model>[-<effort>]`, or empty. |
+| `auto_int` | `auto` (Loopster decides) or a whole number. |
 | `bool` | `0` or `1` (a switch on the page). |
 | `clockrange` | `HH:MM-HH:MM` (24-hour clock; an end before the start runs across midnight) or empty. |
 | `count` | A whole number with an optional `k`, `M` or `G` (×10³, ×10⁶, ×10⁹), e.g. `200M`. `0` = off. |
@@ -395,6 +397,8 @@ Limits shared by every project on this machine, in `<kit home>/policy.json` (`LO
 | `warn_cpu_busy_pct` (Processor busy level) | int | 50–100 | `90` | Warn when the share of time the processors are busy passes this level. The warning shows on the web page, in the doctor and in the status lines; nothing is stopped. |
 | `warn_free_memory_pct` (Low memory level) | int | 1–50 | `10` | Warn when the share of free memory drops below this level. The warning shows on the web page, in the doctor and in the status lines; nothing is stopped. |
 | `warn_free_disk_gb` (Low disk level) | int | 1–1000 | `5` | Warn when the free disk space drops below this level. The warning shows on the web page, in the doctor and in the status lines; nothing is stopped. |
+| `keep_free_memory_gb` (Memory to keep free) | number | 1–512, one decimal | not set (20 % of the memory, at least 1 and at most 8 GB) | How much memory (GB) always stays free. Loopster starts another step or heavy job only when this much is still left. |
+| `start_max_load_per_cpu` (Load that stops new starts) | number | 0.5–10, one decimal | `1.25` | How busy the processors may be (load per processor) before Loopster stops starting more steps and heavy jobs. Running work goes on. |
 
 ## Runner actions
 

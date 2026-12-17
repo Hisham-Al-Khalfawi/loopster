@@ -61,9 +61,9 @@ def parse_meminfo(text):
     return kb["MemTotal"] // 1024, free // 1024
 
 
-def parse_pressure(text):
-    """/proc/pressure/{cpu,memory,io} → the `some avg60` percent, or None."""
-    m = re.search(r"^some\b.*\bavg60=([0-9.]+)", text or "", re.M)
+def parse_pressure(text, window="avg60"):
+    """/proc/pressure/{cpu,memory,io} → the `some` percent of `window` (avg10, avg60, avg300), or None."""
+    m = re.search(r"^some\b.*\b" + window + r"=([0-9.]+)", text or "", re.M)
     return float(m.group(1)) if m else None
 
 
@@ -148,7 +148,8 @@ def macos_facts(run=_run, loadavg=os.getloadavg if hasattr(os, "getloadavg") els
     return f
 
 
-def _win_memory():
+def _win_memory_status():
+    """(total, free physical, free commit) MB, or None. capacity.py needs the third: Windows refuses memory beyond it."""
     import ctypes
 
     class MEMORYSTATUSEX(ctypes.Structure):
@@ -161,11 +162,16 @@ def _win_memory():
     st.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
         return None
-    return st.ullTotalPhys // MB, st.ullAvailPhys // MB
+    return st.ullTotalPhys // MB, st.ullAvailPhys // MB, st.ullAvailPageFile // MB
 
 
-def _win_busy():
-    """Processor use in percent from two GetSystemTimes samples 0.5 s apart."""
+def _win_memory():
+    st = _win_memory_status()
+    return st[:2] if st else None
+
+
+def _win_busy(secs=0.5):
+    """Processor use in percent from two GetSystemTimes samples `secs` apart."""
     import ctypes
 
     def sample():
@@ -174,7 +180,7 @@ def _win_busy():
             raise OSError("GetSystemTimes failed")
         return idle.value, kern.value + user.value          # kernel time includes idle time
     i1, t1 = sample()
-    time.sleep(0.5)
+    time.sleep(secs)
     i2, t2 = sample()
     total = t2 - t1
     return round(100.0 * (total - (i2 - i1)) / total, 1) if total > 0 else None

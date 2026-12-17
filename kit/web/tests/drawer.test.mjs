@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 
 const require = createRequire(import.meta.url);
 const D = require("../drawer.js");
@@ -378,8 +379,8 @@ test("problemSource names where a reason came from; problemsSig changes with sin
 
 // OWNER-UX § 6k.4 5–6 (4.5 S009w): the drawer keeps the actions; the settings panels render in the Settings tabs.
 test("layout: drawer panels are actions only, settings go to their tab", () => {
-  assert.deepEqual(D.layout("drawer").panels, ["runner", "questions", "schedule", "tasks", "requests", "overrides"]);
-  assert.deepEqual(D.layout("drawer").forms, []);
+  assert.deepEqual(D.layout("drawer").panels, ["runner", "form-Parallel", "questions", "schedule", "tasks", "requests", "overrides"]);
+  assert.deepEqual(D.layout("drawer").forms, ["Parallel"]); // 4.13: how many steps run at once, beside the runner
   // 4.5 S009x: browser alerts, outside channels and the Notifications form group share the Notifications tab
   assert.deepEqual(D.layout("notifications").panels, ["alerts", "notify", "form-Notifications"]);
   assert.deepEqual(D.layout("notifications").forms, ["Notifications"]);
@@ -484,6 +485,8 @@ test("layout: the Tiers and vendors tab holds the tier map and the vendor keys",
   const cat = [{ key: "LOOPSTER_PARALLEL", group: "Throughput" }, { key: "LOOPSTER_VENDOR_POLICY", group: "Throughput" },
     { key: "LOOPSTER_RUNG_TRIAL_VENDORS", group: "Throughput" }, { key: "SOFT_LIMIT", group: "Time" }];
   assert.deepEqual(D.formKeys(cat, "Vendors").map((k) => k.key), ["LOOPSTER_VENDOR_POLICY", "LOOPSTER_RUNG_TRIAL_VENDORS"]);
+  assert.deepEqual(D.formKeys(cat, "Parallel").map((k) => k.key), ["LOOPSTER_PARALLEL"]);
+  assert.equal(D.panelPlace("form-Parallel"), "drawer");
 });
 
 test("tierRows: candidates in order with their state, source and the edit text", () => {
@@ -514,4 +517,41 @@ test("tierRequest: the POST body, or why the text is refused", () => {
   assert.ok(D.tierRequest("t4", "a:b ".repeat(7)).error);
   assert.ok(D.tierRequest("t4", "claude:opus-max").error);
   assert.ok(D.tierRequest("t4", "-rf").error);
+});
+
+// 4.13: how many steps run at once — automatic or a number
+test("autoNumber: the two halves of an automatic-or-number setting", () => {
+  assert.deepEqual(D.autoNumber("auto"), { auto: true, n: "" });
+  assert.deepEqual(D.autoNumber(" AUTO "), { auto: true, n: "" });
+  assert.deepEqual(D.autoNumber("6"), { auto: false, n: "6" });
+  assert.deepEqual(D.autoNumber(""), { auto: false, n: "" });
+  assert.deepEqual(D.autoNumber(undefined), { auto: false, n: "" });
+});
+
+test("decimalIn: an empty box is the default, else a number in range with one decimal", () => {
+  assert.equal(D.decimalIn("", 1, 512), null);
+  assert.equal(D.decimalIn("  ", 1, 512), null);
+  assert.equal(D.decimalIn("4", 1, 512), 4);
+  assert.equal(D.decimalIn("2.5", 1, 512), 2.5);
+  for (const bad of ["0.9", "513", "2.55", "x", "-1", "1e2", "2,5"]) assert.ok(Number.isNaN(D.decimalIn(bad, 1, 512)), bad);
+});
+
+test("capacityPolicy: the two levels of the machine policy card, in use or default", () => {
+  const rows = D.capacityPolicy({ keep_free_memory_gb: 4 });
+  assert.deepEqual(rows.map((r) => [r.key, r.value, r.text]), [
+    ["keep_free_memory_gb", "4", "4 GB"],
+    ["start_max_load_per_cpu", "", "1.25 (default)"]]);
+  assert.equal(D.capacityPolicy(null)[0].text, "20 % of the memory, 1 to 8 GB (default)");
+  const py = readFileSync(new URL("../../controls.py", import.meta.url), "utf8");
+  for (const r of rows) { // label and range as in kit/controls.py CAPACITY_LEVELS
+    const m = new RegExp('"' + r.key + '": \\("([^"]+)", [^,]+, ([0-9.]+), ([0-9.]+)\\)').exec(py);
+    assert.deepEqual([r.label, r.lo, r.hi], [m[1], Number(m[2]), Number(m[3])]);
+  }
+});
+
+test("app.js: the two choices, the project page lines and the policy rows are wired", () => {
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  assert.match(app, /t === "auto_int"/);
+  assert.match(app, /capacity_lines/);
+  assert.match(app, /LD\.capacityPolicy\(/);
 });

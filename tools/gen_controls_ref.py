@@ -54,6 +54,7 @@ TYPES = {
     "duration": "A number with an optional unit `s`, `m`, `h` or `d` (`90`, `15m`, `2h`); a bare number is "
                 "seconds.",
     "int": "A whole number.",
+    "auto_int": "`auto` (Loopster decides) or a whole number.",
     "ratio": "`0` (off) or a decimal with one digit after the point (`1.5`).",
     "count": "A whole number with an optional `k`, `M` or `G` (×10³, ×10⁶, ×10⁹), e.g. `200M`. `0` = off.",
     "money": "US dollars with up to two decimals (`25`, `7.50`). `0` = off.",
@@ -167,6 +168,11 @@ POLICY = [
      "%s–%s" % (lo, hi) + (", one decimal" if k == "warn_load_per_cpu" else ""), "`%s`" % default,
      C.ACTION_HELP[k]["what"])
     for k, (_label, default, lo, hi) in C.HEALTH_LEVELS.items()
+] + [
+    # 4.13 (CAPACITY.md § 6): the room left free before a step or a heavy job starts
+    (k, "number", "%s–%s, one decimal" % (lo, hi),
+     "`%s`" % default if default is not None else C.ACTION_HELP[k]["default"], C.ACTION_HELP[k]["what"])
+    for k, (_label, default, lo, hi) in C.CAPACITY_LEVELS.items()
 ]
 
 
@@ -191,6 +197,8 @@ def range_text(spec):
         return "`0`, `1`"
     if t == "percent":
         return "0–100"
+    if t == "auto_int":
+        return "`auto`, " + cell(C._range_text(spec))
     if "hi" in spec or "lo" in spec:
         if t in ("count", "money"):
             return "0–" + ("10G" if spec.get("hi") == 10 ** 10 else str(spec["hi"]))
@@ -306,7 +314,8 @@ def generate():
     out.append("| Key | Type | Range | Default | Meaning |")
     out.append("|---|---|---|---|---|")
     for k, t, r, d, m in POLICY:
-        name = "`%s` (%s)" % (k, C.HEALTH_LEVELS[k][0]) if k in C.HEALTH_LEVELS else "`%s`" % k
+        level = C.HEALTH_LEVELS.get(k) or C.CAPACITY_LEVELS.get(k)
+        name = "`%s` (%s)" % (k, level[0]) if level else "`%s`" % k
         out.append("| %s | %s | %s | %s | %s |" % (name, t, cell(r), d, cell(m)))
     out.append("")
     cmds = commands(parser())

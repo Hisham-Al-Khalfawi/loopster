@@ -2,6 +2,42 @@
 
 All notable changes to Loopster are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 4.13.0 — 2026-12-17
+
+Loopster now looks at the computer before it starts each step, and runs as many independent steps side by side as there is room for.
+
+**What an existing project notices.** Steps at once is now automatic. Until now a project without its own number ran one step after the other; from its next start, its independent steps run side by side when there is room. A project that has its own number keeps it, also a `1`. To keep one at a time: `python3 loopster/controls.py set LOOPSTER_PARALLEL 1`. Steps that depend on each other still wait for each other. More steps at once use the plan allowance faster.
+
+### Added
+
+- **Automatic steps at once.** Before each start the runner looks at free memory, the processors and free disk space. It starts another step only when there is room, and counts the memory that running steps and jobs will still need. Part of the memory always stays free. It never stops a running step to make room, and one step can always run. When the computer's figures cannot be read, steps run one at a time. All projects on the computer are counted together. See [Parallel steps](docs/parallel.md).
+- **A gate for heavy jobs.** `loopster/heavy.sh shared|solo <command>` (Windows: `heavy.ps1`) starts a big job, such as a test run or a build, when the computer has room for it. `shared` jobs run side by side as far as they fit; `solo` jobs take turns within a project. `-w <seconds>` limits the wait (exit code 75: no room came and nothing was started). `--mem <size>` says how much memory the job needs; without it, Loopster learns that from earlier runs. On Linux with systemd, a job that runs out of memory ends alone and does not take the runner with it. See [Heavy jobs](docs/heavy-jobs.md).
+- **`loopster capacity`.** Shows how many more steps and heavy jobs fit now, what holds back more, and what is running. `loopster capacity fit --mem <size> --max <n>` tells a script how many copies it may start.
+- **The same answer everywhere.** The status, the terminal dashboard and the web page have the lines "Steps at once" and "Heavy jobs", with the reason when no more fit. `loopster doctor` has a row for it, and the runner's log says when the answer changes.
+- **Two machine policy settings.** **Memory to keep free** (`keep_free_memory_gb`; without it 20 % of the memory, at least 1 GB and at most 8 GB) and **Load that stops new starts** (`start_max_load_per_cpu`, 1.25 for each processor). The new permission `policy.capacity` lets a token change them.
+
+### Changed
+
+- **The setting Steps at once** (`LOOPSTER_PARALLEL`) takes `auto`, the new default, or a number from 1 to 64 (before: 1 to 8, default 1). A number is the most at once; the computer is still checked below it. The web page offers "Automatic" or "A number".
+- **Planning and worker instructions.** New programs mark the steps that do not depend on each other, so they can run side by side. Workers start big jobs through the gate.
+- **An upgrade says what is new.** A project without its own number gets one line, once: independent steps now run side by side, and how to keep one at a time. A project's own `loopster/heavy.sh` is kept as `loopster/heavy.project.sh`.
+
+### Fixed
+
+- **The one-file installer works for projects again.** Since 4.10 some files were missing from `bootstrap.sh`, so installing Loopster into a project stopped with an error.
+
+## 4.12.1 — 2026-12-13
+
+Steps that run every test suite in full can now have their own, longer time limit.
+
+### Added
+
+- **A longer time limit for full-test steps.** The new setting **Full test time limit** (`LOOPSTER_FULL_TEST_TIMEOUT`, 5 minutes to 24 hours, empty by default) is the safety cap of an attempt that runs every test suite in full: a `{tests:full}` step, a review step under `LOOPSTER_TESTS_AT_REVIEW=full`, or an owner override to `full`. Such an attempt is killed only at this limit, and the relative cap and the token cap per step leave it alone. Empty keeps `ITERATION_TIMEOUT` for every attempt, as before, and the setting may never be below `ITERATION_TIMEOUT`. The runner writes `full-test step <id>: safety cap <duration> (LOOPSTER_FULL_TEST_TIMEOUT)` when such an attempt starts. Workers on such a step wait for their long test suites in the same session instead of handing off. Linux, macOS and Windows runners.
+
+### Fixed
+
+- **The terminal dashboard no longer says "between steps" when the runner is stopped.** With no runner, the Step line now says `runner stopped — next <step>`, `runner stopped — <n> programs queued` or `nothing left to run`, and a set stop flag reads "loopster/start.sh clears it" instead of "stops after this step".
+
 ## 4.12.0 — 2026-12-12
 
 One hub tab now shows every machine's Loopster projects with everything the local page offers, the hub finds your other machines by itself from your open SSH sessions, and every page shows this computer's health in the top bar.

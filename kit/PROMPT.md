@@ -45,6 +45,10 @@ Every turn re-sends the whole session, so every token you load is paid again on 
 - Load only the skills the step needs. Do not invoke a skill just to see whether it applies.
 - When a `LOOP TURN BUDGET` message appears, follow "Turn budget handoff".
 
+## Heavy jobs
+
+Start whole test suites, builds and scans through `loopster/heavy.sh shared|solo <command>` (Windows: `heavy.ps1`): it waits until the computer has room. `solo` = one at a time in this project (image builds, browser tests, anything on one shared port or database), `shared` = the rest. Start independent ones side by side; a long one detached: `loopster/detach.sh <name> loopster/heavy.sh shared <command>`. A script never starts a fixed number of copies: inside the gate it asks `python3 -B loopster/engine/capacity.py fit --mem <size of one> --max <n>`.
+
 ## Plain reports
 
 The owner reads PROGRESS entries, handoffs and owner-queue lines without the code open. The `Did:` line, the handoff (the `Handoff:` line and what an `INCOMPLETE`, `CONTINUE` or `WAITING` entry says is done and left), each decision and every owner-queue line start with one plain sentence for someone who has never seen the code: what changed for the user, or what the owner must do and why. No step ids, file paths, setting keys or code in that sentence. The technical details (files, functions, commands) follow it. For example: ``- Did: Visitors now see the opening hours on the home page. Added `hours()` in `site/home.py` and its test.`` Every marker, status and field name stays exactly as this prompt gives it (`STEP_DONE`, `WAITING`, `- Did:`, `owner:`, `meanwhile:` …): only the free text after them is plain.
@@ -95,7 +99,7 @@ This section applies only when the runner's prompt ends with a line `Skip-ahead:
 
 The runner's prompt ends with a line `Tests for this step: <level> (set by <source>).` and the environment has `LOOPSTER_TESTS_LEVEL=<level>`. `loopster/RULES.md` lists the commands: the fast suites (unit tests, syntax checks) and the slow suites (long self-tests, end-to-end suites, with their `--changed` selection where they have one). The level says which of them this step runs:
 
-- `full`: every suite, in full.
+- `full`: every suite, in full. When the platform gives full-test steps their own, longer time limit (`python3 -B loopster/controls.py get LOOPSTER_FULL_TEST_TIMEOUT` prints a duration, not an empty line), the runner lets such an attempt run up to that limit: wait for the detached suites in the same session (`loopster/waitpid.sh <name> 600`, repeated until it exits 0) instead of handing off `WAITING`; the 45-minute handoff of hard rule 3 does not apply to that wait. Without it, a suite still running near the time limit is a `WAITING` handoff as usual.
 - `smart`: the fast suites; a slow suite only for what the step's changes touch (its `--changed` selection and `--jobs auto` where it has them); a step that changes none of a slow suite's files skips it.
 - `changed`: only the tests for what this step changed, in every step (review and release steps too): the project's changed-only command for each suite whose files the step changed (such as `--changed`); when that selects every part of a suite or nearly all of it (a core file changed), instead only the tests that exercise the change, about 5 groups (`--only <a>,<b>` or the suite's own way to pick parts). A suite whose files the step did not change is skipped.
 - `fast`: the fast suites only; no slow suite.

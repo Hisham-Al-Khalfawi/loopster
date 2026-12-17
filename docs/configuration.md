@@ -104,6 +104,32 @@ python loopster\controls.py policy set warn_free_disk_gb 20
 
 What you see: `controls.py policy show` lists the new value. The warning uses it from the next reading, within a minute. Changing a level needs the `policy.warn-health` permission on a scoped token ([Tokens and permissions](tokens.md#every-permission)).
 
+## Room for steps and heavy jobs
+
+Before Loopster starts another step or [heavy job](heavy-jobs.md), it checks that the computer has room ([Parallel steps](parallel.md#how-many-run-at-once)). Three values of the machine policy change that check for every project on this computer:
+
+| Key | Name | Default | Allowed | What it does |
+|---|---|---|---|---|
+| `keep_free_memory_gb` | Memory to keep free | 20 % of the memory, at least 1 GB and at most 8 GB | 1–512, one decimal | This much memory always stays free for your other programs. |
+| `start_max_load_per_cpu` | Load that stops new starts | `1.25` | 0.5–10, one decimal | No new step or heavy job starts while the load per processor is this high (Linux, macOS). |
+| `max_active_workers` | Most workers at once | `0` (no limit) | 0–32 | The most steps at once, all projects together. |
+
+For example, to always keep 4 GB free:
+
+```bash
+python3 loopster/controls.py policy set keep_free_memory_gb 4
+python3 loopster/controls.py policy unset keep_free_memory_gb   # back to the default
+```
+
+```powershell
+python loopster\controls.py policy set keep_free_memory_gb 4
+python loopster\controls.py policy unset keep_free_memory_gb   # back to the default
+```
+
+What you see: `loopster capacity` names the new value ("4.0 GB stay free"). It counts from the next start; running work goes on. On the web page, the same values are in **⚙ Settings › Machine**. A scoped token needs the `policy.capacity` permission for the first two ([Tokens and permissions](tokens.md#every-permission)).
+
+How many steps one project may run is its own setting, `LOOPSTER_PARALLEL` ([Set your own number](parallel.md#set-your-own-number)).
+
 ## Environment variables
 
 Every key of `config.env` and every [Controls](controls.md#settings) setting can also be set as an environment variable (for one command, or in the environment of the runner's service). Besides those:

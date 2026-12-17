@@ -1118,8 +1118,9 @@ def render(data, now, width, height=None, view="main", skip=0):
     else:
         state = paint("runner stopped", BAD)
     extras = []
-    if st.get("stop_flag"):
-        extras.append(paint("stop flag set: stops after this step", BAD))
+    if st.get("stop_flag"):   # a stopped runner has no step to stop after (2026-12-12)
+        extras.append(paint("stop flag set: " + ("stops after this step" if st.get("runner_active")
+                                                 else "loopster/start.sh clears it"), BAD))
     wt = wait_text(st)
     if wt:
         extras.append(paint(wt, WARN))
@@ -1129,6 +1130,8 @@ def render(data, now, width, height=None, view="main", skip=0):
     if stx:
         extras.append(paint(stx, WARN))
     lines.append(state + ("   " + "   ".join(extras) if extras else ""))
+    for text in st.get("capacity_lines") or []:      # 4.13 (CAPACITY.md § 7.3): how many steps fit now, heavy jobs
+        lines.append(dim(text if len(text) <= width else text[:max(10, width) - 1] + "…"))
     lines.append(dim("─" * min(width, 100)))
 
     lab = lambda s: dim("  %-36s" % s)
@@ -1209,7 +1212,17 @@ def render(data, now, width, height=None, view="main", skip=0):
         lines.extend(running_lines(st, now, lab, room))
     else:
         nxt = rem_list[0] if rem_list else None
-        lines.append(lab("5  Step") + dim(("between steps" + (" — next %s · %s" % (nxt.get("id"), nxt.get("name", "")) if nxt else ""))[:room]))
+        nxt_text = " — next %s · %s" % (nxt.get("id"), nxt.get("name", "")) if nxt else ""
+        queued = b.get("programs_queued") or 0
+        if st.get("runner_active"):
+            step_text = "between steps" + nxt_text
+        elif nxt:   # a stopped runner is not between steps (2026-12-12): say what runs when Loopster starts again
+            step_text = "runner stopped" + nxt_text
+        elif queued:
+            step_text = "runner stopped — %d program%s queued" % (queued, "" if queued == 1 else "s")
+        else:
+            step_text = "nothing left to run"
+        lines.append(lab("5  Step") + dim(step_text[:room]))
         last = prog_rows[-1] if prog_rows else None
         marks = verify_marks([last]) if last else ""
         if marks:

@@ -4,7 +4,7 @@ This page explains each subcommand of the `loopster` command: what it is for, ho
 
 Before you start: Loopster is installed on this machine ([Install](install.md)). For the options of one subcommand, run `loopster <subcommand> --help`.
 
-Contents: [Run the command](#run-the-command) · [Machine commands](#machine-commands): [doctor](#doctor) · [init](#init) · [new](#new) · [templates](#templates) · [demo](#demo) · [web](#web) · [hub](#hub) · [accounts](#accounts) · [prices](#prices) · [sessions](#sessions) · [cloud](#cloud) · [chat](#chat) · [token](#token) · [update](#update) · [uninstall](#uninstall) · [version](#version) · [Project commands](#project-commands): [start](#start) · [stop](#stop) · [status](#status) · [steps](#steps) · [problems](#problems) · [gate](#gate) · [deps](#deps) · [brief](#brief) · [knowledge](#knowledge) · [adopt](#adopt) · [pitfalls](#pitfalls) · [dashboard](#dashboard) · [controls](#controls) · [tiers](#tiers) · [schedule](#schedule) · [scheduler](#scheduler) · [notify](#notify) · [sandbox](#sandbox)
+Contents: [Run the command](#run-the-command) · [Machine commands](#machine-commands): [doctor](#doctor) · [capacity](#capacity) · [init](#init) · [new](#new) · [templates](#templates) · [demo](#demo) · [web](#web) · [hub](#hub) · [accounts](#accounts) · [prices](#prices) · [sessions](#sessions) · [cloud](#cloud) · [chat](#chat) · [token](#token) · [update](#update) · [uninstall](#uninstall) · [version](#version) · [Project commands](#project-commands): [start](#start) · [stop](#stop) · [status](#status) · [steps](#steps) · [problems](#problems) · [gate](#gate) · [deps](#deps) · [brief](#brief) · [knowledge](#knowledge) · [adopt](#adopt) · [pitfalls](#pitfalls) · [dashboard](#dashboard) · [controls](#controls) · [tiers](#tiers) · [schedule](#schedule) · [scheduler](#scheduler) · [notify](#notify) · [sandbox](#sandbox)
 
 ## Run the command
 
@@ -61,6 +61,32 @@ doctor: 0 FAIL, 0 warn, 17 checks
 A `FAIL` line says what to do. `--json` prints the same checks for a script. `--needs <a,b>` checks only the prerequisites that some steps name in their tag.
 
 ![loopster doctor in a terminal: one line per check (shell, git, Python, Node, tmux, Claude Code, sign-in, the project, its settings, adoption, disk, web port), each marked ok, and the summary 0 FAIL, 0 warn, 18 checks.](images/cli-doctor.png)
+
+### capacity
+
+Shows how many more steps and heavy jobs this computer has room for right now, and what holds back more. It only looks: it starts and stops nothing. Use it when fewer steps run than you expect, or when a job waits.
+
+```bash
+loopster capacity
+loopster capacity --json     # the same for a script
+```
+
+```powershell
+loopster capacity
+loopster capacity --json
+```
+
+What you see:
+
+```text
+Steps: 6 more fit now, then memory allows no more.
+Heavy jobs: 1 more fits now, then memory allows no more.
+Memory: 7.8 GB free of 15.1 GB. 3.0 GB stay free, 1.8 GB are set aside for running jobs.
+Processors: 8, load 2.0 (no new start from 10), CPU pressure 12 % (no new start from 60 %).
+Running: 6 steps, 0 heavy jobs. Waiting: none.
+```
+
+When jobs run or wait, one line for each follows. Run inside a project, the command also counts that project's own number. See [Parallel steps](parallel.md#see-how-many-fit-and-why-no-more) for every reason, and [Heavy jobs](heavy-jobs.md).
 
 ### init
 

@@ -74,10 +74,12 @@
   // The pseudo group "Vendors" (FEATURES § 21.3–21.5, 4.8 S024: ⚙ Settings › Tiers and vendors) holds the
   // Throughput keys about vendors; its permission is the keys' own group's (settings.throughput).
   var VENDOR_KEYS = ["LOOPSTER_VENDOR_POLICY", "LOOPSTER_RUNG_TRIAL_VENDORS", "LOOPSTER_LIMIT_FALLBACK", "LOOPSTER_LIMIT_FALLBACK_MAX_RUNG"];
+  // The pseudo group "Parallel" (4.13) is that group's LOOPSTER_PARALLEL alone, shown in the drawer.
   function formKeys(catalogue, group) {
     var cat = Array.isArray(catalogue) ? catalogue : [];
     return cat.filter(function (k) {
       if (!k || typeof k.key !== "string" || !k.key || k.key === "MAX_ITERATIONS") return false;
+      if (group === "Parallel") return k.key === "LOOPSTER_PARALLEL";
       if (group === "Vendors") return VENDOR_KEYS.indexOf(k.key) >= 0;
       if (k.group === group) return true;
       return group === "Worker" && k.group === "Safety" && k.key.indexOf("LOOPSTER_SANDBOX") === 0;
@@ -498,7 +500,8 @@
     ["overrides", "Overrides (rung and tests)"],
     ["tasks", "Tasks and queue"], ["requests", "Requests"], ["presets", "Presets"], ["history", "History"]];
   var LAYOUT = {
-    drawer: { panels: ["runner", "questions", "schedule", "tasks", "requests", "overrides"], forms: [] },
+    drawer: { panels: ["runner", "form-Parallel", "questions", "schedule", "tasks", "requests", "overrides"],
+      forms: ["Parallel"] }, // 4.13: how many steps run at once
     notifications: { panels: ["alerts", "notify", "form-Notifications"], forms: ["Notifications"] },
     warnings: { panels: ["warn-level", "form-Warnings"], forms: ["Warnings"] },
     project: { panels: ["form-Time", "form-Models", "form-Budget", "form-Retries", "form-Worker", "form-Runner", "presets",
@@ -549,6 +552,30 @@
     return { op: "tiers", verb: "set", tier: tier, candidates: items };
   }
 
+  // An automatic-or-number setting (type auto_int): which of the two choices is on, and the number.
+  function autoNumber(value) {
+    var v = String(value === undefined || value === null ? "" : value).trim(), auto = v.toLowerCase() === "auto";
+    return { auto: auto, n: auto ? "" : v };
+  }
+  // A policy number box with one decimal: null = empty (back to the default), NaN = not a number from lo to hi.
+  function decimalIn(text, lo, hi) {
+    var v = String(text === undefined || text === null ? "" : text).trim();
+    if (!v) return null;
+    if (!/^\d+(?:\.\d)?$/.test(v)) return NaN;
+    return Number(v) >= lo && Number(v) <= hi ? Number(v) : NaN;
+  }
+  // The machine policy's levels for starting more work (kit/controls.py CAPACITY_LEVELS; a test compares them).
+  var CAPACITY_ROWS = [
+    { key: "keep_free_memory_gb", label: "Memory to keep free", unit: " GB", lo: 1, hi: 512, dflt: "20 % of the memory, 1 to 8 GB" },
+    { key: "start_max_load_per_cpu", label: "Load that stops new starts", unit: "", lo: 0.5, hi: 10, dflt: "1.25" }];
+  function capacityPolicy(pol) {
+    return CAPACITY_ROWS.map(function (r) {
+      var v = pol && typeof pol[r.key] === "number" ? String(pol[r.key]) : "";
+      return { key: r.key, label: r.label, unit: r.unit, lo: r.lo, hi: r.hi, dflt: r.dflt, value: v,
+        text: v ? v + r.unit : r.dflt + " (default)" };
+    });
+  }
+
   return { BREAK: BREAK, W_DEF: W_DEF, layout: layout, panelPlace: panelPlace, gatedPanels: gatedPanels, drawerMode: drawerMode, clampWidth: clampWidth, parseState: parseState,
     serializeState: serializeState, parseHash: parseHash, stripControlsHash: stripControlsHash,
     badgeCount: badgeCount, formKeys: formKeys, undoView: undoView, undoCanSubmit: undoCanSubmit,
@@ -559,5 +586,6 @@
     gateLeft: gateLeft, gateView: gateView, gateRequest: gateRequest, testsReduced: testsReduced,
     TESTS_LEVELS: TESTS_LEVELS, testsAmber: testsAmber, testsBadge: testsBadge, testsSource: testsSource,
     testsOverrideRows: testsOverrideRows, testsTargetOk: testsTargetOk, testsRequest: testsRequest,
+    autoNumber: autoNumber, decimalIn: decimalIn, capacityPolicy: capacityPolicy,
     tierRows: tierRows, tierRequest: tierRequest, VENDOR_KEYS: VENDOR_KEYS };
 });

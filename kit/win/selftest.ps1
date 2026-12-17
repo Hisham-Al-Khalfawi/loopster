@@ -65,6 +65,8 @@
 #   tests        tests level per step: prompt line and env         -> tests (runner.ps1 tests_resolve/tests_apply, engine/testlevel.py, 4.7 S008;
 #                full test step from new_program.ps1, engine/fulltest.py, 4.7 S008b)
 #   gates        stage gates: wait-then-default, wait, continue  -> gates (runner.ps1 stage_gate_*, 4.7 S002)
+#   heavy        the gate for big jobs, without the scope        -> heavy (heavy.ps1, engine/capacity.py run, 4.13 S007)
+#   fit          as many steps at once as fit on this computer   -> fit (runner.ps1 par_*, cap_*, engine/capacity.py, 4.13 S008)
 #   brief        program briefs: -Brief, stale check, archive    -> brief (runner.ps1 brief_*, lib.ps1, 4.2 S030;
 #                knowledge pointers, LOOPSTER_KNOWLEDGE, installers leave loopster/knowledge/ alone: S037)
 param([switch]$List, [string[]]$Only = @(), [string[]]$Skip = @(), [string]$Jobs = '1', [switch]$Changed,
@@ -78,6 +80,7 @@ $Sections = [ordered]@{
     programs = 'validation, S000, queue, run, archive, push guard (2)'
     runner   = 'one runner per repo, waitpid, escalation (3)'
     limits   = 'safety cap, soft limit, progress line (3)'
+    fullcap  = 'full-test time limit: LOOPSTER_FULL_TEST_TIMEOUT is the safety cap of a full-test attempt, the relative cap leaves it alone, serial and parallel (4.12.1 S003)'
     stop     = 'graceful stop, the stop flag persists until start clears it (3, 3a)'
     detach   = 'detach and waitpid, Note lines, metrics line, status table (3b, 5)'
     faults   = 'claude missing (3g)'
@@ -92,6 +95,8 @@ $Sections = [ordered]@{
     guardpit = 'learned pitfalls and the loop guard end to end in runner.ps1: a looping worker (one redirect, looping in loop-kit problems and the web), LOOPSTER_GUARD_STOP=on ends it and escalates, three attempts learn a pitfall and a fourth drops it, a red-green cycle fires nothing, no transcript text stored (4.7 S019)'
     tests    = 'tests level: the runner passes each step its level (tag, review step, LOOPSTER_TESTS) in one prompt line and LOOPSTER_TESTS_LEVEL (4.7 S008)'
     gates    = 'stage gates in runner.ps1: wait-then-default, wait, continue; new_program.ps1 refuses gates on a loop older than 4.7 (4.7 S002)'
+    heavy    = 'heavy.ps1, the gate for big jobs: arguments, output and exit codes, waiting for room, solo turns, nested calls, worktrees, without Python (4.13 S007)'
+    fit      = 'as many steps at once as fit on this computer: 12, 3, 1; figures that change; policy, disk, killed runner; a chain in auto (4.13 S008)'
     brief    = 'program briefs: new_program -Brief, stale check, prompt and environment, metrics, promotion, archive; knowledge pointers, LOOPSTER_KNOWLEDGE (4.2 S030, S037)'
     parallel = 'parallel steps in worktrees: dispatch, handoff records, per-worker caps, merge-back, conflicts, crash recovery (5c parallel)'
     agents   = 'other agents as rungs: mixed ladder, LOOPSTER_LIMIT_FALLBACK while Claude waits (5d agents)'
@@ -215,9 +220,17 @@ $fixed = @{
     LOOPSTER_SCHTASKS_FAKE = (Join-Path $T 'tasks'); LOOPSTER_CRONTAB_BIN = (Join-Path $T 'no-crontab'); LOOPSTER_TURN_BUDGET = '0'
     LOOPSTER_BOOT_ID = 'selftest-boot'; LOOPSTER_PYTHON = $Python; PYTHONDONTWRITEBYTECODE = '1'
     SIGNIN_CHECK = '0'   # kit 4.7 (OWNER-UX 6d.3): no daily sign-in check against the stand-in claude
+    LOOPSTER_CAPACITY_DIR = (Join-Path $T 'capacity'); LOOPSTER_CAPACITY_FIGURES = (Join-Path $T 'figures.json')   # kit 4.13: never the real register
     LOOPSTER_ADOPT = 'off'   # kit 4.10 (FEATURES 22): every section keeps its 4.9 programs and log; section adopt turns it on
 }
 foreach ($k in $fixed.Keys) { [Environment]::SetEnvironmentVariable($k, $fixed[$k]) }
+
+# CapUse <cpus> <load> <total MB> <free MB>: the made-up computer the sections run on (a large one with room to begin with).
+function CapUse { param([string]$Cpus, [string]$Load, [string]$Total, [string]$Free)
+    $f = Join-Path $T 'figures.json'
+    [System.IO.File]::WriteAllText("$f.t", "{`"cpus`": $Cpus, `"load1`": $Load, `"mem_total_mb`": $Total, `"mem_free_mb`": $Free}`n"); [System.IO.File]::Move("$f.t", $f, $true)
+}
+CapUse 32 3.0 131072 110000
 
 # Stand-in worker: records whether push works and its model/effort, ticks the first step, commits, prints the
 # marker inside a stream-json result. FAKE_SLEEP: seconds before the work; FAKE_ONCE=<file>: the first call (no
@@ -364,6 +377,42 @@ try {
     }
     $env:PAUSE_SECONDS = $null; $c = (Invoke-KitScript loopster/start.ps1 -Controls).Out; $env:PAUSE_SECONDS = '0'
     Check '1b start.ps1 -Controls lists the keys with source default' { ($c -match '(?m)^MAX_ITERATIONS +default ') -and ($c -match '(?m)^PAUSE_SECONDS +default ') }
+
+    # 1c. kit 4.13 (CAPACITY.md 5.7; the twin of selftest.sh 1c): the gate for heavy jobs; a project's own is kept once, committed
+    Check '1c install ships heavy.sh and heavy.ps1, committed' {
+        git ls-files --error-unmatch loopster/heavy.sh loopster/heavy.ps1 *> $null; ($LASTEXITCODE -eq 0) -and -not (Test-Path 'loopster/heavy.project.*') }
+    $O = Join-Path $T 'own/app'; NewRepo $O; [void](Invoke-KitScript (Join-Path $Here 'install.ps1') $O); Set-Location $O
+    git rm -q --cached loopster/heavy.sh loopster/heavy.ps1; git commit -qm untrack; Add-Content -LiteralPath .git/info/exclude -Value 'loopster/heavy.sh', 'loopster/heavy.ps1'
+    function OwnPut { param([string]$Text) foreach ($x in 'sh', 'ps1') { [System.IO.File]::WriteAllText((Join-Path $O "loopster/heavy.$x"), "# own $x $Text`n") }; $script:ev = Invoke-KitScript (Join-Path $Here 'install.ps1') $O }
+    function OwnOk { param([string]$Base, [string]$Text) # both kept under <Base>.<ext>, committed and named; the kit's files in place; clean tree
+        foreach ($x in 'sh', 'ps1') {
+            git ls-files --error-unmatch "loopster/$Base.$x" "loopster/heavy.$x" *> $null
+            if ($LASTEXITCODE -ne 0 -or (Get-Content -Raw "loopster/$Base.$x") -cne "# own $x $Text`n" -or (Get-Content -Raw "loopster/heavy.$x") -cnotmatch '(?m)^# Loopster kit file: heavy' -or
+                -not $script:ev.Out.Contains("kept your own loopster/heavy.$x as loopster/$Base.$x; Loopster's heavy.$x replaces it (same command form)")) { return $false }
+        }
+        return (IsClean)
+    }
+    $own = { $script:ev.Out; git status --short; Get-ChildItem loopster -Name -Filter 'heavy*' }
+    OwnPut 'one'; Check "1c install keeps a project's own heavy.sh and heavy.ps1 (never tracked) and says so" { OwnOk 'heavy.project' 'one' } $own
+    $script:ev = Invoke-KitScript (Join-Path $Here 'install.ps1') $O
+    Check '1c a second install changes nothing' { $script:ev.Out.Contains('already up to date') -and -not $script:ev.Out.Contains('kept your own') -and @(Get-ChildItem loopster -Filter 'heavy.*').Count -eq 4 } $own
+    OwnPut 'two'; Check '1c another own gate becomes heavy.project.2' { OwnOk 'heavy.project.2' 'two' } $own
+    OwnPut 'one'; Check '1c an identical copy is not made twice' { (OwnOk 'heavy.project' 'one') -and -not (Test-Path 'loopster/heavy.project.3.*') } $own
+
+    # 1d. CAPACITY.md 9: the upgrade from a Loopster without automatic steps says so once, not to a project with its own number
+    $autoSays = 'Steps that do not depend on each other now run side by side when this computer has room. To keep one at a time: python3 loopster/controls.py set LOOPSTER_PARALLEL 1'; $envPar = $env:LOOPSTER_PARALLEL
+    function AutoUp { param([string]$Number) # the installed copy becomes an older one, then an upgrade and one more install
+        $c = Join-Path $O 'loopster/controls.py'
+        [System.IO.File]::WriteAllText($c, [System.IO.File]::ReadAllText($c).Replace('"auto_int"', '"int"')); git commit -qam older
+        if ($Number) { Add-Content -LiteralPath loopster/models.conf -Value "LOOPSTER_PARALLEL=$Number"; git commit -qam number }
+        Remove-Item Env:LOOPSTER_PARALLEL -ErrorAction SilentlyContinue
+        $script:autoOut = @(foreach ($i in 1, 2) { (Invoke-KitScript (Join-Path $Here 'install.ps1') $O).Out })
+    }
+    $autoShow = { $script:autoOut }
+    AutoUp; Check '1d the upgrade to automatic steps says so once' { $script:autoOut[0].Contains($autoSays) -and -not $script:autoOut[1].Contains('side by side') } $autoShow
+    AutoUp '2'; Check '1d a project with its own number hears nothing and keeps it' { -not "$($script:autoOut)".Contains('side by side') -and (& $Python loopster/controls.py get LOOPSTER_PARALLEL) -eq '2' } $autoShow
+    if ($envPar) { $env:LOOPSTER_PARALLEL = $envPar }
+    Set-Location $App
 
     # 4. platform segregation: same folder name, different paths -> different runners
     $B = Join-Path $T 'b/app'; NewRepo $B; [void](Invoke-KitScript (Join-Path $Here 'install.ps1') $B)
@@ -538,6 +587,115 @@ try {
     Check "3 a session past the soft limit is not killed and finishes (rc=$($r.Code))" { ($r.Code -eq 0) -and ($log -match 'still running after 1s; letting it finish') -and ($log -notmatch 'hit the 60s limit') }
     Check '3 every finished step logs progress with a percentage' { $log -match 'step done: S00[12] \[soft\] .* [0-9]+/[0-9]+ steps \([0-9]+%\)' }
   }
+  'fullcap' {
+    $env:LOOPSTER_PARALLEL = '1'   # file order on the main tree (4.13: the default is auto)
+    # kit 4.12.1 (S003, FULL-TEST-CAP.md 7; the twin of selftest.sh section fullcap): an attempt whose
+    # tests level is full gets LOOPSTER_FULL_TEST_TIMEOUT as its safety cap (only when longer than ITERATION_TIMEOUT);
+    # the relative cap leaves it alone; every other attempt keeps ITERATION_TIMEOUT. Values: ITERATION_TIMEOUT=2s,
+    # LOOPSTER_FULL_TEST_TIMEOUT=10s. The stand-in sleeps FC_SLEEP s on the first attempt of each step only (a retry
+    # after a kill finishes at once), records "<id> <n> <level> <cap line>", then finishes the step (serial: the normal
+    # stand-in; parallel: a commit and the handoff file).
+    BaseRepo -Ready
+    @'
+import json, os, re, runpy, subprocess, sys, time
+DN = subprocess.DEVNULL
+d = os.environ["FC_DIR"]
+par = os.environ.get("LOOPSTER_PARALLEL_WORKER") == "1"
+if par:
+    sid = os.environ["LOOPSTER_STEP_ID"]
+else:
+    sid = re.search(r"(?m)^- \[ \] \*\*(S[0-9a-z]*)\*\*", open(os.path.join("loopster", "TASKS.md"), encoding="utf-8").read()).group(1)
+nf = os.path.join(d, "n-" + sid)
+n = (int(open(nf).read()) if os.path.exists(nf) else 0) + 1
+open(nf, "w").write(str(n))
+cap = ""
+if par:
+    wd = os.path.join(os.environ["LOOPSTER_WORKTREE"], "..", "..", ".state", "workers")
+    for w in os.listdir(wd):
+        fp = os.path.join(wd, w)
+        if not re.fullmatch(r"w[0-9]+", w): continue
+        ls = open(fp, encoding="utf-8").read().splitlines()
+        if "step=" + sid in ls: cap = ([x for x in ls if x.startswith("cap=")] or [""])[0]
+else:
+    cap = ([x for x in open(os.path.join("loopster", ".state", "current"), encoding="utf-8").read().splitlines() if x.startswith("cap=")] or [""])[0]
+with open(os.path.join(d, "args"), "a", encoding="utf-8", newline="\n") as f:
+    f.write("%s %d %s %s\n" % (sid, n, os.environ.get("LOOPSTER_TESTS_LEVEL", ""), cap))
+if n == 1:
+    time.sleep(float(os.environ.get("FC_SLEEP") or 0))
+if not par:
+    sys.argv = [os.environ["FC_FAKE"]] + sys.argv[1:]
+    runpy.run_path(os.environ["FC_FAKE"], run_name="__main__"); sys.exit(0)
+if sys.stdin is not None and not sys.stdin.isatty():
+    sys.stdin.read()
+open("out-%s.txt" % sid, "w").write(sid + "\n")
+subprocess.run(["git", "add", "out-%s.txt" % sid], stdout=DN, check=True)
+subprocess.run(["git", "commit", "-qm", "feat: %s [%s]" % (sid, sid)], stdout=DN, check=True)
+os.makedirs(os.path.join("loopster", ".state", "handoff"), exist_ok=True)
+with open(os.path.join("loopster", ".state", "handoff", sid + ".md"), "w", encoding="utf-8", newline="\n") as f:
+    f.write("status: DONE\nmarker: STEP_DONE %s\n--- progress\n### %s — DONE — 2026-12-13 10:12 UTC\n- Did: out-%s.txt\n- Verified: true\n- Commit: see git log\n- Handoff: none\n" % (sid, sid, sid))
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "sess-fc"}))
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": "STEP_DONE %s" % sid,
+                  "session_id": "sess-fc", "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/fc_claude.py') -Encoding utf8NoBOM
+    $md = [char]0xB7
+    $script:fcLog = ''
+    function FcRun { # <name> <step lines> <env hashtable>: program <name> with these steps, the runner with the stand-in
+        param([string]$Name, [string]$Steps, [hashtable]$Vars)
+        $fd = Join-Path $T "$Name.fc"; New-Item -ItemType Directory -Path $fd -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $T "$Name.md"), "# Loop tasks - $Name`n`n## Context loading`n- none`n`n## T1`n`n$Steps`n")
+        [void](Invoke-KitScript loopster/new_program.ps1 $Name (Join-Path $T "$Name.md") -NoStart)
+        $n0 = LogLines
+        $e = @{ LOOPSTER_CLAUDE_BIN = (Join-Path $T 'bin/fc_claude.py'); FC_FAKE = (Join-Path $T 'bin/fake_claude.py'); FC_DIR = $fd; FC_SLEEP = '5'
+            LOOPSTER_TESTS = 'changed'; ITERATION_TIMEOUT = '2s' }
+        foreach ($k in $Vars.Keys) { $e[$k] = $Vars[$k] }
+        foreach ($k in $e.Keys) { [Environment]::SetEnvironmentVariable($k, $e[$k]) }
+        $r = Invoke-KitScript loopster/runner.ps1
+        foreach ($k in $e.Keys) { [Environment]::SetEnvironmentVariable($k, $null) }
+        $env:LOOPSTER_CLAUDE_BIN = $fixed.LOOPSTER_CLAUDE_BIN
+        $script:fcLog = (@(Get-Content -LiteralPath loopster/loopster.log | Select-Object -Skip $n0) -join "`n")
+        return $r.Code
+    }
+    function FcArgs { param([string]$Name) @(Get-Content -LiteralPath (Join-Path $T "$Name.fc/args") -ErrorAction SilentlyContinue | Where-Object { $_ }) }
+    # 1. a {tests:full} step runs past ITERATION_TIMEOUT and finishes under the full-test cap
+    $rc = FcRun fc1 '- [ ] **S001** {rung:opus-high tests:full} Full test. Verify: true' @{ LOOPSTER_FULL_TEST_TIMEOUT = '10s' }
+    $l = $script:fcLog
+    Check "fullcap: a full-test step runs past the 2s cap and finishes under its 10s cap, one attempt, cap=10s in the state file (rc=$rc)" {
+        ($rc -eq 0) -and $l.Contains('full-test step S001: safety cap 10s (LOOPSTER_FULL_TEST_TIMEOUT)') -and -not $l.Contains('hit the') -and ((FcArgs fc1) -join '|') -ceq 'S001 1 full cap=10s'
+    } { $l; FcArgs fc1 }
+    Check 'fullcap: the start line names the full-test cap' { $l.Contains('safety cap=2s, full-test cap=10s') } { $l }
+    # 2. an ordinary step keeps ITERATION_TIMEOUT: killed at 2s, the kill line unchanged, then done on the retry
+    $rc = FcRun fc2 '- [ ] **S001** {rung:opus-high} Ordinary. Verify: true' @{ LOOPSTER_FULL_TEST_TIMEOUT = '10s' }
+    $l = $script:fcLog
+    Check "fullcap: an ordinary step is killed at the 2s cap, the kill line unchanged (rc=$rc)" {
+        ($rc -eq 0) -and $l.Contains('hit the 2s limit (safety cap; session killed)') -and -not $l.Contains('full-test step') -and @(FcArgs fc2)[0] -ceq 'S001 1 changed cap=2s'
+    } { $l; FcArgs fc2 }
+    # 3. the setting empty: a full-test step is killed at ITERATION_TIMEOUT as before
+    $rc = FcRun fc3 '- [ ] **S001** {rung:opus-high tests:full} Full test. Verify: true' @{}
+    $l = $script:fcLog
+    Check "fullcap: without the setting a full-test step is killed at the 2s cap, no full-test line (rc=$rc)" {
+        ($rc -eq 0) -and $l.Contains('hit the 2s limit (safety cap; session killed)') -and -not $l.Contains('full-test')
+    } { $l }
+    # 4. a full-test step past its own cap is killed, and the kill line names the full-test cap
+    $rc = FcRun fc4 '- [ ] **S001** {rung:opus-high tests:full} Full test. Verify: true' @{ LOOPSTER_FULL_TEST_TIMEOUT = '4s'; FC_SLEEP = '9' }
+    $l = $script:fcLog
+    Check "fullcap: a full-test step past its 4s cap is killed, the line names the full-test cap (rc=$rc)" {
+        ($rc -eq 0) -and $l.Contains('hit the 4s limit (safety cap LOOPSTER_FULL_TEST_TIMEOUT; session killed)')
+    } { $l }
+    # 5. the relative cap leaves a full-test attempt alone (est 1s, floor 1s; an ordinary step would be killed by it)
+    $rc = FcRun fc5 '- [ ] **S001** {rung:opus-high tests:full est:1s} Full test. Verify: true' @{ LOOPSTER_FULL_TEST_TIMEOUT = '10s'; LOOPSTER_RELATIVE_CAP = '1'; LOOPSTER_RELATIVE_CAP_FLOOR = '1s' }
+    $l = $script:fcLog
+    Check "fullcap: the relative cap does not stop a full-test attempt (rc=$rc)" {
+        ($rc -eq 0) -and ($l -notmatch 'relative cap .*reached|hit the') -and (@(FcArgs fc5).Count -eq 1)
+    } { $l; FcArgs fc5 }
+    # 6. parallel: each dispatch resolves its own cap; the full one finishes, the other is killed at 2s
+    $rc = FcRun fc6 "- [ ] **S001** {rung:opus-high tests:full par} Full test. Verify: true`n- [ ] **S002** {rung:opus-high par} Ordinary. Verify: true" @{ LOOPSTER_FULL_TEST_TIMEOUT = '10s'; LOOPSTER_PARALLEL = '2' }
+    $l = $script:fcLog; $a = @(FcArgs fc6)
+    Check "fullcap: parallel: the full-test worker finishes under 10s, the other is killed at 2s, each worker file names its cap (rc=$rc)" {
+        ($rc -eq 0) -and $l.Contains("full-test step S001: safety cap 10s (LOOPSTER_FULL_TEST_TIMEOUT) $md worker=w") -and
+        ($l -match "hit the 2s limit \(safety cap; session killed\) after .* $md worker=w") -and ([regex]::Matches($l, 'hit the').Count -eq 1) -and
+        ($a -ccontains 'S001 1 full cap=10s') -and ($a -ccontains 'S002 1 changed cap=2s')
+    } { $l; $a }
+  }
   'stop' {
     BaseRepo -Ready
     # 3. graceful stop
@@ -619,6 +777,7 @@ try {
 
   }
   'blocked' {
+    $env:LOOPSTER_PARALLEL = '1'   # file order on the main tree (4.13: the default is auto)
     # kit 4.2 (S011, FEATURES 14.2-14.4; the twins of selftest.sh section blocked): S001 faults (LOOPSTER_ENV_FAULT, then a
     # failing probe), S002 after:S001, S003 independent. LOOPSTER_BLOCK_AFTER=5s: S001 is blocked, its own file parked on
     # loopster/parked/S001, S003 runs (skip ahead) before S001 and S002; the re-check after S003 unblocks S001 and its
@@ -950,6 +1109,7 @@ out("STEP_DONE " + step)
     foreach ($k in 'BK_ORDER', 'BK_FLAG', 'ENV_BACKOFF_MAX', 'LOOPSTER_CONN_MAX_AGE') { [Environment]::SetEnvironmentVariable($k, $null) }
   }
   'skipahead' {
+    $env:LOOPSTER_PARALLEL = '1'   # file order on the main tree (4.13: the default is auto)
     # kit 4.2 (S012, FEATURES 14.2-14.5; the twin of selftest.sh section skipahead): skip-ahead end to end on a 6-step
     # program. S001 (top of a diamond S001 -> S002, S003 -> S004) faults with a probe that passes only once S006 has run;
     # S005 -> S006 is an independent branch. LOOPSTER_BLOCK_AFTER=5s: S001 is blocked and its two attempt files parked, S005
@@ -1114,6 +1274,7 @@ else:
         -not (git log --all --format=%h -- owner-draft.txt) } { git status --short; $st0 }
   }
   'owneraction' {
+    $env:LOOPSTER_PARALLEL = '1'   # file order on the main tree (4.13: the default is auto)
     # kit 4.7 (S005, OWNER-UX 6d.1; the twin of selftest.sh section owneraction): S001 reports an ENV_FAULT with
     # `Kind: owner` and a probe: set aside at once (LOOPSTER_BLOCK_AFTER=1h, so no clock could have done it), its attempt
     # file parked, S002 (after:S001) held up, S003 and S004 run. The probe passes only after S004 has run and one
@@ -1359,6 +1520,7 @@ else:
         $script:OaErr; Get-Content -LiteralPath (Join-Path $A 'PROGRESS.md') | Select-Object -Last 25; Get-Content -LiteralPath loopster/OWNER_QUEUE.md; Get-Content -LiteralPath $calls; git status --short; git branch --list 'loopster/*' }
   }
   'needs' {
+    $env:LOOPSTER_PARALLEL = '1'   # file order on the main tree (4.13: the default is auto)
     # kit 4.7 (S006, OWNER-UX 6d.2; the twin of selftest.sh section needs): S001 needs file:widget.txt, which is
     # missing: blocked before any session (kind needs, nothing parked), S002 (after:S001) held up, S003 runs and
     # provides the file; the re-check runs the needs check, S001 runs, then S002. S001 gets exactly one session.
@@ -2130,6 +2292,7 @@ except Exception as e:
         Get-ChildItem -LiteralPath loopster -Recurse -File | Select-String -SimpleMatch $mark -List | Select-Object -First 5 | ForEach-Object { $_.Path } }
   }
   'gates' {
+    $env:LOOPSTER_PARALLEL = '1'   # file order on the main tree (4.13: the default is auto)
     # kit 4.7 (S002, OWNER-UX 6.4; the twin of selftest.sh section gates): stage gates in runner.ps1 with a stand-in
     # claude, one program per strategy in the same repository. Each program: S001, the gate S002 (Q1 affects S003),
     # S003, S004 (independent), S005 (barrier); no session ever runs S002. wait-then-default: a helper moves the default
@@ -2338,6 +2501,300 @@ with open(out + ".ans", "w", encoding="utf-8") as f:
         ((Get-Content -Raw -LiteralPath "$T/gp.order.s4") -cmatch '(?m)^  - Note from owner \(gate S002\): Which database\? = PostgreSQL\r?$') -and
         ((Get-Content -Raw -LiteralPath (Join-Path $GtA 'TASKS.md')) -cmatch '(?m)^- \[x\] \*\*S004\*\*') -and (IsClean) } {
         "keys: $(@($GtL | ForEach-Object { if ($_ -cmatch '^\[[^]]*\] (gate open|gate answered|dispatch: S00[0-9])') { $Matches[1] } }) -join '|')"; $GtL; GtText "$T/gp.snap.ans"; GtText "$T/gp.order.s4"; git status --short }
+  }
+  'heavy' {
+    # kit 4.13 (S007, CAPACITY.md 5; the twin of selftest.sh section heavy, without the scope)
+    BaseRepo; $hv = Join-Path $App 'loopster/heavy.ps1'; $jobs = Join-Path $T 'capacity/jobs'
+    # HvStart <heavy.ps1> <words>: started in its own pwsh; HvEnd: input given, finished -> Code, Out, Err
+    function HvStart { param([string]$File, [string[]]$Words)
+        $i = [System.Diagnostics.ProcessStartInfo]::new($Pwsh)
+        foreach ($x in @('-NoProfile', '-NonInteractive', '-File', $File) + $Words) { $i.ArgumentList.Add($x) }
+        $i.UseShellExecute = $false; $i.RedirectStandardInput = $true; $i.RedirectStandardOutput = $true; $i.RedirectStandardError = $true; $i.WorkingDirectory = $PWD.Path
+        $p = [System.Diagnostics.Process]::Start($i)
+        return [pscustomobject]@{ P = $p; O = $p.StandardOutput.ReadToEndAsync(); E = $p.StandardError.ReadToEndAsync() }
+    }
+    function HvEnd { param($H, [string]$Text = '')
+        try { $H.P.StandardInput.Write($Text); $H.P.StandardInput.Close() } catch { }
+        if (-not $H.P.WaitForExit(90000)) { $H.P.Kill($true) }
+        $script:ev = [pscustomobject]@{ Code = $H.P.ExitCode; Out = $H.O.Result -replace '\r', ''; Err = $H.E.Result -replace '\r', '' }
+        return $script:ev
+    }
+    function Hv { HvEnd (HvStart $hv @($args)) }
+    function WaitFor { param([scriptblock]$B) for ($i = 0; $i -lt 200; $i++) { if (& $B) { return $true }; Start-Sleep -Milliseconds 100 }; return $false }
+    function JobCount { @(Get-ChildItem -LiteralPath $jobs -File -ErrorAction SilentlyContinue).Count }
+    $say = { $script:ev | Format-List | Out-String }
+    $hold = Join-Path $T 'bin/hold.py'   # runs until the file <name>.go exists, at most 60 s
+    [System.IO.File]::WriteAllText($hold, "import os, sys, time`nn = sys.argv[1]`nopen(n + '.up', 'w').close()`nfor _ in range(600):`n    if os.path.exists(n + '.go'): break`n    time.sleep(0.1)`n")
+    function HvHold { param([string]$Name, [string[]]$Words) $h = HvStart $hv ($Words + @($Python, $hold, (Join-Path $T $Name))); [void](WaitFor { Test-Path (Join-Path $T "$Name.up") }); return $h }
+    function HvFree { param([string]$Name, $H) New-Item -ItemType File -Path (Join-Path $T "$Name.go") -Force | Out-Null; HvEnd $H }
+    $touch = "import sys; open(sys.argv[1], 'w').close()"; $no = Join-Path $T 'no'; $yes = Join-Path $T 'yes'
+    $argPy = Join-Path $T 'bin/args.py'; [System.IO.File]::WriteAllText($argPy, "import sys`nprint('|'.join(sys.argv[1:]))`n")
+    $odd = @('-foo:bar', '-x:', '--', '$HOME', 'a  b', '', 'say "hi"', '-w', 'a,b'); $oddOut = ($odd -join '|') + "`n"
+
+    $r = HvEnd (HvStart $hv @('shared', $Python, '-c', "import sys; sys.stdout.write(sys.stdin.read()); sys.stderr.write('err')")) 'in'
+    Check 'heavy: input and output pass through' { $r.Code -eq 0 -and $r.Out -ceq 'in' -and $r.Err -ceq 'err' } $say
+    Check 'heavy: exit codes: 0, 3, not found 127, wrong usage 64' {
+        (Hv solo $Python -c 'pass').Code -eq 0 -and (Hv shared $Python -c 'raise SystemExit(3)').Code -eq 3 -and
+        (Hv shared no-such-command-here).Code -eq 127 -and (Hv both $Python).Code -eq 64 -and (Hv).Code -eq 64 } $say
+    if (-not $IsWindows) { Check 'heavy: a job ended by a signal gives 143' { (Hv shared sh -c 'kill -TERM $$').Code -eq 143 } $say }
+    Check 'heavy: every argument arrives as it was written' { (Hv shared $Python $argPy @odd).Out -ceq $oddOut } $say
+    $ps = Join-Path $T 'bin/job.ps1'; [System.IO.File]::WriteAllText($ps, "`"`$(`$args -join '|')`"`nexit 5`n")
+    Check 'heavy: a .ps1 command runs with pwsh' { $r = Hv -w 60 shared $ps one 'two  three'; $r.Code -eq 5 -and $r.Out -ceq "one|two  three`n" } $say
+    $low = if ($IsWindows) { 'import ctypes; k = ctypes.windll.kernel32; k.GetCurrentProcess.restype = ctypes.c_void_p; k.GetPriorityClass.argtypes = [ctypes.c_void_p]; print(k.GetPriorityClass(k.GetCurrentProcess()) == 0x4000)' } else { 'import os; print(os.nice(0) >= 10)' }
+    Check 'heavy: a shared job runs at low processor priority' { (Hv shared $Python -c $low).Out.Trim() -ceq 'True' } $say
+    $r = (& $Pwsh -NoProfile -NonInteractive -Command "`$a = & '$hv' shared '$Python' '$argPy' -foo:bar '--' 'a  b'; `"<`$a> `$LASTEXITCODE`"" 2>&1 | Out-String).Trim()
+    Check "heavy: called inside a PowerShell session its output can be kept ($r)" { $r -ceq '<-foo:bar|--|a  b> 0' }
+
+    # a computer with room for one: the second waits, then starts
+    CapUse 8 1.6 15474 9200
+    $a = HvHold 'a' @('--name', 'first', 'shared'); $r = Hv -w 1 shared $Python -c $touch $no
+    Check "heavy: no room within -w gives 75 and starts nothing (rc=$($r.Code))" {
+        $r.Code -eq 75 -and -not (Test-Path $no) -and $r.Err -ceq "heavy: waiting for room: memory allows no more (1 heavy job running)`nheavy: no room after 1 s: memory allows no more. Nothing was started.`n" } $say
+    $b = HvStart $hv @('shared', $Python, '-c', $touch, $yes)
+    $w = WaitFor { @(Get-Content -Path (Join-Path $jobs '*') -ErrorAction SilentlyContinue) -ccontains 'state=waiting' }; $early = Test-Path $yes
+    [void](HvFree 'a' $a); $r = HvEnd $b
+    Check 'heavy: the second job waits and starts after the first' { $w -and -not $early -and $r.Code -eq 0 -and (Test-Path $yes) } $say
+
+    # solo: one per project, two projects together; a worktree has the turn of its main checkout
+    CapUse 32 3.0 131072 110000
+    $two = Join-Path $T 'two/app'; NewRepo $two; [void](Invoke-KitScript (Join-Path $Here 'install.ps1') $two)
+    $wt = Join-Path $T 'wt'; git worktree add -q $wt *> $null
+    $a = HvHold 'b' @('solo'); $r1 = Hv -w 1 solo $Python -c 'pass'; $r2 = Hv -w 0 shared $Python -c 'pass'
+    $r3 = HvEnd (HvStart (Join-Path $two 'loopster/heavy.ps1') @('-w', '0', 'solo', $Python, '-c', 'pass'))
+    $r4 = HvEnd (HvStart (Join-Path $wt 'loopster/heavy.ps1') @('-w', '0', 'solo', $Python, '-c', 'pass')); [void](HvFree 'b' $a)
+    $r5 = HvEnd (HvStart (Join-Path $wt 'loopster/heavy.ps1') @('-w', '0', 'solo', $Python, '-c', 'pass'))
+    Check "heavy: one solo job per project ($($r1.Code)), a shared job beside it ($($r2.Code)), another project's solo beside it ($($r3.Code))" {
+        $r1.Code -eq 75 -and $r2.Code -eq 0 -and $r3.Code -eq 0 -and $r1.Err.StartsWith("heavy: waiting for its turn: another solo job of this project is running`n") } { $r1.Err; $r2.Err; $r3.Err }
+    Check "heavy: a worktree shares the turn of its main checkout (held $($r4.Code), free $($r5.Code))" { $r4.Code -eq 75 -and $r5.Code -eq 0 -and -not (Test-Path (Join-Path $wt 'loopster/.state/heavy.lock')) } { $r4.Err; $r5.Err }
+
+    # nested calls run at once, on a computer with room for one
+    CapUse 8 1.0 15474 3300
+    foreach ($o in 'shared', 'solo') {
+        $r = @(foreach ($i in 'shared', 'solo') { $x = Hv $o $hv -w 0 $i $Python -c 'print(7)'; "$($x.Code) $($x.Out.Trim()) $($x.Err)".Trim() }) -join ', '
+        Check "heavy: a shared and a solo call inside a $o job run at once ($r)" { $r -ceq '0 7, 0 7' }
+    }
+    CapUse 32 3.0 131072 110000
+
+    # a process the job leaves behind
+    $left = Join-Path $T 'bin/left.py'
+    [System.IO.File]::WriteAllText($left, "import subprocess, sys`nd = subprocess.DEVNULL`np = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdin=d, stdout=d, stderr=d)`nprint(p.pid)`n")
+    function HvLeft { $l = [int](Hv solo $Python $left).Out.Trim(); $alive = [bool](Get-Process -Id $l -ErrorAction SilentlyContinue); $r = Hv -w 0 solo $Python -c 'pass'; Stop-Process -Id $l -Force -ErrorAction SilentlyContinue; $alive -and $r.Code -eq 0 }
+    Check 'heavy: a process the job leaves behind does not hold the turn' { HvLeft } $say
+
+    # without Python (the one that is set does not exist): one at a time, shared and solo alike; a nested call still runs
+    $env:LOOPSTER_PYTHON = Join-Path $T 'no-python'
+    Check 'heavy: without Python the exit code and the arguments pass through' {
+        $r = Hv shared $Python $argPy @odd; $r.Out -ceq $oddOut -and $r.Code -eq 0 -and (Hv solo $Python -c 'raise SystemExit(3)').Code -eq 3 -and
+        (Hv shared no-such-command-here).Code -eq 127 -and (Hv both $Python).Code -eq 64 -and (Hv -w x solo $Python).Code -eq 64 } $say
+    Check 'heavy: without Python a shared job runs at low processor priority' { (Hv shared $Python -c $low).Out.Trim() -ceq 'True' } $say
+    Check 'heavy: without Python a call inside a heavy job runs at once' { $r = Hv solo $hv -w 0 shared $Python -c 'print(7)'; $r.Code -eq 0 -and $r.Out.Trim() -ceq '7' -and -not $r.Err } $say
+    $a = HvHold 'n' @('shared'); $r = Hv -w 1 shared $Python -c $touch $no
+    $b = HvStart $hv @('solo', $Python, '-c', 'pass'); Start-Sleep -Seconds 1; $early = $b.P.HasExited; [void](HvFree 'n' $a); $r2 = HvEnd $b
+    Check "heavy: without Python one heavy job at a time (rc=$($r.Code), then $($r2.Code))" {
+        $r.Code -eq 75 -and -not (Test-Path $no) -and -not $early -and $r2.Code -eq 0 -and
+        $r.Err -ceq "heavy: Python is missing, so heavy jobs run one at a time`nheavy: no room after 1 s: another heavy job of this project is running. Nothing was started.`n" } { $r.Err; $r2.Err }
+    Check 'heavy: without Python a process the job leaves behind does not hold the turn' { HvLeft } $say
+    $r = (& $Pwsh -NoProfile -NonInteractive -Command "`$env:LOOPSTER_HEAVY_JOB = 'old'; & '$hv' solo '$Python' -c 'raise SystemExit(4)'; `"`$LASTEXITCODE `$env:LOOPSTER_HEAVY_JOB`"" 2>&1 | Out-String).Trim()
+    Check "heavy: without Python the calling session stays as it was ($r)" { $r -ceq '4 old' }
+    $env:LOOPSTER_PYTHON = $Python
+    Check 'heavy: no job stays registered, no turn stays taken, and the tree is clean' { (JobCount) -eq 0 -and -not (Test-Path loopster/.state/heavy.turn) -and (IsClean) } { Get-ChildItem $jobs; git status --short }
+  }
+  'fit' {
+    # As many steps at once as fit on this computer (4.13 S008, CAPACITY.md 4; the twin of selftest.sh section fit).
+    # Stand-in worker: "+ <id>" and "- <id>" in $FIT_LOG around its work (a step on the main tree: "main <id>"). With
+    # $FIT_GO set it works until the file $FIT_GO or $FIT_GO.<id> exists (or 240 s), then $FIT_SECS more.
+    BaseRepo -Ready; $ready = $App
+    @'
+import json, os, re, subprocess, sys, time
+DN = subprocess.DEVNULL
+if sys.stdin is not None and not sys.stdin.isatty():
+    sys.stdin.read()
+def say(text):
+    with open(os.environ["FIT_LOG"], "a", newline="\n") as f:
+        f.write(text + "\n")
+def out(text):
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": text,
+                      "session_id": "sess-fit", "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}}))
+    sys.stdout.flush()
+def commit(paths, msg):
+    subprocess.run(["git", "add", "--"] + paths, stdout=DN, check=True)
+    subprocess.run(["git", "commit", "-qm", msg], stdout=DN, check=True)
+if os.environ.get("LOOPSTER_PARALLEL_WORKER") != "1":
+    p = os.path.join("loopster", "TASKS.md")
+    s = open(p, encoding="utf-8", newline="").read()
+    say("main " + re.search(r"(?m)^- \[ \] \*\*(S[0-9]+)", s).group(1))
+    open(p, "w", encoding="utf-8", newline="").write(re.sub(r"(?m)^- \[ \]", "- [x]", s, count=1))
+    commit([p], "step")
+    out("STEP_DONE")
+    sys.exit(0)
+sid = os.environ["LOOPSTER_STEP_ID"]; go = os.environ.get("FIT_GO")
+say("+ " + sid)
+t0 = time.time()
+while go and not os.path.exists(go) and not os.path.exists(go + "." + sid) and time.time() - t0 < 240:
+    time.sleep(0.2)
+time.sleep(float(os.environ.get("FIT_SECS") or 0))
+open("out-%s.txt" % sid, "w").write(sid + "\n")
+commit(["out-%s.txt" % sid], "feat: %s [%s]" % (sid, sid))
+os.makedirs(os.path.join("loopster", ".state", "handoff"), exist_ok=True)
+with open(os.path.join("loopster", ".state", "handoff", sid + ".md"), "w", encoding="utf-8", newline="\n") as f:
+    f.write("status: DONE\nmarker: STEP_DONE %s\n--- progress\n### %s \u2014 DONE \u2014 2026-12-05 10:12 UTC\n- Did: out-%s.txt\n- Verified: true\n- Commit: see git log\n- Handoff: none\n" % (sid, sid, sid))
+say("- " + sid)
+out("STEP_DONE " + sid)
+'@ | Set-Content -LiteralPath (Join-Path $T 'bin/fit_claude.py') -Encoding utf8NoBOM
+    $env:LOOPSTER_CLAUDE_BIN = Join-Path $T 'bin/fit_claude.py'
+    $jobs = Join-Path $T 'capacity/jobs'; $em = [char]0x2014
+    function FitRepo { # <name> <tag of step 1> <tag of step 2> ...: a copy of the installed repository with one step per tag
+        $n = $args[0]; $i = 0
+        $txt = "# Loop tasks - $n`n`n## Context loading`n- none`n`n## T1`n`n"
+        foreach ($tag in @($args | Select-Object -Skip 1)) { $i++; $txt += "- [ ] **S$($i.ToString('000'))** {rung:sonnet-high est:1m $tag} Work. Verify: true`n" }
+        [System.IO.File]::WriteAllText((Join-Path $T "$n.md"), $txt)
+        $d = Join-Path $T "$n/app"; New-Item -ItemType Directory -Path (Split-Path $d) | Out-Null; Copy-Item -LiteralPath $ready -Destination $d -Recurse -Force; Set-Location $d
+        [void](Invoke-KitScript loopster/new_program.ps1 $n (Join-Path $T "$n.md") -NoStart)
+        $env:FIT_LOG = Join-Path $T "$n.fit"; [System.IO.File]::WriteAllText($env:FIT_LOG, '')
+    }
+    function FitStart { param([hashtable]$E = @{}) # the runner, with these variables; FitEnd waits for it
+        foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$E[$k]) }
+        $p = Start-Process -FilePath $Pwsh -ArgumentList "-NoProfile -NonInteractive -File `"$(Join-Path $PWD 'loopster/runner.ps1')`"" -RedirectStandardOutput (Join-Path $T 'fit.out') -NoNewWindow -PassThru
+        $null = $p.Handle
+        foreach ($k in $E.Keys) { [Environment]::SetEnvironmentVariable($k, $(if ($fixed.ContainsKey($k)) { $fixed[$k] } else { $null })) }
+        return $p
+    }
+    function FitEnd { param($P) if ($P.WaitForExit(400000)) { return $P.ExitCode }; try { $P.Kill($true) } catch { }; return -1 }
+    function FitRun { param([hashtable]$E = @{}) return (FitEnd (FitStart $E)) }
+    function FitWait { param([int]$Secs, [scriptblock]$B) for ($i = 0; $i -lt $Secs * 4; $i++) { if (& $B) { return $true }; Start-Sleep -Milliseconds 250 }; return $false }
+    function FitLog { @(Get-Content -LiteralPath $env:FIT_LOG -ErrorAction SilentlyContinue | Where-Object { $_ }) }
+    function FitHas { param([string]$Text) return ((FitLog) -ccontains $Text) }
+    function FitStarted { param([int]$N) return (@((FitLog) -cmatch '^\+').Count -ge $N) }
+    function FitMost { $n = 0; $m = 0; foreach ($l in (FitLog)) { if ($l[0] -eq '+') { $n++; if ($n -gt $m) { $m = $n } } elseif ($l[0] -eq '-') { $n-- } }; return $m }   # the most workers at one time
+    function FitDone { param([int]$N) return (@(Get-Content -Path loopster/archive/*/TASKS.md -ErrorAction SilentlyContinue | Where-Object { $_ -cmatch '^- \[x\]' }).Count -eq $N -and (IsClean)) }
+    function FitEmpty { return (-not @(Get-ChildItem -LiteralPath $jobs -ErrorAction SilentlyContinue).Count) }
+    function FitText { return [string](Get-Content -Raw loopster/loopster.log -ErrorAction SilentlyContinue) }
+    function FitLines { return (@([regex]::Matches((FitText), '(parallel steps run; |no more steps start for now: |room again: )[^\r\n]*') | ForEach-Object { $_.Value }) -join '|') }
+    function FitGo { param([string]$Name) [System.IO.File]::WriteAllText((Join-Path $T $Name), '') }
+    $say = { (FitLog) -join ' '; FitLines; git status --short; Get-Content -LiteralPath (Join-Path $T 'fit.out') -Tail 5 -ErrorAction SilentlyContinue; LogTail }
+    $p12 = @('par') * 12
+
+    # a large computer: all 12 ready steps at the same time (no fixed 8), each registered with its own process
+    FitRepo fl @p12
+    $p = FitStart @{ FIT_GO = (Join-Path $T 'fl.go') }
+    $up = FitWait 200 { FitStarted 12 }
+    Start-Sleep -Seconds 4   # each worker's host names its process
+    $jt = @(Get-Content -Path (Join-Path $jobs '*') -ErrorAction SilentlyContinue)
+    $nj = @($jt -cmatch '^kind=worker').Count; $np = @($jt -cmatch '^pid=' | Sort-Object -Unique).Count
+    FitGo 'fl.go'; $rc = FitEnd $p
+    Check "fit: 12 ready steps run at the same time on a large computer, each in the register ($(FitMost) at once, $nj jobs, $np processes, rc=$rc)" { $rc -eq 0 -and $up -and $nj -eq 12 -and $np -eq 12 } $say
+    Check "fit: the log says how many fit, once: $(FitLines)" { (FitLines) -ceq 'parallel steps run; automatic: 148 fit now, then the processors are busy' } $say
+    Check 'fit: all 12 done and merged, the register is empty, the metrics hold whole numbers' {
+        $w = @(Get-Content -Path loopster/archive/*/metrics.jsonl | Where-Object { $_.Contains('"worker"') })
+        (FitDone 12) -and (FitEmpty) -and $w.Count -eq 12 -and -not @($w | Where-Object { $_ -cnotmatch '"parallel": ?([2-9]|[1-9][0-9]+)[,}]' }).Count } $say
+
+    # room for three, for one, and figures that cannot be read
+    CapUse 8 1.0 15474 4700
+    $p8 = @('par') * 8; FitRepo f3 @p8
+    $p = FitStart @{ FIT_GO = (Join-Path $T 'f3.go'); FIT_SECS = '3' }
+    [void](FitWait 100 { FitStarted 3 }); Start-Sleep -Seconds 8; FitGo 'f3.go'; $rc = FitEnd $p
+    Check "fit: room for three: never more than 3 at once, all 8 done ($(FitMost) at once, rc=$rc; $(FitLines))" {
+        $rc -eq 0 -and (FitMost) -eq 3 -and (FitDone 8) -and (FitEmpty) -and (FitLines) -ceq 'parallel steps run; automatic: 3 fit now, then memory allows no more' } $say
+    CapUse 8 1.0 15474 3300
+    FitRepo f1 par par par; $rc = FitRun @{ FIT_SECS = '7' }
+    function FitOne { param([string]$Why) return ($rc -eq 0 -and (FitMost) -eq 1 -and (FitDone 3) -and (FitEmpty) -and (FitLines) -ceq "parallel steps run; automatic: $Why") }
+    Check "fit: a full computer runs one step at a time ($(FitMost) at once, rc=$rc; $(FitLines))" { FitOne 'one at a time for now: memory allows no more' } $say
+    [System.IO.File]::WriteAllText((Join-Path $T 'figures.json'), "{}`n")
+    FitRepo f0 par par par; $rc = FitRun @{ FIT_SECS = '7' }
+    Check "fit: figures that cannot be read: one at a time ($(FitMost) at once, rc=$rc; $(FitLines))" { FitOne "this computer's figures cannot be read, so one at a time" } $say
+    # a computer that has no answer at all (capacity.py fails) counts as one whose figures cannot be read
+    FitRepo fx par par; [System.IO.File]::WriteAllText((Join-Path $PWD 'loopster/engine/capacity.py'), "import sys`nsys.exit(4)`n"); git commit -qm broken -- loopster/engine/capacity.py
+    $rc = FitRun @{ FIT_SECS = '7' }
+    Check "fit: without an answer about room: one at a time ($(FitMost) at once, rc=$rc)" { $rc -eq 0 -and (FitMost) -eq 1 -and (FitDone 2) } $say
+
+    # the figures get worse while steps run: nobody is stopped and nothing starts; better again: the rest starts
+    CapUse 32 3.0 131072 110000
+    FitRepo fs par par after:S001 after:S001 after:S001
+    $p = FitStart @{ FIT_GO = (Join-Path $T 'fs.go') }
+    [void](FitWait 100 { FitStarted 2 }); CapUse 8 1.0 15474 3300; FitGo 'fs.go.S001'
+    [void](FitWait 100 { (FitText).Contains('no more steps start for now') }); Start-Sleep -Seconds 8
+    $held = (FitLog) -join ' '
+    CapUse 32 3.0 131072 110000; [void](FitWait 100 { FitStarted 5 }); FitGo 'fs.go'; $rc = FitEnd $p
+    Check "fit: worse figures stop no worker and start none ($held)" { $held -ceq '+ S001 + S002 - S001' } $say
+    Check "fit: one log line per change; with room again the rest runs (rc=$rc; $(FitLines))" {
+        $rc -eq 0 -and (FitDone 5) -and (FitEmpty) -and -not (FitText).Contains('killed') -and
+        (FitLines) -ceq 'parallel steps run; automatic: 148 fit now, then the processors are busy|no more steps start for now: memory allows no more (1 running)|room again: steps start as they become ready (1 running)' } $say
+
+    # auto with steps that follow each other: the main tree, as at 1; the same two logs, apart from times and commits
+    function FitPlain { param([string]$Name) # the log without times, commits, names and process numbers
+        foreach ($l in @(Get-Content -LiteralPath loopster/loopster.log)) {
+            $l = $l -creplace '^\[[^\]]*\] ', '' -creplace [regex]::Escape((Join-Path $T $Name)), 'R' -creplace 'archive/[0-9]+-[0-9]+-', 'archive/N-' -creplace '[0-9]+s', 'Ns' -creplace '\b[0-9a-f]{7,40}\b', 'SHA' -creplace 'pid [0-9]+', 'pid N' -creplace "\b$Name\b", 'P'
+            if ($l -cnotmatch '^(Running|ok)') { $l }
+        }
+    }
+    function FitMain { return ($rc -eq 0 -and ((FitLog) -join ' ') -ceq 'main S001 main S002 main S003' -and (FitDone 3) -and (FitEmpty) -and -not (Test-Path loopster/.worktrees) -and -not (FitLines)) }
+    FitRepo fc par after:S001 after:S002; $rc = FitRun; $logC = @(FitPlain fc)
+    Check "fit: in auto a chain of steps runs on the main tree, without a worktree or a line about room (rc=$rc)" { FitMain } $say
+    FitRepo fo par par par; $rc = FitRun @{ LOOPSTER_PARALLEL = '1' }; $logO = @(FitPlain fo)
+    Check "fit: at 1 independent steps run one by one on the main tree (rc=$rc)" { FitMain } $say
+    Check 'fit: a chain in auto writes the same log as at 1' { ($logC -join "`n") -ceq ($logO -join "`n") } { Compare-Object $logC $logO | Out-String }
+
+    # a number above 8 is a limit, not a wish
+    FitRepo fn @p12
+    $p = FitStart @{ FIT_GO = (Join-Path $T 'fn.go'); LOOPSTER_PARALLEL = '10' }
+    [void](FitWait 200 { FitStarted 10 }); Start-Sleep -Seconds 7; $most = FitMost; FitGo 'fn.go'; $rc = FitEnd $p
+    Check "fit: a number above 8 works and is the most ($most at once, rc=$rc; $(FitLines))" {
+        $rc -eq 0 -and $most -eq 10 -and (FitDone 12) -and (FitEmpty) -and (FitLines) -ceq 'parallel steps run; at most 10 at once: 10 fit now, then your setting allows no more' } $say
+
+    # the runner is killed while three steps run. The next one ends the workers it left (and the process that waits for
+    # each), frees their places and finishes the program: S001 is done already and is merged, not run again
+    FitRepo fk par par par
+    $p = FitStart @{ FIT_GO = (Join-Path $T 'fk.go') }
+    [void](FitWait 100 { FitStarted 3 }); Start-Sleep -Seconds 4; $p.Kill(); [void]$p.WaitForExit(10000)   # with a time: its workers still hold the output open
+    $left = @(Get-ChildItem -LiteralPath $jobs).Count; FitGo 'fk.go.S001'; [void](FitWait 30 { FitHas '- S001' }); Start-Sleep -Seconds 1
+    $rc = FitRun
+    Check "fit: after a killed runner the next one ends its workers, merges what was done and finishes ($left jobs left by the kill, rc=$rc)" {
+        $orph = [regex]::Matches((FitText), 'killed orphan worker').Count   # on Windows they end with their host process, unlogged
+        $here = Join-Path $T 'fk'
+        $rc -eq 0 -and $left -eq 3 -and (FitDone 3) -and (FitEmpty) -and ($IsWindows -or $orph -eq 2) -and (FitText).Contains('recover: S001 merged') -and
+        @((FitLog) -cmatch 'S001').Count -eq 2 -and -not @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $c = "$($_.CommandLine)"; $c.Contains($here) -or $c.Contains('fit_claude') }).Count } $say
+    # the same with one step left, already done in its worktree: merged, not run again
+    FitRepo fr par after:S001
+    $w = (& $Python -B loopster/engine/worktrees.py create --repo . --step S001 | Out-String).Trim()
+    Set-Content -LiteralPath (Join-Path $w 'out-S001.txt') -Value 'S001'; git -C $w add out-S001.txt; git -C $w commit -qm 'feat: S001 [S001]'
+    New-Item -ItemType Directory -Path (Join-Path $w 'loopster/.state/handoff') -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $w 'loopster/.state/handoff/S001.md'), "status: DONE`nmarker: STEP_DONE S001`n--- progress`n### S001 $em DONE $em 2026-12-05 10:12 UTC`n- Did: out-S001.txt`n- Verified: true`n- Commit: see git log`n- Handoff: none`n")
+    $rc = FitRun
+    Check "fit: in auto a step finished before a crash is merged, not run again, also when it is the only one ready (rc=$rc)" {
+        $rc -eq 0 -and (FitText).Contains('recover: S001 merged') -and ((FitLog) -join ' ') -ceq 'main S002' -and (FitDone 2) } $say
+
+    # no disk space for a worktree: the steps go on one by one on the main tree
+    [System.IO.File]::WriteAllText((Join-Path $T 'figures.json'), "{`"cpus`": 32, `"load1`": 3.0, `"mem_total_mb`": 131072, `"mem_free_mb`": 110000, `"disk_free_mb`": 100}`n")
+    FitRepo fd par par; $rc = FitRun @{ LOOPSTER_MIN_FREE_MB = '200' }
+    Check "fit: without disk space for a copy the steps run on the main tree (rc=$rc; $(FitLines))" {
+        $rc -eq 0 -and ((FitLog) -join ' ') -ceq 'main S001 main S002' -and (FitDone 2) -and (FitEmpty) -and (FitLines) -ceq 'no more steps start for now: disk space allows no more (0 running)' } $say
+    CapUse 32 3.0 131072 110000
+
+    # a step begun on the main tree is finished there before others run beside each other; parked work comes back there too
+    FitRepo fb par par par; [System.IO.File]::WriteAllText((Join-Path $PWD 'loopster/.state/baseline.dirty'), "# program=fb step=S001`n# started=1`n"); $rc = FitRun
+    Check "fit: a step begun on the main tree is finished there first (rc=$rc)" { $rc -eq 0 -and @(FitLog)[0] -ceq 'main S001' -and (FitHas '+ S002') -and (FitHas '+ S003') -and (FitDone 3) } $say
+    FitRepo fp par par par; git branch loopster/parked/S002; $rc = FitRun
+    Check "fit: a step with parked work runs on the main tree, the others beside each other (rc=$rc)" {
+        $rc -eq 0 -and (FitHas 'main S002') -and -not (FitHas '+ S002') -and (FitHas '+ S001') -and (FitHas '+ S003') -and (FitDone 3) } $say
+
+    # the machine policy wins when it is stricter, and counts the steps of every project
+    $pol = Join-Path $T 'fit-policy.json'; [System.IO.File]::WriteAllText($pol, "{`"version`": 1, `"max_active_workers`": 2}`n")
+    $cap = Join-Path $ready 'loopster/engine/capacity.py'
+    $other = Start-Process -FilePath $Python -ArgumentList '-c "import time; time.sleep(300)"' -NoNewWindow -PassThru
+    $ids = @(foreach ($i in 1, 2) { (@(& $Python -B $cap take --repo $ready --step "S90$i" --pid $other.Id --always) -cmatch '^id=')[0].Substring(3) })
+    FitRepo fq par par par par
+    $p = FitStart @{ FIT_SECS = '10'; LOOPSTER_POLICY = $pol }
+    $wf = Join-Path $PWD 'loopster/.state/wait'
+    $said = FitWait 100 { $x = @(Get-Content -LiteralPath $wf -ErrorAction SilentlyContinue); ($x -ccontains 'reason=the machine policy allows no more') -and ($x -ccontains 'kind=slot') }
+    Start-Sleep -Seconds 6; $held = (FitLog) -join ' '
+    foreach ($i in $ids) { [void](& $Python -B $cap done --repo $ready --job $i) }; $other.Kill(); $rc = FitEnd $p
+    Check "fit: the machine policy counts other projects' steps and wins: waits, then at most 2 ($(FitMost) at once, rc=$rc; $(FitLines))" {
+        $rc -eq 0 -and $said -and -not $held -and (FitMost) -eq 2 -and (FitDone 4) -and (FitEmpty) -and -not (Test-Path -LiteralPath $wf) } $say
+    [System.IO.File]::WriteAllText($pol, "{`"version`": 1, `"max_active_workers`": 1}`n")
+    FitRepo fw par par; $rc = FitRun @{ LOOPSTER_POLICY = $pol }
+    Check "fit: in auto a policy of one step for the whole computer needs no separate copies (rc=$rc)" { $rc -eq 0 -and ((FitLog) -join ' ') -ceq 'main S001 main S002' -and (FitDone 2) -and (FitEmpty) } $say
+    foreach ($k in 'FIT_LOG', 'FIT_GO', 'FIT_SECS') { [Environment]::SetEnvironmentVariable($k, $null) }
+    Set-Location $App
   }
   'brief' {
     # kit 4.2 (S030, FEATURES 15.2-15.3; the twin of selftest.sh section brief). Program bp (brief, two topics) is
@@ -2646,12 +3103,12 @@ out("STEP_DONE %s" % sid)
         @($s2 | Where-Object { $_.outcome -eq 'killed' -and $_.worker -eq 'w2' }).Count -and ($s2[-1].outcome -eq 'done')
     } { Get-Content (Join-Path (ParArch pcap) 'metrics.jsonl') }
 
-    # default LOOPSTER_PARALLEL=1: par tags ignored, 3.x order, no new line, field or file
+    # LOOPSTER_PARALLEL=1: par tags ignored, 3.x order, no new line, field or file
     ParRepo (Join-Path $T 'pser/app') pser
-    $r = Invoke-KitScript loopster/runner.ps1
+    $env:LOOPSTER_PARALLEL = '1'; $r = Invoke-KitScript loopster/runner.ps1; $env:LOOPSTER_PARALLEL = $null
     $l = Log
     Check "parallel: LOOPSTER_PARALLEL=1 runs par steps in 3.x order with no dispatch, worker suffix, field or worktree (rc=$($r.Code))" {
-        ($r.Code -eq 0) -and ((FakeArgs) -join ' ') -ceq 'serial S001 serial S002 serial S003' -and ($l -notmatch 'dispatch:|worker=|record S00') -and
+        ($r.Code -eq 0) -and ((FakeArgs) -join ' ') -ceq 'serial S001 serial S002 serial S003' -and ($l -notmatch 'dispatch:|worker=|record S00|parallel steps run|no more steps|room again') -and
         -not (Get-Content -Raw (Join-Path (ParArch pser) 'metrics.jsonl')).Contains('"worker"') -and -not (Test-Path loopster/.worktrees) -and -not (Test-Path loopster/.state/workers)
     } { $r.Out; FakeArgs; LogTail }
 
@@ -2775,7 +3232,7 @@ if a and os.path.basename(a[0]) == "worktrees.py" and len(a) > 1 and a[1] in ("r
     }
     function LineOf { param([string[]]$Lines, [string]$Text) for ($i = 0; $i -lt $Lines.Count; $i++) { if ($Lines[$i].Contains($Text)) { return $i } }; -1 }
     $env:FAKE_STEP_SECS = '1'; $env:FAKE_SECS_S002 = '40'; $env:FAKE_SECS_S003 = '40'
-    DiaRepo (Join-Path $T 'dser/app') dser
+    DiaRepo (Join-Path $T 'dser/app') dser; $env:LOOPSTER_PARALLEL = '1'
     $sw = [System.Diagnostics.Stopwatch]::StartNew(); $r = Invoke-KitScript loopster/runner.ps1; $ts = [int]$sw.Elapsed.TotalSeconds
     $a = FakeArgs
     Check "integration: the diamond runs serially in file order at LOOPSTER_PARALLEL=1 (rc=$($r.Code), ${ts}s)" {
@@ -2968,6 +3425,7 @@ for o in ({"type": "system", "subtype": "init", "session_id": "q-1", "model": "d
     $env:LOOPSTER_CLAUDE_BIN = $fixed.LOOPSTER_CLAUDE_BIN; $env:FAKE_ARGS = $null; $env:FAKE_N = $null
   }
   'billing' {
+    $env:LOOPSTER_PARALLEL = '1'   # file order on the main tree (4.13: the default is auto)
     # 4.11 S019 (the twin of selftest.sh section billing): a stub custom agent rung (mixed ladder). S001 on it prints
     # OpenRouter's documented 402 "Insufficient credits" text and exits 1: runner.ps1 sets S001 aside at once as an owner
     # action ("top up credits for stub"), one owner-queue line, no escalation, no failed attempt, no usage-limit wait.
@@ -3058,6 +3516,7 @@ print("STEP_DONE %s" % sid)
     Remove-Item -LiteralPath (Join-Path (git rev-parse --absolute-git-dir) 'loop-stop') -Force -ErrorAction SilentlyContinue
   }
   'vendors' {
+    $env:LOOPSTER_PARALLEL = '1'   # file order on the main tree (4.13: the default is auto)
     # 4.8 S022 (FEATURES 21.3-21.4; the twin of selftest.sh section vendors): a fake Claude and a fake local agent `stub`
     # (agents.conf, cost = local, caps = browser) behind a tier map with stub second in t2 and t4. Under
     # LOOPSTER_VENDOR_POLICY=switch-first: S001 (tier:t2 vendors:stub) starts on stub:m1 (vendor switch, not allowed: vendors);

@@ -25,17 +25,18 @@ kit/engine/common.py        all
 kit/engine/__init__.py      all
 
 # The runner: every section that runs runner.sh
-kit/runner.sh               install,runner,escalation,lean,sandbox,metrics,watchdog,resume,faults,blocked,skipahead,owneraction,needs,signin,pitfalls,guard,guardpit,tests,gates,brief,stuck,status,markers,controls,kill,upgrade,policy,web-server,verification,parallel,agents,billing,vendors,notify,schedule,providers,adopt,health   -   run_loop,runner_outcomes,runner_queue_controls,shared_outputs
+kit/runner.sh               install,runner,escalation,lean,sandbox,metrics,watchdog,resume,faults,blocked,skipahead,owneraction,needs,signin,pitfalls,guard,guardpit,tests,gates,brief,stuck,status,markers,controls,kill,fullcap,upgrade,policy,web-server,verification,parallel,fit,agents,billing,vendors,notify,schedule,providers,adopt,health   -   run_loop,runner_outcomes,runner_queue_controls,shared_outputs
 kit/status.py               install,runner,escalation,lean,sandbox,metrics,watchdog,resume,faults,stuck,status,markers,status-data,texts,web,controls,kill,upgrade,policy,web-server,verification,schedule,providers
 kit/detach.sh               runner,watchdog,resume,kill,upgrade,controls,policy,web-server   -   all
 kit/waitpid.sh              runner,watchdog,resume,kill,upgrade,controls,policy,web-server   -   all
 
 # One feature each
+kit/heavy.sh                install,heavy   install,heavy   win_install
 kit/engine/sandbox.py       sandbox
 kit/engine/container/*      -
 kit/engine/verify.py        install,verification
 kit/engine/plan_review.py   install
-kit/engine/schedule.py      install,parallel,blocked,skipahead   parallel,blocked,skipahead   -
+kit/engine/schedule.py      install,parallel,fit,blocked,skipahead   parallel,fit,blocked,skipahead   -
 kit/engine/deps.py          install,parallel,blocked,skipahead   parallel,blocked,skipahead   -
 kit/engine/gates.py         install,parallel,blocked,skipahead,gates   parallel,blocked,skipahead,gates   -
 kit/engine/connectivity.py  install,blocked,skipahead,owneraction    install,blocked,skipahead,owneraction    -
@@ -43,6 +44,7 @@ kit/engine/blocked.py       install,blocked,skipahead,owneraction,needs    insta
 kit/engine/needs.py         install,needs    install,needs    -
 kit/engine/signin.py        install,signin   install,signin    -
 kit/engine/health.py        install,health   install   -
+kit/engine/capacity.py      install,heavy,fit   install,heavy,fit   -
 kit/engine/testlevel.py     install,tests    install,tests     -
 kit/engine/fulltest.py      install,tests    install,tests     -
 kit/engine/pitfalls.py      install,pitfalls,guardpit    install,pitfalls,guardpit    -
@@ -75,6 +77,7 @@ kit/engine/cli.py           tokens   tokens   -
 kit/engine/aliases.py       tokens,config   tokens,install   -
 kit/aliases.sh              config   -   -
 kit/win/aliases.ps1         -   install   -
+kit/win/heavy.ps1           install   install,heavy   win_install
 kit/engine/doctor.py        -   -   -
 kit/engine/init_wizard.py   -   -   -
 kit/engine/templates.py     -   -   -

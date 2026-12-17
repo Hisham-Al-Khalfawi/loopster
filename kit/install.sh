@@ -71,10 +71,10 @@ if [ -n "$parent" ] && [ -f "$parent/loopster/runner.sh" ]; then
 fi
 
 mkdir -p "$loop"
-files=(lib.sh aliases.sh runner.sh start.sh watchdog.sh autostart.sh new_program.sh detach.sh waitpid.sh turn_budget.sh guard.sh metrics.py os_compat.py lean_settings.py status.py dashboard.py controls.py config.py upgrade_helper.sh PROMPT.md PROGRESS.template.md
-       TASKS.template.md models.conf.template engine/__init__.py engine/common.py engine/aliases.py engine/sandbox.py engine/verify.py engine/plan_lint.py engine/needs.py engine/signin.py engine/testlevel.py engine/fulltest.py engine/pitfalls.py engine/guard.py engine/plan_review.py engine/schedule.py engine/deps.py engine/gates.py engine/connectivity.py engine/blocked.py engine/parking.py engine/problems.py engine/worktrees.py engine/fallback.py engine/notify.py engine/scheduled.py engine/brief.py engine/knowledge.py engine/adopt.py engine/readwork.py engine/attempts.py engine/accounts.py engine/people.py engine/overview.py engine/prices.py engine/activity.py engine/warns.py engine/health.py engine/step_report.py engine/termcolor.py engine/nesting.py engine/worktime.py engine/stepstate.py engine/tiers.py tiers.conf.template
+files=(lib.sh aliases.sh runner.sh start.sh watchdog.sh autostart.sh new_program.sh detach.sh waitpid.sh heavy.sh turn_budget.sh guard.sh metrics.py os_compat.py lean_settings.py status.py dashboard.py controls.py config.py upgrade_helper.sh PROMPT.md PROGRESS.template.md
+       TASKS.template.md models.conf.template engine/__init__.py engine/common.py engine/aliases.py engine/sandbox.py engine/verify.py engine/plan_lint.py engine/needs.py engine/signin.py engine/testlevel.py engine/fulltest.py engine/pitfalls.py engine/guard.py engine/plan_review.py engine/schedule.py engine/deps.py engine/gates.py engine/connectivity.py engine/blocked.py engine/parking.py engine/problems.py engine/worktrees.py engine/fallback.py engine/notify.py engine/scheduled.py engine/brief.py engine/knowledge.py engine/adopt.py engine/readwork.py engine/attempts.py engine/accounts.py engine/people.py engine/overview.py engine/prices.py engine/activity.py engine/warns.py engine/health.py engine/capacity.py engine/step_report.py engine/termcolor.py engine/nesting.py engine/worktime.py engine/stepstate.py engine/tiers.py tiers.conf.template
        engine/agents/__init__.py engine/agents/base.py engine/agents/claude.py engine/agents/cli.py engine/agents/codex.py engine/agents/gemini.py engine/agents/qwen.py engine/agents/custom.py VERIFY_PROMPT.md)
-execs=(runner.sh start.sh watchdog.sh autostart.sh new_program.sh detach.sh waitpid.sh turn_budget.sh guard.sh metrics.py os_compat.py lean_settings.py status.py dashboard.py controls.py config.py upgrade_helper.sh)
+execs=(runner.sh start.sh watchdog.sh autostart.sh new_program.sh detach.sh waitpid.sh heavy.sh turn_budget.sh guard.sh metrics.py os_compat.py lean_settings.py status.py dashboard.py controls.py config.py upgrade_helper.sh)
 # Installed kit version (kit 3.7): the version gate of the controls reads it. The installed kit holds
 # VERSION next to this script; the source tree holds it one level up.
 kv=""
@@ -88,7 +88,7 @@ for f in "${files[@]}"; do cp "$KIT/$f" "$stage/$f"; done
 for f in "${execs[@]}"; do chmod +x "$stage/$f"; done
 # The PowerShell set (kit 4.0, WINDOWS.md 2.1): one loopster/ serves every OS. Installed kit: next to this script;
 # source tree: kit/win/. A kit home without it (set up by an older setup.sh) installs the bash set only.
-ps1s=(lib.ps1 aliases.ps1 runner.ps1 start.ps1 new_program.ps1 detach.ps1 waitpid.ps1 turn_budget.ps1 guard.ps1 autostart.ps1 watchdog.ps1 upgrade_helper.ps1)
+ps1s=(lib.ps1 aliases.ps1 runner.ps1 start.ps1 new_program.ps1 detach.ps1 waitpid.ps1 heavy.ps1 turn_budget.ps1 guard.ps1 autostart.ps1 watchdog.ps1 upgrade_helper.ps1)
 psdir=""
 for d in "$KIT" "$KIT/win"; do [ -f "$d/runner.ps1" ] && { psdir="$d"; break; }; done
 if [ -n "$psdir" ]; then
@@ -96,6 +96,19 @@ if [ -n "$psdir" ]; then
   files+=("${ps1s[@]}")
 fi
 [ -n "$kv" ] && cp "$kv" "$stage/KIT_VERSION"
+# A gate for heavy jobs the project wrote itself (CAPACITY.md § 5.7) is kept under another name, once, and committed.
+kept=()
+for f in heavy.sh heavy.ps1; do
+  [ -f "$stage/$f" ] && [ -f "$loop/$f" ] && ! head -n 5 "$loop/$f" | grep -q '^# Loopster kit file: heavy' || continue
+  n=""; own="heavy.project.${f##*.}"
+  while [ -e "$loop/$own" ] && ! cmp -s "$loop/$f" "$loop/$own"; do n=$((${n:-1} + 1)); own="heavy.project.$n.${f##*.}"; done
+  [ -e "$loop/$own" ] || cp -p "$loop/$f" "$loop/$own"
+  kept+=("loopster/$f" "loopster/$own")
+  echo "kept your own loopster/$f as loopster/$own; Loopster's $f replaces it (same command form)"
+done
+# Automatic steps at once came with 4.13 (CAPACITY.md § 9): did the Loopster that is replaced know it?
+new_auto=0
+[ "$upgrade" = 1 ] && ! grep -q '"auto_int"' "$loop/controls.py" 2>/dev/null && new_auto=1
 for f in "${files[@]}"; do mv -f "$stage/$f" "$loop/$f"; done
 [ -n "$kv" ] && mv -f "$stage/KIT_VERSION" "$loop/KIT_VERSION"
 rm -rf "$stage"
@@ -145,6 +158,7 @@ if ! grep -qxF 'loopster/** text eol=lf' "$ga" 2>/dev/null; then
 fi
 paths+=(".gitattributes")
 
+if [ ${#kept[@]} -gt 0 ]; then paths+=("${kept[@]}"); git -C "$repo" add -f -- "${kept[@]}"; fi   # also when it was ignored
 git -C "$repo" add -- "${paths[@]}"
 if [ "$migrating" = 1 ]; then
   # One commit: the move (old paths gone, moved paths), the new kit files, .gitignore and .gitattributes. The
@@ -167,6 +181,11 @@ elif git -C "$repo" diff --cached --quiet -- "${paths[@]}"; then
 else
   git -C "$repo" commit -q -m "chore(loopster): install Loopster" -- "${paths[@]}"
   echo "Loopster installed in $repo ($(git -C "$repo" log --format=%h -1))"
+fi
+# Said once, at the upgrade that brings it, and only to a project without a number of its own.
+if [ "$new_auto" = 1 ] && command -v python3 >/dev/null 2>&1 \
+  && [ "$(cd "$repo" && python3 -B loopster/controls.py get LOOPSTER_PARALLEL 2>/dev/null)" = auto ]; then
+  echo "Steps that do not depend on each other now run side by side when this computer has room. To keep one at a time: python3 loopster/controls.py set LOOPSTER_PARALLEL 1"
 fi
 # Adoption notice (FEATURES § 22.7): upgrade only; adopt.py plan is read-only (writes nothing, takes no lock) and
 # prints nothing when adoption is off or nothing would be adopted at the next program start.

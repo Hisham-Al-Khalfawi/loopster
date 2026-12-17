@@ -69,6 +69,9 @@ H = 3600
 CATALOGUE = {
     "SOFT_LIMIT": _k("Time", "duration", "15m", "≤3.0", "attempt start", "run_worker", lo=60, hi=24 * H),
     "ITERATION_TIMEOUT": _k("Time", "duration", "60m", "≤3.0", "attempt start", "run_worker", lo=300, hi=24 * H),
+    # 4.12.1: the safety cap of an attempt whose tests level is `full`; empty = ITERATION_TIMEOUT (FULL-TEST-CAP.md)
+    "LOOPSTER_FULL_TEST_TIMEOUT": _k("Time", "duration", "", "4.12.1", "attempt start", "attempt_cap", lo=300,
+                                     hi=24 * H, label="Full test time limit"),
     "LOOPSTER_RELATIVE_CAP": _k("Time", "ratio", "0", "3.7", "attempt start", "attempt watchdog", lo=1.0, hi=20.0),
     "LOOPSTER_RELATIVE_CAP_FLOOR": _k("Time", "duration", "20m", "3.7", "attempt start", "attempt watchdog",
                                   lo=60, hi=24 * H),
@@ -365,7 +368,9 @@ CATALOGUE = {
     "LOOPSTER_PLAN_REVIEW": _k("Safety", "enum", "off", "4.0", "next program", "new_program", choices=("off", "on")),
     "LOOPSTER_PLAN_REVIEW_RUNG": _k("Safety", "rung", "opus-high", "4.0", "next program", "new_program"),
     # FEATURES § 5.8 (S003): parallel steps in worktrees; 1 = the 3.x serial order (`par` / `after:` ignored)
-    "LOOPSTER_PARALLEL": _k("Throughput", "int", "1", "4.1", "next", "par_run", lo=1, hi=8),
+    # 4.13 (CAPACITY.md § 6): auto = as many as the computer has room for; a number is the most at once
+    "LOOPSTER_PARALLEL": _k("Throughput", "auto_int", "auto", "4.1", "next", "par_run", lo=1, hi=64,
+                            label="Steps at once"),
     "LOOPSTER_WORKTREE_KEEP": _k("Throughput", "bool", "0", "4.1", "next", "par_finish"),
     # FEATURES § 6.8 (S011): other agents; empty LOOPSTER_LIMIT_FALLBACK = a Claude usage limit is waited out (3.x)
     "LOOPSTER_LIMIT_FALLBACK": _k("Throughput", "agentrung", "", "4.1", "next", "fallback_ok, limit wait"),
@@ -428,6 +433,13 @@ HELP = {
         "SOFT_LIMIT.",
         "ITERATION_TIMEOUT=90m",
         "A killed attempt loses its unsaved work in progress and the tokens it used."),
+    "LOOPSTER_FULL_TEST_TIMEOUT": _h(
+        "The safety cap of an attempt that runs every test suite in full; empty uses ITERATION_TIMEOUT.",
+        "Set it when your full test runs take longer than ITERATION_TIMEOUT, so those steps are not killed.",
+        _START + " The relative cap and the token cap per step do not stop such an attempt. Must not be below "
+        "ITERATION_TIMEOUT.",
+        "LOOPSTER_FULL_TEST_TIMEOUT=8h",
+        "A hung full-test session is only stopped at this limit."),
     "LOOPSTER_RELATIVE_CAP": _h(
         "Kills an attempt that runs this many times longer than its step's expected time (`est:`); 0 turns it off.",
         "Turn it on to stop runaway steps early instead of waiting for ITERATION_TIMEOUT.",
@@ -791,12 +803,14 @@ HELP = {
         "For programs installed or queued from now on.",
         "LOOPSTER_PLAN_REVIEW_RUNG=opus-medium"),
     "LOOPSTER_PARALLEL": _h(
-        "How many steps may run at once, each in its own copy of the repository (only steps tagged `par` or "
-        "`after:`); 1 runs one step at a time in file order.",
-        "Raise it to finish independent steps sooner.",
-        _NEXT + " Capped by the machine policy's worker limit; lowering it lets running steps finish.",
+        "How many steps may run at the same time. Automatic looks at the free memory, processors and disk before "
+        "each step and starts as many as fit. A number is the most at once; the computer is still checked. 1 runs "
+        "one step after the other.",
+        "Set a number to use less of the computer or of your plan; set 1 to run the steps strictly in order.",
+        _NEXT + " Steps that are running finish first. Steps that depend on each other still wait for each other, "
+        "and the machine policy's worker limit still holds.",
         "LOOPSTER_PARALLEL=3",
-        "More steps at once use the plan faster and may meet merge conflicts."),
+        "More steps at once use the plan allowance faster."),
     "LOOPSTER_WORKTREE_KEEP": _h(
         "Whether a parallel step's working copy and branch are kept after it is merged (1).",
         "Turn it on only to look into a problem with parallel steps.",
@@ -891,6 +905,8 @@ def help_range(spec):
         return "0-100 (0 = off)"
     if t in ("count", "money"):
         return "0 (off) or up to " + ("10G" if spec.get("hi") == 10 ** 10 else str(spec.get("hi")))
+    if t == "auto_int":
+        return f"auto, or {spec['lo']}-{spec['hi']}"
     if spec.get("lo") is not None or spec.get("hi") is not None:
         return _range_text(spec).replace("–", "-")
     return {"rung": "a rung of LOOPSTER_LADDER or a tier t1-t6" + (", or empty" if spec.get("empty_ok") else "")
@@ -1149,6 +1165,8 @@ def validate_value(key, value, ladder=None):
 def _validate(spec, value, ladder):
     t = spec["type"]
     if t == "duration":
+        if value == "" and spec.get("default") == "":   # 4.12.1: an empty default means "not set"
+            return ""
         _range_check(duration_secs(value), spec, value)
         # normalised to what runner.sh `to_seconds` reads: no `d` suffix, no leading zero (bash octal)
         n, unit = DURATION_RE.match(value).groups()
@@ -1159,6 +1177,12 @@ def _validate(spec, value, ladder):
         if t == "percent":
             spec = dict(spec, lo=0, hi=100)
         _range_check(int(value), spec, value)
+        return str(int(value))
+    elif t == "auto_int":        # 4.13: `auto` (any case) or a whole number in its range
+        if value.lower() == "auto":
+            return "auto"
+        if not INT_RE.match(value) or not spec["lo"] <= int(value) <= spec["hi"]:
+            raise ControlError(f"must be auto or a whole number from {spec['lo']} to {spec['hi']}")
         return str(int(value))
     elif t == "ratio":
         if not (value == "0" or RATIO_RE.match(value)):
@@ -1321,6 +1345,10 @@ def rule_violations(values):
         out.append("SOFT_LIMIT must be below ITERATION_TIMEOUT")
     if floor_s is not None and cap is not None and floor_s > cap:
         out.append("LOOPSTER_RELATIVE_CAP_FLOOR must not exceed ITERATION_TIMEOUT")
+    full = values.get("LOOPSTER_FULL_TEST_TIMEOUT", "")
+    full_s = secs("LOOPSTER_FULL_TEST_TIMEOUT") if full else None
+    if full_s is not None and cap is not None and full_s < cap:
+        out.append("LOOPSTER_FULL_TEST_TIMEOUT must not be below ITERATION_TIMEOUT")
     return out
 
 
@@ -4206,10 +4234,17 @@ HEALTH_LEVELS = {
     "warn_free_memory_pct": ("Low memory level", 10, 1, 50),
     "warn_free_disk_gb": ("Low disk level", 5, 1, 1000),
 }
+# 4.13 (CAPACITY.md § 6): what engine/capacity.py leaves free; key -> (label, default, lowest, highest), one decimal each.
+# Default None: a share of the memory (20 %, at least 1 and at most 8 GB).
+CAPACITY_LEVELS = {
+    "keep_free_memory_gb": ("Memory to keep free", None, 1, 512),
+    "start_max_load_per_cpu": ("Load that stops new starts", 1.25, 0.5, 10),
+}
+DECIMAL_LEVELS = ("warn_load_per_cpu",) + tuple(CAPACITY_LEVELS)
 POLICY_KEYS = ("max_active_workers", "priority", "plan_guard", "remote_control", "channel",
-               "warn_usage_pct") + tuple(HEALTH_LEVELS)
+               "warn_usage_pct") + tuple(HEALTH_LEVELS) + tuple(CAPACITY_LEVELS)
 POLICY_KEY_NAMES = "max_active_workers, priority, plan_guard, remote_control, channel, warn_usage_pct, " + \
-    ", ".join(HEALTH_LEVELS)
+    ", ".join((*HEALTH_LEVELS, *CAPACITY_LEVELS))
 
 
 def policy_path():
@@ -4246,10 +4281,10 @@ def _policy_int(v, what, lo, hi):
 
 
 def _policy_level(v, what):
-    """A machine-load warning level (HEALTH_LEVELS): a whole number in its range; warn_load_per_cpu also one
+    """A machine level (HEALTH_LEVELS, CAPACITY_LEVELS): a whole number in its range; DECIMAL_LEVELS also one
     decimal (2.5). Raw JSON values or CLI strings."""
-    _label, _default, lo, hi = HEALTH_LEVELS[what]
-    if what != "warn_load_per_cpu":
+    _label, _default, lo, hi = HEALTH_LEVELS.get(what) or CAPACITY_LEVELS[what]
+    if what not in DECIMAL_LEVELS:
         return _policy_int(v, what, lo, hi)
     if isinstance(v, bool) or not isinstance(v, (int, float, str)):
         raise ControlError(f"{what}: not a number: {v!r}")
@@ -4303,7 +4338,7 @@ def validate_policy(data):
             out[k] = v
         elif k == "warn_usage_pct":
             out[k] = _policy_int(v, k, *WARN_USAGE_RANGE)
-        elif k in HEALTH_LEVELS:
+        elif k in HEALTH_LEVELS or k in CAPACITY_LEVELS:
             out[k] = _policy_level(v, k)
         else:
             raise ControlError(f"unknown policy key {k!r} ({POLICY_KEY_NAMES})")
@@ -4454,13 +4489,13 @@ def policy_cli_changes(key, values):
         if len(values) != 1:
             raise ControlError("warn_usage_pct takes one value")
         return {key: _policy_int(values[0], key, *WARN_USAGE_RANGE)}
-    if key in HEALTH_LEVELS:
+    if key in HEALTH_LEVELS or key in CAPACITY_LEVELS:
         if len(values) != 1:
             raise ControlError(f"{key} takes one value")
         return {key: _policy_level(values[0], key)}
     raise ControlError(f"unknown policy key {key!r} (max_active_workers, priority, plan_guard.weekly, "
-                       "plan_guard.five_hour, remote_control, channel, warn_usage_pct, " + ", ".join(HEALTH_LEVELS)
-                       + ")")
+                       "plan_guard.five_hour, remote_control, channel, warn_usage_pct, "
+                       + ", ".join((*HEALTH_LEVELS, *CAPACITY_LEVELS)) + ")")
 
 
 def warn_usage_pct(pol=None):
@@ -5069,6 +5104,19 @@ for _k, (_label, _default, _lo, _hi) in HEALTH_LEVELS.items():
                               f"controls.py policy set {_k} {_HEALTH_EXAMPLE[_k]}", default=str(_default),
                               range_=f"{_lo}-{_hi}" + (", one decimal" if _k == "warn_load_per_cpu" else "")),
                            label=_label)
+# 4.13 S004: the room left free before a step or a heavy job starts (CAPACITY.md § 6)
+for _k, _what, _when, _example, _default, _caution in (
+        ("keep_free_memory_gb", "How much memory (GB) always stays free. Loopster starts another step or heavy job "
+         "only when this much is still left.", "Raise it when other programs need more room; lower it to run more "
+         "at once.", "4", "not set (20 % of the memory, at least 1 and at most 8 GB)",
+         "With too little kept free, the computer can run out of memory."),
+        ("start_max_load_per_cpu", "How busy the processors may be (load per processor) before Loopster stops "
+         "starting more steps and heavy jobs. Running work goes on.", "Lower it to keep the computer quicker for "
+         "you; raise it to run more at once.", "1.5", str(CAPACITY_LEVELS["start_max_load_per_cpu"][1]), "")):
+    ACTION_HELP[_k] = dict(_a("machine policy", _what, _when, "Before the next step or heavy job starts, in every "
+                              "project on this computer.", f"controls.py policy set {_k} {_example}", _caution,
+                              default=_default, range_="%s-%s, one decimal" % CAPACITY_LEVELS[_k][2:]),
+                           label=CAPACITY_LEVELS[_k][0])
 HELP_FIELDS = ("what", "when", "effect", "default", "range", "example", "caution")
 
 
@@ -5273,7 +5321,8 @@ def main(argv=None):
                                           "remote_control (off|view|actions|full) | channel (off|on) | "
                                           "warn_usage_pct (50-99, default 90) | "
                                           "warn_load_per_cpu | warn_cpu_pressure_pct | warn_cpu_busy_pct | "
-                                          "warn_free_memory_pct | warn_free_disk_gb")
+                                          "warn_free_memory_pct | warn_free_disk_gb | "
+                                          "keep_free_memory_gb | start_max_load_per_cpu")
     p.add_argument("values", nargs="*", help="set: the value (priority: platform ids, best first; none = empty)")
     p.add_argument("--object", help="set: a partial policy object; null removes a key")
     p.add_argument("--platform", default="", help="runner: this platform's id (<basename>-<path hash>)")

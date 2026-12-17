@@ -54,6 +54,7 @@ kit/VERIFY_PROMPT.md            test_sandbox,test_verify,test_prompt_markers
 kit/statusline.py               test_dashboard_term,test_accounts
 kit/detach.sh                   -
 kit/waitpid.sh                  -
+kit/heavy.sh                    -
 kit/watchdog.sh                 -
 kit/turn_budget.sh              -
 kit/upgrade_helper.sh           -
@@ -71,7 +72,8 @@ kit/engine/termcolor.py         test_termcolor,test_status_controls,test_dashboa
 kit/engine/activity.py          test_activity,test_step_report,test_live_screen
 kit/engine/step_report.py       test_step_report,test_step_report_web,test_status_report
 kit/engine/warns.py             test_warnings,test_warnings_api,test_warnings_cli
-kit/engine/health.py            test_health,test_health_top
+kit/engine/health.py            test_health,test_health_top,test_capacity
+kit/engine/capacity.py          test_capacity,test_parallel_views,test_doctor
 kit/engine/deps.py              test_deps,test_schedule,test_problems_cli,test_problems_web,test_gates
 kit/engine/gates.py             @inst,test_gates,test_plan_lint,test_templates,test_deps,test_schedule,test_problems_cli,test_problems_web,test_gate_answer
 kit/engine/connectivity.py      test_connectivity

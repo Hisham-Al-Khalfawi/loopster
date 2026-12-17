@@ -3,6 +3,7 @@ of every adapter, the `tier:` tag key, rung settings that take a tier, calibrati
 effort, the tiers.conf template and the install lists."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -355,6 +356,19 @@ class Install(unittest.TestCase):
             self.assertIn("tiers.conf.template", text)
         self.assertIn('if [ ! -f "$loop/tiers.conf" ]', sh)
         self.assertIn("'tiers.conf'", ps)
+
+    def test_every_list_names_the_files_install_copies(self):
+        """The one-file installer (make_bootstrap.sh) writes a kit home; install.sh stops when a file of its list is
+        missing there."""
+        def words(path, name):
+            text = (KIT / path).read_text(encoding="utf-8")
+            return set(re.search(r"^%s=\((.*?)\)" % name, text, re.S | re.M).group(1).split())
+        files = words("install.sh", "files")
+        self.assertIn("heavy.sh", files)
+        self.assertEqual(files - words("make_bootstrap.sh", "kit_files"), set())
+        ps = (KIT / "win" / "install.ps1").read_text(encoding="utf-8")
+        listed = set(re.findall(r"'([^']+)'", re.search(r"\$files = @\((.*?)\)\n", ps, re.S).group(1)))
+        self.assertEqual(files - listed, set())
 
 
 if __name__ == "__main__":

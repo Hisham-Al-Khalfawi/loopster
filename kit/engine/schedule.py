@@ -6,7 +6,8 @@ it, and it runs alone. A `par` step depends on the nearest earlier barrier; an `
 names plus that barrier. A step marked serial (loopster/.state/serial/<id>, set after a merge conflict) is a barrier.
 
 `ready` gives the steps that may start now, in file order, at most SLOTS of them. SLOTS = LOOPSTER_PARALLEL minus
-running workers, capped by the machine policy's free max_active_workers slots.
+running workers, capped by the machine policy's free max_active_workers slots. `auto` sets no limit of its own: how
+many fit on this computer is asked step by step, in engine/capacity.py (CAPACITY.md § 4).
 
 A stage gate (`{gate}`, kind `gate`, OWNER-UX § 6.4) is returned like a `par` step so the runner can open it;
 the runner never dispatches it. HELD (`--held`, the open `continue` gates) leaves the gate and every step that
@@ -16,7 +17,7 @@ At LOOPSTER_PARALLEL=1 the runner does not call this module: it picks the first 
 `next_steps(parallel=1)` gives exactly that step, so the in-process path keeps the same guarantee.
 
     python3 -B loopster/engine/schedule.py ready --tasks loopster/TASKS.md [--running S040,S041] [--blocked S039] [--held S020]
-        [--slots N | --parallel N [--policy-max M --policy-busy B]] [--serial-dir DIR] [--json]
+        [--slots N|auto | --parallel N|auto [--policy-max M --policy-busy B]] [--serial-dir DIR] [--json]
 
 Exit codes as every engine module (common.py): 0 ok, 2 usage error, 4 internal error."""
 import argparse
@@ -28,7 +29,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common  # noqa: E402
 import deps  # noqa: E402
 
-MAX_PARALLEL = 8                    # LOOPSTER_PARALLEL is an int 1–8 (FEATURES § 5.8)
+MAX_PARALLEL = 64                   # LOOPSTER_PARALLEL is `auto` or a whole number 1–64 (CAPACITY.md § 6)
+AUTO = "auto"
 ID_RE = re.compile(r"^S[0-9a-z]+\Z")
 RESOLVED = ("x", "~")               # done or deferred: a dependency that no longer blocks (§ 5.2)
 
@@ -55,13 +57,19 @@ def dependencies(steps, serial=()):
     return deps.direct(steps, serial)
 
 
-def slots(parallel, running, policy_max=0, policy_busy=0):
-    """Workers that may start now. PARALLEL is clamped to 1–8; POLICY_MAX 0 = no machine limit, else the free
-    machine slots (POLICY_MAX − POLICY_BUSY, where busy counts this runner's own workers too) cap it."""
-    n = max(1, min(MAX_PARALLEL, int(parallel))) - max(0, int(running))
+def slots(parallel, running, policy_max=0, policy_busy=0, open_steps=0):
+    """Workers that may start now. PARALLEL is clamped to 1–64, or `auto`: as many as OPEN_STEPS, the number of open
+    steps (the running ones included). POLICY_MAX 0 = no machine limit, else the free machine slots (POLICY_MAX −
+    POLICY_BUSY, where busy counts this runner's own workers too) cap it."""
+    most = int(open_steps) if parallel == AUTO else max(1, min(MAX_PARALLEL, int(parallel)))
+    n = most - max(0, int(running))
     if policy_max and int(policy_max) > 0:
         n = min(n, int(policy_max) - max(0, int(policy_busy)))
     return max(0, n)
+
+
+def _open(steps):
+    return sum(s.mark == " " for s in steps)
 
 
 def _steps(text_or_steps):
@@ -108,12 +116,12 @@ def ready(text_or_steps, running=(), slots=MAX_PARALLEL, serial=(), blocked=(), 
 def next_steps(text_or_steps, parallel=1, running=(), policy_max=0, policy_busy=0, serial=()):
     """What a runner dispatches now. PARALLEL <= 1: the first unchecked step, `par`/`after:` ignored (3.x)."""
     steps = _steps(text_or_steps)
-    if int(parallel) <= 1:
+    if parallel != AUTO and int(parallel) <= 1:
         if running:
             return []
         first = common.first_open(steps)
         return [first] if first else []
-    n = slots(parallel, len(running), policy_max, policy_busy)
+    n = slots(parallel, len(running), policy_max, policy_busy, _open(steps))
     return ready(steps, running=running, slots=n, serial=serial)
 
 
@@ -150,6 +158,10 @@ def _nonneg(value, what):
     return int(value)
 
 
+def _number_or_auto(value, what):
+    return AUTO if value == AUTO else _nonneg(value, what)
+
+
 def cmd_ready(a):
     try:
         with open(a.tasks, encoding="utf-8") as f:
@@ -161,12 +173,14 @@ def cmd_ready(a):
     held = _ids(a.held, "--held")
     serial_dir = a.serial_dir or os.path.join(os.path.dirname(os.path.abspath(a.tasks)), ".state", "serial")
     serial = serial_marks(serial_dir)
-    if a.slots is not None:
-        n = _nonneg(a.slots, "--slots")
-    else:
-        n = slots(_nonneg(a.parallel, "--parallel"), len(running), _nonneg(a.policy_max, "--policy-max"),
-                  _nonneg(a.policy_busy, "--policy-busy"))
     steps = common.parse_tasks(text)
+    if a.slots is not None and a.slots != AUTO:
+        n = _nonneg(a.slots, "--slots")
+    elif a.slots == AUTO:
+        n = slots(AUTO, len(running), open_steps=_open(steps))
+    else:
+        n = slots(_number_or_auto(a.parallel, "--parallel"), len(running), _nonneg(a.policy_max, "--policy-max"),
+                  _nonneg(a.policy_busy, "--policy-busy"), _open(steps))
     got = ready(steps, running=running, slots=n, serial=serial, blocked=blocked, held=held)
     obj = {"ready": [s.id for s in got], "slots": n, "running": running, "blocked": blocked, "held": held,
            "serial": sorted(serial),
@@ -184,8 +198,9 @@ def main(argv=None):
     r.add_argument("--running", default="", help="comma-separated ids of the running steps")
     r.add_argument("--blocked", default="", help="comma-separated ids of the blocked steps (FEATURES § 14.5)")
     r.add_argument("--held", default="", help="comma-separated ids of the open `continue` stage gates (OWNER-UX § 6.4)")
-    r.add_argument("--slots", default=None, help="free worker slots (overrides --parallel and the policy)")
-    r.add_argument("--parallel", default="1", help="LOOPSTER_PARALLEL (1–8)")
+    r.add_argument("--slots", default=None, help="free worker slots, or auto: every ready step (overrides --parallel "
+                                                  "and the policy)")
+    r.add_argument("--parallel", default="1", help="LOOPSTER_PARALLEL (auto or 1–64)")
     r.add_argument("--policy-max", default="0", help="the policy's max_active_workers (0 = no limit)")
     r.add_argument("--policy-busy", default="0", help="machine slots held now (this runner's workers included)")
     r.add_argument("--serial-dir", default=None, help="default: <tasks dir>/.state/serial")

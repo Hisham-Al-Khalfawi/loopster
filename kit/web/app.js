@@ -780,6 +780,10 @@
     var waiting = s.waiting_until && s.waiting_until > now();
     var stateTxt = s.runner_active ? (waiting ? "◐ waiting" : cur ? "● running" : "● between steps") : "○ stopped";
     line(c, "card-value " + (s.runner_active ? (waiting ? "st-warn" : "st-ok") : "st-muted"), stateTxt);
+    (Array.isArray(s.capacity_lines) ? s.capacity_lines : []).forEach(function (text) { // 4.13: how many steps fit now, and why
+      var heavy = /^Heavy jobs/.test(text), id = heavy ? "cap:heavy" : "cap:steps";
+      tipAdd(null, heavy ? "Heavy jobs" : "Steps at once", tipId(id), { into: line(c, "card-line card-wrap", text + " "), id: id });
+    });
     line(c, "card-line " + (s.stop_flag ? "st-warn" : ""), s.stop_flag ? "⚑ stop requested (ends after this step)" : "no stop flag");
     if (waiting) {
       var w = line(c, "card-line st-warn", "");
@@ -5357,6 +5361,7 @@
     ctlStateLine(root, d, why);
     remoteLocks(root); // 4.12 S010d: another machine's project
     renderRunner(root, d);
+    renderForms(root, d, "drawer"); // 4.13: how many steps run at once
     renderQuestions(root, d);
     renderSchedule(root, d);
     renderTasks(root, d);
@@ -6077,7 +6082,8 @@
   }
   function rangeHint(k) {
     var t = k.type, lo = k.lo, hi = k.hi, h = [];
-    if (num(lo) && num(hi)) h.push(t === "duration" ? durText(lo) + "–" + durText(hi) : lo + "–" + hi);
+    if (t === "auto_int") h.push("automatic, or a number " + lo + "–" + hi);
+    else if (num(lo) && num(hi)) h.push(t === "duration" ? durText(lo) + "–" + durText(hi) : lo + "–" + hi);
     else if (num(hi)) h.push("max " + (t === "money" ? "$" : "") + (hi % 1e9 === 0 ? hi / 1e9 + "G" : hi % 1e6 === 0 ? hi / 1e6 + "M" : hi));
     if (t === "percent") h.push("0–100 %");
     // 0 switches the limit off: these types, a 0 allowed outside the range, or an int that defaults to 0.
@@ -6142,6 +6148,17 @@
       var lb = el("label", "ctl-switch"), st = el("span", null, c.checked ? " on" : " off"); lb.appendChild(c); lb.appendChild(st);
       c.addEventListener("change", function () { st.textContent = c.checked ? " on" : " off"; set(c.checked ? "1" : "0"); });
       box.appendChild(lb); first = c;
+    } else if (t === "auto_int") { // 4.13: automatic, or a number (the number box shows only for that choice)
+      var an = LD.autoNumber(cur), as = el("select"), ai = text("numeric");
+      as.id = id; as.disabled = disabled; ai.id = id + "-n"; ai.classList.add("ctl-q-num"); ai.value = an.n; ai.hidden = an.auto;
+      ai.setAttribute("aria-label", (k.label || k.key) + ": the number, " + k.lo + " to " + k.hi);
+      option(as, "auto", "Automatic"); option(as, "n", "A number"); as.value = an.auto ? "auto" : "n";
+      as.addEventListener("change", function () {
+        ai.hidden = as.value === "auto";
+        if (!ai.hidden && !ai.value) ai.value = "2"; // the smallest number that still runs steps side by side
+        set(ai.hidden ? "auto" : ai.value.trim());
+      });
+      box.appendChild(as); box.appendChild(ai); first = as;
     } else if (t === "enum" || t === "rung") {
       var s = el("select"); s.id = id; s.disabled = disabled;
       var opts = t === "enum" ? (k.choices || []) : ladder.slice();
@@ -6250,8 +6267,8 @@
       var keys = LD.formKeys ? LD.formKeys(cat, g)
         : cat.filter(function (k) { return k && k.key && k.group === g && k.key !== "MAX_ITERATIONS"; });
       if (!keys.length) return;
-      var gwhy = (why && why !== "needs permission settings.…" ? why : null) || permWhy({ group: g === "Vendors" ? "Throughput" : g }) || null, off = !!gwhy || f.busy;
-      var p = ctlPanel(root, "form-" + g, g + " settings", false), adv = null;
+      var gwhy = (why && why !== "needs permission settings.…" ? why : null) || permWhy({ group: g === "Vendors" || g === "Parallel" ? "Throughput" : g }) || null, off = !!gwhy || f.busy;
+      var p = ctlPanel(root, "form-" + g, g === "Parallel" ? "Steps at once" : g + " settings", g === "Parallel"), adv = null;
       if (gwhy) line(p, "card-sub ctl-why-off", "Disabled: " + gwhy);
       keys.forEach(function (k) {
         var v = vals[k.key] || {}, has = Object.prototype.hasOwnProperty.call(f.edits, k.key);
@@ -7589,6 +7606,24 @@
         { plan_guard: { weekly: a ? a : null, five_hour: b ? b : null } }, function () { delete P.v["pol-wk"]; delete P.v["pol-fh"]; });
     });
     if (ro) line(p, "card-line", "Plan guard: weekly " + (g.weekly || 0) + "% · 5-hour " + (g.five_hour || 0) + "% (0 = off)"); else p.appendChild(f2);
+    // how much room stays free before more work starts (4.13, CAPACITY.md § 6)
+    LD.capacityPolicy(pol).forEach(function (r) {
+      if (ro) { line(p, "card-line", r.label + ": " + r.text); return; }
+      var wc = policyReason(r.key), id = "pol-" + r.key, f = el("form", "ctl-q-form ctl-inline");
+      var inp = policyNum(f, id, r.label + (r.unit ? " (" + r.unit.trim() + ")" : ""), r.value, r.lo + "–" + r.hi + " · empty = " + r.dflt);
+      inp.inputMode = "decimal"; inp.disabled = !!wc;
+      tipAdd(null, r.label, tipId(r.key), { into: f, why: wc, id: r.key });
+      var b = el("button", "chip", "Apply"); b.type = "submit"; b.disabled = !!wc || P.busy; if (wc) b.title = wc;
+      f.appendChild(b);
+      f.addEventListener("submit", function (ev) {
+        ev.preventDefault(); if (wc || P.busy) return;
+        var n = LD.decimalIn(inp.value, r.lo, r.hi), set = {};
+        if (n !== null && isNaN(n)) { P.msg = { text: "✗ " + r.label + " must be a number from " + r.lo + " to " + r.hi + " with at most one decimal", ok: false }; renderControls(); return; }
+        set[r.key] = n;
+        policySet(r.label + (n === null ? " back to the default" : " " + n + r.unit), set, function () { delete P.v[id]; });
+      });
+      p.appendChild(f);
+    });
     // priority order
     p.appendChild(el("h4", "ctl-sub", "Priority (first waits least for a slot)"));
     var order = policyOrder(d), byId = {};

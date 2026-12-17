@@ -55,6 +55,11 @@
     "panel:all": r("Every setting key with its value, where the value comes from and the version that added it.", "Read only: change values in the forms."),
     "panel:policy": r("Machine rules for every project: how many projects run at once, plan guards, priority order and chat into sessions.", "From each project's next attempt.",
       "When several projects share one plan or one computer.", "A low plan guard can hold every project on this machine."),
+    // 4.13 (CAPACITY.md § 7.3): the two lines of the Runner card
+    "cap:steps": r("How many steps Loopster runs side by side. Before each new step it looks at free memory, processors and disk on this computer. " +
+      "Steps that depend on each other still wait for each other.", "Read again about every 30 seconds; nothing is changed."),
+    "cap:heavy": r("Big jobs such as tests and builds. They start one by one as the computer has room, so they do not push each other out of memory.",
+      "Read again about every 30 seconds; nothing is changed."),
     // 4.11 S015 (HEALTH.md § 5–6): the Overview's Machine line and the five machine-load warning levels.
     "ov:machine": r("How busy this computer is. Load per processor: how many tasks wait for each processor (1 means fully used). " +
       "CPU pressure: the share of time tasks waited for a processor. Memory and disk: how much is still free. " +

@@ -124,3 +124,50 @@ class CliTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StepLineTests(unittest.TestCase):
+    """The STEP section and the runner line say "between steps" only while a runner runs (2026-12-12): a stopped
+    runner shows what runs next when Loopster starts again, or that nothing is left."""
+    NOW = 1800000000
+
+    def setUp(self):
+        self.saved = D.USE_COLOR
+        D.USE_COLOR = False
+
+    def tearDown(self):
+        D.USE_COLOR = self.saved
+
+    def frame(self, **status):
+        data = D.Data(tempfile.gettempdir(), None)
+        data.status = dict({"program": "p", "current": None, "remaining_list": []}, **status)
+        data.read_at = self.NOW
+        return "\n".join(D.render(data, self.NOW, 120))
+
+    def step_line(self, text):
+        return next(l for l in text.split("\n") if "5  Step" in l)
+
+    def test_running_runner_between_steps(self):
+        t = self.frame(runner_active=True, remaining_list=[{"id": "S005", "name": "fifth"}])
+        self.assertIn("between steps — next S005 · fifth", self.step_line(t))
+
+    def test_stopped_runner_with_a_next_step(self):
+        t = self.frame(runner_active=False, stop_flag=True, remaining_list=[{"id": "S013y12", "name": "decor"}])
+        line = self.step_line(t)
+        self.assertNotIn("between steps", line)
+        self.assertIn("runner stopped — next S013y12 · decor", line)
+        self.assertNotIn("stops after this step", t)
+        self.assertIn("stop flag set: loopster/start.sh clears it", t)
+
+    def test_stopped_runner_nothing_left(self):
+        line = self.step_line(self.frame(runner_active=False, archived=True))
+        self.assertNotIn("between steps", line)
+        self.assertIn("nothing left to run", line)
+
+    def test_stopped_runner_with_queued_programs(self):
+        line = self.step_line(self.frame(runner_active=False, build={"programs_queued": 2}))
+        self.assertIn("runner stopped — 2 programs queued", line)
+
+    def test_running_runner_keeps_the_stop_flag_words(self):
+        t = self.frame(runner_active=True, stop_flag=True, remaining_list=[{"id": "S005", "name": "fifth"}])
+        self.assertIn("stop flag set: stops after this step", t)

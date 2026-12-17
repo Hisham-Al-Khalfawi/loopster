@@ -264,6 +264,8 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .cards .card .card-value, .cards .card .card-line, .cards .card .card-sub, .cards .card .card-title,
 .det-tiles .card .card-line, .det-tiles .card .card-title {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+/* 4.13: how many steps fit now wraps — its end says why no more do; an ellipsis would hide it. */
+.cards .card .card-line.card-wrap { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
 .card-hint { position: absolute; right: 10px; bottom: 3px; font-size: 11px; color: var(--muted); opacity: 0; transition: opacity .15s; pointer-events: none; }
 .card-open:hover .card-hint, .card-open:focus-visible .card-hint, .card-open:focus-within .card-hint { opacity: 1; }
 /* the shared card details dialog (cardlog.js): about 720 px wide, up to 85 % of the viewport, body scrolls inside */
